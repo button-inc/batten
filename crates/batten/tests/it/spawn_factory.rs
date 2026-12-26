@@ -18,13 +18,14 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The module's own rule id, which is what a finding carries.
 const LOOSE: &str = "spawn bind loose";
 
 fn repo(name: &str, path: &str, source: &[&str]) -> PathBuf {
-    let root = common::scratch(name);
+    let root = common::scratch_repo(name);
     let subject = root.join(path);
     fs::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
     let mut text = source.join("\n");
@@ -41,7 +42,7 @@ fn repo(name: &str, path: &str, source: &[&str]) -> PathBuf {
 /// The committed row's shape, including the `line_sources` glob without which
 /// the module reads no lines and refuses nothing.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "spawn bind loose",
         "kind": "policy",
         "scope": "tree",
@@ -55,6 +56,7 @@ fn row() -> Rule {
 fn findings(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

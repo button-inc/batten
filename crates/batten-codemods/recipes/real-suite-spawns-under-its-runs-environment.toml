@@ -1,0 +1,41 @@
+requires = "^1.21"
+summary = "The real suite's every spawn takes the environment of the run that holds it, never the process slot (CLOUD-2904 AU24): inside `Cargo`'s operations the slot fallback becomes `self.env()`"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "collapse-chain", root = "current", methods = [
+  ], terminal = "unwrap_or_else", to = "self.env()", within = [
+    "list",
+    "compile",
+    "binaries",
+    "cases",
+    "runner_answers",
+    "build_tests",
+    "prebuilt",
+    "run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+impl Suite for Cargo {
+    fn runner_answers(&self, root: &Path) -> bool {
+        let note = "host::current().unwrap_or_else(open)";
+        spawn(&batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open), root)
+    }
+}
+fn a_case() {
+    record(&batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open));
+}
+"""
+after = """
+impl Suite for Cargo {
+    fn runner_answers(&self, root: &Path) -> bool {
+        let note = "host::current().unwrap_or_else(open)";
+        spawn(&self.env(), root)
+    }
+}
+fn a_case() {
+    record(&batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open));
+}
+"""

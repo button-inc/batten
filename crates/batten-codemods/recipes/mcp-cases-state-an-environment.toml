@@ -1,0 +1,32 @@
+requires = "^1.19"
+summary = "The integration cases ask a source's resolution under a stated environment (CLOUD-2904 AU30): `batten::mcp::answers` and `mcp::bound` take a default `HostEnv` first"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/policy_input_narrowing.rs",
+  "crates/batten/tests/it/call_arguments.rs",
+  "crates/batten/tests/it/connector_bound.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::mcp::answers",
+    "mcp::bound",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_connector_is_counted() {
+    let note = "mcp::bound(files)";
+    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[]);
+    let other = shape::bound(&dir);
+}
+"""
+after = """
+#[test]
+fn a_connector_is_counted() {
+    let note = "mcp::bound(files)";
+    let census = mcp::bound(&batten_ambient::host::HostEnv::default(), &batten::fsio::files::Disk, &config(), &dir, "tracker", &[]);
+    let other = shape::bound(&dir);
+}
+"""

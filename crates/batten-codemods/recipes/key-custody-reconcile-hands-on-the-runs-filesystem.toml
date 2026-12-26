@@ -1,0 +1,35 @@
+requires = "^1.16"
+summary = "The custody reconcile hands the key store the run's filesystem (AU31), bound from its parse cache; only the qualified `secrets::` calls are threaded, so no other `read` or `custody` in lib.rs is touched"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "reconcile_secret_custody",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "secrets::custody",
+    "secrets::joins",
+    "secrets::orphaned_key_ids",
+    "secrets::record_orphan",
+    "secrets::retire",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn reconcile_secret_custody(cache: &ParseCache, repo: &Path) -> Result<bool> {
+    let joined = secrets::joins(&ledger)?;
+    let note = "secrets::joins(&ledger)"; // a decoy in a string
+    let read = joins(&ledger);
+    Ok(joined.is_empty())
+}
+"""
+after = """
+fn reconcile_secret_custody(cache: &ParseCache, repo: &Path) -> Result<bool> {
+    let files = cache.files();
+    let joined = secrets::joins(files, &ledger)?;
+    let note = "secrets::joins(&ledger)"; // a decoy in a string
+    let read = joins(&ledger);
+    Ok(joined.is_empty())
+}
+"""

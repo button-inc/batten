@@ -38,8 +38,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::error::UsageError;
 use crate::pattern::NamedPattern;
@@ -85,6 +85,7 @@ pub fn is_family(family: &str) -> bool {
 /// is missing, an undeclared `[[pattern]]` row, or any input the family cannot
 /// look at — the refusals are each family's own, named below.
 pub fn reading(
+    cache: &crate::config::ParseCache,
     family: &str,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
@@ -92,11 +93,11 @@ pub fn reading(
     stdin: &str,
 ) -> Result<String> {
     match family {
-        "done" => done(inputs, root, stdin),
+        "done" => done(&cache.env(), inputs, root, stdin),
         "done-pr" => done_pr(inputs, stdin),
         "duplicate-close" => duplicate_close(inputs, stdin),
-        "deferral" => deferral(inputs, patterns, root, stdin),
-        "closing-key" => closing_key(inputs, patterns, root, stdin),
+        "deferral" => deferral(cache, inputs, patterns, root, stdin),
+        "closing-key" => closing_key(cache, inputs, patterns, root, stdin),
         _ => Err(UsageError::raise(format!(
             "record derive: no reading is declared for family `{family}`"
         ))),
@@ -154,7 +155,7 @@ fn payloads(family: &str, stdin: &str) -> Result<Vec<Value>> {
         return Err(refuse(family, "stdin is empty; expected tracker payloads"));
     }
     let mut values = Vec::new();
-    for value in serde_json::Deserializer::from_str(stdin).into_iter::<Value>() {
+    for value in batten_facts::json::Deserializer::from_str(stdin).into_iter::<Value>() {
         values.push(value.map_err(|_| refuse(family, "stdin is not a tracker payload set"))?);
     }
     if let [Value::Array(items)] = values.as_slice() {
@@ -217,8 +218,6 @@ fn column(keys: &[String]) -> String {
 /// `CLOUD-179`, and a key inside a longer hyphenated token is not named at all.
 /// The bytes either side are READ rather than matched, so no expression is
 /// composed out of an id a payload supplied.
-//MUTANT-SUITE crates/batten/tests/it/tracker_hygiene.rs
-//MUTANT prefix-matches-a-longer-id|s@^            && after.is_none_or(not_a_digit)$@            \&\& after.is_none_or(char::is_alphanumeric)@|a_prefix_does_not_match_a_longer_id
 fn names(text: &str, id: &str) -> bool {
     if id.is_empty() {
         return false;
@@ -252,7 +251,12 @@ fn not_a_digit(c: char) -> bool {
 /// `landed` rev that does not resolve (every Done would read unlanded — a false
 /// green), and no tag matching `released` (every Done would read unreleased — a
 /// false red).
-fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<String> {
+fn done(
+    env: &batten_ambient::host::HostEnv,
+    inputs: &BTreeMap<String, String>,
+    root: &Path,
+    stdin: &str,
+) -> Result<String> {
     const FAMILY: &str = "done";
     only(inputs, FAMILY, &["released", "landed", "done"])?;
     let glob = required(inputs, FAMILY, "released")?;
@@ -268,7 +272,7 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
             "stdin is not a set of tracker payloads (need id and status per issue)",
         ));
     }
-    if crate::git::resolve_ref(root, landed)
+    if crate::git::resolve_ref(env, root, landed)
         .ok()
         .flatten()
         .is_none()
@@ -278,30 +282,35 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
             &format!("`{landed}` does not resolve, so landedness cannot be read"),
         ));
     }
-    let tags: Vec<String> = crate::git::tag_facts(root, &[glob.to_owned()])?
+    // ONLY A RELEASE SHIPS (CLOUD-2906): a pre-release the glob matches
+    // (`v1.1.0-rc.1` under `v[0-9]*`) or a tag that is not semver under the
+    // glob's prefix shipped nothing, so its reach is no release's.
+    let tags: Vec<String> = crate::git::tag_facts(env, root, &[glob.to_owned()])?
         .remove(glob)
         .unwrap_or_default()
         .into_iter()
+        .filter(|tag| crate::version::is_release_under(&tag.tag, glob))
         .map(|tag| tag.commit)
         .collect();
     if tags.is_empty() {
         return Err(refuse(
             FAMILY,
             &format!(
-                "no tag matches `{glob}` in this clone, so releasedness cannot be read; fetch tags"
+                "no release tag matches `{glob}` in this clone, so releasedness cannot be read; \
+                 fetch tags"
             ),
         ));
     }
     // Each history read ONCE, into a value: the retired body learned that a
     // `git log | grep -q` under `pipefail` reports SIGPIPE even when it matched.
-    let released = crate::git::messages_reachable(root, &tags, &[])?;
-    let unreleased = crate::git::messages_reachable(root, &[landed.to_owned()], &tags)?;
+    let released = crate::git::messages_reachable(env, root, &tags, &[])?;
+    let unreleased = crate::git::messages_reachable(env, root, &[landed.to_owned()], &tags)?;
 
     let rows: BTreeSet<(u64, String, &str)> = issues
         .iter()
         .filter_map(|issue| {
             let id = id_of(issue)?;
-            let status = issue.get("status").map(text_of).unwrap_or_default();
+            let status = issue.get("status").map_or_default(text_of);
             let token = if status == done_status {
                 "done"
             } else {
@@ -352,7 +361,6 @@ fn pull_number(url: &str) -> Option<u64> {
 /// Refuses on an empty set, a payload with no `id`, and — the load-bearing one —
 /// an attached pull request with no state under `.pulls`. An unread pull request
 /// must not be the cheapest route to Done.
-//MUTANT absent-state-recorded-closed|s@^            let Some(state) = state else {$@            let Some(state) = state.or(Some(\&Value::Null)) else {@|an_attached_pr_with_no_state_is_could_not_look
 fn done_pr(inputs: &BTreeMap<String, String>, stdin: &str) -> Result<String> {
     const FAMILY: &str = "done-pr";
     only(inputs, FAMILY, &[])?;
@@ -410,8 +418,6 @@ fn done_pr(inputs: &BTreeMap<String, String>, stdin: &str) -> Result<String> {
 /// A pull request's token on the `done-pr` record. An unknown state is written
 /// as `unknown`, which the module reads as open: could-not-look is never closed
 /// (CLOUD-2244).
-//MUTANT draft-recorded-open|s@^        PullState::Draft => "draft",$@        PullState::Draft => "open",@|the_defect_a_draft_pull_request_refuses_named_as_a_draft
-//MUTANT unknown-pull-reads-closed|s@^        PullState::Unknown => "unknown",$@        PullState::Unknown => "closed",@|an_unknown_pull_state_never_records_closed
 fn pull_token(state: crate::forge::PullState) -> &'static str {
     use crate::forge::PullState;
     match state {
@@ -461,10 +467,6 @@ fn truncated(stamp: &str, window: usize) -> String {
 /// the anti-vacuity term); a duplicate with no `canceledAt`; and a duplicate
 /// whose target was not piped, because a question nobody asked is not a clean
 /// answer.
-//MUTANT absent-key-reads-as-clean|s@^    if !issues.iter().any(keys_duplicate_of) {$@    if false {@|a_set_with_no_duplicateof_key_anywhere_is_could_not_look
-//MUTANT target-outside-the-set-passes|s@^        if !ids.contains(target.as_str()) {$@        if false {@|a_duplicate_whose_target_was_not_piped_is_unjudgeable
-//MUTANT window-input-ignored|s@^    let window = match inputs.get("window") {$@    let window = match None::<String> {@|a_duplicate_close_window_input_narrows_the_stamps_and_refuses_a_non_number
-//MUTANT unstamped-close-passes|s@^        let Some(closed) = closed else {$@        let Some(closed) = closed.or(Some(String::new())) else {@|a_duplicate_close_with_no_stamp_is_unjudgeable
 fn duplicate_close(inputs: &BTreeMap<String, String>, stdin: &str) -> Result<String> {
     const FAMILY: &str = "duplicate-close";
     only(inputs, FAMILY, &["window"])?;
@@ -571,7 +573,6 @@ fn paragraphs(body: &str) -> Vec<String> {
 ///
 /// A span NAMING a phrase is not a paragraph USING it — a body documenting the
 /// gate writes the phrase in backticks. An unmatched backtick opens nothing.
-//MUTANT code-span-read-as-prose|s@^        out.push_str("CODESPAN");$@        out.push_str(\&rest[open..=open + 1 + close]);@|a_code_span_names_the_phrase_without_using_it_and_other_shapes_pass
 fn without_code_spans(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -594,11 +595,20 @@ fn without_code_spans(text: &str) -> String {
 ///
 /// **Empty where there is no branch**, which is `claim keys`' own fail-open: an
 /// unresolvable claim subtracts nothing, so every owner a paragraph names stands.
-fn claimed(root: &Path, base: &str, body: &str, grammar: &Grammar) -> Vec<String> {
-    let Some(branch) = crate::git::current_branch(root).ok().flatten() else {
+fn claimed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    base: &str,
+    body: &str,
+    grammar: &Grammar,
+) -> Vec<String> {
+    let Some(branch) = crate::git::current_branch(&cache.env(), root)
+        .ok()
+        .flatten()
+    else {
         return Vec::new();
     };
-    let log = crate::race::authored_log(root, base);
+    let log = crate::race::authored_log(cache, root, base);
     crate::race::claimed_from(&branch, "", &log, body, grammar, crate::race::Source::All)
 }
 
@@ -614,6 +624,7 @@ fn claimed(root: &Path, base: &str, body: &str, grammar: &Grammar) -> Vec<String
 /// Inputs: `shape`, the `[[pattern]]` row naming the deferral phrases, and
 /// `base`, the trunk the authored log is read against.
 fn deferral(
+    cache: &crate::config::ParseCache,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
     root: &Path,
@@ -628,7 +639,7 @@ fn deferral(
     writeln!(
         record,
         "claimed\t{}",
-        column(&claimed(root, base, stdin, &grammar))
+        column(&claimed(cache, root, base, stdin, &grammar))
     )?;
     let mut counted = 0usize;
     for (index, paragraph) in paragraphs(stdin).iter().enumerate() {
@@ -685,8 +696,8 @@ fn marker_lines<'a>(hold: &Regex, body: &'a str) -> Vec<&'a str> {
 /// `Refs:` trailer the branch authored since `base` — source 3 alone, so the
 /// subtraction is not circular. Inputs: `hold`, the `[[pattern]]` row naming the
 /// line-anchored marker, and `base`. An empty body is could-not-look.
-//MUTANT marker-anywhere-holds|s@^        if hold.is_match(line) {$@        if line.contains("DO-NOT-CLOSE") {@|the_marker_opts_out_only_when_used_not_when_mentioned
 fn closing_key(
+    cache: &crate::config::ParseCache,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
     root: &Path,
@@ -712,11 +723,14 @@ fn closing_key(
         &grammar,
         crate::race::Source::ClosingOnly,
     ));
-    let served = match crate::git::current_branch(root).ok().flatten() {
+    let served = match crate::git::current_branch(&cache.env(), root)
+        .ok()
+        .flatten()
+    {
         Some(branch) => by_ordinal(crate::race::claimed_from(
             &branch,
             "",
-            &crate::race::authored_log(root, base),
+            &crate::race::authored_log(cache, root, base),
             "",
             &grammar,
             crate::race::Source::RefsFirstOnly,
@@ -749,7 +763,7 @@ mod tests {
         DEFAULT_WINDOW, by_ordinal, done_pr, duplicate_close, names, paragraphs, payloads,
         pull_number, without_code_spans,
     };
-
+    #[cfg(test)]
     use std::collections::BTreeMap;
 
     fn no_inputs() -> BTreeMap<String, String> {
@@ -872,8 +886,15 @@ mod tests {
             ("landed".to_owned(), "HEAD".to_owned()),
             ("done".to_owned(), "Done".to_owned()),
         ]);
-        let err = super::done(&inputs, std::path::Path::new("."), r#"[{"id":"A-1"}]"#)
-            .expect_err("no status");
+        let err = super::done(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &inputs,
+            &crate::fixture_root::fixture_root(
+                "a_done_payload_lacking_its_status_is_not_a_tracker_payload",
+            ),
+            r#"[{"id":"A-1"}]"#,
+        )
+        .expect_err("no status");
         assert!(format!("{err:#}").contains("need id and status"), "{err:#}");
     }
 
@@ -881,15 +902,20 @@ mod tests {
     /// read as an issue it duplicates.
     #[test]
     fn a_duplicate_target_is_a_named_issue_however_it_is_spelled() {
-        let of = |relation: serde_json::Value| {
-            super::duplicate_target(&serde_json::json!({"relations": {"duplicateOf": relation}}))
+        let of = |relation: batten_facts::json::Value| {
+            super::duplicate_target(
+                &batten_facts::json::json!({"relations": {"duplicateOf": relation}}),
+            )
         };
-        assert_eq!(of(serde_json::json!("A-777")), Some("A-777".to_owned()));
         assert_eq!(
-            of(serde_json::json!({"id": "A-777"})),
+            of(batten_facts::json::json!("A-777")),
             Some("A-777".to_owned())
         );
-        assert_eq!(of(serde_json::json!("null")), None);
-        assert_eq!(of(serde_json::json!("")), None);
+        assert_eq!(
+            of(batten_facts::json::json!({"id": "A-777"})),
+            Some("A-777".to_owned())
+        );
+        assert_eq!(of(batten_facts::json::json!("null")), None);
+        assert_eq!(of(batten_facts::json::json!("")), None);
     }
 }

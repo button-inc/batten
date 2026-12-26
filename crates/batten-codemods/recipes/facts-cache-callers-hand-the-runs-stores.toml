@@ -1,0 +1,53 @@
+requires = "^1.18"
+summary = "Every caller of the facts cache's entry readers and writers hands on where the run keeps its unit stores (AU31); only the qualified spellings are matched, so a module's own `read`, `write` or `find` is never touched"
+edition = "2024"
+roots = [
+  "crates/batten-core/src/git.rs",
+  "crates/batten/src/config.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/policy.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/transcript.rs",
+  "crates/batten/tests/it/config_epoch.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten_facts::cache::read",
+    "batten_facts::cache::write",
+    "batten_facts::cache::held",
+    "batten_facts::cache::raw",
+    "batten_facts::cache::put_raw",
+    "batten_facts::cache::find",
+    "crate::cache::read",
+    "crate::cache::write",
+    "crate::cache::held",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn read(path: &Path, key: &str, engine: &Engine) -> Option<Self> {
+    let note = "crate::cache::read(path, key)"; // a decoy in a string
+    let body = crate::cache::read(path, key)?;
+    Self::decode(&body, engine)
+}
+fn write(&self, path: &Path, key: &str) {
+    // batten_facts::cache::write(path, key, body) in a comment
+    batten_facts::cache::write(path, key, &self.body);
+    other::cache::write(path, key, &self.body);
+}
+"""
+after = """
+fn read(path: &Path, key: &str, engine: &Engine) -> Option<Self> {
+    let note = "crate::cache::read(path, key)"; // a decoy in a string
+    let body = crate::cache::read(stores, path, key)?;
+    Self::decode(&body, engine)
+}
+fn write(&self, path: &Path, key: &str) {
+    // batten_facts::cache::write(path, key, body) in a comment
+    batten_facts::cache::write(stores, path, key, &self.body);
+    other::cache::write(path, key, &self.body);
+}
+"""

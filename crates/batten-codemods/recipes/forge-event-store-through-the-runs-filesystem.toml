@@ -1,0 +1,13 @@
+requires = "^1.16"
+summary = "The forge event seen ring and cursors read and write through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/forge_event.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "unseen",
+    "remember",
+    "read_ring",
+    "read_cursor",
+    "write_cursor",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

@@ -32,7 +32,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use batten::config;
+use batten::loader::config;
 use common::{Fixture, run, stderr, stdout};
 
 /// A line no default rule fires on, so a fixture's clean case is clean because
@@ -241,7 +241,8 @@ fn config_show_attributes_every_key_to_the_default_layer() {
     let output = run(&dir, &["config", "show", "--json"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
 
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("valid JSON");
     let keys = document.as_object().expect("an object of keys");
     assert!(!keys.is_empty(), "the scan must find keys");
     for (key, entry) in keys {

@@ -78,25 +78,28 @@ fn root() -> PathBuf {
 /// read was `None` regardless. A fidelity replay whose subject is not the shipped
 /// configuration is not a fidelity replay, and it passes for that reason.
 fn grammar() -> batten::ready::Grammar {
-    let config =
-        batten::config::load(&root().join("batten.toml")).expect("the committed config loads");
-    batten::ready::Grammar::resolve(&config.patterns)
+    let config = batten::loader::config::load(
+        &batten::loader::config::ParseCache::off(),
+        &root().join("batten.toml"),
+    )
+    .expect("the committed config loads");
+    batten::ready::Grammar::resolve(config.patterns())
         .expect("the committed config declares the whole Ready grammar")
         .with_prose_threshold(
             config
-                .ready
+                .ready()
                 .as_ref()
                 .and_then(|ready| ready.prose_dialect_required_from.clone()),
         )
         .with_pressure_test_threshold(
             config
-                .ready
+                .ready()
                 .as_ref()
                 .and_then(|ready| ready.pressure_test_required_from.clone()),
         )
         .with_prior_art_threshold(
             config
-                .ready
+                .ready()
                 .as_ref()
                 .and_then(|ready| ready.prior_art_required_from.clone()),
         )
@@ -108,20 +111,24 @@ fn grammar() -> batten::ready::Grammar {
 /// board would put tracker content in `crates/**` — non-negotiable rule 1 — and
 /// would also rot the moment somebody grooms the row it was copied from. Each
 /// entry names the shape it exercises so a failure says which clause diverged.
-fn corpus() -> Vec<(&'static str, serde_json::Value)> {
-    let payload = |id: &str, description: &str, relations: Option<serde_json::Value>| {
-        let mut object = serde_json::Map::new();
-        object.insert("id".to_owned(), serde_json::Value::String(id.to_owned()));
+fn corpus() -> Vec<(&'static str, batten_facts::json::Value)> {
+    let payload = |id: &str, description: &str, relations: Option<batten_facts::json::Value>| {
+        let mut object = batten_facts::json::Map::new();
+        object.insert(
+            "id".to_owned(),
+            batten_facts::json::Value::String(id.to_owned()),
+        );
         object.insert(
             "description".to_owned(),
-            serde_json::Value::String(description.to_owned()),
+            batten_facts::json::Value::String(description.to_owned()),
         );
         if let Some(relations) = relations {
             object.insert("relations".to_owned(), relations);
         }
-        serde_json::Value::Object(object)
+        batten_facts::json::Value::Object(object)
     };
-    let edge = |direction: &str, id: &str| serde_json::json!({ direction: [ { "id": id } ] });
+    let edge =
+        |direction: &str, id: &str| batten_facts::json::json!({ direction: [ { "id": id } ] });
     vec![
         (
             "no ready block at all",
@@ -214,18 +221,18 @@ fn corpus() -> Vec<(&'static str, serde_json::Value)> {
 /// One discriminator and two controls, and the controls are what make the
 /// discriminator mean anything. The third is pinned by
 /// [`the_recorded_divergences_are_the_compiled_authoritys_decided_answers`].
-fn section_six() -> Vec<(&'static str, serde_json::Value)> {
+fn section_six() -> Vec<(&'static str, batten_facts::json::Value)> {
     let payload = |description: &str| {
-        let mut object = serde_json::Map::new();
+        let mut object = batten_facts::json::Map::new();
         object.insert(
             "id".to_owned(),
-            serde_json::Value::String("CLOUD-1".to_owned()),
+            batten_facts::json::Value::String("CLOUD-1".to_owned()),
         );
         object.insert(
             "description".to_owned(),
-            serde_json::Value::String(description.to_owned()),
+            batten_facts::json::Value::String(description.to_owned()),
         );
-        serde_json::Value::Object(object)
+        batten_facts::json::Value::Object(object)
     };
     vec![
         (
@@ -263,22 +270,22 @@ fn section_six() -> Vec<(&'static str, serde_json::Value)> {
 /// One discriminator and one control. The control is what proves the
 /// discriminator is about the CUTOVER rather than about carrying a `createdAt` at
 /// all.
-fn claims_object() -> Vec<(&'static str, serde_json::Value)> {
+fn claims_object() -> Vec<(&'static str, batten_facts::json::Value)> {
     let payload = |created: &str, description: &str| {
-        let mut object = serde_json::Map::new();
+        let mut object = batten_facts::json::Map::new();
         object.insert(
             "id".to_owned(),
-            serde_json::Value::String("CLOUD-1".to_owned()),
+            batten_facts::json::Value::String("CLOUD-1".to_owned()),
         );
         object.insert(
             "createdAt".to_owned(),
-            serde_json::Value::String(created.to_owned()),
+            batten_facts::json::Value::String(created.to_owned()),
         );
         object.insert(
             "description".to_owned(),
-            serde_json::Value::String(description.to_owned()),
+            batten_facts::json::Value::String(description.to_owned()),
         );
-        serde_json::Value::Object(object)
+        batten_facts::json::Value::Object(object)
     };
     vec![(
         "a row created BEFORE the cutover carrying no claims object — the ratchet does not          reach it, so both producers still read the prose",
@@ -345,8 +352,13 @@ fn the_compiled_authority_answers_what_the_program_was_recorded_answering() {
          retired, so a new shape asserts the compiled answer in a case of its own"
     );
     for ((shape, value), (status, body, blockers, bump)) in corpus.into_iter().zip(RECORDED) {
-        let (compiled_status, out) = batten::ready::adjudicate(&grammar, &value, &root)
-            .unwrap_or_else(|| panic!("the compiled authority reads the corpus payload: {shape}"));
+        let (compiled_status, out) = batten::ready::adjudicate(
+            &batten::loader::config::ParseCache::off(),
+            &grammar,
+            &value,
+            &root,
+        )
+        .unwrap_or_else(|| panic!("the compiled authority reads the corpus payload: {shape}"));
         assert_eq!(
             compiled_status, status,
             "the status a column maps, for {shape}"
@@ -383,47 +395,67 @@ fn the_compiled_authority_answers_what_the_program_was_recorded_answering() {
 fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
     let root = root();
     let grammar = grammar();
-    let non_releasing = serde_json::json!({
+    let non_releasing = batten_facts::json::json!({
         "id": "CLOUD-1",
         "description": "**Refinement — Ready**\n\n* **Commit / bump (§6).** `test` → **no bump**.",
     });
-    let (_, out) = batten::ready::adjudicate(&grammar, &non_releasing, &root)
-        .expect("the compiled authority reads the payload");
+    let (_, out) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &non_releasing,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(
         emitted(&out, "bump "),
         Some("no-release"),
         "recorded: `none`"
     );
 
-    let after_cutover = serde_json::json!({
+    let after_cutover = batten_facts::json::json!({
         "id": "CLOUD-1",
         "createdAt": "2026-09-03T00:00:00.000Z",
         "description": "**Refinement — Ready**\n\n* **Commit / bump (§6).** `fix` → **patch**.",
     });
-    let (status, _) = batten::ready::adjudicate(&grammar, &after_cutover, &root)
-        .expect("the compiled authority reads the payload");
+    let (status, _) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &after_cutover,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(
         status, 1,
         "recorded: exit 0, the program having no ratchet clause"
     );
 
     let sentence = "**Refinement — Ready**\n\n* **Blockers (§8).** `blockedBy` CLOUD-3.";
-    let unlinked = serde_json::json!({
+    let unlinked = batten_facts::json::json!({
         "id": "CLOUD-1",
         "description": sentence,
         "relations": { "blockedBy": [ { "id": "CLOUD-2" } ] },
     });
-    let (status, out) = batten::ready::adjudicate(&grammar, &unlinked, &root)
-        .expect("the compiled authority reads the payload");
+    let (status, out) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &unlinked,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(status, 0, "recorded: exit 1, the sentence's key unlinked");
     assert_eq!(
         emitted(&out, "cites-blockers "),
         Some("CLOUD-2"),
         "recorded: `CLOUD-3`, the sentence's key"
     );
-    let keyless = serde_json::json!({ "id": "CLOUD-1", "description": sentence });
-    let (status, out) = batten::ready::adjudicate(&grammar, &keyless, &root)
-        .expect("the compiled authority reads the payload");
+    let keyless = batten_facts::json::json!({ "id": "CLOUD-1", "description": sentence });
+    let (status, out) = batten::ready::adjudicate(
+        &batten::loader::config::ParseCache::off(),
+        &grammar,
+        &keyless,
+        &root,
+    )
+    .expect("the compiled authority reads the payload");
     assert_eq!(status, 0, "recorded: exit 2, a citation it could not check");
     assert_eq!(
         emitted(&out, "cites-blockers "),
@@ -440,7 +472,14 @@ fn the_corpus_reaches_every_status_the_columns_map() {
     let grammar = grammar();
     let mut seen: Vec<i32> = corpus()
         .into_iter()
-        .filter_map(|(_, value)| batten::ready::adjudicate(&grammar, &value, &root))
+        .filter_map(|(_, value)| {
+            batten::ready::adjudicate(
+                &batten::loader::config::ParseCache::off(),
+                &grammar,
+                &value,
+                &root,
+            )
+        })
         .map(|(status, _)| status)
         .collect();
     seen.sort_unstable();

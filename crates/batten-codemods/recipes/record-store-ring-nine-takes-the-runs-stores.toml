@@ -1,0 +1,76 @@
+requires = "^1.16"
+summary = "the named records' last callers take where the run keeps its unit stores (AU31); a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_nonverdict",
+    "crate::ci_signal::run_nonverdict",
+    "replay_proposing",
+    "land::replay_proposing",
+    "notice_once",
+    "engine_outdated",
+    "run_outdated",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "push",
+    "land::push",
+    "land::push_verified",
+    "land::verify_raced",
+    "run_the_step",
+    "after_the_sweep",
+    "engine_update",
+    "release::run_record",
+    "derive_binary",
+    "record_conformance",
+    "run_outdated",
+    "land::replay_proposing",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "publish_at_entry",
+    "run_land_laps",
+    "unwind_the_bet",
+    "run_land_push",
+    "run_land_push_verified",
+    "run_land_verify_gate",
+    "run_mutate_cargo",
+    "run_engine",
+    "release_assets_missing",
+    "answer",
+    "run_land_replay",
+  ] },
+  { primitive = "drop-leading-argument", functions = [
+    "call_document_wanting",
+  ], only = [
+    "stores: &dyn batten_facts::unit_store::Stores",
+    "&batten_facts::unit_store::OnDisk",
+    "stores",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn engine_outdated(files: &dyn Files, root: &Path) -> bool {
+    engine_update(stores, files, root).is_ok()
+}
+fn run_engine(cache: &ParseCache, root: &Path) -> bool {
+    let note = "engine_outdated(files, root)"; // a decoy in a string
+    engine_update(stores, cache.files(), root).is_ok() && engine_outdated(cache.files(), root)
+}
+fn other(files: &dyn Files, root: &Path) -> bool {
+    hook::engine_outdated(files, root) // a longer path names another function
+}
+"""
+after = """
+fn engine_outdated(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> bool {
+    engine_update(stores, files, root).is_ok()
+}
+fn run_engine(cache: &ParseCache, root: &Path) -> bool {
+    let note = "engine_outdated(files, root)"; // a decoy in a string
+    engine_update(cache.stores(), cache.files(), root).is_ok() && engine_outdated(stores, cache.files(), root)
+}
+fn other(files: &dyn Files, root: &Path) -> bool {
+    hook::engine_outdated(files, root) // a longer path names another function
+}
+"""

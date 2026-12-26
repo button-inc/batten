@@ -36,7 +36,7 @@ use common::{run, scratch_repo, stdout, write};
 /// helper takes it as a parameter so a case can say "the same thing twice"
 /// literally, rather than asserting over a digest it computed itself.
 fn emission(hook: &str, text: &str) -> String {
-    let encoded = serde_json::to_string(text).expect("text is encodable");
+    let encoded = batten_facts::json::to_string(text).expect("text is encodable");
     format!(
         "{{\"type\":\"attachment\",\"sessionId\":\"s-1\",\"attachment\":\
          {{\"type\":\"hook_success\",\"hookEvent\":\"PostToolUse\",\"hookName\":\"{hook}\",\

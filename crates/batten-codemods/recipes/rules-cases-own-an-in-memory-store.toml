@@ -1,0 +1,126 @@
+requires = "^1.16"
+summary = "Each rules case that handed the disk, and needs no git repository or child, owns a fresh in-memory filesystem (AU31): bound at entry as `memory` (the cases already name a file list `files`), with `temp_dir` and `write` bound over it so the fixture is built there, and the store handed to every call in place of the disk"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
+    "only_a_tree_policy_rows_documents_are_acquired_and_costed",
+    "a_projection_answers_only_from_its_own_form",
+    "an_external_file_is_projected_or_named_missing",
+    "a_document_row_compares_its_node",
+    "a_register_is_built_from_the_paths_it_selects",
+    "derived_values_resolve_through_a_chain",
+    "a_declared_walk_is_answered_per_seed",
+  ], statement = "let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);" },
+  { primitive = "bind-at-entry", within = [
+    "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
+    "an_acquisition_is_counted_and_a_directory_is_unreadable",
+    "only_a_tree_policy_rows_documents_are_acquired_and_costed",
+    "a_projection_answers_only_from_its_own_form",
+    "an_external_file_is_projected_or_named_missing",
+    "a_declared_capture_reduction_is_the_reducers_answer",
+    "a_document_row_compares_its_node",
+    "a_register_is_built_from_the_paths_it_selects",
+    "derived_values_resolve_through_a_chain",
+    "a_declared_walk_is_answered_per_seed",
+  ], statement = "let temp_dir = |name: &str| memory.scratch(name);" },
+  { primitive = "bind-at-entry", within = [
+    "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
+    "an_acquisition_is_counted_and_a_directory_is_unreadable",
+    "only_a_tree_policy_rows_documents_are_acquired_and_costed",
+    "a_projection_answers_only_from_its_own_form",
+    "an_external_file_is_projected_or_named_missing",
+    "a_declared_capture_reduction_is_the_reducers_answer",
+    "a_document_row_compares_its_node",
+    "every_citer_shape_gathers_its_tokens",
+    "a_register_is_built_from_the_paths_it_selects",
+    "derived_values_resolve_through_a_chain",
+    "a_declared_walk_is_answered_per_seed",
+  ], statement = "let memory = crate::fsio::files::Memory::new();" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "memory", within = [
+    "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
+    "an_acquisition_is_counted_and_a_directory_is_unreadable",
+    "only_a_tree_policy_rows_documents_are_acquired_and_costed",
+    "a_projection_answers_only_from_its_own_form",
+    "an_external_file_is_projected_or_named_missing",
+    "a_declared_capture_reduction_is_the_reducers_answer",
+    "a_document_row_compares_its_node",
+    "every_citer_shape_gathers_its_tokens",
+    "a_register_is_built_from_the_paths_it_selects",
+    "derived_values_resolve_through_a_chain",
+    "a_declared_walk_is_answered_per_seed",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+    "fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
+    "an_acquisition_is_counted_and_a_directory_is_unreadable",
+    "only_a_tree_policy_rows_documents_are_acquired_and_costed",
+    "a_projection_answers_only_from_its_own_form",
+    "an_external_file_is_projected_or_named_missing",
+    "a_declared_capture_reduction_is_the_reducers_answer",
+    "a_document_row_compares_its_node",
+    "every_citer_shape_gathers_its_tokens",
+    "a_register_is_built_from_the_paths_it_selects",
+    "derived_values_resolve_through_a_chain",
+    "a_declared_walk_is_answered_per_seed",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+    "fs::write",
+  ], to = "memory.replace_at", within = [
+    "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
+    "an_acquisition_is_counted_and_a_directory_is_unreadable",
+    "only_a_tree_policy_rows_documents_are_acquired_and_costed",
+    "a_projection_answers_only_from_its_own_form",
+    "an_external_file_is_projected_or_named_missing",
+    "a_declared_capture_reduction_is_the_reducers_answer",
+    "a_document_row_compares_its_node",
+    "every_citer_shape_gathers_its_tokens",
+    "a_register_is_built_from_the_paths_it_selects",
+    "derived_values_resolve_through_a_chain",
+    "a_declared_walk_is_answered_per_seed",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+#[test]
+fn a_register_is_built_from_the_paths_it_selects() {
+    let dir = temp_dir("reg");
+    write(&dir, "reg.md", KEYS);
+    let files = vec![String::from("a.md")];
+    let inputs = RegisterInputs { files: &files, fs: &crate::fsio::files::Disk };
+}
+#[test]
+fn two_rows_over_one_glob_each_get_their_own_form() {
+    let dir = temp_dir("two");
+    write(&dir, "a.md", "x");
+    let _ = acquire(&crate::fsio::files::Disk, &dir);
+}
+""", after = """
+use std::path::Path;
+
+#[test]
+fn a_register_is_built_from_the_paths_it_selects() {
+    let memory = crate::fsio::files::Memory::new();
+    let temp_dir = |name: &str| memory.scratch(name);
+    let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
+    let dir = temp_dir("reg");
+    write(&dir, "reg.md", KEYS);
+    let files = vec![String::from("a.md")];
+    let inputs = RegisterInputs { files: &files, fs: &memory };
+}
+#[test]
+fn two_rows_over_one_glob_each_get_their_own_form() {
+    let dir = temp_dir("two");
+    write(&dir, "a.md", "x");
+    let _ = acquire(&crate::fsio::files::Disk, &dir);
+}
+""" },
+]

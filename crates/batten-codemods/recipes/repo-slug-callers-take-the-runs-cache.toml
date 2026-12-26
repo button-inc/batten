@@ -1,0 +1,56 @@
+requires = "^1.18"
+summary = "The callers of `race::repo_slug` and `race::authored_log` that held no run value take the run's parse cache (CLOUD-2904 AU30): the CI signal's locator, the landing entries, the placeholder slug, the forge fetch, the release record, sums and backfill, the release state's slug and the tracker reading's claimed and closing keys"
+edition = "2024"
+roots = [
+  "crates/batten/src/tracker_reading.rs",
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/release.rs",
+  "crates/batten/src/release_state.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "locate",
+    "base_moved",
+    "record_a_landing_at_entry",
+    "reconcile_at_entry",
+    "repo_or_placeholder",
+    "run_forge_fetch",
+    "run_record",
+    "release::run_record",
+    "run_sums",
+    "run_backfill",
+    "slug_or_say",
+    "claimed",
+    "closing_key",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]
+
+[[fixtures]]
+before = """
+fn locate() -> Option<String> {
+    crate::race::repo_slug(cache, Path::new("."))
+}
+
+fn holder(cache: &crate::config::ParseCache) {
+    let found = locate();
+    let recorded = release::run_record(root, out);
+    let receipted = receipt::run_record(cache, root);
+    let stepped = crate::step::run_record(cache, root);
+    let method = self.claimed(root);
+}
+"""
+after = """
+fn locate(cache: &crate::config::ParseCache) -> Option<String> {
+    crate::race::repo_slug(cache, Path::new("."))
+}
+
+fn holder(cache: &crate::config::ParseCache) {
+    let found = locate(cache);
+    let recorded = release::run_record(cache, root, out);
+    let receipted = receipt::run_record(cache, root);
+    let stepped = crate::step::run_record(cache, root);
+    let method = self.claimed(root);
+}
+"""

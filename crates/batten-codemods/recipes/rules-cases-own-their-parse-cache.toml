@@ -1,0 +1,9 @@
+requires = "^1.3"
+summary = "The rule-scan cases in rules.rs hand the scan a parse cache each owns (AU26, AU31)"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "super::run_static",
+  ], param = "cache: &crate::config::ParseCache", arg = "&crate::config::ParseCache::off()", test_arg = "&crate::config::ParseCache::off()" },
+]

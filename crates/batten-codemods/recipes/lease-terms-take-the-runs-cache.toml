@@ -1,0 +1,64 @@
+requires = "^1.19"
+summary = "The engine's readers of a clone's lease terms and timing knobs hand the run's environment (CLOUD-2904 AU30): the functions between `lease::terms`/`env_secs` and a holder of the run's parse cache take it, `run_lease_acquire`, at clippy's argument limit, joined into its first tuple"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "bet_liveness",
+    "advance_trunk",
+    "holder_head",
+    "hand_back_the_lease",
+    "lease_reading",
+    "lease_stall_beats",
+    "still_holds_lease",
+    "no_rival_holds_lease",
+    "run_lease_acquire",
+    "for_clone",
+    "Heartbeat::for_clone",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "join-tuple-argument", functions = [
+    "run_lease_acquire",
+  ], first = "cache" },
+  { primitive = "add-leading-argument", functions = [
+    "lease::terms",
+    "crate::lease::terms",
+    "lease::env_secs",
+    "crate::lease::env_secs",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn lease_stall_beats() -> i64 {
+    let note = "lease::env_secs(name)";
+    lease::env_secs("LAND_LOCK_STALL_BEATS").unwrap_or(60)
+}
+
+fn lease_reading(files: &dyn Files, root: &Path) -> Option<String> {
+    let terms = lease::terms(root).ok()?;
+    let other = shape::lease::terms(root);
+    Some(terms.reference)
+}
+
+fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+    let beats = lease_stall_beats();
+    lease_reading(cache.files(), root).map_or(beats, |_| 0)
+}
+"""
+after = """
+fn lease_stall_beats(cache: &crate::config::ParseCache) -> i64 {
+    let note = "lease::env_secs(name)";
+    lease::env_secs(&cache.env(), "LAND_LOCK_STALL_BEATS").unwrap_or(60)
+}
+
+fn lease_reading(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Option<String> {
+    let terms = lease::terms(&cache.env(), root).ok()?;
+    let other = shape::lease::terms(root);
+    Some(terms.reference)
+}
+
+fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+    let beats = lease_stall_beats(cache);
+    lease_reading(cache, cache.files(), root).map_or(beats, |_| 0)
+}
+"""

@@ -19,16 +19,16 @@
 
 use crate::common;
 
+use batten::config_model::Rule;
 use batten::facts::Look;
 use batten::policy;
-use batten::rules::Rule;
 use batten::verdict::Subject;
 
-use common::{git_in, init_repo, scratch, stderr, write};
+use common::{init_repo, scratch, stderr, write};
 
 /// A tree row enabling the preset, as a consumer writes it.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "release pin other",
         "kind": "policy",
         "scope": "tree",
@@ -41,7 +41,17 @@ fn row() -> Rule {
 /// The one bundle the row compiles, with the EMPTY vocabulary.
 fn loaded(name: &str) -> policy::Bundle {
     let root = scratch(&format!("release-hygiene-{name}"));
+    // ITS OWN REPOSITORY: a bare directory's discovery fell through to this
+    // checkout's, which the discovery guard refuses (CLOUD-2904).
+    if !root.join(".git").exists() {
+        common::init_repo(&root);
+    }
     let mut bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row()],
         policy::Vocabulary::EMPTY,
@@ -54,7 +64,8 @@ fn loaded(name: &str) -> policy::Bundle {
 
 /// The findings over one record, by a family name no consumer would pick.
 fn decided(bundle: &policy::Bundle, lines: &[&str]) -> Vec<policy::Violation> {
-    let document = serde_json::json!({"tree": {"records": {"whatever-you-call-it": lines}}});
+    let document =
+        batten_facts::json::json!({"tree": {"records": {"whatever-you-call-it": lines}}});
     let Look::Is(violations) = policy::deny(bundle, &document.to_string()) else {
         panic!("the preset answered");
     };
@@ -200,8 +211,7 @@ fn a_consumer_enabling_the_preset_is_refused_through_the_compiled_binary() {
          kind = \"policy\"\nscope = \"tree\"\npreset = \"release-hygiene\"\nseverity = \"deny\"\n\n\
          [[record]]\nrecord = \"shipped\"\nwriter = \"batten record named shipped\"\n",
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "enable the preset"]);
+    crate::common::commit_all(&dir, "enable the preset");
     let unpinned = with_census(&[
         "release-tag\tv3",
         "release-manifest\tSUMS",

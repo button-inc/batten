@@ -1,0 +1,50 @@
+requires = "^1.18"
+summary = "The fifth ring of the toolchain pin's repair (AU30): the `ready` entries of land and review take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/land.rs",
+  "crates/batten/src/review.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "ready",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn ready(root: &Path) -> Option<u8> {
+    let note = "ready(root)"; // a decoy in a string
+    // ready(root) in a comment
+    let _ = gate.ready(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = ready(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::ready(Path::new("."));
+    }
+}
+"""
+after = """
+fn ready(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "ready(root)"; // a decoy in a string
+    // ready(root) in a comment
+    let _ = gate.ready(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = ready(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::ready(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

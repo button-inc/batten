@@ -1,0 +1,43 @@
+requires = "^1.18"
+summary = "The eighth ring of the toolchain pin's repair (AU30) inside the recorder: render, whose columns evaluate through the pinned toolchain, takes the run's parse cache (every other module's render is left alone)"
+edition = "2024"
+roots = [
+  "crates/batten/src/recorder.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "render",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn render(row: &Row) -> String {
+    let note = "render(row)"; // a decoy in a string
+    // render(row) in a comment
+    let _ = doc.render(row);
+    render_column(cache, row)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = render(&Row::default());
+    }
+}
+"""
+after = """
+fn render(cache: &crate::config::ParseCache, row: &Row) -> String {
+    let note = "render(row)"; // a decoy in a string
+    // render(row) in a comment
+    let _ = doc.render(row);
+    render_column(cache, row)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = render(&crate::config::ParseCache::off(), &Row::default());
+    }
+}
+"""

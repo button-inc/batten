@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-step-base 1  batten 
+.SH NAME
+batten\-step\-base \- Print one `base <path> <id>` line per path, or the commit log, at the lap\*(Aqs base (BATTEN_LAP_BASE)
+.SH SYNOPSIS
+\fBbatten step base\fR [\fB\-\-log\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIpaths\fR] 
+.SH DESCRIPTION
+Print one `base <path> <id>` line per path, or the commit log, at the lap\*(Aqs base (BATTEN_LAP_BASE)
+.SH OPTIONS
+.TP
+\fB\-\-log\fR
+Print each commit\*(Aqs author, committer and message over BATTEN_LAP_BASE..HEAD, in place of paths
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIpaths\fR]
+The paths, after `\-\-`: one `base <path> <id>` line each at BATTEN_LAP_BASE, `absent` where missing

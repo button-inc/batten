@@ -1,0 +1,54 @@
+requires = "^1.16"
+summary = "The landed sweeps read their caller-supplied evidence files through the run's filesystem (AU31): the verb's parse cache hands it down, never the disk behind the run's back"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "run_landed_check",
+    "run_landed_abandoned",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "evidence_file",
+    "abandon_evidence",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn evidence_file(path: &str, what: &str) -> Result<Vec<(String, Option<String>)>> {
+    let note = "evidence_file(path, what)"; // a decoy in a string
+    Ok(Vec::new())
+}
+fn abandon_evidence(ask: &AbandonAsk<'_>, err: &mut dyn Write) -> Result<()> {
+    for (key, _) in evidence_file(path, "--claimed")? {}
+    Ok(())
+}
+fn run_landed_check(cache: &config::ParseCache, err: &mut dyn Write) -> Result<()> {
+    let merged = evidence_file(path, "--merged-prs")?;
+    Ok(())
+}
+fn run_landed_abandoned((cache, fixture): (&config::ParseCache, &Fixture), ask: &AbandonAsk<'_>) -> Result<()> {
+    let (evidence, refs) = abandon_evidence(ask, err)?;
+    Ok(())
+}
+"""
+after = """
+fn evidence_file(files: &dyn crate::fsio::files::Files, path: &str, what: &str) -> Result<Vec<(String, Option<String>)>> {
+    let note = "evidence_file(path, what)"; // a decoy in a string
+    Ok(Vec::new())
+}
+fn abandon_evidence(files: &dyn crate::fsio::files::Files, ask: &AbandonAsk<'_>, err: &mut dyn Write) -> Result<()> {
+    for (key, _) in evidence_file(files, path, "--claimed")? {}
+    Ok(())
+}
+fn run_landed_check(cache: &config::ParseCache, err: &mut dyn Write) -> Result<()> {
+    let files = cache.files();
+    let merged = evidence_file(files, path, "--merged-prs")?;
+    Ok(())
+}
+fn run_landed_abandoned((cache, fixture): (&config::ParseCache, &Fixture), ask: &AbandonAsk<'_>) -> Result<()> {
+    let files = cache.files();
+    let (evidence, refs) = abandon_evidence(files, ask, err)?;
+    Ok(())
+}
+"""

@@ -1,0 +1,29 @@
+requires = "^1.3"
+summary = "The fourth ring toward the run root (AU26, AU31): each function that calls a function taking the run's parse cache takes it too, and inside it every resolve and load names `cache` instead of the process-wide default"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "release_path_verdict",
+    "run_pr",
+    "run_release_verify",
+    "step_run_as_lap",
+    "stop_nudges",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  { primitive = "respell-leading-argument", functions = [
+    "resolve::resolve",
+    "resolve::committed",
+    "resolve::committed_here",
+    "resolve::resolve_with_env",
+    "config::load_shared",
+  ], from = [
+    "crate::config::ParseCache::process()",
+    "config::ParseCache::process()",
+  ], to = "cache", within = [
+    "release_path_verdict",
+    "run_pr",
+    "run_release_verify",
+    "step_run_as_lap",
+    "stop_nudges",
+  ] },
+]

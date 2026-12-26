@@ -21,7 +21,7 @@
 //!
 //! CLOUD-851's production axis looks like the home for this and structurally is
 //! not, measured against the tree rather than inferred:
-//! [`crate::rules::Rule::validate_sink`] refuses `produces` on any non-`Tree`
+//! [`crate::config_model::Rule::validate_sink`] refuses `produces` on any non-`Tree`
 //! scoped row **at load, by name**, and both rows this serves are
 //! `mediated_call`; and `hook`'s dispatch adjudicates only the PRE-tool event,
 //! so on the event this mint must happen on there is no decision and no
@@ -49,235 +49,18 @@
 //! selector, a key, a required projection and a body template, and `batten.toml`
 //! says which strings fill them.
 
-use serde::{Deserialize, Serialize};
-
-/// What a mint's receipt is filed under.
-///
-/// The two keyings the censused receipts actually use, and a closed enum rather
-/// than a free string for [`crate::rules::SinkKey`]'s reason: a key a config
-/// could spell arbitrarily is a filename a config could point anywhere, and the
-/// store lives under `$GIT_DIR`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum MintKey {
-    /// Filed under a subject the RESULT names — one row of somebody's board.
-    /// The subject comes from [`Declared::key_from`].
-    Named,
-    /// Filed under the current branch, so every commit on it continues to serve
-    /// the same record.
-    Branch,
-    /// Filed under the identity of the branch's whole CHANGE against
-    /// [`Declared::key_base`] (CLOUD-1484).
-    ///
-    /// **The third keying, and it exists because neither of the two above can
-    /// key a receipt to the bytes a review actually read.** [`MintKey::Named`]
-    /// takes its subject from the tool result, which knows nothing about the
-    /// repository; [`MintKey::Branch`] takes a name that outlives every commit
-    /// under it, which is the staleness defeat
-    /// [`crate::receipt::branch_validity`] already had to be written to patch
-    /// around (CLOUD-516).
-    ///
-    /// The identity is [`crate::git::branch_patch_id`], so it moves when the
-    /// change moves and does NOT move when a rebase merely relocates it. Both
-    /// halves are load-bearing: without the first a receipt would outlive the
-    /// code it attests to, and without the second the landing loop would re-buy
-    /// the attested work on every lap, which is the shape that gets a gate
-    /// switched off rather than satisfied.
-    Delta,
-}
-
-/// Whether a mint replaces its record or appends to it.
-///
-/// The distinction is the censused one and it is not cosmetic. A read receipt
-/// answers *how old is the newest read*, so the freshest must overwrite the
-/// stalest; a search receipt accumulates what the author has seen, so it appends.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum MintMode {
-    /// Truncate and write. The freshest answer is the only answer.
-    Replace,
-    /// Append a line. The record is a journal of what was seen.
-    Append,
-    /// Remove the record (CLOUD-2083). The call this row selects ENDS what a
-    /// sibling row of the same name recorded: a marker minted when a pull request
-    /// opened is gone once it is closed unmerged, where only the landed path used
-    /// to sweep it. Nothing is written, so the body is rendered only to prove the
-    /// row's `requires` held.
-    Clear,
-}
-
-/// One receipt this repository mints from a tool result.
-///
-/// Every column is a consumer's string or a closed enum; nothing here names a
-/// tracker, a tool or a field (non-negotiable rule 1).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Declared {
-    /// The receipt namespace — the same token a `receipt` rule's `checks` list
-    /// names, so the file this writes is the file that rule reads.
-    pub name: String,
-    /// Which tool's result mints it, matched by [`crate::rules::selects_tool_name`].
-    ///
-    /// **A tool name, never a field shape.** A write response and a read payload
-    /// are shape-identical across the fields either carries, so duck-typing lets
-    /// the later, poorer payload win; and the match is on the whole name or its
-    /// whole final `__`-delimited segment because a connector is exposed under
-    /// more than one name over its lifetime (CLOUD-178).
-    pub tool: String,
-    /// What the record is filed under.
-    pub key: MintKey,
-    /// The path whose value is the subject, for [`MintKey::Named`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_from: Option<String>,
-    /// The INPUT path whose value is the subject, for [`MintKey::Named`]
-    /// (CLOUD-2294): the alternative to [`Declared::key_from`], exactly one of
-    /// which a `named` row declares.
-    ///
-    /// A dispatch names its subject in its ARGUMENTS — the row a skill was asked
-    /// to groom — and answers with prose, so a result path has nothing to read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_from_input: Option<String>,
-    /// A pattern the subject must match, or the row mints nothing (CLOUD-2294).
-    ///
-    /// [`crate::receipt::safe_subject`] bounds a subject STRUCTURALLY and admits
-    /// a space, so free-text arguments ("groom M2 to ready") would file under
-    /// themselves. What a row key looks like is the consumer's fact (rule 1), so
-    /// it is declared here, read exactly as a `receipt` rule's `key_shape` is:
-    /// unanchored, so the author writes `^…$`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_shape: Option<String>,
-    /// The base ref the change is measured against, for [`MintKey::Delta`].
-    ///
-    /// Declared rather than defaulted: which ref a branch is *a change against*
-    /// is the consumer's fact, and an engine that assumed one would be naming a
-    /// branch in a repo-agnostic core (non-negotiable rule 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_base: Option<String>,
-    /// The path whose value must equal [`Declared::selects`] for this row to
-    /// mint at all (CLOUD-1484).
-    ///
-    /// # Why presence could not do this job
-    ///
-    /// [`Declared::requires`] asserts a path is present and non-null, which is
-    /// the right shape for a SUCCESS predicate and the wrong one for a
-    /// SELECTION. A harness that dispatches every one of its skills, agents or
-    /// commands through one tool name gives [`Declared::tool`] nothing to
-    /// discriminate on: the row would mint on every invocation of that tool and
-    /// the receipt would attest that *something* ran. That is a false green in
-    /// the one direction a dispatch gate exists to refuse, and no amount of
-    /// `requires` reaches it, because the field is present either way — it just
-    /// holds another value.
-    ///
-    /// **The shape is adopted, not invented.** [`crate::capture`] already
-    /// resolves a stored response by `key_at`/`key` through [`scalar`], the same
-    /// selector this uses, so a path spelled here means what it means there.
-    ///
-    /// Absent leaves the row judged exactly as it was before this column
-    /// existed: [`Declared::tool`] alone decides, which is every landed row's
-    /// behaviour.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selects_at: Option<String>,
-    /// The value [`Declared::selects_at`] must hold. Compared for EQUALITY,
-    /// never as a substring: a prefix match would let a longer name a consumer
-    /// never declared mint under a shorter one's row.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selects: Option<String>,
-    /// Paths that must be present and non-null in the result for anything to be
-    /// written. **This is the success predicate** — see the module doc.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<String>,
-    /// A receipt that must already be on file UNDER THE SAME KEY for this row to
-    /// mint at all (CLOUD-2261): the name of another declared writer row.
-    ///
-    /// # Why a dispatch could not attest a completion
-    ///
-    /// A host that answers a skill dispatch with `Launching skill: <name>` has
-    /// said only that the ask happened. A receipt minted there attests the
-    /// review was ASKED FOR over these bytes, and a gate reading it lets a change
-    /// through that nobody finished reviewing. The completion is a DIFFERENT
-    /// call — the one the skill ends with — and that call names no change and no
-    /// skill, so on its own it would attest that *some* review finished over
-    /// *something*.
-    ///
-    /// The two halves together are the attestation: the dispatch row selects
-    /// which review over which change, and the completion row mints the receipt
-    /// a gate reads only when that dispatch is on file under the identity the
-    /// completion resolves now. A change committed between the two moves the key,
-    /// so the earlier dispatch no longer answers and the completion mints nothing.
-    ///
-    /// Absent leaves the row judged exactly as before the column existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<String>,
-    /// Whether the record is replaced or appended.
-    pub mode: MintMode,
-    /// The record's bytes, as a template over the closed placeholder vocabulary
-    /// [`Piece`] documents.
-    pub body: String,
-}
-
-/// A compiled authority a template may ask for a value.
-///
-/// **Closed, and this is the axis that makes CLOUD-1100's renderer repo-agnostic**
-/// (`[[recorder]]`'s [`crate::recorder::Ask`] is its twin). A `[program]` row
-/// names a path the consumer owns and the engine spawns; an authority names a
-/// predicate the CRATE owns and answers in-process. Consumers get the second
-/// without the engine learning a tracker's vocabulary: this enum's one variant
-/// says *the Definition-of-Ready grammar*, and nothing here says which tool,
-/// which field or which board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Authority {
-    /// [`crate::ready`] — the Ready-block grammar over a tracker payload.
-    Ready,
-}
-
-impl Authority {
-    /// The authority this name selects, or `None` for a name no authority
-    /// answers to — which every caller turns into a load error rather than into
-    /// a value that renders as itself.
-    pub(crate) fn named(name: &str) -> Option<Self> {
-        match name {
-            "ready" => Some(Self::Ready),
-            _ => None,
-        }
-    }
-}
-
-/// One element of a body template.
-///
-/// A **closed** vocabulary: seven forms, each an engine primitive over a
-/// consumer-supplied path. Closed rather than open for the reason every other
-/// axis in this crate is — an unrecognised placeholder is a load error, never a
-/// value that silently renders as itself and writes a receipt nobody can read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Piece {
-    /// Text outside any placeholder, verbatim.
-    Literal(String),
-    /// `{path}` — the scalar at that path.
-    Path(String),
-    /// `{now}` — seconds since the epoch, read at the boundary.
-    Now,
-    /// `{digest:path}` — the git blob hash of the string there.
-    Digest(String),
-    /// `{slug:path}` — lowercased with non-alphanumeric runs folded to `-`.
-    Slug(String),
-    /// `{join:path}` — the values an iterating path yields, space-joined.
-    Join(String),
-    /// `{git:ref}` — what that ref resolves to in this checkout.
-    Git(String),
-    /// `{authority:name}` — the verdict a compiled authority gives the whole
-    /// result, as a token.
-    ///
-    /// **The whole result, never a path into it**, and that is the difference
-    /// from every form above. An authority is a predicate over the DOCUMENT: the
-    /// Ready grammar reads the body and the relation set together, and a template
-    /// naming one field of it would hand the predicate a payload it could not
-    /// judge while looking exactly like one it could.
-    Authority(Authority),
-}
+use crate::config_check::mint::Authority;
+use crate::config_check::mint::Piece;
+use crate::config_check::mint::parse;
+#[cfg(test)]
+use crate::config_check::mint::piece_for;
+#[cfg(test)]
+use crate::config_check::mint::validate;
+use crate::config_model::MintDeclared as Declared;
+#[cfg(test)]
+use crate::config_model::MintKey;
+#[cfg(test)]
+use crate::config_model::MintMode;
 
 /// The token an absent optional records.
 ///
@@ -290,138 +73,9 @@ enum Piece {
 /// has to point.
 const ABSENT: &str = "-";
 
-impl Piece {
-    /// Whether rendering this piece consults the tool RESULT.
-    ///
-    /// Exhaustive with no wildcard arm, which is `facts.rs`' rule and for its
-    /// reason: a variant added later must fail to compile rather than classify
-    /// itself as reading nothing, because that is the direction that silently
-    /// re-opens the record this predicate exists to withhold.
-    fn reads_the_result(&self) -> bool {
-        match self {
-            // `{authority:…}` is grouped with the path forms rather than given its
-            // own arm because `clippy::match_same_arms` refuses a repeated body —
-            // the distinction a reader wants lives here, as `git.rs` states for the
-            // same lint. It judges the whole result DOCUMENT where the others read
-            // a path into it, and both consult the result, which is all this asks.
-            Piece::Path(_)
-            | Piece::Digest(_)
-            | Piece::Slug(_)
-            | Piece::Join(_)
-            | Piece::Authority(_) => true,
-            Piece::Literal(_) | Piece::Now | Piece::Git(_) => false,
-        }
-    }
-}
-
-/// Split a body template into its pieces, or name the first thing wrong with it.
-///
-/// Shared by [`validate`] and [`render`] so a template that loads is a template
-/// that renders: a second parser would be a second thing to drift, and the
-/// drift's shape would be a rule that passes validation and writes nothing.
-fn parse(body: &str) -> Result<Vec<Piece>, String> {
-    let mut pieces = Vec::new();
-    let mut literal = String::new();
-    let mut rest = body;
-    while let Some(open) = rest.find('{') {
-        literal.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else {
-            return Err(format!("`{body}` has an unclosed `{{`"));
-        };
-        let token = &after[..close];
-        rest = &after[close + 1..];
-        if !literal.is_empty() {
-            pieces.push(Piece::Literal(std::mem::take(&mut literal)));
-        }
-        pieces.push(piece_for(token)?);
-    }
-    literal.push_str(rest);
-    if !literal.is_empty() {
-        pieces.push(Piece::Literal(literal));
-    }
-    Ok(pieces)
-}
-
-/// One placeholder's meaning, or a refusal naming it.
-fn piece_for(token: &str) -> Result<Piece, String> {
-    if token == "now" {
-        return Ok(Piece::Now);
-    }
-    let Some((verb, argument)) = token.split_once(':') else {
-        if token.is_empty() {
-            return Err(String::from("`{}` names no path"));
-        }
-        return Ok(Piece::Path(token.to_owned()));
-    };
-    if argument.is_empty() {
-        return Err(format!("`{{{token}}}` names an empty argument"));
-    }
-    match verb {
-        "digest" => Ok(Piece::Digest(argument.to_owned())),
-        "slug" => Ok(Piece::Slug(argument.to_owned())),
-        "join" => Ok(Piece::Join(argument.to_owned())),
-        "git" => Ok(Piece::Git(argument.to_owned())),
-        "authority" => Authority::named(argument)
-            .map(Piece::Authority)
-            .ok_or_else(|| {
-                format!("`{{{token}}}` names `{argument}`, which is not a compiled authority")
-            }),
-        other => Err(format!(
-            "`{{{token}}}` names `{other}`, which is not one of `digest`, `slug`, `join`, `git` or \
-             `authority`"
-        )),
-    }
-}
-
-/// Every value a path selects, or `None` where the path does not resolve.
-///
-/// The grammar is dotted segments, where a segment ending `[]` iterates the array
-/// there. `None` and an EMPTY vector are different answers and the difference is
-/// what makes a zero-hit search still mint: a path that does not resolve is a
-/// payload this mint cannot read, while a path resolving to no elements is a real
-/// reading of nothing.
-///
-/// A `null` at the end of a path is `None` rather than a value, because every
-/// caller here is asking whether the result actually said something.
-/// `pub(crate)` since CLOUD-690: `facts::counted` walks a declared path over a
-/// tool result, and it is the SAME question this module already answers. A second
-/// walker would be a second path grammar — one accepting `[]` where the other
-/// does not, one treating an absent segment as null where the other refuses — and
-/// a config path meaning two things depending on which column it appears in is
-/// the drift this crate keeps recording.
-pub(crate) fn select<'a>(
-    value: &'a serde_json::Value,
-    path: &str,
-) -> Option<Vec<&'a serde_json::Value>> {
-    let mut current = vec![value];
-    for segment in path.split('.') {
-        let (name, iterate) = match segment.strip_suffix("[]") {
-            Some(name) => (name, true),
-            None => (segment, false),
-        };
-        let mut next = Vec::new();
-        for value in current {
-            // An empty name is the top-level array's spelling (`[].id`), so the
-            // value is already the thing to iterate.
-            let value = if name.is_empty() {
-                value
-            } else {
-                value.get(name)?
-            };
-            if iterate {
-                next.extend(value.as_array()?);
-            } else {
-                next.push(value);
-            }
-        }
-        current = next;
-    }
-    if current.iter().any(|value| value.is_null()) {
-        return None;
-    }
-    Some(current)
-}
+// Housed in `crate::facts` (CLOUD-2789), which walks the same paths; the path
+// here is unchanged.
+use crate::facts::select;
 
 /// The single scalar a path selects, rendered as a bare string.
 ///
@@ -433,17 +87,19 @@ pub(crate) fn select<'a>(
 /// stored response by the same dotted path this module keys a receipt on. One
 /// selector rather than two: a resolver that addressed `id` differently from the
 /// mint that filed the receipt would look up a payload under a key nothing wrote.
-pub(crate) fn scalar(value: &serde_json::Value, path: &str) -> Option<String> {
+pub(crate) fn scalar(value: &batten_facts::json::Value, path: &str) -> Option<String> {
     let selected = select(value, path)?;
     let [only] = selected.as_slice() else {
         return None;
     };
     match only {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => Some(only.to_string()),
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            None
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Bool(_) | batten_facts::json::Value::Number(_) => {
+            Some(only.to_string())
         }
+        batten_facts::json::Value::Null
+        | batten_facts::json::Value::Array(_)
+        | batten_facts::json::Value::Object(_) => None,
     }
 }
 
@@ -472,7 +128,7 @@ pub(crate) fn scalar(value: &serde_json::Value, path: &str) -> Option<String> {
 /// again with the same remedy, which is the safe direction and one the agent can
 /// see.
 #[must_use]
-pub fn selects(declared: &Declared, input: &serde_json::Value) -> bool {
+pub fn selects(declared: &Declared, input: &batten_facts::json::Value) -> bool {
     let (Some(path), Some(expected)) =
         (declared.selects_at.as_deref(), declared.selects.as_deref())
     else {
@@ -483,7 +139,7 @@ pub fn selects(declared: &Declared, input: &serde_json::Value) -> bool {
 
 /// Whether every required path resolved, which is this module's success test.
 #[must_use]
-pub fn satisfied(declared: &Declared, result: &serde_json::Value) -> bool {
+pub fn satisfied(declared: &Declared, result: &batten_facts::json::Value) -> bool {
     declared
         .requires
         .iter()
@@ -492,7 +148,7 @@ pub fn satisfied(declared: &Declared, result: &serde_json::Value) -> bool {
 
 /// The subject this result's receipt is filed under, for a [`MintKey::Named`] row.
 ///
-/// **Refused, never rewritten**, which is [`crate::receipt::safe_subject`]'s rule
+/// **Refused, never rewritten**, which is [`crate::config_check::receipt::safe_subject`]'s rule
 /// and its reason: rewriting a bad subject would file two different subjects
 /// under one receipt and let a fresh read of A authorise a stale write to B.
 ///
@@ -501,8 +157,8 @@ pub fn satisfied(declared: &Declared, result: &serde_json::Value) -> bool {
 #[must_use]
 pub fn subject(
     declared: &Declared,
-    input: &serde_json::Value,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    result: &batten_facts::json::Value,
 ) -> Option<String> {
     let subject = match declared.key_from_input.as_deref() {
         Some(from) => scalar(input, from)?,
@@ -515,7 +171,7 @@ pub fn subject(
     {
         return None;
     }
-    crate::receipt::safe_subject(&subject).then_some(subject)
+    crate::config_check::receipt::safe_subject(&subject).then_some(subject)
 }
 
 /// The git blob id of `text`, byte-identical to `git hash-object --stdin`.
@@ -537,6 +193,31 @@ pub fn subject(
 fn blob_hash(text: &str) -> String {
     crate::git::blob_id(text).unwrap_or_else(|| String::from(ABSENT))
 }
+
+/// The rulings token over a row body (CLOUD-2966): one blob hash per marker, over
+/// `<at>\n<answer>`, sorted and `,`-joined with duplicates kept, or `none`.
+fn rulings(text: &str) -> String {
+    let digests = ruling_digests(text);
+    if digests.is_empty() {
+        return String::from(NO_RULING);
+    }
+    digests.join(",")
+}
+
+/// One blob hash per owner-ruling marker in `text`, over `<at>\n<answer>`,
+/// sorted, duplicates kept (CLOUD-2966). The mint and the `row-rulings` fact
+/// both call this, so the receipt and the call are digested one way.
+pub(crate) fn ruling_digests(text: &str) -> Vec<String> {
+    let mut digests: Vec<String> = crate::owner_marker::markers(text)
+        .iter()
+        .map(|marker| blob_hash(&format!("{}\n{}", marker.at, marker.answer)))
+        .collect();
+    digests.sort_unstable();
+    digests
+}
+
+/// The rulings token for a body that carries no marker.
+pub(crate) const NO_RULING: &str = "none";
 
 /// Lowercase with runs of non-alphanumerics folded to a single `-`.
 ///
@@ -573,10 +254,11 @@ fn slug(text: &str) -> String {
 #[must_use]
 pub fn render(
     declared: &Declared,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     now: u64,
     resolve_ref: &dyn Fn(&str) -> Option<String>,
-    grammar: Option<&crate::ready::Grammar>,
+    resolve_field: &dyn Fn(&str, usize) -> Option<String>,
+    ready: Option<(&crate::config::ParseCache, &crate::ready::Grammar)>,
     root: &std::path::Path,
 ) -> Option<String> {
     if !satisfied(declared, result) {
@@ -628,6 +310,9 @@ pub fn render(
                 });
                 out.push_str(joined.as_deref().unwrap_or(ABSENT));
             }
+            Piece::Rulings(path) => out.push_str(
+                &scalar(result, &path).map_or_else(|| ABSENT.to_owned(), |text| rulings(&text)),
+            ),
             // `-` on a ref that does not resolve, and the reader treats that as
             // unproven — a record whose base could not be established is exactly
             // as unproven as one taken against something that has since moved.
@@ -639,9 +324,17 @@ pub fn render(
             // consumes this field treats the absent token as "no verdict" and
             // ALLOWS, so a receipt whose authority could not judge never becomes
             // a refusal about the environment wearing a verdict's shape.
+            // `-` when the subject has no such receipt, or it is too short: a
+            // reader comparing this field against the source's treats `-` as
+            // could-not-look on either side, never as a match.
+            Piece::Field(source, index) => {
+                out.push_str(resolve_field(&source, index).as_deref().unwrap_or(ABSENT));
+            }
             Piece::Authority(authority) => out.push_str(match authority {
-                Authority::Ready => grammar
-                    .and_then(|grammar| crate::ready::verdict_token(grammar, result, root))
+                Authority::Ready => ready
+                    .and_then(|(cache, grammar)| {
+                        crate::ready::verdict_token(cache, grammar, result, root)
+                    })
                     .unwrap_or(ABSENT),
             }),
         }
@@ -652,267 +345,11 @@ pub fn render(
     Some(out)
 }
 
-/// The subject columns of one row (CLOUD-2294): where a `named` row reads its
-/// subject from, and that no other keying declares a column only it reads.
-fn validate_subject(mint: &Declared) -> anyhow::Result<()> {
-    // A `named` row takes its subject from EXACTLY ONE source: none files
-    // nothing, and two would be a precedence nobody declared.
-    if mint.key == MintKey::Named && mint.key_from.is_some() == mint.key_from_input.is_some() {
-        return Err(crate::error::UsageError::raise(format!(
-            "`[[mint]]` `{}` is keyed `named` and must declare exactly one of `key_from` \
-             (a result path) and `key_from_input` (an input path)",
-            mint.name
-        )));
-    }
-    // THE SYMMETRIC CASE to the `key_base` arm. A `key_from` on a row keyed
-    // `delta` or `branch` is read by nothing exactly as a `key_base` on a
-    // `named` one is — the same inert declaration, and refusing one while
-    // ignoring the other is the half-coverage `validate` exists to refuse. The
-    // same holds for `key_from_input` and `key_shape`.
-    if mint.key != MintKey::Named
-        && let Some(column) = [
-            ("key_from", mint.key_from.is_some()),
-            ("key_from_input", mint.key_from_input.is_some()),
-            ("key_shape", mint.key_shape.is_some()),
-        ]
-        .into_iter()
-        .find_map(|(column, declared)| declared.then_some(column))
-    {
-        return Err(crate::error::UsageError::raise(format!(
-            "`[[mint]]` `{}` declares a `{column}` and is not keyed `named`, so the \
-             projection would be read by nothing",
-            mint.name
-        )));
-    }
-    // A SHAPE IS JUDGED ONLY WHERE IT IS READ, after the arm above, so a stray
-    // one is told to go rather than to be fixed; and only as a `receipt` rule's
-    // `key_shape` is, so one pattern loads on both rows.
-    if let Some(shape) = mint.key_shape.as_deref()
-        && let Err(problem) = regex::Regex::new(shape)
-    {
-        return Err(crate::error::UsageError::raise(format!(
-            "`[[mint]]` `{}`: `key_shape` is not a valid regular expression: {problem}",
-            mint.name
-        )));
-    }
-    Ok(())
-}
-
-/// Refuse a malformed `[[mint]]` table.
-///
-/// Each refusal below is a row that would parse, read as configured, and mint
-/// nothing — CLOUD-253's inert-coverage shape, which is why a table nothing
-/// validates is itself refused. Refused at LOAD rather than skipped at run time,
-/// because a skip is invisible: the call succeeds, the receipt simply is not
-/// there, and the gate that reads it denies forever with no way to see why.
-///
-/// # Errors
-///
-/// Returns a [`crate::error::UsageError`] (-> exit `1`) naming the offending row.
-/// Pointer-only: the mint's NAME and the malformed placeholder, never a value.
-pub fn validate(mints: &[Declared]) -> anyhow::Result<()> {
-    let mut seen: std::collections::BTreeSet<(&str, bool)> = std::collections::BTreeSet::new();
-    for mint in mints {
-        if mint.name.trim().is_empty() {
-            return Err(crate::error::UsageError::raise(
-                "a `[[mint]]` row declares an empty `name`, so the receipt it writes could not be \
-                 the one any `checks` entry reads",
-            ));
-        }
-        if mint.tool.trim().is_empty() {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` declares an empty `tool`: an empty selector matches the empty \
-                 final segment of any name ending `__`, so the row would mint from calls nobody \
-                 named",
-                mint.name
-            )));
-        }
-        if mint.key == MintKey::Delta && mint.key_base.is_none() {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` is keyed `delta` and declares no `key_base`, so nothing says \
-                 which base the change is measured against and no receipt could be filed",
-                mint.name
-            )));
-        }
-        // A `key_base` on a row keyed any other way is refused rather than
-        // ignored: an ignored declaration reads as configured and decides
-        // nothing, which is the inert-coverage shape this whole function exists
-        // to refuse.
-        if mint.key != MintKey::Delta && mint.key_base.is_some() {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` declares a `key_base` and is not keyed `delta`, so the base \
-                 would be read by nothing",
-                mint.name
-            )));
-        }
-        validate_subject(mint)?;
-        // HALF A SELECTOR IS THE DANGEROUS HALF. `selects_at` alone would leave
-        // the row minting on every result its tool matched while LOOKING
-        // narrowed, which is the reading a reviewer takes from the column's
-        // presence; `selects` alone names a value nothing is compared to.
-        if mint.selects_at.is_some() != mint.selects.is_some() {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` declares only one of `selects_at` and `selects`; a selector \
-                 with no value narrows nothing while reading as though it did",
-                mint.name
-            )));
-        }
-        // BOTH HALVES, because only one was checked and the unchecked half is the
-        // one that fails silently: `selects = ""` loads clean, matches no value any
-        // host sends, and the row mints nothing — so its gate denies forever with a
-        // remedy that cannot clear it. A blank `selects_at` at least fails to
-        // resolve loudly.
-        for (column, value) in [
-            ("selects_at", mint.selects_at.as_deref()),
-            ("selects", mint.selects.as_deref()),
-        ] {
-            // TRIMMED-EMPTY *AND* SURROUNDED BY WHITESPACE, because only the first
-            // was checked and the second fails in the same silent direction:
-            // `selects = "code-review "` loads clean, compares against a value no
-            // host sends, and the row mints nothing — so its gate denies forever
-            // with a remedy that cannot clear it. Refusing rather than trimming,
-            // because trimming would decide on the author's behalf which of two
-            // readings they meant.
-            if let Some(text) = value
-                && (text.trim().is_empty() || text.trim() != text)
-            {
-                return Err(crate::error::UsageError::raise(format!(
-                    "`[[mint]]` `{}` declares a `{column}` that is empty or padded, which can \
-                     never match",
-                    mint.name
-                )));
-            }
-        }
-        if let Err(problem) = parse(&mint.body) {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` has an unreadable `body`: {problem}",
-                mint.name
-            )));
-        }
-        // A `named` row whose subject projection the body never has to render is
-        // still required to name one the ENGINE can read, so the same parser
-        // decides both and a typo cannot reach the filename.
-        for (column, from) in [
-            ("key_from", mint.key_from.as_deref()),
-            ("key_from_input", mint.key_from_input.as_deref()),
-        ] {
-            if from.is_some_and(|path| path.trim().is_empty()) {
-                return Err(crate::error::UsageError::raise(format!(
-                    "`[[mint]]` `{}` declares an empty `{column}`",
-                    mint.name
-                )));
-            }
-        }
-        // ONE WRITER AND AT MOST ONE CLEAR PER NAME (CLOUD-2083). A `clear` row
-        // shares its writer's name because it is the same record's other end, so
-        // the uniqueness is per mode class: two writers would still let the
-        // sorted-later one silently decide the record.
-        if !seen.insert((mint.name.as_str(), mint.mode == MintMode::Clear)) {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` is declared twice; two rows writing one receipt name would let \
-                 the sorted-later one silently decide the record",
-                mint.name
-            )));
-        }
-    }
-    validate_across(mints)
-}
-
-/// The refusals that read more than one row: a `clear` with no writer, and an
-/// `after` naming no writer keyed the same way.
-///
-/// Each is a row that loads clean and does nothing, the inert-coverage shape
-/// [`validate`] exists to refuse.
-fn validate_across(mints: &[Declared]) -> anyhow::Result<()> {
-    // A CLEAR WITH NO WRITER removes a record nothing makes.
-    if let Some(orphan) = mints.iter().find(|clear| {
-        clear.mode == MintMode::Clear
-            && !mints
-                .iter()
-                .any(|writer| writer.mode != MintMode::Clear && writer.name == clear.name)
-    }) {
-        return Err(crate::error::UsageError::raise(format!(
-            "`[[mint]]` `{}` is `mode = \"clear\"` and no row of that name writes the record, \
-             so it would clear nothing",
-            orphan.name
-        )));
-    }
-    // AN `after` NAMING NO WRITER KEYED ALIKE can never be satisfied, so its gate
-    // denies forever with a remedy that cannot clear it (CLOUD-2261). "Alike" is
-    // the same `key` and `key_base`: the prerequisite is looked up under THIS
-    // row's subject, and a writer filing under another identity never wrote one
-    // there.
-    for mint in mints {
-        let Some(after) = mint.after.as_deref() else {
-            continue;
-        };
-        // The name becomes a path component under the receipt store, which the
-        // completion then removes: held to the rule every subject is held to.
-        if !crate::receipt::safe_subject(after) {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` declares an `after` that is not a single safe path component",
-                mint.name
-            )));
-        }
-        // A CLEAR gated on a prerequisite would end its record only while
-        // another record happened to exist: a shape `after` does not define.
-        if mint.mode == MintMode::Clear {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` is `mode = \"clear\"` and declares `after`; a prerequisite \
-                 gates a record being written, never one being ended",
-                mint.name
-            )));
-        }
-        // ONE ROW PER PREREQUISITE PER CALL: a completion spends the record it
-        // was admitted by, so a second row selecting the SAME call and naming the
-        // same prerequisite would find it gone and never mint, decided by row
-        // order alone. Rows on different tools are alternative completions, of
-        // which the first to arrive spending the dispatch is the design.
-        if mints
-            .iter()
-            .filter(|other| {
-                other.after.as_deref() == Some(after)
-                    && other.tool == mint.tool
-                    && other.key == mint.key
-                    && other.key_base == mint.key_base
-                    // The same path holding different values can never select
-                    // the same call, so those rows cannot race for the record.
-                    && !(other.selects_at == mint.selects_at
-                        && other.selects.is_some()
-                        && mint.selects.is_some()
-                        && other.selects != mint.selects)
-            })
-            .count()
-            > 1
-        {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` names `after = \"{after}\"` on the same tool and key as another \
-                 row; the first to mint spends the record, so the other could never mint",
-                mint.name
-            )));
-        }
-        if !mints.iter().any(|writer| {
-            writer.mode != MintMode::Clear
-                && writer.name == after
-                && writer.name != mint.name
-                && writer.key == mint.key
-                && writer.key_base == mint.key_base
-        }) {
-            return Err(crate::error::UsageError::raise(format!(
-                "`[[mint]]` `{}` declares `after = \"{after}\"` and no other row of that name \
-                 writes a record under the same `key` and `key_base`, so it could never mint",
-                mint.name
-            )));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     /// A row declaring a selector mints only for the value it names.
     ///
     /// Fails by: comparing with `starts_with`, or returning `true` on an
@@ -921,7 +358,7 @@ mod tests {
     /// remove — the receipt would attest that *something* ran.
     #[test]
     fn a_selector_admits_only_the_value_it_names() {
-        let row: Declared = serde_json::from_value(serde_json::json!({
+        let row: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "code-review", "tool": "Skill",
             "selects_at": "skill", "selects": "code-review",
             "key": "delta", "key_base": "origin/main",
@@ -929,21 +366,27 @@ mod tests {
         }))
         .expect("the committed row's shape loads");
 
-        assert!(selects(&row, &serde_json::json!({"skill": "code-review"})));
+        assert!(selects(
+            &row,
+            &batten_facts::json::json!({"skill": "code-review"})
+        ));
         assert!(
-            !selects(&row, &serde_json::json!({"skill": "batten"})),
+            !selects(&row, &batten_facts::json::json!({"skill": "batten"})),
             "another skill must not mint this row's receipt"
         );
         assert!(
-            !selects(&row, &serde_json::json!({"skill": "code-review-extra"})),
+            !selects(
+                &row,
+                &batten_facts::json::json!({"skill": "code-review-extra"})
+            ),
             "EQUALITY, never a prefix: a longer name nobody declared must not match"
         );
         assert!(
-            !selects(&row, &serde_json::json!({})),
+            !selects(&row, &batten_facts::json::json!({})),
             "an unresolvable path does not select — minting on a maybe is the forgery this removes"
         );
         assert!(
-            !selects(&row, &serde_json::Value::Null),
+            !selects(&row, &batten_facts::json::Value::Null),
             "the dispatch path passes a null input, which must select nothing"
         );
     }
@@ -956,7 +399,7 @@ mod tests {
     /// column read by nothing, loading clean.
     #[test]
     fn a_projection_no_key_reads_is_refused_whichever_column_it_is() {
-        let named: Declared = serde_json::from_value(serde_json::json!({
+        let named: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "r", "tool": "T", "key": "named", "key_from": "id",
             "mode": "replace", "body": "{id}",
         }))
@@ -966,7 +409,7 @@ mod tests {
             "`key_from` on a `named` row is what it is for"
         );
 
-        let delta: Declared = serde_json::from_value(serde_json::json!({
+        let delta: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "r", "tool": "T", "key": "delta", "key_base": "origin/main",
             "key_from": "id", "mode": "replace", "body": "{now}",
         }))
@@ -978,17 +421,114 @@ mod tests {
         );
     }
 
+    /// A row from JSON, for the `after_mode` cases (CLOUD-2680).
+    fn row(value: batten_facts::json::Value) -> Declared {
+        batten_facts::json::from_value(value).expect("shape loads")
+    }
+
+    /// A writer of `gates` keyed on the delta, and a dependent named `name`
+    /// selecting `selects`, in `mode` (`None` for the default).
+    fn bridged(name: &str, tool: &str, selects: &str, mode: Option<&str>) -> Declared {
+        let mut value = batten_facts::json::json!({
+            "name": name, "tool": tool, "key": "delta", "key_base": "origin/main",
+            "selects_at": "skill", "selects": selects, "after": "gates",
+            "mode": "replace", "body": "{now}",
+        });
+        if let Some(mode) = mode {
+            value["after_mode"] = batten_facts::json::json!(mode);
+        }
+        row(value)
+    }
+
+    fn gates() -> Declared {
+        row(batten_facts::json::json!({
+            "name": "gates", "tool": "Bash", "key": "delta", "key_base": "origin/main",
+            "mode": "replace", "body": "{now}",
+        }))
+    }
+
+    /// Two `require` rows on one tool may share a prerequisite; two `spend` rows
+    /// selecting the same call still refuse, since the first spends it.
+    #[test]
+    fn require_rows_share_a_prerequisite_and_spend_rows_still_refuse() {
+        let shared = [
+            gates(),
+            bridged("a", "Skill", "x", Some("require")),
+            bridged("b", "Skill", "x", Some("require")),
+        ];
+        assert!(validate(&shared).is_ok(), "{:?}", validate(&shared));
+        let spent = [
+            gates(),
+            bridged("a", "Skill", "x", None),
+            bridged("b", "Skill", "x", None),
+        ];
+        assert!(validate(&spent).is_err());
+    }
+
+    /// Two `spend` rows on one tool with selectors at DIFFERENT paths can both
+    /// select one call, so they still race for the record; at the same path
+    /// with different values they never can. Fails by: rows read as disjoint
+    /// because their values differ, whatever path each reads.
+    #[test]
+    fn spend_rows_selecting_at_different_paths_still_race() {
+        let mut elsewhere = bridged("b", "Skill", "y", None);
+        elsewhere.selects_at = Some("args".to_owned());
+        let racing = [gates(), bridged("a", "Skill", "x", None), elsewhere];
+        assert!(validate(&racing).is_err());
+        let disjoint = [
+            gates(),
+            bridged("a", "Skill", "x", None),
+            bridged("b", "Skill", "y", None),
+        ];
+        assert!(validate(&disjoint).is_ok(), "{:?}", validate(&disjoint));
+    }
+
+    /// One prerequisite has one mode, on one tool or across two.
+    #[test]
+    fn mixed_after_modes_on_one_prerequisite_refuse() {
+        let same_tool = [
+            gates(),
+            bridged("a", "Skill", "x", Some("require")),
+            bridged("b", "Skill", "y", None),
+        ];
+        assert!(validate(&same_tool).is_err());
+        let across = [
+            gates(),
+            bridged("a", "Skill", "x", Some("require")),
+            bridged("b", "ReportFindings", "y", Some("spend")),
+        ];
+        assert!(validate(&across).is_err());
+    }
+
+    /// An `after_mode` with no `after` modes nothing, in any mode and on a
+    /// `clear` row.
+    #[test]
+    fn an_after_mode_without_an_after_refuses() {
+        for mode in ["spend", "require"] {
+            let orphan = row(batten_facts::json::json!({
+                "name": "r", "tool": "T", "key": "named", "key_from": "id",
+                "after_mode": mode, "mode": "replace", "body": "{id}",
+            }));
+            assert!(validate(&[orphan]).is_err(), "{mode}");
+        }
+        let clear = row(batten_facts::json::json!({
+            "name": "gates", "tool": "T", "key": "delta", "key_base": "origin/main",
+            "after_mode": "require", "mode": "clear", "body": "",
+        }));
+        assert!(validate(&[gates(), clear]).is_err());
+    }
+
     /// A row declaring NO selector is judged exactly as it was before the column
     /// existed, which is every landed row.
     #[test]
     fn a_row_with_no_selector_selects_everything_its_tool_matched() {
-        let row: Declared = serde_json::from_value(serde_json::json!({
+        let row: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "issue-read", "tool": "get_issue", "key": "named",
             "key_from": "id", "mode": "replace", "body": "{id}",
         }))
         .expect("a landed row's shape loads");
-        assert!(selects(&row, &serde_json::json!({"anything": 1})));
-        assert!(selects(&row, &serde_json::Value::Null));
+        assert!(selects(&row, &batten_facts::json::json!({"anything": 1})));
+        assert!(selects(&row, &batten_facts::json::Value::Null));
     }
 
     /// A `clear` row shares its writer's name and loads; a second writer, a second
@@ -996,7 +536,7 @@ mod tests {
     #[test]
     fn a_clear_row_loads_only_beside_the_one_writer_it_ends() {
         let row = |mode: &str| -> Declared {
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "name": "pr-open", "tool": "T", "key": "branch",
                 "mode": mode, "body": "{now}",
             }))
@@ -1023,16 +563,16 @@ mod tests {
     #[test]
     fn an_after_loads_only_beside_a_writer_keyed_alike() {
         let row = |name: &str, key: &str, after: Option<&str>| -> Declared {
-            let mut value = serde_json::json!({
+            let mut value = batten_facts::json::json!({
                 "name": name, "tool": "T", "key": key, "mode": "replace", "body": "{now}",
             });
             if key == "delta" {
-                value["key_base"] = serde_json::json!("origin/main");
+                value["key_base"] = batten_facts::json::json!("origin/main");
             }
             if let Some(after) = after {
-                value["after"] = serde_json::json!(after);
+                value["after"] = batten_facts::json::json!(after);
             }
-            serde_json::from_value(value).expect("shape loads")
+            batten_facts::json::from_value(value).expect("shape loads")
         };
         let asked = row("asked", "delta", None);
         assert!(validate(&[asked.clone(), row("done", "delta", Some("asked"))]).is_ok());
@@ -1112,8 +652,8 @@ mod tests {
     /// `selects_at` alone narrows nothing while reading as though it did.
     #[test]
     fn the_new_load_refusals_each_fire() {
-        let row = |extra: serde_json::Value| -> Declared {
-            let mut base = serde_json::json!({
+        let row = |extra: batten_facts::json::Value| -> Declared {
+            let mut base = batten_facts::json::json!({
                 "name": "r", "tool": "T", "key": "delta",
                 "key_base": "origin/main", "mode": "replace", "body": "{now}",
             });
@@ -1127,34 +667,37 @@ mod tests {
                     o.insert(k.clone(), v.clone());
                 }
             }
-            serde_json::from_value(base).expect("shape loads")
+            batten_facts::json::from_value(base).expect("shape loads")
         };
 
         assert!(
-            validate(&[row(serde_json::json!({}))]).is_ok(),
+            validate(&[row(batten_facts::json::json!({}))]).is_ok(),
             "the well-formed row loads"
         );
         assert!(
-            validate(&[row(serde_json::json!({"key_base": null}))]).is_err(),
+            validate(&[row(batten_facts::json::json!({"key_base": null}))]).is_err(),
             "`delta` with no `key_base` names no base to measure against"
         );
         assert!(
             validate(&[row(
-                serde_json::json!({"key": "branch", "key_base": "origin/main"})
+                batten_facts::json::json!({"key": "branch", "key_base": "origin/main"})
             )])
             .is_err(),
             "a `key_base` on a row keyed otherwise would be read by nothing"
         );
         assert!(
-            validate(&[row(serde_json::json!({"selects_at": "skill"}))]).is_err(),
+            validate(&[row(batten_facts::json::json!({"selects_at": "skill"}))]).is_err(),
             "half a selector narrows nothing while reading as though it did"
         );
         assert!(
-            validate(&[row(serde_json::json!({"selects": "x"}))]).is_err(),
+            validate(&[row(batten_facts::json::json!({"selects": "x"}))]).is_err(),
             "a value compared to nothing"
         );
         assert!(
-            validate(&[row(serde_json::json!({"selects_at": "  ", "selects": "x"}))]).is_err(),
+            validate(&[row(
+                batten_facts::json::json!({"selects_at": "  ", "selects": "x"})
+            )])
+            .is_err(),
             "an empty `selects_at`"
         );
         // PADDING FAILS THE SAME WAY AS EMPTY, and only the empty half was
@@ -1162,14 +705,14 @@ mod tests {
         // the row mints nothing and its gate denies forever.
         assert!(
             validate(&[row(
-                serde_json::json!({"selects_at": " skill", "selects": "x"})
+                batten_facts::json::json!({"selects_at": " skill", "selects": "x"})
             )])
             .is_err(),
             "a padded `selects_at` resolves nothing"
         );
         assert!(
             validate(&[row(
-                serde_json::json!({"selects_at": "skill", "selects": "x "})
+                batten_facts::json::json!({"selects_at": "skill", "selects": "x "})
             )])
             .is_err(),
             "a padded `selects` matches nothing"
@@ -1200,8 +743,8 @@ mod tests {
     #[test]
     fn a_path_that_does_not_resolve_and_one_resolving_to_nothing_are_different_answers() {
         // The distinction a zero-hit search rests on.
-        let empty = serde_json::json!({ "issues": [] });
-        let absent = serde_json::json!({});
+        let empty = batten_facts::json::json!({ "issues": [] });
+        let absent = batten_facts::json::json!({});
         assert_eq!(select(&empty, "issues[].id").map(|v| v.len()), Some(0));
         assert!(select(&absent, "issues[].id").is_none());
     }
@@ -1215,6 +758,7 @@ mod tests {
             Piece::Digest("id".to_owned()),
             Piece::Slug("id".to_owned()),
             Piece::Join("id".to_owned()),
+            Piece::Rulings("description".to_owned()),
             Piece::Authority(Authority::Ready),
         ] {
             assert!(piece.reads_the_result(), "{piece:?}");
@@ -1252,39 +796,48 @@ mod tests {
     /// A result missing any required path is not a success.
     #[test]
     fn a_result_missing_a_required_path_is_unsatisfied() {
-        let declared: Declared = serde_json::from_value(serde_json::json!({
+        let declared: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "r", "tool": "T", "key": "named", "key_from": "id",
             "requires": ["id", "state"], "mode": "replace", "body": "{id}",
         }))
         .expect("shape loads");
         assert!(satisfied(
             &declared,
-            &serde_json::json!({"id": "A-1", "state": "x"})
+            &batten_facts::json::json!({"id": "A-1", "state": "x"})
         ));
-        assert!(!satisfied(&declared, &serde_json::json!({"id": "A-1"})));
+        assert!(!satisfied(
+            &declared,
+            &batten_facts::json::json!({"id": "A-1"})
+        ));
     }
 
     /// The subject is the declared scalar, from the result or the input, and
     /// only where it fits the declared shape.
     #[test]
     fn the_subject_is_the_declared_scalar_held_to_its_shape() {
-        let row = |columns: serde_json::Value| -> Declared {
-            let mut value = serde_json::json!({
+        let row = |columns: batten_facts::json::Value| -> Declared {
+            let mut value = batten_facts::json::json!({
                 "name": "r", "tool": "T", "key": "named", "mode": "replace", "body": "{now}",
             });
             for (column, declared) in columns.as_object().expect("columns are an object") {
                 value[column] = declared.clone();
             }
-            serde_json::from_value(value).expect("shape loads")
+            batten_facts::json::from_value(value).expect("shape loads")
         };
-        let input = serde_json::json!({"args": "B-2"});
-        let result = serde_json::json!({"id": "A-1"});
+        let input = batten_facts::json::json!({"args": "B-2"});
+        let result = batten_facts::json::json!({"id": "A-1"});
         assert_eq!(
-            subject(&row(serde_json::json!({"key_from": "id"})), &input, &result).as_deref(),
+            subject(
+                &row(batten_facts::json::json!({"key_from": "id"})),
+                &input,
+                &result
+            )
+            .as_deref(),
             Some("A-1")
         );
-        let from_input =
-            row(serde_json::json!({"key_from_input": "args", "key_shape": "^[A-Z]-[0-9]$"}));
+        let from_input = row(
+            batten_facts::json::json!({"key_from_input": "args", "key_shape": "^[A-Z]-[0-9]$"}),
+        );
         assert_eq!(
             subject(&from_input, &input, &result).as_deref(),
             Some("B-2")
@@ -1292,7 +845,7 @@ mod tests {
         assert_eq!(
             subject(
                 &from_input,
-                &serde_json::json!({"args": "not-a-key"}),
+                &batten_facts::json::json!({"args": "not-a-key"}),
                 &result
             ),
             None
@@ -1338,28 +891,108 @@ mod tests {
             selects: None,
             requires: vec!["id".to_owned()],
             after: None,
+            after_mode: None,
             mode: MintMode::Replace,
             body: "{id} {authority:ready}".to_owned(),
         };
-        let root = std::path::Path::new(".");
+        let root = &crate::fixture_root::fixture_root(
+            "an_unjudgeable_payload_renders_the_absent_token_rather_than_a_verdict",
+        );
         // The committed grammar, so this case asserts as a side effect that
         // `batten.toml` still declares the whole vocabulary the authority reads.
         let grammar = crate::ready::Grammar::committed();
-        let bodyless = serde_json::json!({ "id": "CLOUD-1" });
+        let cache = crate::config::ParseCache::off();
+        let bodyless = batten_facts::json::json!({ "id": "CLOUD-1" });
         assert_eq!(
-            render(&declared, &bodyless, 0, &|_| None, Some(&grammar), root).as_deref(),
+            render(
+                &declared,
+                &bodyless,
+                0,
+                &|_| None,
+                &|_, _| None,
+                Some((&cache, grammar)),
+                root
+            )
+            .as_deref(),
             Some("CLOUD-1 -\n"),
             "a payload the authority cannot parse records could-not-look"
         );
 
-        let unready = serde_json::json!({
+        let unready = batten_facts::json::json!({
             "id": "CLOUD-1",
             "description": "**Refinement — Ready**\n\nnothing checkable here",
         });
         assert_eq!(
-            render(&declared, &unready, 0, &|_| None, Some(&grammar), root).as_deref(),
+            render(
+                &declared,
+                &unready,
+                0,
+                &|_| None,
+                &|_, _| None,
+                Some((&cache, grammar)),
+                root
+            )
+            .as_deref(),
             Some("CLOUD-1 unready\n"),
             "and a body it CAN read records the verdict it reached"
+        );
+    }
+
+    /// A groom row: a skill call's result names no description, so the row
+    /// copies the digest the subject's last `issue-read` recorded.
+    fn groom() -> Declared {
+        Declared {
+            name: "groom".to_owned(),
+            tool: "Skill".to_owned(),
+            key: MintKey::Named,
+            key_from: None,
+            key_from_input: Some("args".to_owned()),
+            key_shape: None,
+            key_base: None,
+            selects_at: None,
+            selects: None,
+            requires: vec![],
+            after: None,
+            after_mode: None,
+            mode: MintMode::Replace,
+            body: "{now} {field:issue-read:4}".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_field_piece_copies_the_subjects_receipt_field() {
+        let root =
+            &crate::fixture_root::fixture_root("a_field_piece_copies_the_subjects_receipt_field");
+        let receipt = "CLOUD-1 2026-12-01 7 abc123 todo ready";
+        let resolve_field = |source: &str, index: usize| {
+            (source == "issue-read")
+                .then(|| receipt.split_whitespace().nth(index - 1).map(str::to_owned))
+                .flatten()
+        };
+        let skill = batten_facts::json::Value::String("Launching skill: groom".to_owned());
+        assert_eq!(
+            render(&groom(), &skill, 9, &|_| None, &resolve_field, None, root).as_deref(),
+            Some("9 abc123\n"),
+        );
+    }
+
+    #[test]
+    fn a_field_piece_with_no_receipt_renders_the_absent_token() {
+        let root = &crate::fixture_root::fixture_root(
+            "a_field_piece_with_no_receipt_renders_the_absent_token",
+        );
+        assert_eq!(
+            render(
+                &groom(),
+                &batten_facts::json::Value::Null,
+                9,
+                &|_| None,
+                &|_, _| None,
+                None,
+                root
+            )
+            .as_deref(),
+            Some("9 -\n"),
         );
     }
 
@@ -1372,16 +1005,16 @@ mod tests {
     /// on a `delta` or `branch` row is read by nothing.
     #[test]
     fn a_named_row_takes_one_subject_source_and_a_shape_that_compiles() {
-        let row = |columns: serde_json::Value| -> Declared {
-            let mut value = serde_json::json!({
+        let row = |columns: batten_facts::json::Value| -> Declared {
+            let mut value = batten_facts::json::json!({
                 "name": "groom", "tool": "Skill", "mode": "replace", "body": "{now}",
             });
             for (column, declared) in columns.as_object().expect("columns are an object") {
                 value[column] = declared.clone();
             }
-            serde_json::from_value(value).expect("shape loads")
+            batten_facts::json::from_value(value).expect("shape loads")
         };
-        let refused = |columns: serde_json::Value| {
+        let refused = |columns: batten_facts::json::Value| {
             validate(&[row(columns)]).map_or_else(|error| error.to_string(), |()| "<loaded>".into())
         };
 
@@ -1389,7 +1022,7 @@ mod tests {
         // tight one that also matches the empty subject is no exception.
         for shape in ["^[A-Z]+-[0-9]+$", "^([A-Z]+-[0-9]+)?$"] {
             assert!(
-                validate(&[row(serde_json::json!({
+                validate(&[row(batten_facts::json::json!({
                     "key": "named", "key_from_input": "args", "key_shape": shape,
                 }))])
                 .is_ok(),
@@ -1397,42 +1030,101 @@ mod tests {
             );
         }
         for (columns, refusal) in [
-            (serde_json::json!({"key": "named"}), "exactly one of"),
             (
-                serde_json::json!({"key": "named", "key_from": "id", "key_from_input": "args"}),
+                batten_facts::json::json!({"key": "named"}),
                 "exactly one of",
             ),
             (
-                serde_json::json!({"key": "named", "key_from": " "}),
+                batten_facts::json::json!({"key": "named", "key_from": "id", "key_from_input": "args"}),
+                "exactly one of",
+            ),
+            (
+                batten_facts::json::json!({"key": "named", "key_from": " "}),
                 "an empty `key_from`",
             ),
             (
-                serde_json::json!({"key": "named", "key_from_input": " "}),
+                batten_facts::json::json!({"key": "named", "key_from_input": " "}),
                 "an empty `key_from_input`",
             ),
             (
-                serde_json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "("}),
+                batten_facts::json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "("}),
                 "declares a `key_shape` and is not keyed `named`",
             ),
             (
-                serde_json::json!({"key": "named", "key_from_input": "args", "key_shape": "("}),
+                batten_facts::json::json!({"key": "named", "key_from_input": "args", "key_shape": "("}),
                 "`key_shape` is not a valid regular expression",
             ),
             (
-                serde_json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "^x$"}),
+                batten_facts::json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "^x$"}),
                 "declares a `key_shape` and is not keyed `named`",
             ),
             (
-                serde_json::json!({"key": "branch", "key_shape": "^x$"}),
+                batten_facts::json::json!({"key": "branch", "key_shape": "^x$"}),
                 "declares a `key_shape` and is not keyed `named`",
             ),
             (
-                serde_json::json!({"key": "branch", "key_from_input": "args"}),
+                batten_facts::json::json!({"key": "branch", "key_from_input": "args"}),
                 "declares a `key_from_input` and is not keyed `named`",
             ),
         ] {
             let said = refused(columns.clone());
             assert!(said.contains(refusal), "{columns} was refused as {said:?}");
         }
+    }
+
+    /// Render `{rulings:description}` over `result`, as the `issue-read` row will.
+    fn render_rulings(result: &batten_facts::json::Value, case: &str) -> Option<String> {
+        let declared: Declared = batten_facts::json::from_value(batten_facts::json::json!({
+            "name": "issue-read", "tool": "get_issue", "key": "named", "key_from": "id",
+            "requires": ["id"], "mode": "replace", "body": "{rulings:description}",
+        }))
+        .expect("the row's shape loads");
+        let root = &crate::fixture_root::fixture_root(case);
+        render(&declared, result, 0, &|_| None, &|_, _| None, None, root)
+    }
+
+    /// Each marker gets its own digest over `<at>\n<answer>`, duplicates kept and
+    /// sorted (CLOUD-2966).
+    ///
+    /// Fails by: hashing the answer alone (a moved `at` would read as the same
+    /// ruling), deduplicating (dropping one of two identical markers would keep
+    /// the count), or not sorting (the field would move with marker order).
+    #[test]
+    fn the_rulings_placeholder_digests_each_marker() {
+        let body = "intro\n> owner (asked 7): yes\n> and more\n\n> owner (asked 3): no\n\
+                    > owner (asked 3): no\n";
+        let mut expected = [
+            blob_hash("7\nyes\nand more"),
+            blob_hash("3\nno"),
+            blob_hash("3\nno"),
+        ];
+        expected.sort_unstable();
+        let result = batten_facts::json::json!({ "id": "CLOUD-1", "description": body });
+        assert_eq!(
+            render_rulings(&result, "the_rulings_placeholder_digests_each_marker").as_deref(),
+            Some(format!("{}\n", expected.join(",")).as_str())
+        );
+        assert_ne!(blob_hash("7\nyes\nand more"), blob_hash("8\nyes\nand more"));
+    }
+
+    /// A body with no marker renders the `none` token, never an empty field.
+    #[test]
+    fn a_body_with_no_marker_renders_none() {
+        let result =
+            batten_facts::json::json!({ "id": "CLOUD-1", "description": "> owner said yes\n" });
+        assert_eq!(
+            render_rulings(&result, "a_body_with_no_marker_renders_none").as_deref(),
+            Some("none\n")
+        );
+    }
+
+    /// A result with no body renders could-not-look, distinct from `none`.
+    #[test]
+    fn a_bodyless_result_renders_the_absent_token() {
+        let result = batten_facts::json::json!({ "id": "CLOUD-1" });
+        assert_eq!(
+            render_rulings(&result, "a_bodyless_result_renders_the_absent_token").as_deref(),
+            Some("-\n")
+        );
     }
 }

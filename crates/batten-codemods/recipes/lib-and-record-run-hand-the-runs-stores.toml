@@ -1,0 +1,34 @@
+requires = "^1.16"
+summary = "the engine's entry and `record`'s verb hand the named records the stores of the run's parse cache (AU31); `run` names other verbs' entries, so only these two files'"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "release::run_record",
+    "attestation::run",
+    "run_named",
+    "crate::ci_signal::run_divergence",
+    "crate::ci_signal::run_nonverdict",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn run(cache: &ParseCache, root: &Path) -> Result<ExitCode> {
+    let note = "run_named(stores, files, root)"; // a decoy in a string
+    run_named(stores, cache.files(), root)
+}
+"""
+after = """
+pub fn run(cache: &ParseCache, root: &Path) -> Result<ExitCode> {
+    let note = "run_named(stores, files, root)"; // a decoy in a string
+    run_named(cache.stores(), cache.files(), root)
+}
+"""

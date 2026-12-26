@@ -1,0 +1,68 @@
+requires = "^1.21"
+summary = "The capture store lives under the run's state root, never the process's (CLOUD-2904 AU30): every capture-store function takes the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/capture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "captures_dir",
+    "store",
+    "store_as",
+    "store_file",
+    "live_dir",
+    "read",
+    "copy_to",
+    "path_of",
+    "view",
+    "result_view_spilled",
+    "result_view",
+    "Spool::open",
+    "read_live",
+    "live_watermark",
+    "open",
+    "stored_len",
+    "streams_pointer",
+    "record_escape",
+    "write_view_index",
+    "view_field",
+    "view_range",
+    "is_view",
+    "list",
+    "evict_to_budget",
+    "record_call",
+    "record_call_as",
+    "calls",
+    "find",
+    "find_any_tool",
+    "prune",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-method-argument", method = "seal", param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "drop-leading-argument", functions = [
+    "walk",
+  ], only = [
+    "cache: &crate::config::ParseCache",
+    "&crate::config::ParseCache::off()",
+    "cache",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn captures_dir(repo_root: &Path) -> Result<PathBuf> {
+    Ok(state::repo_state_dir(repo_root)?.join("captures"))
+}
+pub fn list(files: &dyn Files, root: &Path) -> Result<Vec<PathBuf>> {
+    let note = "captures_dir(root)";
+    let dir = captures_dir(root)?;
+    files.list(&dir)
+}
+"""
+after = """
+pub(crate) fn captures_dir(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+    Ok(state::repo_state_dir(repo_root)?.join("captures"))
+}
+pub fn list(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Result<Vec<PathBuf>> {
+    let note = "captures_dir(root)";
+    let dir = captures_dir(cache, root)?;
+    files.list(&dir)
+}
+"""

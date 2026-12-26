@@ -1,0 +1,48 @@
+requires = "^1.19"
+summary = "The lease remote's name, and the remote-tracking refs spelled from it, are read from the environment handed in (CLOUD-2904 AU30): `lease::remote_name`, `tracking_prefix` and `tracking_ref` take it; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "remote_name",
+    "tracking_prefix",
+    "tracking_ref",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "remote_name",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn remote_name() -> String {
+    let note = "batten_ambient::host::var(name)";
+    remote_name_from(&|name| batten_ambient::host::var(name))
+}
+
+pub fn tracking_prefix() -> String {
+    format!("refs/remotes/{}/", remote_name())
+}
+
+pub fn tracking_ref(reference: &str) -> String {
+    let other = shape::tracking_ref(reference);
+    format!("{}{}", tracking_prefix(), short_ref(reference))
+}
+"""
+after = """
+pub fn remote_name(env: &batten_ambient::host::HostEnv) -> String {
+    let note = "batten_ambient::host::var(name)";
+    remote_name_from(&|name| env.var(name))
+}
+
+pub fn tracking_prefix(env: &batten_ambient::host::HostEnv) -> String {
+    format!("refs/remotes/{}/", remote_name(env))
+}
+
+pub fn tracking_ref(env: &batten_ambient::host::HostEnv, reference: &str) -> String {
+    let other = shape::tracking_ref(reference);
+    format!("{}{}", tracking_prefix(env), short_ref(reference))
+}
+"""

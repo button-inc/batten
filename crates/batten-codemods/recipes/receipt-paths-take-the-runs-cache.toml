@@ -1,0 +1,48 @@
+requires = "^1.21"
+summary = "A receipt's path is placed by the run's environment, never the process's (CLOUD-2904 AU30): the receipt, published and agent-context paths and the readers between them and a holder of the run's parse cache take it"
+edition = "2024"
+roots = ["crates/batten/src/receipt.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "receipt_path",
+    "published_path",
+    "agent_path",
+    "local_head_validity",
+    "receipt_file",
+    "record_agent_context",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn receipt_path(repo_root: &str, check: &str) -> Result<PathBuf> {
+    let note = "receipt_path(root, check)";
+    Ok(state::repo_state_dir(Path::new(repo_root))?.join(check))
+}
+fn run_record(cache: &crate::config::ParseCache, root: &str) -> Result<PathBuf> {
+    receipt_path(root, "verify")
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_path() {
+        let _ = super::receipt_path("/r", "verify");
+    }
+}
+"""
+after = """
+fn receipt_path(cache: &crate::config::ParseCache, repo_root: &str, check: &str) -> Result<PathBuf> {
+    let note = "receipt_path(root, check)";
+    Ok(state::repo_state_dir(Path::new(repo_root))?.join(check))
+}
+fn run_record(cache: &crate::config::ParseCache, root: &str) -> Result<PathBuf> {
+    receipt_path(cache, root, "verify")
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_path() {
+        let _ = super::receipt_path(&crate::config::ParseCache::off(), "/r", "verify");
+    }
+}
+"""

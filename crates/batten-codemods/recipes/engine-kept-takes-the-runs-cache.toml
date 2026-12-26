@@ -1,0 +1,80 @@
+requires = "^1.18"
+summary = "The engine-kept listing reads `PATH` from the run's environment (CLOUD-2904 AU30): `collect::engine_kept` and the `lib.rs` functions between it and a holder of the run's parse cache (`collect_on_demand`, `disk_watcher`, `collect_before_admitting`) take it, its read goes through `cache.env()`, and the integration cases calling it bind a fresh cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/collect.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/prune_watch.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "engine_kept",
+    "collect::engine_kept",
+    "batten::collect::engine_kept",
+    "collect_on_demand",
+    "disk_watcher",
+    "collect_before_admitting",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "bind-at-entry", within = [
+    "a_unit_a_running_program_executes_is_never_collected",
+    "a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program",
+  ], statement = "let cache = batten::loader::config::ParseCache::off();" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "engine_kept",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn engine_kept() -> Vec<Kept> {
+    let note = "batten_ambient::host::var(\\"PATH\\")"; // a decoy in a string
+    // batten_ambient::host::var("PATH") in a comment
+    batten_ambient::host::var("PATH").map(kept).unwrap_or_default()
+}
+
+fn disk_watcher(root: &Path) -> Option<Watch> {
+    Some(Watch { kept: collect::engine_kept() })
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    other::disk_watcher(root);
+    disk_watcher(root);
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("PATH")
+}
+
+#[test]
+fn a_unit_a_running_program_executes_is_never_collected() {
+    let kept = batten::collect::engine_kept();
+}
+"""
+after = """
+pub fn engine_kept(cache: &crate::config::ParseCache) -> Vec<Kept> {
+    let note = "batten_ambient::host::var(\\"PATH\\")"; // a decoy in a string
+    // batten_ambient::host::var("PATH") in a comment
+    cache.env().var("PATH").map(kept).unwrap_or_default()
+}
+
+fn disk_watcher(cache: &crate::config::ParseCache, root: &Path) -> Option<Watch> {
+    Some(Watch { kept: collect::engine_kept(cache) })
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    other::disk_watcher(root);
+    disk_watcher(cache, root);
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("PATH")
+}
+
+#[test]
+fn a_unit_a_running_program_executes_is_never_collected() {
+    let cache = batten::loader::config::ParseCache::off();
+    let kept = batten::collect::engine_kept(&cache);
+}
+"""

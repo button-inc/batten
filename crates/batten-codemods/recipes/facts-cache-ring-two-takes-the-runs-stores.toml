@@ -1,0 +1,61 @@
+requires = "^1.18"
+summary = "The facts cache's readers one step out (the epoch cache, the policy program and checked-bundle caches, the rules' unit and changed-set memos, the step's config memo, the transcript tally) take where the run keeps its unit stores (AU31); the entries that hold the parse cache bind them from it"
+edition = "2024"
+roots = [
+  "crates/batten/src/config.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/policy.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/transcript.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_cache",
+    "write_cache",
+    "read_program",
+    "read_checked",
+    "write_checked",
+    "remember_reads",
+    "write_cached",
+    "unit_nodes",
+    "super::unit_nodes",
+    "changed_set",
+    "config_kept",
+    "tally_under",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "bind-at-entry", within = [
+    "read_entry",
+    "write_entry",
+    "tool_said",
+  ], statement = "let stores = cache.stores();" },
+]
+
+[[fixtures]]
+before = """
+fn read_cache(path: &Path, key: &str) -> Option<String> {
+    let note = "read_cache(path, key)"; // a decoy in a string
+    crate::cache::read(stores, path, key).map(text)
+}
+fn epoch(path: &Path) -> Option<String> {
+    // read_cache(path, "k") in a comment
+    read_cache(path, "k").or_else(|| other::read_cache(path, "k"))
+}
+fn read_entry(cache: &ParseCache, path: &Path, key: &str) -> Option<Body> {
+    batten_facts::cache::read(stores, path, key)
+}
+"""
+after = """
+fn read_cache(stores: &dyn batten_facts::unit_store::Stores, path: &Path, key: &str) -> Option<String> {
+    let note = "read_cache(path, key)"; // a decoy in a string
+    crate::cache::read(stores, path, key).map(text)
+}
+fn epoch(path: &Path) -> Option<String> {
+    // read_cache(path, "k") in a comment
+    read_cache(stores, path, "k").or_else(|| other::read_cache(path, "k"))
+}
+fn read_entry(cache: &ParseCache, path: &Path, key: &str) -> Option<Body> {
+    let stores = cache.stores();
+    batten_facts::cache::read(stores, path, key)
+}
+"""

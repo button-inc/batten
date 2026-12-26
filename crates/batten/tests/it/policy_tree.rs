@@ -23,7 +23,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// A tree-scoped policy row enabling `bundle` over `documents`.
 ///
@@ -42,7 +43,7 @@ use batten::rules::{self, Rule};
 /// alternative is naming a `Vec` at every load site. A test binary is a
 /// short-lived process and the table is tens of entries.
 fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
-    let table: &'static [batten::verdict::DeclaredVerdict] =
+    let table: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
     batten::policy::Vocabulary {
         patterns: &[],
@@ -56,7 +57,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn tree_row(id: &str, bundle: &str, documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -68,7 +69,8 @@ fn tree_row(id: &str, bundle: &str, documents: &[&str]) -> Rule {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-tree-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-tree-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     dir
@@ -93,7 +95,14 @@ fn write_bundle(root: &Path, source: &str) {
 }
 
 fn scan(root: &Path, rules: &[Rule]) -> rules::Scan {
-    rules::run_static(rules, &[], fixtures(root), root).expect("the read surface runs a policy row")
+    rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        rules,
+        &[],
+        fixtures(root),
+        root,
+    )
+    .expect("the read surface runs a policy row")
 }
 
 /// (a) A tree-scoped bundle denies on a fixture that violates.
@@ -268,7 +277,7 @@ violation contains {"rule": "by-cause", "verdict": "stray key probe"} if {
 fn check_still_refuses_a_spawning_kind() {
     let root = scratch("spawning");
     write_bundle(&root, NO_STRAY);
-    let command: Rule = serde_json::from_value(serde_json::json!({
+    let command: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "runs-a-program",
         "kind": "command",
         "scope": "tree",
@@ -282,8 +291,14 @@ fn check_still_refuses_a_spawning_kind() {
     // declares no class either. Handing it the bundle's vocabulary would make
     // every token dead — registry equality runs in both directions — and the
     // refusal under test would arrive from the wrong gate.
-    let err = rules::run_static(&[command], &[], batten::policy::Vocabulary::EMPTY, &root)
-        .expect_err("a read-effect verb will not run a configured command");
+    let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[command],
+        &[],
+        batten::policy::Vocabulary::EMPTY,
+        &root,
+    )
+    .expect_err("a read-effect verb will not run a configured command");
     let text = format!("{err}");
     assert!(
         text.contains(rules::SPAWNING_VERB),
@@ -336,6 +351,7 @@ violation contains {"rule": "saw-undeclared", "verdict": "saw undeclared probe"}
 fn an_empty_bundle_root_is_refused_at_load() {
     let root = scratch("empty-bundle");
     let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["config.toml"])],
         &[],
         fixtures(&root),
@@ -479,6 +495,11 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
     );
 
     let err = batten::policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -532,6 +553,11 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture z probe"} if 
     );
 
     batten::policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -570,6 +596,7 @@ fn a_document_with_no_parser_is_refused_rather_than_skipped() {
     fs::write(root.join("suite.bats"), "@test \"x\" { true; }\n").expect("fixture");
 
     let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -627,6 +654,7 @@ fn an_absent_unsupported_document_is_still_a_parser_fault() {
     // `suite.bats` is deliberately NOT created.
 
     let err = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -673,6 +701,11 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
     );
 
     let err = batten::policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -709,6 +742,11 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
     );
 
     batten::policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -722,7 +760,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
 
 /// A row declaring a file for line-reading.
 fn lines_row(id: &str, bundle: &str, lines: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",

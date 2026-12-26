@@ -112,10 +112,19 @@ memories := {"memory-write-tool": `^mcp__[^_][^ ]*__(write|edit|rename)_memory$`
 
 memory_call(tool, mode) := {"call": {"event": "pre-tool", "tool": tool, "permission-mode": mode}}
 
-test_a_memory_write_is_granted_outside_plan if {
-	every mode in ["default", "auto", "acceptEdits"] {
-		"call grant now" in preapprove with input as memory_call("mcp__serena__edit_memory", mode) with data.batten.patterns as memories
-	}
+test_a_memory_write_is_granted_in_default if {
+	"call grant now" in preapprove with input as memory_call("mcp__serena__edit_memory", "default") with data.batten.patterns as memories
+}
+
+test_a_memory_write_is_granted_in_auto if {
+	"call grant now" in preapprove with input as memory_call("mcp__serena__edit_memory", "auto") with data.batten.patterns as memories
+}
+
+test_a_memory_write_is_granted_in_accept_edits if {
+	"call grant now" in preapprove with input as memory_call("mcp__serena__edit_memory", "acceptEdits") with data.batten.patterns as memories
+}
+
+test_a_renamed_memory_server_is_granted_too if {
 	"call grant now" in preapprove with input as memory_call("mcp__renamed-key__rename_memory", "default") with data.batten.patterns as memories
 }
 

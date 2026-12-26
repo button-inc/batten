@@ -1,0 +1,19 @@
+requires = "^1.16"
+summary = "Callers holding a run's parse cache hand a claim read, a mint and the recorder stores its filesystem (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/subagent_report.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "claim::claimed_token",
+    "claim::mint",
+    "crate::claim::claimed_token",
+    "crate::recorder::append_all",
+    "crate::recorder::recorded_stores",
+    "crate::recorder::recorder_blocked",
+    "crate::recorder::recorder_records",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

@@ -32,7 +32,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stdout};
+use common::{Fixture, run, stdout};
 
 fn awk_repo(name: &str, program: &str) -> PathBuf {
     let dir = Fixture::new(name)
@@ -67,10 +67,9 @@ fn awk_repo(name: &str, program: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/awk-regex.rego",
-        &std::fs::read_to_string(common::at_root("policy/awk-regex.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/awk-regex.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -157,7 +156,7 @@ fn a_tree_with_no_awk_at_all_passes_rather_than_erroring() {
 #[test]
 fn this_repos_own_programs_pass_today() {
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "pattern carry unsafe"],
     );
     assert_eq!(

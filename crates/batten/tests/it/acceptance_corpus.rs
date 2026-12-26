@@ -28,11 +28,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::rules::RuleExt as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::config::Config;
+use batten::config_model::Config;
 use batten::severity::RuleSeverity;
 
 /// Items in the pinned source blob `ceba3afd`.
@@ -163,7 +164,7 @@ const DISPOSITIONS: &[Disposition] = &[
 /// workspace-relative path, and the test process's working directory is not the
 /// workspace root.
 fn this_file() -> String {
-    fs::read_to_string(
+    batten::fsio::stream::source_text(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/it/acceptance_corpus.rs"),
     )
     .expect("read this suite's own source")
@@ -198,7 +199,7 @@ fn copy_inert(from: &Path, to: &Path) {
         let stripped = file_name
             .strip_suffix(".in")
             .unwrap_or_else(|| panic!("{file_name} is committed without the .in suffix"));
-        let contents = fs::read_to_string(&path).expect("read a fixture file");
+        let contents = batten::fsio::stream::source_text(&path).expect("read a fixture file");
         let target = to.join(stripped);
         fs::write(&target, contents).expect("write a fixture file");
         if to.file_name().and_then(|n| n.to_str()) == Some("bin") {
@@ -218,7 +219,8 @@ fn make_executable(_path: &Path) {}
 
 /// The materialized ruleset, parsed.
 fn materialized_config(dir: &Path) -> Config {
-    let text = fs::read_to_string(dir.join("batten.toml")).expect("read the materialized config");
+    let text = batten::fsio::stream::source_text(dir.join("batten.toml"))
+        .expect("read the materialized config");
     toml::from_str(&text).expect("the materialized fixture is a valid batten.toml")
 }
 
@@ -324,7 +326,7 @@ fn every_source_item_has_exactly_one_recorded_disposition() {
         match entry.bucket {
             Bucket::RuleExitOnly(id) | Bucket::RuleWarn(id) => {
                 let rule = config
-                    .rules
+                    .rules()
                     .iter()
                     .find(|rule| rule.id == id)
                     .unwrap_or_else(|| {
@@ -334,7 +336,7 @@ fn every_source_item_has_exactly_one_recorded_disposition() {
                         )
                     });
                 let expected = match entry.bucket {
-                    Bucket::RuleWarn(_) => RuleSeverity::Warn,
+                    Bucket::RuleWarn(_) => RuleSeverity::Advise,
                     _ => RuleSeverity::Deny,
                 };
                 assert_eq!(
@@ -358,7 +360,7 @@ fn every_source_item_has_exactly_one_recorded_disposition() {
 
     // The other direction: no rule in the fixture is unaccounted for, so the
     // table cannot go stale by addition either.
-    for rule in &config.rules {
+    for rule in config.rules() {
         assert!(
             DISPOSITIONS.iter().any(|entry| matches!(
                 entry.bucket,
@@ -378,17 +380,19 @@ fn the_materialized_fixture_validates_against_the_derived_schema() {
     // judges. Without this the port could introduce a config shape the schema
     // Batten publishes to consumers rejects.
     let dir = materialize("schema");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
-    let schema: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the schema is JSON");
+    let schema: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the schema is JSON");
     let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
 
-    let text = fs::read_to_string(dir.join("batten.toml")).expect("read the materialized config");
-    let document: serde_json::Value = toml::from_str(&text).expect("the fixture is valid TOML");
+    let text = batten::fsio::stream::source_text(dir.join("batten.toml"))
+        .expect("read the materialized config");
+    let document: batten_facts::json::Value =
+        toml::from_str(&text).expect("the fixture is valid TOML");
     let errors: Vec<String> = validator
         .iter_errors(&document)
         .map(|error| error.to_string())
@@ -408,9 +412,12 @@ fn every_program_and_path_shaped_argument_resolves_inside_the_fixture() {
     // from the fixture alone.
     let dir = materialize("containment");
     let config = materialized_config(&dir);
-    assert!(!config.rules.is_empty(), "an empty ruleset would pass here");
+    assert!(
+        !config.rules().is_empty(),
+        "an empty ruleset would pass here"
+    );
 
-    for rule in &config.rules {
+    for rule in config.rules() {
         let check = rule
             .check
             .as_deref()

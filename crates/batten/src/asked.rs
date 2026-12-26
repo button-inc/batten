@@ -17,7 +17,7 @@
 //! The owner's decision, recorded on CLOUD-1078: a weakening is admitted only
 //! through a question the host puts to the human, clearly explained, with the
 //! text presented and the option selected recorded. The host's question tool is a
-//! host fact ([`crate::hook::Harness::question_tool`]); at `PostToolUse` on it,
+//! host fact ([`crate::config_model::Harness::question_tool`]); at `PostToolUse` on it,
 //! the hook appends one [`Entry`] per question to [`LEDGER`], in the working tree,
 //! so it is committed with the change it admits and reaches CI with it.
 //!
@@ -106,15 +106,106 @@ impl Entry {
     /// Three conjuncts and each is load-bearing: the pair is NAMED (an answer
     /// about something else admits nothing), the answer IS a presented option
     /// (free text is recorded, never a selection), and that option SAYS it admits.
+    ///
+    /// A MULTI-SELECT ANSWER IS THE OPTIONS IT JOINS. The host reports one as
+    /// the selected labels joined by `", "`; read as one label it matched none,
+    /// so a question `admit-ask` let through was recorded and admitted nothing —
+    /// the re-ask loop that module exists to stop (#1276, seven pairs answered
+    /// Admit and refused). The answer must decompose wholly into presented
+    /// labels ([`Entry::selected`]), so typed text still admits nothing; and
+    /// where some option's label names `pair`, that option must be among those
+    /// selected, so selecting one pair's Admit admits no sibling.
     #[must_use]
     pub fn admits(&self, pair: &str) -> bool {
-        self.names(pair)
-            && self.answer.starts_with(ADMIT)
-            && self
-                .options
+        let Some(selected) = self.selected() else {
+            return false;
+        };
+        if !self.names(pair) {
+            return false;
+        }
+        if self
+            .options
+            .iter()
+            .any(|option| option.label.contains(pair))
+        {
+            return selected
                 .iter()
-                .any(|option| option.label == self.answer)
+                .any(|label| label.contains(pair) && label.starts_with(ADMIT));
+        }
+        !selected.is_empty() && selected.iter().all(|label| label.starts_with(ADMIT))
     }
+
+    /// The presented labels the answer selects: the one label it equals, or the
+    /// labels a multi-select answer joins with `", "`, in order. `None` when
+    /// the answer is anything else — typed text is recorded, never a selection.
+    #[must_use]
+    pub fn selected(&self) -> Option<Vec<&str>> {
+        fn split<'a>(rest: &str, options: &'a [Choice]) -> Option<Vec<&'a str>> {
+            for option in options {
+                let label = option.label.as_str();
+                if rest == label {
+                    return Some(vec![label]);
+                }
+                if let Some(tail) = rest
+                    .strip_prefix(label)
+                    .and_then(|after| after.strip_prefix(", "))
+                    && let Some(mut more) = split(tail, options)
+                {
+                    more.insert(0, label);
+                    return Some(more);
+                }
+            }
+            None
+        }
+        split(&self.answer, &self.options)
+    }
+}
+
+/// Whether `label` affirms an override: it says [`ADMIT`], or it is a "yes"
+/// that names the override (`Yes, override`), the two spellings the owner's
+/// answers on this ledger use.
+fn affirms_override(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    label.starts_with(ADMIT) || (lower.starts_with("yes") && lower.contains("override"))
+}
+
+/// Whether the OWNER answered yes to overriding `rule`'s `verdict` on `path`,
+/// on the ledger under `root`, at or after `since` (CLOUD-2926).
+///
+/// THE HOST'S QUESTION TOOL IS THE ONLY WRITER of the ledger (its `PostToolUse`
+/// hook appends, and the ledger is protected), so an entry here is a human's
+/// answer and an agent's own words are not. An entry counts when its question
+/// names the rule, the class and the path, its answer is a presented option
+/// ([`Entry::selected`]: typed text is recorded, never a selection), one
+/// selected label affirms the override, and it was recorded no earlier than
+/// the admission it authorizes was issued: an answer given before the ask
+/// answered some other request.
+#[must_use]
+pub fn owner_admits(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rule: &str,
+    verdict: &str,
+    path: &str,
+    since: u64,
+) -> bool {
+    let Ok(text) = files
+        .open(&root.join(LEDGER))
+        .map(crate::fsio::stream::lines_of)
+    else {
+        return false;
+    };
+    text.map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<Entry>(&line).ok())
+        .any(|entry| {
+            entry.at >= since
+                && entry.names(rule)
+                && entry.names(verdict)
+                && entry.names(path)
+                && entry
+                    .selected()
+                    .is_some_and(|labels| labels.into_iter().any(affirms_override))
+        })
 }
 
 /// Every question-and-answer pair in one host result.
@@ -123,10 +214,10 @@ impl Entry {
 /// with no answer produces no entry: the host did not report one, and an entry
 /// with an invented answer would be exactly the forgery this module removes.
 #[must_use]
-pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<Entry> {
+pub fn entries(result: &batten_facts::json::Value, at: u64, head: Option<&str>) -> Vec<Entry> {
     let Some(questions) = result
         .get("questions")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
     else {
         return Vec::new();
     };
@@ -138,8 +229,8 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
             let answer = answers?.get(question)?.as_str()?;
             let options = asked
                 .get("options")
-                .and_then(serde_json::Value::as_array)
-                .map(|options| {
+                .and_then(batten_facts::json::Value::as_array)
+                .map_or_default(|options| {
                     options
                         .iter()
                         .filter_map(|option| {
@@ -147,14 +238,13 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
                                 label: option.get("label")?.as_str()?.to_owned(),
                                 description: option
                                     .get("description")
-                                    .and_then(serde_json::Value::as_str)
+                                    .and_then(batten_facts::json::Value::as_str)
                                     .unwrap_or_default()
                                     .to_owned(),
                             })
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             Some(Entry {
                 question: question.to_owned(),
                 options,
@@ -181,21 +271,25 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
 /// is safe because an entry admits only the `<smell-id> <key>` pairs its question
 /// quotes verbatim, so a line in a checkout it is not about admits nothing there.
 #[must_use]
-pub fn ledger_roots(anchor: &Path) -> Vec<std::path::PathBuf> {
-    let checkout = |dir: &Path| {
-        dir.join(crate::config::CONFIG_FILE).is_file() || crate::git::repo_root(dir).is_ok()
+pub fn ledger_roots(
+    files: &dyn crate::fsio::files::Files,
+    anchor: &Path,
+) -> Vec<std::path::PathBuf> {
+    let declares = |dir: &Path| {
+        files
+            .meta(&dir.join(crate::config_model::CONFIG_FILE))
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
     };
-    if checkout(anchor) {
+    if declares(anchor) || crate::git::repo_root(anchor).is_ok() {
         return vec![anchor.to_path_buf()];
     }
-    let Ok(children) = std::fs::read_dir(anchor) else {
+    let Ok(children) = files.list(anchor) else {
         return Vec::new();
     };
     let mut roots: Vec<std::path::PathBuf> = children
-        .filter_map(|child| Some(child.ok()?.path()))
-        .filter(|dir| {
-            dir.join(crate::config::CONFIG_FILE).is_file() && crate::git::repo_root(dir).is_ok()
-        })
+        .into_iter()
+        .map(|name| anchor.join(name))
+        .filter(|dir| declares(dir) && crate::git::repo_root(dir).is_ok())
         .collect();
     roots.sort();
     roots
@@ -208,18 +302,24 @@ pub fn ledger_roots(anchor: &Path) -> Vec<std::path::PathBuf> {
 /// Returns the I/O error when the directory cannot be created or a line cannot
 /// be durably appended. The hook boundary swallows it, as every recorder there
 /// does: the admission that reads the ledger simply refuses again.
-pub fn record(root: &Path, result: &serde_json::Value, at: u64) -> Result<usize> {
-    let head = crate::git::head_commit(root).ok();
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    result: &batten_facts::json::Value,
+    at: u64,
+) -> Result<usize> {
+    let head =
+        crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok();
     let found = entries(result, at, head.as_deref());
     if found.is_empty() {
         return Ok(0);
     }
     let path = root.join(LEDGER);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     for entry in &found {
-        crate::durable::append(&path, &serde_json::to_string(entry)?)?;
+        files.append(&path, &batten_facts::json::to_string(entry)?)?;
     }
     Ok(found.len())
 }
@@ -262,7 +362,7 @@ pub fn compare(base: &str, head: &str) -> Ledger {
             .get(base_lines.len()..)
             .unwrap_or_default()
             .iter()
-            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter_map(|line| batten_facts::json::from_str(line).ok())
             .collect(),
     )
 }
@@ -277,28 +377,244 @@ pub fn compare(base: &str, head: &str) -> Ledger {
 ///
 /// Returns an error when `base` does not resolve: a comparison that cannot see
 /// its baseline has not shown what was added, and must not admit.
-pub fn added_since(root: &Path, base: &str) -> Result<Ledger> {
-    let fork = crate::git::merge_base(root, base)?.unwrap_or_else(|| base.to_owned());
+pub fn added_since(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    base: &str,
+) -> Result<Ledger> {
+    let fork = crate::git::merge_base(env, root, base)?.unwrap_or_else(|| base.to_owned());
     let mut base_text = String::new();
-    crate::git::for_each_blob_at_rev(root, &fork, LEDGER, |path, text| {
+    crate::git::for_each_blob_at_rev(env, root, &fork, LEDGER, |path, text| {
         if path == LEDGER {
             text.clone_into(&mut base_text);
         }
     })?;
-    let head_text = std::fs::read_to_string(root.join(LEDGER)).unwrap_or_default();
+    let head_text = files.source_text(&root.join(LEDGER)).unwrap_or_default();
     Ok(compare(&base_text, &head_text))
+}
+
+use crate::owner_marker::Marker;
+
+/// Every marker no ledger entry answers: none with both an equal `at` and an
+/// `answer` equal byte for byte (CLOUD-2968).
+#[must_use]
+pub fn unfound(markers: &[Marker], ledger: &[Entry]) -> Vec<Marker> {
+    markers
+        .iter()
+        .filter(|marker| {
+            !ledger
+                .iter()
+                .any(|entry| entry.at == marker.at && entry.answer == marker.answer)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Every entry on the ledgers under `roots`; an unreadable line or ledger
+/// contributes none.
+#[must_use]
+pub fn ledger_entries(
+    files: &dyn crate::fsio::files::Files,
+    roots: &[std::path::PathBuf],
+) -> Vec<Entry> {
+    roots
+        .iter()
+        // A ledger that fails part way is dropped whole, as the whole read did:
+        // never a silently shorter one.
+        .filter_map(|root| {
+            files
+                .open(&root.join(LEDGER))
+                .map(crate::fsio::stream::lines_of)
+                .ok()?
+                .map(|line| line.map(|line| batten_facts::json::from_str::<Entry>(&line).ok()))
+                .collect::<std::io::Result<Vec<_>>>()
+                .ok()
+        })
+        .flatten()
+        .flatten()
+        .collect()
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::owner_marker::markers;
 
+    fn entry(at: u64, answer: &str) -> Entry {
+        Entry {
+            question: "q".to_owned(),
+            options: Vec::new(),
+            answer: answer.to_owned(),
+            at,
+            head: None,
+        }
+    }
+
+    /// Fails by: a true citation refused.
+    #[test]
+    fn a_marker_matching_a_ledger_answer_is_found() {
+        let found = markers("hi\n> owner (asked 10): Yes, override\n");
+        assert_eq!(found.len(), 1);
+        assert!(unfound(&found, &[entry(10, "Yes, override")]).is_empty());
+    }
+
+    /// Fails by: a citation of a second nobody answered at passing.
+    #[test]
+    fn a_marker_with_an_unknown_at_is_unfound() {
+        let found = markers("> owner (asked 11): Yes, override");
+        assert_eq!(unfound(&found, &[entry(10, "Yes, override")]).len(), 1);
+    }
+
+    /// Fails by: an altered quote passing.
+    #[test]
+    fn a_marker_whose_answer_differs_by_a_byte_is_unfound() {
+        let found = markers("> owner (asked 10): Yes, override!");
+        assert_eq!(unfound(&found, &[entry(10, "Yes, override")]).len(), 1);
+    }
+
+    /// Fails by: only the first entry at a second consulted.
+    #[test]
+    fn a_marker_is_found_when_any_entry_at_that_second_matches() {
+        let found = markers("> owner (asked 10): B");
+        assert!(unfound(&found, &[entry(10, "A"), entry(10, "B")]).is_empty());
+    }
+
+    /// Fails by: plain text or a plain quote read as a marker.
+    #[test]
+    fn text_with_no_marker_counts_nothing() {
+        assert!(markers("hello\n> a quote\nowner (asked 10): x").is_empty());
+    }
+
+    /// Fails by: continuation lines dropped or joined wrongly.
+    #[test]
+    fn a_multi_line_answer_quoted_whole_is_found() {
+        let found = markers("> owner (asked 10): one\n> two\n> three\nafter");
+        assert_eq!(found[0].answer, "one\ntwo\nthree");
+        assert!(unfound(&found, &[entry(10, "one\ntwo\nthree")]).is_empty());
+    }
+
+    /// Fails by: a truncated quote of a multi-line answer passing.
+    #[test]
+    fn a_multi_line_answer_quoted_in_part_is_unfound() {
+        let found = markers("> owner (asked 10): one\n> two");
+        assert_eq!(unfound(&found, &[entry(10, "one\ntwo\nthree")]).len(), 1);
+    }
+
+    /// Fails by: a second marker swallowed as a continuation.
+    #[test]
+    fn a_second_owner_line_starts_a_new_marker() {
+        let found = markers("> owner (asked 10): A\n> owner (asked 12): B");
+        assert_eq!(
+            found,
+            vec![
+                Marker {
+                    at: 10,
+                    answer: "A".to_owned()
+                },
+                Marker {
+                    at: 12,
+                    answer: "B".to_owned()
+                },
+            ]
+        );
+    }
+
+    /// Fails by: a refusing or typed answer read as the owner's yes, or the
+    /// owner's own spellings (`Admit the edit`, `Yes, override`) read as no.
+    #[test]
+    fn only_an_affirming_label_admits_an_override() {
+        assert!(affirms_override("Admit the edit"));
+        assert!(affirms_override("Yes, override"));
+        assert!(!affirms_override("Refuse"));
+        assert!(!affirms_override("No"));
+        assert!(!affirms_override("Yes"), "a bare yes names no override");
+        assert!(
+            !affirms_override("admit"),
+            "the label says Admit, capitalised"
+        );
+    }
+
+    /// Fails by: an owner answer counted when it names another rule, verdict
+    /// or path, was typed rather than selected, refused, or predates the ask
+    /// (CLOUD-2926); or a matching one ignored.
+    #[test]
+    fn the_owners_answer_must_match_and_follow_the_ask() -> Result<()> {
+        let root = crate::scratch::scratch("asked-owner-admits");
+        let line = |question: &str, answer: &str, at: u64| {
+            batten_facts::json::json!({
+                "question": question,
+                "options": [
+                    {"label": "Admit the edit", "description": ""},
+                    {"label": "Refuse", "description": ""},
+                ],
+                "answer": answer,
+                "at": at,
+            })
+            .to_string()
+        };
+        let asked =
+            "Override `protected-mutation` (verdict `path write refused`) for policy/x.rego?";
+        let files = crate::fsio::files::Memory::new();
+        let check = |lines: &[String]| -> Result<bool> {
+            crate::fsio::files::FilesAt::create_dir_all_at(&files, root.join(".batten"))?;
+            crate::fsio::files::FilesAt::replace_at(
+                &files,
+                root.join(LEDGER),
+                lines.join("\n") + "\n",
+            )?;
+            Ok(owner_admits(
+                &files,
+                &root,
+                "protected-mutation",
+                "path write refused",
+                "policy/x.rego",
+                100,
+            ))
+        };
+        assert!(check(&[line(asked, "Admit the edit", 100)])?);
+        assert!(
+            !check(&[line(asked, "Admit the edit", 99)])?,
+            "before the ask"
+        );
+        assert!(!check(&[line(asked, "Refuse", 200)])?, "a refusal");
+        assert!(!check(&[line(asked, "admit it", 200)])?, "typed text");
+        let other_path = asked.replace("policy/x.rego", "policy/y.rego");
+        assert!(!check(&[line(&other_path, "Admit the edit", 200)])?);
+        let other_rule = asked.replace("protected-mutation", "another-rule");
+        assert!(!check(&[line(&other_rule, "Admit the edit", 200)])?);
+        let other_verdict = asked.replace("path write refused", "rule read missing");
+        assert!(!check(&[line(&other_verdict, "Admit the edit", 200)])?);
+        assert!(check(&[line(asked, "Admit the edit", 100)])?);
+        assert!(
+            !owner_admits(
+                &crate::fsio::files::Disk,
+                &root,
+                "protected-mutation",
+                "path write refused",
+                "policy/x.rego",
+                100,
+            ),
+            "the ledger lives only in the run's filesystem"
+        );
+        crate::fsio::files::Files::remove_file(&files, &root.join(LEDGER))?;
+        assert!(!owner_admits(
+            &files,
+            &root,
+            "protected-mutation",
+            "path write refused",
+            "policy/x.rego",
+            0
+        ));
+        Ok(())
+    }
+    #[cfg(test)]
     const PAIR: &str = "rule-removed rule[task carry other]";
 
-    fn result(answer: &str) -> serde_json::Value {
+    fn result(answer: &str) -> batten_facts::json::Value {
         let question = format!("Admit the weakening `{PAIR}`? It deletes the body-count ratchet.");
-        serde_json::json!({
+        batten_facts::json::json!({
             "questions": [{
                 "question": question,
                 "header": "Weakening",
@@ -347,6 +663,55 @@ mod tests {
         assert!(!entry.admits(PAIR));
     }
 
+    /// A multi-select question, one option per pair, answered as the host
+    /// reports it: the selected labels joined by `", "`.
+    fn multi(answer: &str) -> Entry {
+        let question = "Pairs: rule-predicate-changed rule[a].glob; \
+                        rule-predicate-changed rule[b].glob. Which do you admit?";
+        let value = batten_facts::json::json!({
+            "questions": [{
+                "question": question,
+                "header": "Widen",
+                "multiSelect": true,
+                "options": [
+                    {"label": "Admit rule-predicate-changed rule[a].glob", "description": ""},
+                    {"label": "Admit rule-predicate-changed rule[b].glob", "description": ""},
+                    {"label": "Refuse both", "description": ""}
+                ]
+            }],
+            "answers": {question: answer}
+        });
+        entries(&value, 7, None).remove(0)
+    }
+
+    /// Fails by: reading a multi-select answer as one label (the #1276 loop).
+    #[test]
+    fn a_multi_select_answer_admits_each_selected_pair() {
+        let entry = multi(
+            "Admit rule-predicate-changed rule[a].glob, Admit rule-predicate-changed rule[b].glob",
+        );
+        assert!(entry.admits("rule-predicate-changed rule[a].glob"));
+        assert!(entry.admits("rule-predicate-changed rule[b].glob"));
+    }
+
+    /// Fails by: one selected Admit admitting a sibling pair whose own option
+    /// was left unselected.
+    #[test]
+    fn a_multi_select_answer_admits_only_the_pairs_it_selected() {
+        let entry = multi("Admit rule-predicate-changed rule[a].glob");
+        assert!(entry.admits("rule-predicate-changed rule[a].glob"));
+        assert!(!entry.admits("rule-predicate-changed rule[b].glob"));
+        assert!(!multi("Refuse both").admits("rule-predicate-changed rule[a].glob"));
+    }
+
+    /// Fails by: a joined answer with a typed segment counting as a selection.
+    #[test]
+    fn a_joined_answer_with_typed_text_selects_nothing() {
+        let entry = multi("Admit rule-predicate-changed rule[a].glob, and b too");
+        assert_eq!(entry.selected(), None);
+        assert!(!entry.admits("rule-predicate-changed rule[a].glob"));
+    }
+
     #[test]
     fn an_answer_about_another_pair_admits_nothing() {
         assert!(!only("Admit it").admits("waiver-added waiver[x]"));
@@ -355,14 +720,14 @@ mod tests {
     #[test]
     fn a_question_the_host_reported_no_answer_for_is_not_recorded() {
         let mut value = result("Admit it");
-        value["answers"] = serde_json::json!({});
+        value["answers"] = batten_facts::json::json!({});
         assert!(entries(&value, 0, None).is_empty());
     }
 
     #[test]
     fn only_lines_after_the_base_are_added() {
-        let old = serde_json::to_string(&only("Admit it")).unwrap();
-        let new = serde_json::to_string(&only("Refuse")).unwrap();
+        let old = batten_facts::json::to_string(&only("Admit it")).unwrap();
+        let new = batten_facts::json::to_string(&only("Refuse")).unwrap();
         let ledger = compare(&format!("{old}\n"), &format!("{old}\n{new}\n"));
         assert_eq!(ledger, Ledger::Added(vec![only("Refuse")]));
         // The inherited admit is not among them, so it cannot admit here.
@@ -371,8 +736,8 @@ mod tests {
 
     #[test]
     fn a_rewritten_ledger_admits_nothing() {
-        let old = serde_json::to_string(&only("Refuse")).unwrap();
-        let new = serde_json::to_string(&only("Admit it")).unwrap();
+        let old = batten_facts::json::to_string(&only("Refuse")).unwrap();
+        let new = batten_facts::json::to_string(&only("Admit it")).unwrap();
         let ledger = compare(&format!("{old}\n"), &format!("{new}\n"));
         assert_eq!(ledger, Ledger::Rewritten);
         assert!(ledger.admitting().is_empty());
@@ -380,7 +745,7 @@ mod tests {
 
     #[test]
     fn an_absent_base_makes_every_head_line_added() {
-        let line = serde_json::to_string(&only("Admit it")).unwrap();
+        let line = batten_facts::json::to_string(&only("Admit it")).unwrap();
         let ledger = compare("", &format!("{line}\n"));
         assert!(ledger.admitting().iter().any(|entry| entry.admits(PAIR)));
     }
@@ -391,37 +756,61 @@ mod tests {
     #[test]
     fn the_ledger_roots_are_the_anchor_or_its_configured_checkouts() {
         let lone = crate::scratch::scratch("asked-roots-lone");
-        std::fs::write(lone.join(crate::config::CONFIG_FILE), "").unwrap();
-        assert_eq!(ledger_roots(&lone), vec![lone.clone()], "a config alone");
+        std::fs::write(lone.join(crate::config_model::CONFIG_FILE), "").unwrap();
+        assert_eq!(
+            ledger_roots(&crate::fsio::files::Disk, &lone),
+            vec![lone.clone()],
+            "a config alone"
+        );
 
         let parent = crate::scratch::scratch("asked-roots-parent");
         for name in ["both", "config-only", "repo-only"] {
             std::fs::create_dir_all(parent.join(name)).unwrap();
         }
         crate::gitwrite::init_on_main(&parent.join("both")).unwrap();
-        std::fs::write(parent.join("both").join(crate::config::CONFIG_FILE), "").unwrap();
         std::fs::write(
-            parent.join("config-only").join(crate::config::CONFIG_FILE),
+            parent.join("both").join(crate::config_model::CONFIG_FILE),
+            "",
+        )
+        .unwrap();
+        std::fs::write(
+            parent
+                .join("config-only")
+                .join(crate::config_model::CONFIG_FILE),
             "",
         )
         .unwrap();
         crate::gitwrite::init_on_main(&parent.join("repo-only")).unwrap();
-        assert_eq!(ledger_roots(&parent), vec![parent.join("both")]);
+        assert_eq!(
+            ledger_roots(&crate::fsio::files::Disk, &parent),
+            vec![parent.join("both")]
+        );
 
-        assert!(ledger_roots(&parent.join("absent")).is_empty());
+        assert!(ledger_roots(&crate::fsio::files::Disk, &parent.join("absent")).is_empty());
     }
 
-    /// Fails by: the count returned instead of the lines written, either way.
+    /// Fails by: the count returned instead of the lines written, either way;
+    /// or the ledger written or read anywhere but the run's filesystem — the
+    /// in-memory store holds both answers and the disk none.
     #[test]
     fn record_appends_each_answer_and_counts_it() {
-        let root = crate::scratch::scratch("asked-record");
-        assert_eq!(record(&root, &result("Admit it"), 7).unwrap(), 1);
-        assert_eq!(record(&root, &result("Refuse"), 8).unwrap(), 1);
-        let text = std::fs::read_to_string(root.join(LEDGER)).unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/asked-record");
+        files.create_dir_all(&root).unwrap();
+        assert_eq!(record(&files, &root, &result("Admit it"), 7).unwrap(), 1);
+        assert_eq!(record(&files, &root, &result("Refuse"), 8).unwrap(), 1);
+        let text = files.source_text(&root.join(LEDGER)).unwrap();
         assert_eq!(text.lines().count(), 2);
+        let answers: Vec<String> = ledger_entries(&files, std::slice::from_ref(&root))
+            .into_iter()
+            .map(|entry| entry.answer)
+            .collect();
+        assert_eq!(answers, ["Admit it", "Refuse"]);
+        assert!(!root.join(LEDGER).exists(), "the disk holds no ledger");
         let mut unanswered = result("Admit it");
-        unanswered["answers"] = serde_json::json!({});
-        assert_eq!(record(&root, &unanswered, 9).unwrap(), 0);
+        unanswered["answers"] = batten_facts::json::json!({});
+        assert_eq!(record(&files, &root, &unanswered, 9).unwrap(), 0);
     }
 
     /// Fails by: the fork point's own ledger not read, so every inherited line
@@ -430,14 +819,20 @@ mod tests {
     fn only_lines_after_the_fork_points_ledger_are_added() {
         let root = crate::scratch::scratch("asked-added-since");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let old = serde_json::to_string(&only("Admit it")).unwrap();
-        let new = serde_json::to_string(&only("Refuse")).unwrap();
+        let old = batten_facts::json::to_string(&only("Admit it")).unwrap();
+        let new = batten_facts::json::to_string(&only("Refuse")).unwrap();
         std::fs::create_dir_all(root.join(".batten")).unwrap();
         std::fs::write(root.join(LEDGER), format!("{old}\n")).unwrap();
         crate::gitwrite::commit_paths(&root, &[LEDGER.to_owned()], "base").unwrap();
         std::fs::write(root.join(LEDGER), format!("{old}\n{new}\n")).unwrap();
         assert_eq!(
-            added_since(&root, "HEAD").unwrap(),
+            added_since(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &root,
+                "HEAD"
+            )
+            .unwrap(),
             Ledger::Added(vec![only("Refuse")])
         );
     }

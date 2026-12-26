@@ -45,54 +45,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::UsageError;
+use crate::findings::Finding;
 use crate::identity::{FindingKind, StoredIdentity};
-use crate::rules::Finding;
 use crate::severity::RuleSeverity;
 
-/// The `[defects]` table: where the ledger lives and what may be in it.
-///
-/// Both keys are consumer facts. The crate carries neither a path nor a class
-/// token (non-negotiable rule 1) — a taxonomy is a description of one team's
-/// failure modes, not an engine fact.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Defects {
-    /// The repo-relative path of the one JSONL ledger.
-    pub path: String,
-    /// The allowed `class` tokens. A record outside this set is refused.
-    pub classes: Vec<String>,
-}
-
-impl Defects {
-    /// Validate the table at load.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for an empty path or an empty or
-    /// duplicated taxonomy. An empty `classes` would refuse every record, which
-    /// is a table that cannot be used rather than one that permits nothing.
-    pub fn validate(&self) -> Result<()> {
-        if self.path.trim().is_empty() {
-            return Err(UsageError::raise(
-                "defects.path: names no file; a ledger with no path is not a ledger".to_owned(),
-            ));
-        }
-        if self.classes.is_empty() {
-            return Err(UsageError::raise(
-                "defects.classes: declares no class; every record would be refused, which is a \
-                 table that cannot be used rather than one that permits nothing"
-                    .to_owned(),
-            ));
-        }
-        let unique: BTreeSet<&String> = self.classes.iter().collect();
-        if unique.len() != self.classes.len() {
-            return Err(UsageError::raise(
-                "defects.classes: contains a duplicate".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-}
+// The section's declaration lives with the model (CLOUD-2789).
+use crate::config_model::Defects;
 
 /// One defect record — the schema, defined once.
 ///
@@ -140,7 +98,7 @@ impl Record {
     /// Serialization of this type cannot practically fail; the `Result` is the
     /// honest signature for a serde boundary.
     pub fn line(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
+        Ok(batten_facts::json::to_string(self)?)
     }
 }
 
@@ -157,7 +115,7 @@ fn parse_lines(text: &str) -> Result<Vec<Record>, usize> {
         if line.trim().is_empty() {
             continue;
         }
-        let record: Record = serde_json::from_str(line).map_err(|_| index + 1)?;
+        let record: Record = batten_facts::json::from_str(line).map_err(|_| index + 1)?;
         records.push(record);
     }
     Ok(records)
@@ -251,15 +209,15 @@ impl Problem {
 /// — a shallow clone with no remote HEAD still gets the `HEAD` comparison. The
 /// case where neither resolves is a repository with no commits, where there is
 /// no history to preserve and every row is genuinely an append.
-fn bases(repo: &Path) -> Result<Vec<String>> {
+fn bases(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<String>> {
     let mut bases = Vec::new();
-    if crate::git::resolve_ref(repo, "HEAD")?.is_some() {
+    if crate::git::resolve_ref(&cache.env(), repo, "HEAD")?.is_some() {
         bases.push("HEAD".to_owned());
     }
     // The declared trunk, through the one resolver (CLOUD-2188) — and dropped
     // when it does not resolve, as the doc above promises.
-    if let Some(trunk) = crate::worktree::declared_trunk(repo)?
-        && crate::git::resolve_ref(repo, &trunk.tracking)?.is_some()
+    if let Some(trunk) = crate::worktree::declared_trunk(cache, repo)?
+        && crate::git::resolve_ref(&cache.env(), repo, &trunk.tracking)?.is_some()
     {
         bases.push(trunk.tracking);
     }
@@ -284,8 +242,15 @@ fn bases(repo: &Path) -> Result<Vec<String>> {
 /// Returns an error only when git itself cannot be run. A malformed ledger is a
 /// finding here, not a usage error: `check` must be able to report it beside
 /// everything else it found rather than aborting the whole run on one bad row.
-pub fn gate(repo: &Path, declared: &Defects) -> Result<Vec<Finding>> {
-    let working = std::fs::read_to_string(repo.join(&declared.path)).unwrap_or_default();
+pub fn gate(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    declared: &Defects,
+) -> Result<Vec<Finding>> {
+    let working = cache
+        .files()
+        .source_text(&repo.join(&declared.path))
+        .unwrap_or_default();
 
     let mut problems = match parse_lines(&working) {
         Ok(records) => validate_records(&records, &declared.classes),
@@ -300,10 +265,10 @@ pub fn gate(repo: &Path, declared: &Defects) -> Result<Vec<Finding>> {
         }],
     };
 
-    for base in bases(repo)? {
+    for base in bases(cache, repo)? {
         // Absent at the base: there is no history to preserve, so every row is
         // an append. This is the first-commit case, not a skipped check.
-        if let Some(text) = at_rev(repo, &base, &declared.path)?
+        if let Some(text) = at_rev(&cache.env(), repo, &base, &declared.path)?
             && let Some(line) = first_divergence(&text, &working)
         {
             problems.push(Problem {
@@ -390,8 +355,13 @@ pub fn first_divergence(base: &str, working: &str) -> Option<usize> {
 /// # Errors
 ///
 /// Infallible today; the signature matches its caller's so both read the same.
-pub fn at_rev(repo: &Path, rev: &str, path: &str) -> Result<Option<String>> {
-    Ok(crate::git::show(repo, rev, path).ok())
+pub fn at_rev(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    rev: &str,
+    path: &str,
+) -> Result<Option<String>> {
+    Ok(crate::git::show(env, repo, rev, path).ok())
 }
 
 /// Which ids `filter` selects, given the whole ledger.
@@ -496,7 +466,7 @@ pub fn plan(existing: &[Record], incoming: &[Record]) -> Result<(Added, Vec<Reco
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     fn record(id: &str, class: &str) -> Record {
         Record {
             id: id.to_owned(),
@@ -761,21 +731,73 @@ mod tests {
         (repo, declared, row)
     }
 
+    /// A LEDGER AT A REVISION IS READ UNDER THE RUN'S CEILING (26 Dec, ring
+    /// CL1, CLOUD-2904): the committed rows are read from the repository the
+    /// run's own environment finds.
+    ///
+    /// Fails by: `at_rev` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then finds another
+    /// repository's ledger and judges this run against it.
+    #[test]
+    fn a_ledger_at_a_revision_is_read_under_the_runs_ceiling() {
+        let (repo, declared, row) = committed_ledger("defects-ceiling");
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        );
+        assert_eq!(
+            at_rev(&open, &nested, "HEAD", &declared.path).unwrap(),
+            Some(format!("{row}\n")),
+            "the premise: an unfenced run reads it"
+        );
+        assert_eq!(
+            at_rev(&fenced, &nested, "HEAD", &declared.path).unwrap(),
+            None,
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// Fails by: a base dropped, or the committed ledger not read back at it,
     /// so a rewritten row passes the append-only half.
     #[test]
     fn a_row_rewritten_in_the_working_tree_is_found_against_head() {
         let (repo, declared, row) = committed_ledger("defects-gate");
-        assert_eq!(bases(&repo).unwrap(), vec!["HEAD".to_owned()]);
         assert_eq!(
-            at_rev(&repo, "HEAD", &declared.path).unwrap(),
+            bases(&crate::config::ParseCache::off(), &repo).unwrap(),
+            vec!["HEAD".to_owned()]
+        );
+        assert_eq!(
+            at_rev(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                "HEAD",
+                &declared.path
+            )
+            .unwrap(),
             Some(format!("{row}\n"))
         );
-        assert_eq!(at_rev(&repo, "HEAD", "absent.jsonl").unwrap(), None);
-        assert!(gate(&repo, &declared).unwrap().is_empty(), "the premise");
+        assert_eq!(
+            at_rev(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                "HEAD",
+                "absent.jsonl"
+            )
+            .unwrap(),
+            None
+        );
+        assert!(
+            gate(&crate::config::ParseCache::off(), &repo, &declared)
+                .unwrap()
+                .is_empty(),
+            "the premise"
+        );
         let rewritten = record("d-1", "silent-skip").line().unwrap();
         std::fs::write(repo.join(&declared.path), format!("{rewritten}\n")).unwrap();
-        let found = gate(&repo, &declared).unwrap();
+        let found = gate(&crate::config::ParseCache::off(), &repo, &declared).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, NOT_APPEND_ONLY);
         assert_eq!(found[0].line, Some(1));

@@ -1,0 +1,45 @@
+requires = "^1.18"
+summary = "A case record's row reader and writer (`row_of`, `put_row`) take the unit stores the record carries, and the sweep's journal append takes the run's (AU31); only `mutate/schema.rs`, where these names mean these functions"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "row_of",
+    "put_row",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "self.stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "add-leading-argument", functions = [
+    "append",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn row_of(dir: &Path) -> Option<Rows> {
+    units_of(stores, dir, false)?.get(REACH, &key(dir))
+}
+impl CaseRecord<'_> {
+    fn has(self, name: &str) -> bool {
+        let note = "row_of(self.dir)"; // a decoy in a string
+        row_of(self.dir).is_some_and(|files| files.contains_key(name))
+    }
+}
+fn flush(journal: &Mutex<Journal>, line: &str) {
+    held.append(line);
+    append(journal, line);
+}
+"""
+after = """
+fn row_of(stores: &dyn batten_facts::unit_store::Stores, dir: &Path) -> Option<Rows> {
+    units_of(stores, dir, false)?.get(REACH, &key(dir))
+}
+impl CaseRecord<'_> {
+    fn has(self, name: &str) -> bool {
+        let note = "row_of(self.dir)"; // a decoy in a string
+        row_of(self.stores, self.dir).is_some_and(|files| files.contains_key(name))
+    }
+}
+fn flush(journal: &Mutex<Journal>, line: &str) {
+    held.append(line);
+    append(stores, journal, line);
+}
+"""

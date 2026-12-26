@@ -84,19 +84,19 @@ rules contains "review read absent"
 # it retired into `crates/batten/tests/review_answered.rs`, which drives the same
 # two hook calls over the compiled binary. `mutant` resolves a gate's suite by
 # `tests/<gate>.bats`, so there is nothing for it to reach.
-#MUTANT-SUITE crates/batten/tests/it/review_answered.rs
+#MUTANT-SUITE policy:policy/review-answered.rego
 # THE CASE IS ONE THIS MODULE DECIDES, and the first spelling named one it does
 # not. A ready with NO record at all is refused by the typed `receipt` rows in
 # `batten.toml`, not here — both bodies below need a record to reach their
 # count — so killing `readying` left that case green. Measured: it survived.
-#MUTANT ready-unread|s@^\treadying$@\tfalse@|the_measured_shape_a_head_carrying_unresolved_threads_is_refused_naming_the_count
+#MUTANT ready-unread|s@^\treadying$@\tfalse@|test_a_head_with_open_threads_is_refused
 violation contains {
 	"rule": "review answer missing",
 	"verdict": "review answer missing",
 	"subjects": [{"count": record.rows}],
 } if {
 	readying
-	record := input.facts["agent-sourced"]["review-threads-clear"]
+	record = input.facts["agent-sourced"]["review-threads-clear"]
 	record.rows > 0
 }
 
@@ -115,7 +115,7 @@ violation contains {
 	"subjects": [{"count": record.rows}],
 } if {
 	readying
-	record := input.facts["agent-sourced"]["review-happened"]
+	record = input.facts["agent-sourced"]["review-happened"]
 	record.rows == 0
 }
 

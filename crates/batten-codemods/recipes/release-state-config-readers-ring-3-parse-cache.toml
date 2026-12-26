@@ -1,0 +1,21 @@
+requires = "^1.3"
+summary = "Ring 3 of the config readers in release-state (AU26, AU31): each function calling a reader that now takes the run's parse cache takes it too and hands it down; other modules' readers are named qualified; cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/release_state.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "trunk",
+    "crate::committed_stages",
+    "crate::recorder::recorded_for_digest",
+    "crate::rule_loaders::owed_at",
+    "crate::worktree::declared_trunk",
+    "land::red_head_owed",
+    "land::requires_line",
+    "lint::run",
+    "perf::pair",
+    "rule_loaders::owed_at",
+    "super::red_head_owed",
+    "super::requires_line",
+    "worktree::declared_trunk",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

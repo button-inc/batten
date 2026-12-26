@@ -82,8 +82,113 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::{CountChange, FindingKind, Fingerprint, StoredIdentity, compare_to_anchor};
-use crate::rules::Finding;
 use crate::severity::{AdvisoryTier, RuleSeverity, row_for_rule};
+
+/// A single policy finding: the rule that fired and where, as a pointer only.
+///
+/// A finding never carries the matched bytes (non-negotiable rule 4) — only the
+/// rule id and a `path:line` location the caller can open.
+///
+/// The `severity` is the producing rule's — the value the exit contract
+/// consumes: a `deny` finding fails the run, a `warn` finding reports without
+/// failing it (CLOUD-49 promotes it). It rides along for that decision only; it
+/// is **never** an identity input (see [`crate::identity`] — re-rating a
+/// finding must not re-mint it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    /// The [`crate::config_model::Rule::id`] that produced this finding.
+    pub rule: String,
+    /// The ROW this finding belongs to, where that is not [`Finding::rule`]
+    /// (CLOUD-1087).
+    ///
+    /// `None` means "the rule id is the owner", which is true for every kind but
+    /// `policy` — a policy finding reports the PREDICATE's id (CLOUD-832), and a
+    /// module may carry many predicates under one row.
+    ///
+    /// # Why a field and not a lookup
+    ///
+    /// This replaces `Scan::attributed`, a side map keyed on the scope
+    /// fingerprint. Review of #721 raised the same objection twice in two
+    /// shapes — keyed on the predicate id, then keyed on the fingerprint — and
+    /// re-keying a third time answers the instance rather than the class. Both
+    /// rounds were saying that the owner was being INFERRED from a value that
+    /// means something else, when it can simply be RECORDED. A construction
+    /// where a `command` row's id equals a predicate id and its glob equals the
+    /// verdict token mints the same `scope_fingerprint`, so the map could hand
+    /// one row's findings to another; a field cannot collide, because nothing
+    /// is looked up.
+    ///
+    /// [`Finding::rule`] is deliberately untouched and keeps the predicate id:
+    /// reporting and [`crate::waiver::apply`] ask a different question and their
+    /// answer is already right.
+    ///
+    /// Engine-internal — it reaches no pointer and no record, so rule 4 needs no
+    /// new decision here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The producing rule's [`crate::config_model::Rule::severity`], for the exit-contract decision.
+    pub severity: RuleSeverity,
+    /// Where the violation is. A file-scoped kind reports the repo-relative
+    /// path (`/`-separated); a rule-scoped kind — a command whose exit code
+    /// condemns a whole batch rather than one line — reports the rule's `glob`,
+    /// which is the tightest honest pointer available for it.
+    pub path: String,
+    /// The 1-based line number of the offending line, when the kind locates one.
+    /// `None` for a rule-scoped finding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// The finding's identity, minted **engine-side** (CLOUD-164).
+    ///
+    /// Position is deliberately not an input: `line` moves when a neighbour is
+    /// inserted and this does not, which is what lets a store recognise the same
+    /// defect across an edit. Before this field existed the churn pack read the
+    /// matched line and hashed it test-side, which could pin the identity
+    /// *function* but never the extractor — there was none. This is the
+    /// extractor, and deleting that test-side join is how the pack now proves it
+    /// picks the right span.
+    pub identity: crate::identity::StoredIdentity,
+    /// The predicate that settles this finding, captured from the producing rule
+    /// (CLOUD-81). Carried on the finding rather than looked up later, so the
+    /// store never has to reach back into a config it cannot see.
+    pub check: Check,
+    /// The fix, or the stated reason there is none. `None` only for a rule
+    /// [`crate::config_model::Rule::validate`] would have refused; [`crate::findings::record`]
+    /// refuses to store one.
+    pub remediation: Option<Remediation>,
+    /// Which of the producing kind's answers this finding is, where the kind
+    /// has more than one (CLOUD-1787).
+    ///
+    /// `None` for every kind whose findings mean one thing. A `document` row
+    /// has three — the node differs, the node is absent, the document could not
+    /// be read, and now a fourth: there is no document here — and they were
+    /// **computed and then dropped**, reaching only
+    /// [`crate::identity::code_fingerprint`]. So two findings with opposite
+    /// remedies printed the same `path:1 rule-id`, and an author told their
+    /// `tier` was wrong went looking at a `tier` that was correct. That is the
+    /// harm CLOUD-1787 reports first, and it is an OUTPUT defect: the decision
+    /// was always right.
+    ///
+    /// # Still a pointer (rule 4)
+    ///
+    /// A closed vocabulary of `&'static str` tokens the engine owns, never a
+    /// byte of the file. `no-document` says what the reader found, not what the
+    /// file says.
+    ///
+    /// Skipped when absent, so every finding that does not set one serialises
+    /// exactly as it did before — §6 movement is confined to the kind that
+    /// gained the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    /// A policy finding's subjects other than the one [`Finding::path`] holds,
+    /// rendered, in the module's order (CLOUD-2213).
+    ///
+    /// `path` is one slot, so `issue file same` printed `at batten.toml` and
+    /// dropped the row id it judged. These ride the line after the pointer;
+    /// identity, admission and baseline still key on `path` alone, so nothing
+    /// already recorded moves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<String>,
+}
 
 /// How a finding settles itself — the predicate whose verdict clears it
 /// (CLOUD-81).
@@ -571,28 +676,36 @@ fn record_path(store_dir: &Path, fingerprint: Fingerprint) -> PathBuf {
 /// is what lets a new binary run against a store it has not migrated. A record
 /// from the *future* is still absent — that half stays fail-closed, because a
 /// field this binary cannot see is a field it would silently drop on write.
-fn read_record(path: &Path) -> Option<FindingRecord> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let record: FindingRecord = serde_json::from_str(&text).ok()?;
+fn read_record(cache: &crate::config::ParseCache, path: &Path) -> Option<FindingRecord> {
+    let text = cache.files().source_text(path).ok()?;
+    let record: FindingRecord = batten_facts::json::from_str(&text).ok()?;
     (FINDINGS_SCHEMA_MIN..=FINDINGS_SCHEMA)
         .contains(&record.schema)
         .then_some(record)
 }
 
 /// Write one record atomically, so a concurrent worktree never reads a torn file.
-fn write_record(store_dir: &Path, record: &FindingRecord) -> Result<()> {
+fn write_record(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    record: &FindingRecord,
+) -> Result<()> {
+    let files = cache.files();
     let dir = findings_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the findings directory {}", dir.display()))?;
-    let json = serde_json::to_string_pretty(record)?;
+    let json = batten_facts::json::to_string_pretty(record)?;
     let temp = dir.join(format!(
         "{}.{}.tmp",
         record.identity.fingerprint.to_hex(),
         std::process::id()
     ));
-    crate::durable::replace(&temp, format!("{json}\n"))
+    files
+        .replace(&temp, format!("{json}\n").as_bytes())
         .with_context(|| format!("write the finding {}", temp.display()))?;
-    std::fs::rename(&temp, record_path(store_dir, record.identity.fingerprint))
+    files
+        .rename(&temp, &record_path(store_dir, record.identity.fingerprint))
         .with_context(|| format!("publish the finding in {}", dir.display()))?;
     Ok(())
 }
@@ -603,8 +716,28 @@ fn write_record(store_dir: &Path, record: &FindingRecord) -> Result<()> {
 ///
 /// Infallible today; the signature matches [`load_all`] so a caller can handle
 /// both the same way.
-pub fn load_one(store_dir: &Path, fingerprint: Fingerprint) -> Result<Option<FindingRecord>> {
-    Ok(read_record(&record_path(store_dir, fingerprint)))
+pub fn load_one(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    fingerprint: Fingerprint,
+) -> Result<Option<FindingRecord>> {
+    Ok(read_record(cache, &record_path(store_dir, fingerprint)))
+}
+
+/// Whether a record file exists for `fingerprint`, by one `stat` and no read:
+/// what the journal asks of each pending entry on every merge (CLOUD-2820), so
+/// the question must cost no more than the answer is worth. An unreadable file
+/// still counts as present here; [`load_one`] decides whether it parses.
+#[must_use]
+pub fn is_recorded(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    fingerprint: Fingerprint,
+) -> bool {
+    cache
+        .files()
+        .meta(&record_path(store_dir, fingerprint))
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
 }
 
 /// Publish one record.
@@ -615,8 +748,12 @@ pub fn load_one(store_dir: &Path, fingerprint: Fingerprint) -> Result<Option<Fin
 /// # Errors
 ///
 /// Returns an error when the record cannot be written or published.
-pub fn save_one(store_dir: &Path, record: &FindingRecord) -> Result<()> {
-    write_record(store_dir, record)
+pub fn save_one(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    record: &FindingRecord,
+) -> Result<()> {
+    write_record(cache, store_dir, record)
 }
 
 /// Drop one identity's record, if it is there.
@@ -637,9 +774,13 @@ pub fn save_one(store_dir: &Path, record: &FindingRecord) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error when the record exists and cannot be removed.
-pub fn forget(store_dir: &Path, fingerprint: Fingerprint) -> Result<()> {
+pub fn forget(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    fingerprint: Fingerprint,
+) -> Result<()> {
     let path = record_path(store_dir, fingerprint);
-    match std::fs::remove_file(&path) {
+    match cache.files().remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err).with_context(|| format!("remove the record {}", path.display())),
@@ -654,21 +795,74 @@ pub fn forget(store_dir: &Path, fingerprint: Fingerprint) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error only when the findings directory exists but cannot be read.
-pub fn load_all(store_dir: &Path) -> Result<Vec<FindingRecord>> {
+pub fn load_all(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Vec<FindingRecord>> {
     let dir = findings_dir(store_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    // PARSED ONCE WHILE NO RECORD CHANGES (CLOUD-2813). Measured: one `stop`
+    // called this from six sites and opened the 689-file store about 3,560
+    // times, re-parsing every record five times over, at 316 ms against a 100 ms
+    // budget. The memo is keyed by every record file's size and mtime, never by
+    // the directory's mtime alone: a record rewritten in place leaves the
+    // directory's mtime where it was, and with verbs run in process (CLOUD-2904)
+    // a directory stamp served one verb another's stale store. A stat per file
+    // costs no parse. The memo lives on the run's parse cache (AU30, AU31): two
+    // runs in one process, each with its own filesystem, never answer from each
+    // other's store. Nothing persists past the run: crash-only holds.
+    let files = cache.files();
+    let Ok(names) = files.list(&dir) else {
         // No findings recorded yet is the ordinary first-run case.
         return Ok(Vec::new());
     };
-    let mut found: Vec<FindingRecord> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    let mut stamp: Stamp = names
+        .into_iter()
+        .map(|name| dir.join(name))
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|path| read_record(&path))
+        .map(|path| {
+            let seen = files.identity(&path);
+            (path, seen)
+        })
+        .collect();
+    stamp.sort();
+    let memo = cache.findings_memo();
+    if let Some(found) = memo.lock().ok().and_then(|memo| {
+        memo.get(&dir)
+            .filter(|(seen, _)| *seen == stamp)
+            .map(|(_, records)| records.clone())
+    }) {
+        return Ok(found);
+    }
+    let mut found: Vec<FindingRecord> = stamp
+        .iter()
+        .filter_map(|(path, _)| read_record(cache, path))
         .collect();
     found.sort_by_key(|a| a.identity.fingerprint);
+    if let Ok(mut memo) = memo.lock() {
+        memo.insert(dir, (stamp, found.clone()));
+    }
     Ok(found)
 }
+
+/// Whether the store holds any finding [`load_all`] would return, stopping at
+/// the first record that reads: a yes-or-no question parses one record, not
+/// the store. A torn or future-schema file is not a record here either.
+#[must_use]
+pub fn any(cache: &crate::config::ParseCache, store_dir: &Path) -> bool {
+    let dir = findings_dir(store_dir);
+    cache.files().list(&dir).is_ok_and(|names| {
+        names
+            .into_iter()
+            .map(|name| dir.join(name))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .any(|path| read_record(cache, &path).is_some())
+    })
+}
+
+/// [`load_all`]'s memo, held on the run's parse cache: each store directory's
+/// records, with the per-file stamp they were read at.
+pub type Memo = BTreeMap<PathBuf, (Stamp, Vec<FindingRecord>)>;
+
+/// Each record file of a store, sorted, with the change identity its
+/// filesystem reported when it was read ([`crate::fsio::files::Files::identity`]).
+pub type Stamp = Vec<(PathBuf, Option<(String, std::time::Duration)>)>;
 
 /// What one `record` call changed, as pointer-only counts.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -717,7 +911,7 @@ pub struct Recorded {
 /// that is the deny channel. Returns an error when a record cannot be read or
 /// written.
 pub fn record(
-    store_dir: &Path,
+    (cache, store_dir): (&crate::config::ParseCache, &Path),
     context: &Context,
     commit: &str,
     worktree: Option<&str>,
@@ -756,7 +950,7 @@ pub fn record(
     for (identity, (count, finding)) in counted {
         seen.insert(identity.fingerprint);
         let path = record_path(store_dir, identity.fingerprint);
-        let mut existing = read_record(&path).unwrap_or_else(|| {
+        let mut existing = read_record(cache, &path).unwrap_or_else(|| {
             summary.minted += 1;
             FindingRecord {
                 schema,
@@ -788,14 +982,14 @@ pub fn record(
             path: finding.path.clone(),
             line: finding.line,
         });
-        write_record(store_dir, &existing)?;
+        write_record(cache, store_dir, &existing)?;
         summary.updated += 1;
     }
 
     // Anything this context recorded before and did not see now is observed at
     // zero HERE — *if its rule looked*. Not deleted: another context may still
     // be seeing it, and the record is what carries that.
-    for mut existing in load_all(store_dir)? {
+    for mut existing in load_all(cache, store_dir)? {
         if seen.contains(&existing.identity.fingerprint) {
             continue;
         }
@@ -843,7 +1037,7 @@ pub fn record(
                 path,
                 line,
             });
-            write_record(store_dir, &existing)?;
+            write_record(cache, store_dir, &existing)?;
             summary.held += 1;
             continue;
         }
@@ -859,7 +1053,7 @@ pub fn record(
             path,
             line,
         });
-        write_record(store_dir, &existing)?;
+        write_record(cache, store_dir, &existing)?;
         summary.resolved += 1;
     }
 
@@ -918,6 +1112,7 @@ pub struct Advisory {
 ///
 /// Returns an error when the record cannot be read or written.
 pub fn record_advisory(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     context: &Context,
     commit: &str,
@@ -927,7 +1122,7 @@ pub fn record_advisory(
 ) -> Result<Recorded> {
     let mut summary = Recorded::default();
     let path = record_path(store_dir, advisory.identity.fingerprint);
-    let mut existing = read_record(&path).unwrap_or_else(|| {
+    let mut existing = read_record(cache, &path).unwrap_or_else(|| {
         summary.minted += 1;
         FindingRecord {
             schema,
@@ -958,7 +1153,7 @@ pub fn record_advisory(
         path: advisory.path.clone(),
         line: advisory.line,
     });
-    write_record(store_dir, &existing)?;
+    write_record(cache, store_dir, &existing)?;
     summary.updated += 1;
     Ok(summary)
 }
@@ -988,7 +1183,7 @@ pub fn record_advisory(
 ///
 /// Returns an error when the record cannot be read or written.
 pub fn record_sequence(
-    store_dir: &Path,
+    (cache, store_dir): (&crate::config::ParseCache, &Path),
     context: &Context,
     commit: &str,
     worktree: Option<&str>,
@@ -998,7 +1193,7 @@ pub fn record_sequence(
 ) -> Result<Recorded> {
     let mut summary = Recorded::default();
     let path = record_path(store_dir, advisory.identity.fingerprint);
-    let existing = read_record(&path);
+    let existing = read_record(cache, &path);
     let raised = matches!(observation, Observation::Observed(count) if count > 0);
     let mut record = match existing {
         Some(record) => record,
@@ -1035,7 +1230,7 @@ pub fn record_sequence(
         path: advisory.path.clone(),
         line: advisory.line,
     });
-    write_record(store_dir, &record)?;
+    write_record(cache, store_dir, &record)?;
     match observation {
         Observation::Observed(0) => summary.resolved += 1,
         Observation::Observed(_) => summary.updated += 1,
@@ -1049,13 +1244,17 @@ pub fn record_sequence(
 /// # Errors
 ///
 /// Returns an error when a record cannot be read, written, or removed.
-pub fn gc(store_dir: &Path, live: &BTreeSet<Context>) -> Result<usize> {
+pub fn gc(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    live: &BTreeSet<Context>,
+) -> Result<usize> {
     let mut dropped = 0;
-    for mut record in load_all(store_dir)? {
+    for mut record in load_all(cache, store_dir)? {
         let before = record.instances.len();
         if record.retain_live(live) {
             if record.instances.len() != before {
-                write_record(store_dir, &record)?;
+                write_record(cache, store_dir, &record)?;
                 dropped += before - record.instances.len();
             }
             continue;
@@ -1063,7 +1262,9 @@ pub fn gc(store_dir: &Path, live: &BTreeSet<Context>) -> Result<usize> {
         // Every context this finding was seen in is gone, so nothing is left to
         // observe it. The record goes with them.
         let path = record_path(store_dir, record.identity.fingerprint);
-        std::fs::remove_file(&path)
+        cache
+            .files()
+            .remove_file(&path)
             .with_context(|| format!("remove the finding {}", path.display()))?;
         dropped += before;
     }
@@ -1143,10 +1344,17 @@ pub fn pointer_lines(records: &[FindingRecord]) -> Vec<String> {
     lines
 }
 
+/// Convert a byte offset into a 1-based line number.
+pub(crate) fn line_of(text: &str, offset: usize) -> usize {
+    text.get(..offset)
+        .map_or(1, |prefix| prefix.matches('\n').count() + 1)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::identity::{FindingKind, SpanNormalization, code_fingerprint};
 
     fn identity_for(rule: &str, path: &str, span: &str) -> StoredIdentity {
@@ -1167,17 +1375,19 @@ mod tests {
         }
     }
 
-    /// A scratch store directory, the same idiom [`crate::journal`]'s suite
-    /// uses: one convention for one need, rather than two suites inventing two.
+    /// A store directory on the case's own filesystem ([`held_cache`]): a path
+    /// only, since the store makes its directory on first write and nothing of
+    /// it reaches the disk.
     fn store(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "batten-findings-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        PathBuf::from(format!("/batten-findings-case/{name}"))
+    }
+
+    /// The case's run: a parse cache over a fresh in-memory filesystem (AU31),
+    /// so no case reads or writes the disk and no two cases share a store or
+    /// the store's memo.
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
     }
 
     fn finding_for(severity: RuleSeverity) -> Finding {
@@ -1205,8 +1415,15 @@ mod tests {
     /// which is the thing CLOUD-80 §7 asks to be byte-identical across
     /// observations. A `PartialEq` over a deserialized enum cannot see a write
     /// path that re-serialized the field differently.
-    fn stored_tier_bytes(dir: &Path, fingerprint: Fingerprint) -> String {
-        let text = std::fs::read_to_string(record_path(dir, fingerprint)).unwrap();
+    fn stored_tier_bytes(
+        cache: &crate::config::ParseCache,
+        dir: &Path,
+        fingerprint: Fingerprint,
+    ) -> String {
+        let text = cache
+            .files()
+            .source_text(&record_path(dir, fingerprint))
+            .unwrap();
         text.lines()
             .find(|line| line.trim_start().starts_with("\"tier\""))
             .expect("the record persists a tier")
@@ -1226,6 +1443,39 @@ mod tests {
             remediation: Some(Remediation::NoFix("fixture".to_owned())),
             instances,
         }
+    }
+
+    /// A record rewritten IN PLACE is read back as written, by the same process
+    /// that read it before: the rewrite leaves the directory's mtime where it
+    /// was, so a memo keyed by that mtime served the old record (with verbs run
+    /// in process, `enforce_journal`'s settled record read back unsettled).
+    ///
+    /// Fails by: [`load_all`]'s memo keyed by the directory alone.
+    #[test]
+    fn a_record_rewritten_in_place_is_read_back_as_written() {
+        let cache = held_cache();
+        let dir = store("rewritten-in-place");
+        let unsettled = record_of(vec![]);
+        save_one(&cache, &dir, &unsettled).unwrap();
+        assert_eq!(load_all(&cache, &dir).unwrap()[0].disposition, None);
+        let settled = FindingRecord {
+            disposition: Some(Disposition::RejectedByDesign),
+            ..unsettled.clone()
+        };
+        cache
+            .files()
+            .replace(
+                &record_path(&dir, unsettled.identity.fingerprint),
+                batten_facts::json::to_string_pretty(&settled)
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            load_all(&cache, &dir).unwrap()[0].disposition,
+            Some(Disposition::RejectedByDesign),
+            "the in-place rewrite is what the next read returns"
+        );
     }
 
     #[test]
@@ -1496,14 +1746,14 @@ mod tests {
         // The identity is serialized from the real type rather than hand-written,
         // so this fixture cannot drift from what the store actually writes; the
         // point of the test is the three fields schema 1 does NOT carry.
-        let legacy = serde_json::json!({
+        let legacy = batten_facts::json::json!({
             "schema": FINDINGS_SCHEMA_MIN,
-            "identity": serde_json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
+            "identity": batten_facts::json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
             "rule": "r",
             "severity": "deny",
             "instances": [],
         });
-        let record: FindingRecord = serde_json::from_value(legacy).unwrap();
+        let record: FindingRecord = batten_facts::json::from_value(legacy).unwrap();
         assert_eq!(record.schema, FINDINGS_SCHEMA_MIN);
         assert_eq!(record.disposition, None, "unsettled, not invented");
         assert_eq!(
@@ -1520,6 +1770,7 @@ mod tests {
 
     #[test]
     fn an_nth_observation_never_re_tiers_the_stored_record() {
+        let cache = held_cache();
         // CLOUD-80 §7, over the STORE rather than over a struct. The in-memory
         // sibling above drives `upsert` directly, so it can never see the two
         // ways a stored tier could actually move: a write path that re-derives
@@ -1544,7 +1795,7 @@ mod tests {
                 // occurrence count rather than n records.
                 let findings = vec![finding.clone(); usize::try_from(n).unwrap()];
                 record(
-                    &dir,
+                    (&cache, &dir),
                     &context,
                     &"0".repeat(40),
                     None,
@@ -1554,7 +1805,7 @@ mod tests {
                 )
                 .unwrap();
 
-                let stored = load_one(&dir, fingerprint).unwrap().unwrap();
+                let stored = load_one(&cache, &dir, fingerprint).unwrap().unwrap();
                 assert_eq!(
                     stored.tier,
                     expected,
@@ -1563,7 +1814,7 @@ mod tests {
                 );
                 // Byte-identical to the first observation, not merely equal:
                 // the stored bytes are the compatibility surface (§6).
-                let bytes = stored_tier_bytes(&dir, fingerprint);
+                let bytes = stored_tier_bytes(&cache, &dir, fingerprint);
                 match &first_bytes {
                     None => first_bytes = Some(bytes),
                     Some(first) => assert_eq!(&bytes, first, "the stored tier bytes moved"),
@@ -1576,13 +1827,12 @@ mod tests {
                     "the count is the axis that moves"
                 );
             }
-
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
     fn a_re_rated_rule_never_re_tiers_a_settled_finding() {
+        let cache = held_cache();
         // "Escalation on re-touch is absent" in its sharpest form. Severity is
         // not an identity input, so re-rating a rule routes the next scan to
         // the SAME record — and `record` reuses that record rather than
@@ -1592,23 +1842,23 @@ mod tests {
         let dir = store("re-rated");
         let context = Context::new("refs/heads/a");
         let commit = "0".repeat(40);
-        let fingerprint = finding_for(RuleSeverity::Warn).identity.fingerprint;
+        let fingerprint = finding_for(RuleSeverity::Advise).identity.fingerprint;
 
         record(
-            &dir,
+            (&cache, &dir),
             &context,
             &commit,
             None,
-            &[finding_for(RuleSeverity::Warn)],
+            &[finding_for(RuleSeverity::Advise)],
             FINDINGS_SCHEMA,
             &all_evaluated(),
         )
         .unwrap();
-        let minted = load_one(&dir, fingerprint).unwrap().unwrap();
+        let minted = load_one(&cache, &dir, fingerprint).unwrap().unwrap();
         assert_eq!(minted.tier, AdvisoryTier::Caution);
 
         record(
-            &dir,
+            (&cache, &dir),
             &context,
             &commit,
             None,
@@ -1617,7 +1867,7 @@ mod tests {
             &all_evaluated(),
         )
         .unwrap();
-        let after = load_one(&dir, fingerprint).unwrap().unwrap();
+        let after = load_one(&cache, &dir, fingerprint).unwrap().unwrap();
         assert_eq!(
             after.tier,
             AdvisoryTier::Caution,
@@ -1625,15 +1875,14 @@ mod tests {
         );
         assert_eq!(
             after.severity,
-            RuleSeverity::Warn,
+            RuleSeverity::Advise,
             "the recorded severity is the one the finding was minted under"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_finding_clears_when_the_rule_looked_and_no_longer_finds_it() {
+        let cache = held_cache();
         // Acceptance (a), CLOUD-81. The rule ran and produced nothing, so its
         // silence IS evidence: the instance resolves to zero, recorded against
         // this identity in this context. This is the self-clear.
@@ -1644,7 +1893,7 @@ mod tests {
         let fingerprint = finding.identity.fingerprint;
 
         record(
-            &dir,
+            (&cache, &dir),
             &context,
             &commit,
             None,
@@ -1656,7 +1905,7 @@ mod tests {
 
         // The same rule, evaluated again, finding nothing.
         let after = record(
-            &dir,
+            (&cache, &dir),
             &context,
             &commit,
             None,
@@ -1668,7 +1917,7 @@ mod tests {
         assert_eq!(after.resolved, 1, "an evaluated absence is a clear");
         assert_eq!(after.held, 0);
         assert_eq!(
-            load_one(&dir, fingerprint)
+            load_one(&cache, &dir, fingerprint)
                 .unwrap()
                 .unwrap()
                 .instance(&context)
@@ -1677,12 +1926,11 @@ mod tests {
             Observation::Observed(0),
             "the clear is recorded against the identity, in this context"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_rule_that_did_not_evaluate_never_clears_its_findings() {
+        let cache = held_cache();
         // Acceptance (b), and the fail-open this issue exists to close. A rule
         // whose glob matched nothing reports exactly what a clean rule reports —
         // nothing — so absence alone cannot be the clear. Before this, every
@@ -1700,7 +1948,7 @@ mod tests {
             let rule = finding.rule.clone();
 
             record(
-                &dir,
+                (&cache, &dir),
                 &context,
                 &commit,
                 None,
@@ -1712,7 +1960,7 @@ mod tests {
 
             let not_evaluated = BTreeMap::from([(rule, why)]);
             let after = record(
-                &dir,
+                (&cache, &dir),
                 &context,
                 &commit,
                 None,
@@ -1724,7 +1972,7 @@ mod tests {
             assert_eq!(after.resolved, 0, "a silence that is not evidence");
             assert_eq!(after.held, 1);
 
-            let stored = load_one(&dir, fingerprint).unwrap().unwrap();
+            let stored = load_one(&cache, &dir, fingerprint).unwrap().unwrap();
             let observed = stored.instance(&context).unwrap().occurrences;
             assert_eq!(
                 observed,
@@ -1740,13 +1988,12 @@ mod tests {
                 observed.compare(1).is_none(),
                 "a caller comparing this must hold, never resolve"
             );
-
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
     fn a_finding_with_no_remediation_is_refused_at_ingest() {
+        let cache = held_cache();
         // Acceptance (c)/(d). `rules::validate` already refuses the rule that
         // would produce one, so reaching the store means a producer inside this
         // crate skipped a column — refused rather than stored, because a finding
@@ -1757,7 +2004,7 @@ mod tests {
             ..finding_for(RuleSeverity::Deny)
         };
         let err = record(
-            &dir,
+            (&cache, &dir),
             &Context::new("refs/heads/a"),
             &"0".repeat(40),
             None,
@@ -1780,11 +2027,9 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("no_fix_reason"), "it names the remedy");
         assert!(
-            load_all(&dir).unwrap().is_empty(),
+            load_all(&cache, &dir).unwrap().is_empty(),
             "and nothing was stored on the way to refusing"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1793,16 +2038,16 @@ mod tests {
         // reads as exactly what it is — checkless. Defaulting a check here would
         // invent a verdict during a read, so absence stays absence and the drain
         // (CLOUD-79/82) refuses on this predicate rather than re-typing it.
-        let legacy = serde_json::json!({
+        let legacy = batten_facts::json::json!({
             "schema": 2,
-            "identity": serde_json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
+            "identity": batten_facts::json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
             "rule": "r",
             "severity": "deny",
             "tier": "warning",
             "presentation": "shown",
             "instances": [],
         });
-        let record: FindingRecord = serde_json::from_value(legacy).unwrap();
+        let record: FindingRecord = batten_facts::json::from_value(legacy).unwrap();
         assert_eq!(record.check, None);
         assert_eq!(record.remediation, None);
         assert!(!record.is_emittable(), "checkless is not emittable");
@@ -1880,27 +2125,43 @@ mod tests {
     // fingerprint nothing can re-derive — so nothing would ever clear it.
     #[test]
     fn forgetting_a_record_is_absent_safe_and_leaves_its_siblings() {
+        let cache = held_cache();
         let dir = store("forget");
         let kept = record_of(vec![instance("refs/heads/a", Observation::Observed(1))]);
         let mut dropped = kept.clone();
         dropped.identity = identity_for("r", "src/b.rs", "TODO");
-        save_one(&dir, &kept).unwrap();
-        save_one(&dir, &dropped).unwrap();
+        save_one(&cache, &dir, &kept).unwrap();
+        save_one(&cache, &dir, &dropped).unwrap();
 
-        forget(&dir, dropped.identity.fingerprint).unwrap();
+        forget(&cache, &dir, dropped.identity.fingerprint).unwrap();
         assert!(
-            load_one(&dir, dropped.identity.fingerprint)
+            load_one(&cache, &dir, dropped.identity.fingerprint)
                 .unwrap()
                 .is_none(),
             "the rotated-away identity is gone"
         );
         assert!(
-            load_one(&dir, kept.identity.fingerprint).unwrap().is_some(),
+            load_one(&cache, &dir, kept.identity.fingerprint)
+                .unwrap()
+                .is_some(),
             "and only that one"
         );
-        forget(&dir, dropped.identity.fingerprint)
+        forget(&cache, &dir, dropped.identity.fingerprint)
             .expect("forgetting an absent record is success, which is what lets a join replay");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fails by: a fingerprint with no record file answered as recorded, or a
+    /// published one answered as absent.
+    #[test]
+    fn is_recorded_answers_by_the_record_file_alone() {
+        let cache = held_cache();
+        let dir = store("is-recorded");
+        let saved = record_of(vec![instance("refs/heads/a", Observation::Observed(1))]);
+        let mut absent = saved.clone();
+        absent.identity = identity_for("r", "src/never.rs", "TODO");
+        save_one(&cache, &dir, &saved).unwrap();
+        assert!(is_recorded(&cache, &dir, saved.identity.fingerprint));
+        assert!(!is_recorded(&cache, &dir, absent.identity.fingerprint));
     }
 
     // A flap suppression is the engine withholding a finding, so it must be
@@ -1941,6 +2202,7 @@ mod tests {
     /// occurrence count, not advanced by one per event.
     #[test]
     fn a_scan_counts_its_mints_its_updates_and_each_occurrence() {
+        let cache = held_cache();
         let dir = store("scan-counts");
         let context = Context::new("refs/heads/a");
         let twice = [
@@ -1948,7 +2210,7 @@ mod tests {
             finding_for(RuleSeverity::Deny),
         ];
         let first = record(
-            &dir,
+            (&cache, &dir),
             &context,
             &"0".repeat(40),
             None,
@@ -1958,22 +2220,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!((first.minted, first.updated), (1, 1));
-        let stored = load_one(&dir, twice[0].identity.fingerprint)
+        let stored = load_one(&cache, &dir, twice[0].identity.fingerprint)
             .unwrap()
             .unwrap();
         assert_eq!(
             stored.instance(&context).unwrap().occurrences,
             Observation::Observed(2)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fails by: the judge door's mint or update not counted once each.
     #[test]
     fn the_judge_door_counts_one_mint_and_one_update_per_call() {
+        let cache = held_cache();
         let dir = store("advisory-counts");
         let context = Context::new("refs/heads/a");
         let first = record_advisory(
+            &cache,
             &dir,
             &context,
             &"0".repeat(40),
@@ -1984,6 +2247,7 @@ mod tests {
         .unwrap();
         assert_eq!((first.minted, first.updated), (1, 1));
         let again = record_advisory(
+            &cache,
             &dir,
             &context,
             &"0".repeat(40),
@@ -1993,20 +2257,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!((again.minted, again.updated), (0, 1));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fails by: a clear minting a record nobody raised, a raise not minting
     /// one, or a re-evaluation counted under the wrong answer.
     #[test]
     fn the_sequence_door_mints_only_on_a_raise_and_counts_each_answer() {
+        let cache = held_cache();
         let dir = store("sequence-counts");
         let context = Context::new("refs/heads/a");
         let commit = "0".repeat(40);
         let fingerprint = advisory().identity.fingerprint;
         let at = |observation: Observation| {
             record_sequence(
-                &dir,
+                (&cache, &dir),
                 &context,
                 &commit,
                 None,
@@ -2018,23 +2282,23 @@ mod tests {
         };
         assert_eq!(at(Observation::Observed(0)), Recorded::default());
         assert!(
-            load_one(&dir, fingerprint).unwrap().is_none(),
+            load_one(&cache, &dir, fingerprint).unwrap().is_none(),
             "never raised"
         );
         let raised = at(Observation::Observed(1));
         assert_eq!((raised.minted, raised.updated), (1, 1));
-        assert!(load_one(&dir, fingerprint).unwrap().is_some());
+        assert!(load_one(&cache, &dir, fingerprint).unwrap().is_some());
         let held = at(Observation::NotObserved(NotObserved::RuleSkipped));
         assert_eq!((held.minted, held.held), (0, 1));
         let cleared = at(Observation::Observed(0));
         assert_eq!(cleared.resolved, 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fails by: a dead ref's instance not counted, or not written away, or a
     /// record left with no live ref kept.
     #[test]
     fn gc_counts_every_instance_it_drops() {
+        let cache = held_cache();
         let dir = store("gc-counts");
         let partly = record_of(vec![
             instance("refs/heads/live", Observation::Observed(1)),
@@ -2045,31 +2309,33 @@ mod tests {
             instance("refs/heads/dead", Observation::Observed(1)),
         ]);
         wholly.identity = identity_for("r", "src/b.rs", "TODO");
-        save_one(&dir, &partly).unwrap();
-        save_one(&dir, &wholly).unwrap();
+        save_one(&cache, &dir, &partly).unwrap();
+        save_one(&cache, &dir, &wholly).unwrap();
         let live = BTreeSet::from([Context::new("refs/heads/live")]);
-        assert_eq!(gc(&dir, &live).unwrap(), 3);
-        let kept = load_one(&dir, partly.identity.fingerprint)
+        assert_eq!(gc(&cache, &dir, &live).unwrap(), 3);
+        let kept = load_one(&cache, &dir, partly.identity.fingerprint)
             .unwrap()
             .unwrap();
         assert_eq!(kept.instances.len(), 1);
         assert!(
-            load_one(&dir, wholly.identity.fingerprint)
+            load_one(&cache, &dir, wholly.identity.fingerprint)
                 .unwrap()
                 .is_none()
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fails by: a removal that failed for any reason but absence read as one
     /// that succeeded.
     #[test]
     fn forgetting_a_record_that_cannot_be_removed_is_an_error() {
+        let cache = held_cache();
         let dir = store("forget-blocked");
         let fingerprint = identity_for("r", "src/a.rs", "TODO").fingerprint;
-        std::fs::create_dir_all(record_path(&dir, fingerprint)).unwrap();
-        assert!(forget(&dir, fingerprint).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+        cache
+            .files()
+            .create_dir_all(&record_path(&dir, fingerprint))
+            .unwrap();
+        assert!(forget(&cache, &dir, fingerprint).is_err());
     }
 
     /// Fails by: a pointer line emptied, or a declared ref keyed wrongly.
@@ -2113,5 +2379,18 @@ mod tests {
         assert_eq!(Disposition::RejectedWrong.as_str(), "rejected-wrong");
         assert_eq!(Disposition::RejectedByDesign.as_str(), "rejected-by-design");
         assert_eq!(Disposition::Acted.as_str(), "acted");
+    }
+
+    /// Fails by: a fingerprint with no record file answered as recorded, which
+    /// tells the journal's merge an entry is already filed when it is not.
+    #[test]
+    fn only_a_saved_fingerprint_is_recorded() {
+        let cache = held_cache();
+        let dir = store("is-recorded");
+        let saved = record_of(vec![instance("refs/heads/a", Observation::Observed(1))]);
+        let absent = identity_for("r", "src/absent.rs", "TODO");
+        save_one(&cache, &dir, &saved).unwrap();
+        assert!(is_recorded(&cache, &dir, saved.identity.fingerprint));
+        assert!(!is_recorded(&cache, &dir, absent.fingerprint));
     }
 }

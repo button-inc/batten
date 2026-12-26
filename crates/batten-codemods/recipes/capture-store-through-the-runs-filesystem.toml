@@ -1,0 +1,117 @@
+requires = "^1.16"
+summary = "The capture store's sealed records, views, call log, eviction and lookup take the run's filesystem (AU31): every function of the store is handed it, never the disk behind the run's back"
+edition = "2024"
+roots = ["crates/batten/src/capture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "create_store_dir",
+    "store",
+    "store_as",
+    "store_in",
+    "store_in_as",
+    "open_staging",
+    "store_file_in",
+    "store_file",
+    "read",
+    "read_in",
+    "copy_to",
+    "copy_in",
+    "open",
+    "stored_len",
+    "view",
+    "result_view",
+    "result_view_spilled",
+    "write_view_index",
+    "view_field",
+    "view_range",
+    "copy_counted",
+    "pretty_json",
+    "is_view",
+    "streams_pointer",
+    "list",
+    "list_in",
+    "evict_to_budget",
+    "evict_to_budget_in",
+    "evict_to_budget_in_keeping",
+    "older_than",
+    "record_escape",
+    "record_call",
+    "record_call_as",
+    "record_call_in",
+    "record_call_in_as",
+    "take_call_lock",
+    "bound_calls",
+    "trim_calls",
+    "next_order",
+    "read_calls",
+    "calls",
+    "calls_in",
+    "find",
+    "find_in",
+    "find_any_tool",
+    "find_in_filtered",
+    "prune",
+    "super::store",
+    "super::store_in",
+    "super::read",
+    "super::read_in",
+    "super::list",
+    "super::list_in",
+    "super::view",
+    "super::result_view",
+    "super::result_view_spilled",
+    "super::is_view",
+    "super::record_call_in",
+    "super::calls_in",
+    "super::find_in",
+    "super::evict_to_budget_in",
+    "super::evict_to_budget_in_keeping",
+    "super::store_file_in",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+pub fn store_in(dir: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
+    let note = "store_in(dir, stream, bytes)"; // a decoy in a string
+    create_store_dir(dir)?;
+    todo()
+}
+fn create_store_dir(dir: &Path) -> Result<()> {
+    Ok(())
+}
+pub fn read_in(dir: &Path, capture: &Capture) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(dir)?; // a longer path, kept
+    todo()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stored() {
+        let capture = super::store_in(&dir, Stream::Stdout, b"x").unwrap();
+        assert!(read_in(&dir, &capture).is_ok());
+    }
+}
+"""
+after = """
+pub fn store_in(files: &dyn crate::fsio::files::Files, dir: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
+    let note = "store_in(dir, stream, bytes)"; // a decoy in a string
+    create_store_dir(files, dir)?;
+    todo()
+}
+fn create_store_dir(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<()> {
+    Ok(())
+}
+pub fn read_in(files: &dyn crate::fsio::files::Files, dir: &Path, capture: &Capture) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(dir)?; // a longer path, kept
+    todo()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stored() {
+        let capture = super::store_in(&crate::fsio::files::Disk, &dir, Stream::Stdout, b"x").unwrap();
+        assert!(read_in(&crate::fsio::files::Disk, &dir, &capture).is_ok());
+    }
+}
+"""

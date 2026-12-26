@@ -31,9 +31,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use batten::config_model::Rule;
+use batten::findings::Finding;
 use batten::identity::{self, CountChange, Fingerprint};
-use batten::rules::{self, Finding, Rule};
-use batten::{Config, config};
+use batten::rules;
+use batten::{Config, loader::config};
 
 use common::Fixture;
 
@@ -54,8 +56,13 @@ pattern = \"TODO\"
 /// Rules as a consumer declares them — parsed from TOML rather than built as
 /// structs, so a fixture cannot pass against a rule the loader would reject.
 fn rules_of(text: &str) -> Vec<Rule> {
-    let config: Config = config::parse(text, "identity-churn fixture").unwrap();
-    config.rules
+    let config: Config = config::parse(
+        &batten::loader::config::ParseCache::off(),
+        text,
+        "identity-churn fixture",
+    )
+    .unwrap();
+    config.rules().to_vec()
 }
 
 /// One scan of a tree: what the engine found, and the identity multiset those
@@ -78,6 +85,7 @@ impl Scan {
     fn of(root: &Path, rules: &[Rule]) -> Self {
         let verdicts = common::verdicts_in(root);
         let findings = rules::run_static(
+            &batten::loader::config::ParseCache::off(),
             rules,
             &[],
             batten::policy::Vocabulary {

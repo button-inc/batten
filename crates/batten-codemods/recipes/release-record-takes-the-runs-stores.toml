@@ -1,0 +1,31 @@
+requires = "^1.16"
+summary = "`release record` takes where the run keeps its unit stores (AU31); `run_record` names `receipt record`'s entry too, so only this file's"
+edition = "2024"
+roots = ["crates/batten/src/release.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_record",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn run_record(files: &dyn Files, root: &Path) -> Result<ExitCode> {
+    crate::record::store_named(stores, files, root, "release", b"ok")?;
+    Ok(ExitCode::Ok)
+}
+pub fn run(files: &dyn Files, root: &Path) -> Result<ExitCode> {
+    let note = "run_record(files, root)"; // a decoy in a string
+    run_record(files, root)
+}
+"""
+after = """
+pub fn run_record(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Result<ExitCode> {
+    crate::record::store_named(stores, files, root, "release", b"ok")?;
+    Ok(ExitCode::Ok)
+}
+pub fn run(files: &dyn Files, root: &Path) -> Result<ExitCode> {
+    let note = "run_record(files, root)"; // a decoy in a string
+    run_record(stores, files, root)
+}
+"""

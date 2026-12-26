@@ -1,0 +1,28 @@
+requires = "^1.19"
+summary = "The `perf` verb hands the run's parse cache to `perf::invocation` and `perf::compare` (CLOUD-2904 AU30), whose environment reads `perf-reads-take-the-runs-environment` moved onto the run; only the qualified calls are named, since `lib.rs` holds bare functions of other `perf` names"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "perf::invocation",
+    "perf::compare",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]
+
+[[fixtures]]
+before = """
+fn run_perf(cache: &config::ParseCache, root: &Path, text: &str) {
+    let measured = perf::invocation(root);
+    let compared = perf::compare(text);
+    let other = shape::compare(text);
+    let note = "perf::compare(text)";
+}
+"""
+after = """
+fn run_perf(cache: &config::ParseCache, root: &Path, text: &str) {
+    let measured = perf::invocation(cache, root);
+    let compared = perf::compare(cache, text);
+    let other = shape::compare(text);
+    let note = "perf::compare(text)";
+}
+"""

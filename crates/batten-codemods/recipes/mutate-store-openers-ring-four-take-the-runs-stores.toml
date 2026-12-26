@@ -1,0 +1,78 @@
+requires = "^1.18"
+summary = "The fourth ring of the mutation sweep's unit-store callers takes where the run keeps its unit stores (AU31): the sweep's stage readers, the case recorders and sealers, the carry and the census; `mutate cargo`, the reach seed and the in-flight publisher bind them from the run's parse cache; cases hand the disk set until they own an in-memory one"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/mutate_schema.rs",
+  "crates/batten/tests/it/step_journal.rs",
+  "crates/batten/tests/it/receipt_conformance_traced.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "swept_in",
+    "batten::mutate::schema::swept_in",
+    "seal_tested",
+    "schema::seal_tested",
+    "write_case_record",
+    "batten::mutate::schema::write_case_record",
+    "recorded_and_caught",
+    "super::recorded_and_caught",
+    "held_census_over",
+    "mutate::resume::held_census_over",
+    "judge_handbacks",
+    "packed_built",
+    "prebuilt",
+    "control_red",
+    "judge_with",
+    "record_into",
+    "finished_passing",
+    "dropped_because",
+    "carry_counted",
+    "digests_now",
+    "retest_carried",
+    "kept_case",
+    "collect_dirs",
+    "seal_dir",
+    "keep_leftovers",
+    "filtered_config",
+    "seal_while_running",
+    "suite_watched",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "bind-at-entry", within = [
+    "run_reach_seed",
+    "run_mutate_cargo",
+    "publish_in_flight",
+  ], statement = "let stores = cache.stores();" },
+]
+
+[[fixtures]]
+before = """
+fn kept_case(dir: &Path) -> bool {
+    finished_passing(stores, dir)
+}
+fn run_mutate_cargo(cache: &config::ParseCache, root: &Path) -> bool {
+    let note = "kept_case(root)"; // a decoy in a string
+    kept_case(root) && passed_whole(stores, None)
+}
+fn other(root: &Path) -> bool {
+    // kept_case(root) in a comment
+    x::kept_case(root)
+}
+"""
+after = """
+fn kept_case(stores: &dyn batten_facts::unit_store::Stores, dir: &Path) -> bool {
+    finished_passing(stores, dir)
+}
+fn run_mutate_cargo(cache: &config::ParseCache, root: &Path) -> bool {
+    let stores = cache.stores();
+    let note = "kept_case(root)"; // a decoy in a string
+    kept_case(stores, root) && passed_whole(stores, None)
+}
+fn other(root: &Path) -> bool {
+    // kept_case(root) in a comment
+    x::kept_case(root)
+}
+"""

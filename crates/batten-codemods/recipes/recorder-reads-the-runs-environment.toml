@@ -1,0 +1,53 @@
+requires = "^1.22"
+summary = "The lap record's store, branch and key are found under an environment handed in: the recorder's readers and writers take it, `recorded_for_digest` hands the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "recorded_stores",
+    "record_wait_entry",
+    "record_lap_line",
+    "append_lap",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::current_branch",
+    "crate::git::store_git_dir",
+    "crate::lap_tree::keyed_branch",
+    "crate::lap_tree::record_key",
+    "append_lap",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "recorded_stores",
+    "record_wait_entry",
+    "record_lap_line",
+    "append_lap",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "recorded_stores",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "recorded_for_digest",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn append_lap(root: &Path) -> Option<String> {
+    let note = "crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    append_lap(root)
+}
+"""
+after = """
+fn append_lap(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::store_git_dir(env, root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    append_lap(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

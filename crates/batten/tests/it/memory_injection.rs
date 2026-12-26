@@ -40,55 +40,42 @@
 
 use crate::common;
 
-use std::fs;
-
 use batten::transcript::{self, Capability, Event};
 
-/// Materialize a committed `.jsonl.in` fixture and parse it.
-///
-/// **The scratch directory is unique per CALL, not per fixture**, and that is a
-/// correctness requirement rather than tidiness. `common::scratch` wipes before
-/// it writes, and six cases in this file read `memory-injection` — so keyed by
-/// fixture alone, any two of them running in parallel clear each other's
-/// directory and the copy below fails `NotFound`. Measured: 9/9 green under
-/// `--test-threads=1`, two cases red in parallel, and a different pair each run,
-/// which is the signature of the race rather than of a fixture.
-///
-/// **The seat counter alone did not close that, and the claim that it had is why
-/// it stood** (CLOUD-1243). `NEXT` is a per-PROCESS static, and `cargo nextest`
-/// — the runner `mise run test:cargo` drives — gives every case its own process,
-/// so all six computed seat 0 and the race stayed exactly as open. It reproduced
-/// on a `verify` lap that followed one passing 3301/3301, which is the signature
-/// again. `--test-threads=1` is a libtest reading and says nothing about the
-/// runner actually in use, so the measurement above was true and irrelevant.
+/// Place a committed `.jsonl.in` recording in a fresh in-memory store and
+/// resolve it, as the hook resolves a configured transcript.
 fn stream(fixture: &str) -> transcript::Stream {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
+    use batten::fsio::files::Files as _;
     let source = common::at_root(&format!(
         "crates/batten/tests/fixtures/transcripts/{fixture}.jsonl.in"
     ));
-    // THE PID IS THE LOAD-BEARING HALF, and the seat alone was not (CLOUD-1243).
-    // `NEXT` is a per-PROCESS static, and `cargo nextest` runs every case in its
-    // own process -- so all six cases reading this fixture computed seat 0,
-    // landed on one directory, and `make_empty` wiped it under whichever was
-    // mid-copy. The seat stays for the in-process runner, where two cases really
-    // do share the counter; the pid is what makes the name unique under the
-    // runner this repository actually uses.
-    let seat = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = common::scratch(&format!(
-        "memory-injection-{fixture}-{}-{seat}",
-        std::process::id()
-    ));
-    let path = dir.join("transcript.jsonl");
-    fs::copy(&source, &path).expect("materialize the committed fixture");
+    // A FRESH STORE PER CASE (CLOUD-2904 AU31): the committed recording is
+    // placed in the case's own in-memory store, so no two cases share a
+    // directory to wipe under each other (CLOUD-1243's race) and nothing
+    // reaches the disk but the recording's read.
+    let files = batten::fsio::files::Memory::new();
+    let dir = std::path::PathBuf::from("/memory-injection");
+    files
+        .create_dir_all(&dir)
+        .expect("the transcript's directory");
+    let mut placed = files
+        .create(&dir.join("transcript.jsonl"))
+        .expect("the transcript's place");
+    batten::stream::pump(
+        batten::fsio::files::Disk
+            .open(&source)
+            .expect("the committed fixture"),
+        &mut [&mut placed],
+    )
+    .expect("place the recording");
+    drop(placed);
     match transcript::resolve(
+        &files,
         &dir,
         Some("transcript.jsonl"),
-        Some(batten::hook::Harness::ClaudeCode),
+        Some(batten::config_model::Harness::ClaudeCode),
     ) {
-        Capability::Present(stream) => stream,
+        Capability::Present(stream) => *stream,
         other => panic!("fixture did not parse: {}", other.as_str()),
     }
 }
@@ -220,7 +207,7 @@ fn an_empty_census_and_an_unsupported_host_are_distinguishable() {
 /// bodies this would catch it.
 #[test]
 fn no_delivered_document_body_reaches_a_record() {
-    let raw = fs::read_to_string(common::at_root(
+    let raw = batten::fsio::stream::source_text(common::at_root(
         "crates/batten/tests/fixtures/transcripts/memory-injection.jsonl.in",
     ))
     .expect("read the committed fixture");

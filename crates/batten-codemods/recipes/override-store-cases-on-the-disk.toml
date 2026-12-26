@@ -1,0 +1,41 @@
+requires = "^1.16"
+summary = "the override store's integration cases hand it the disk filesystem explicitly, as the library's public seam takes it (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/admission.rs", "crates/batten/tests/it/mediated_admission.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "admission::load",
+    "admission::issued_at",
+    "admission::issue",
+    "admission::consume",
+    "admission::chain_head",
+    "admission::holds_any",
+    "admission::admitted",
+    "admission::admitted_path",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "files", test_arg = "&batten::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "admission::load",
+    "admission::issued_at",
+    "admission::issue",
+    "admission::consume",
+    "admission::chain_head",
+    "admission::holds_any",
+    "admission::admitted",
+    "admission::admitted_path",
+  ], from = [
+    "files",
+  ], to = "&batten::fsio::files::Disk" },
+]
+fixtures = [
+  { before = """
+fn spend(root: &Path, admission: &str) -> Result<()> {
+    let s = "admission::consume(root)";
+    admission::consume(root, admission, expected)
+}
+""", after = """
+fn spend(root: &Path, admission: &str) -> Result<()> {
+    let s = "admission::consume(root)";
+    admission::consume(&batten::fsio::files::Disk, root, admission, expected)
+}
+""" },
+]

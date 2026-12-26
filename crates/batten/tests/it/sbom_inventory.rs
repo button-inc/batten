@@ -61,7 +61,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{batten, git_in, run_with_stdin, scratch, stderr, stdout, write};
+use common::{batten, run_with_stdin, scratch, stderr, stdout, write};
 
 /// The `syft` pin the row declares, and the one a record must be keyed to.
 const DECLARED_VERSION: &str = "1.51.1";
@@ -194,12 +194,13 @@ fn fixture(name: &str, table: &str) -> PathBuf {
     write(
         &dir,
         "sbom-inventory.rego",
-        &std::fs::read_to_string(at_repo("policy/sbom-inventory.rego")).expect("read the module"),
+        &batten::fsio::stream::source_text(at_repo("policy/sbom-inventory.rego"))
+            .expect("read the module"),
     );
     write(&dir, "Cargo.lock", LOCKFILE);
     write(&dir, ".github/workflows/ci.yml", WORKFLOW);
     write(&dir, "mise-tasks/sbom-actions.tsv", table);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     dir
 }
 
@@ -218,7 +219,7 @@ fn record(dir: &Path, scan: &str) -> std::process::Output {
 fn check(dir: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

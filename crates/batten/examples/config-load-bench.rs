@@ -1,4 +1,4 @@
-//! What `batten::config::load` costs over this repository's own committed
+//! What `batten::loader::config::load` costs over this repository's own committed
 //! authority (CLOUD-1291).
 //!
 //! # The question, and the measurement that could not answer it
@@ -48,17 +48,18 @@
 
 // The one sanctioned place to write to a stream: this target IS a binary
 // boundary, exactly as `main.rs` is, and its whole output is the report.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::path::Path;
 
 fn main() -> std::process::ExitCode {
     // The committed authority, relative to the repository root the task layer
-    // runs from — the same path `common::at_root("batten.toml")` resolves for the
+    // runs from — the same path the suite's `common::at_root` resolves `batten.toml` to for the
     // harness this is measuring on behalf of.
-    match batten::perf::config_load(Path::new("batten.toml")) {
+    // The bench is its own process, so the process's parse cache is its run's.
+    let cache = batten::loader::config::ParseCache::process();
+    match batten::perf::config_load(cache, Path::new("batten.toml")) {
         Ok(reading) => {
-            print!("{reading}");
+            _ = write!(batten::exec::stdout(), "{reading}");
             std::process::ExitCode::SUCCESS
         }
         // COULD NOT LOOK, in the `::error::` shape the workflow annotates, and
@@ -66,7 +67,7 @@ fn main() -> std::process::ExitCode {
         // there was nothing" over a run that never happened is the failure
         // CLOUD-1208 hit twice in one session.
         Err(reason) => {
-            eprintln!("::error:: {reason}");
+            _ = writeln!(batten::exec::stderr(), "::error:: {reason}");
             std::process::ExitCode::FAILURE
         }
     }

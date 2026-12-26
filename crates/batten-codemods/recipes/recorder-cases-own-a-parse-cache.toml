@@ -1,0 +1,15 @@
+requires = "^1.16"
+summary = "each recorder case owns a fresh parse cache and hands it to the context it builds, so an `Ask::Ready` column reads review records through that case's filesystem (AU26, AU31)"
+edition = "2024"
+roots = ["crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "evaluate_and_read_back_answer_exactly",
+    "a_column_renders_its_tokens_after_every_set_operation",
+    "already_recorded_needs_every_named_column_on_one_line",
+    "append_all_writes_each_earned_line_against_the_snapshot_and_counts_them",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+  { primitive = "add-leading-argument", functions = [
+    "context_over",
+  ], param = "cache: &'a crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]

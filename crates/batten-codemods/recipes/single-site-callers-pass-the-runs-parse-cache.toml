@@ -1,0 +1,19 @@
+requires = "^1.3"
+summary = "Callers of the forge-query, wiring, lint, worktree and journal-environment readers hand them the run's parse cache (AU26, AU31); qualified names only, so a same-named function in the caller's own module is never threaded; cases each own a fresh cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/tests/it/step_journal.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::forge_query::run",
+    "crate::mutate::resume::journal_env",
+    "lint::host_drift",
+    "resume::journal_env",
+    "wiring::link_git_hooks",
+    "worktree::committed_trunk",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

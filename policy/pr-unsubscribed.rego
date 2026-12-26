@@ -17,10 +17,10 @@
 #
 # COMPLETE OR TORN: `session`, `pr` and `receipt` each appear exactly once.
 #
-#MUTANT-SUITE crates/batten/tests/it/pr_unsubscribed.rs
-#MUTANT check-always-passes|s@^\tfield("receipt") == "absent"$@\tfalse@|a_pr_this_session_never_unsubscribed_is_refused
-#MUTANT off-harness-blocks|s@^\tfield("session") != "-"$@\ttrue@|a_clone_with_no_session_has_nothing_to_drop
-#MUTANT torn-record-passes|s@^\tcount(present) != count(readings)$@\tfalse@|a_record_missing_a_reading_is_torn_rather_than_clean
+#MUTANT-SUITE policy:policy/pr-unsubscribed.rego
+#MUTANT check-always-passes|s@^\tfield("receipt") == "absent"$@\tfalse@|test_a_session_without_a_receipt_is_refused
+#MUTANT off-harness-blocks|s@^\tfield("session") != "-"$@\ttrue@|test_no_session_passes
+#MUTANT torn-record-passes|s@^\tcount(present) != count(readings)$@\tfalse@|test_a_missing_reading_is_torn
 
 # METADATA
 # description: |
@@ -49,7 +49,7 @@ values(name) := {columns[1] |
 }
 
 field(name) := value if {
-	candidates := values(name)
+	candidates = values(name)
 	count(candidates) == 1
 	some value in candidates
 }

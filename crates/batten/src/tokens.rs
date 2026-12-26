@@ -162,7 +162,7 @@ pub struct Workloads {
 /// behind it.
 pub fn method(root: &Path) -> Result<Method> {
     let path = root.join(METHOD);
-    let text = std::fs::read_to_string(&path).with_context(|| {
+    let text = crate::fsio::stream::source_text(&path).with_context(|| {
         format!("token-bench: {METHOD} is missing — the method is an input, not a default")
     })?;
     toml::from_str(&text).with_context(|| format!("token-bench: {METHOD} did not parse"))
@@ -175,7 +175,7 @@ pub fn method(root: &Path) -> Result<Method> {
 /// A file that is missing or will not parse.
 pub fn workloads(root: &Path) -> Result<Workloads> {
     let path = root.join(WORKLOADS);
-    let text = std::fs::read_to_string(&path).with_context(|| {
+    let text = crate::fsio::stream::source_text(&path).with_context(|| {
         format!("token-bench: {WORKLOADS} is missing — the workloads are an input, not a default")
     })?;
     toml::from_str(&text).with_context(|| format!("token-bench: {WORKLOADS} did not parse"))
@@ -374,9 +374,23 @@ pub struct Measured {
 /// **A failing step is the normal case, not an error.** `check` exits 2 over
 /// findings and `exec` exits 1 over a promoted zero, and both codes are part of
 /// the answer rather than a harness problem.
-fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)> {
+fn run_arm(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    steps: &[String],
+    binary: &Path,
+) -> Result<(Vec<u8>, i32)> {
     let mut output = Vec::new();
     let mut exit = 0;
+    // THE STATE STORE IS THE ARM'S OWN, AND ITS SPELLING IS NOT MEASURED. A stored
+    // output's pointer names its view by absolute path, and that prefix is the
+    // machine's: measured, the committed table could not be reproduced from a
+    // copy of the tree because the run there wrote under a longer root. Beside
+    // the fixture, never in it, so `check` sees no stray file; replaced by the
+    // variable's name before counting, so the figure is the same on every host.
+    let state = dir.with_extension("state");
+    let spelled = state.to_string_lossy().into_owned();
+    let published = [(String::from("XDG_DATA_HOME"), Some(spelled.clone()))];
     for step in steps {
         let step = step.replace("$BATTEN", &binary.to_string_lossy());
         // THROUGH THE PLACED ADAPTER (review of #928). Running the step sequence
@@ -392,10 +406,16 @@ fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)
         // streams with a newline — so a stability comparison still decides
         // exactly what it decided before.
         let argv = ["sh", "-c", step.as_str()].map(ToOwned::to_owned);
-        let (code, text) =
-            crate::exec::piped_argv(dir, &argv, "", crate::exec::Diagnostics::Keep, &[])
-                .with_context(|| format!("token-bench: could not run `{step}`"))?;
-        output.extend_from_slice(text.as_bytes());
+        let (code, text) = crate::exec::piped_argv(
+            cache,
+            dir,
+            &argv,
+            "",
+            crate::exec::Diagnostics::Keep,
+            &published,
+        )
+        .with_context(|| format!("token-bench: could not run `{step}`"))?;
+        output.extend_from_slice(text.replace(&spelled, "$XDG_DATA_HOME").as_bytes());
         exit = code;
     }
     Ok((output, exit))
@@ -406,7 +426,12 @@ fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)
 /// # Errors
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
-pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measured>> {
+pub fn measure(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    binary: &Path,
+    scratch: &Path,
+) -> Result<Vec<Measured>> {
     let declared = workloads(root)?;
     let mut measured = Vec::new();
     for workload in &declared.workload {
@@ -430,7 +455,7 @@ pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measure
             let mut runs = Vec::new();
             let mut exit = 0;
             for _ in 0..workload.runs.max(1) {
-                let (bytes, code) = run_arm(&dir, steps, binary)?;
+                let (bytes, code) = run_arm(cache, &dir, steps, binary)?;
                 exit = code;
                 runs.push(bytes);
             }
@@ -948,7 +973,7 @@ pub fn unmethodical(report: &str) -> Vec<Unmethodical> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     #[test]
     fn tokens_round_up_because_a_partial_token_is_paid_for() {
         assert_eq!(tokens_of(0, 4), 0);
@@ -1129,11 +1154,11 @@ mod tests {
         let staged = materialize(&root, "f", &into).unwrap();
         assert_eq!(staged, into.join("f"));
         assert_eq!(
-            std::fs::read_to_string(staged.join("a.txt")).unwrap(),
+            crate::fsio::stream::source_text(staged.join("a.txt")).unwrap(),
             "top"
         );
         assert_eq!(
-            std::fs::read_to_string(staged.join("sub/b.txt")).unwrap(),
+            crate::fsio::stream::source_text(staged.join("sub/b.txt")).unwrap(),
             "nested"
         );
         assert!(!staged.join("a.txt.in").exists());
@@ -1161,7 +1186,13 @@ mod tests {
             "printf ab; exit 5".to_owned(),
             "printf '%s' \"$BATTEN\"; exit 3".to_owned(),
         ];
-        let (output, exit) = run_arm(&dir, &steps, Path::new("/opt/batten")).unwrap();
+        let (output, exit) = run_arm(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &steps,
+            Path::new("/opt/batten"),
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), "ab/opt/batten");
         assert_eq!(exit, 3);
     }
@@ -1186,7 +1217,13 @@ mod tests {
              batten = [\"test -d .git && printf git\", \"printf x\"]\n",
         )
         .unwrap();
-        let measured = measure(&root, Path::new("batten"), &scratch).unwrap();
+        let measured = measure(
+            &crate::config::ParseCache::off(),
+            &root,
+            Path::new("batten"),
+            &scratch,
+        )
+        .unwrap();
         let shape: Vec<(&str, Vec<(&str, &Arm)>)> = measured
             .iter()
             .map(|m| {

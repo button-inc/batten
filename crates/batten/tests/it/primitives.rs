@@ -20,11 +20,6 @@ use std::cell::Cell;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: this suite's fixtures assert on commit ordering, so they are built by the reference implementation with a monotonic clock"
-)]
-use std::process::Command;
 
 use batten::error::UsageError;
 use batten::git::{self, Evidence, Verdict, Window};
@@ -60,40 +55,26 @@ impl Repo {
     /// fails loudly instead of quietly answering about the real batten
     /// checkout — which lives above this directory.
     fn git(&self, args: &[&str]) -> String {
-        let output = self.raw(args).output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed in {}: {}",
-            self.dir.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("git stdout is UTF-8")
-            .trim_end()
-            .to_owned()
+        self.run(args)
+            .unwrap_or_else(|why| panic!("git {args:?} failed in {}: {why}", self.dir.display()))
     }
 
     /// Run git for its exit status alone — the reachability oracle the keystone
     /// fixture needs, which by design has no caller in `src/`.
     fn try_git(&self, args: &[&str]) -> bool {
-        self.raw(args).status().expect("run git").success()
+        self.run(args).is_ok()
     }
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: it extends `common::git_command`'s fixture spawn with this suite's own commit clock"
-    )]
-    fn raw(&self, args: &[&str]) -> Command {
-        // Identity, blanked global/system config and the `GIT_CEILING_DIRECTORIES`
-        // fence all come from the one materializer (CLOUD-63). Only the
-        // monotonic commit clock is this suite's own: fixtures here assert on
-        // commit ordering, which needs stamps nothing else does.
+    /// `args` in process, on this suite's own monotonic commit clock:
+    /// fixtures here assert on commit ordering, which needs stamps nothing
+    /// else does.
+    fn run(&self, args: &[&str]) -> Result<String, String> {
         let stamp = format!("2020-01-01T00:00:{:02}Z", self.clock.get());
-        let mut command = common::git_command(&self.dir, args);
-        command
-            .env("GIT_AUTHOR_DATE", &stamp)
-            .env("GIT_COMMITTER_DATE", &stamp);
-        command
+        common::git::run_with(
+            &self.dir,
+            args,
+            &[("GIT_AUTHOR_DATE", &stamp), ("GIT_COMMITTER_DATE", &stamp)],
+        )
     }
 
     fn write(&self, path: &str, body: &str) {
@@ -139,7 +120,14 @@ impl Repo {
     }
 
     fn landing(&self, target: &str, head: &str) -> git::Landing {
-        git::landing(&self.dir, target, head, Window::DEFAULT).expect("compute landing")
+        git::landing(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &self.dir,
+            target,
+            head,
+            Window::DEFAULT,
+        )
+        .expect("compute landing")
     }
 }
 
@@ -594,6 +582,7 @@ fn a_landing_older_than_the_window_is_unproven_rather_than_absent() {
     }
 
     let narrow = git::landing(
+        &batten_ambient::host::current().unwrap_or_default(),
         &repo.dir,
         "main",
         "feature",
@@ -665,7 +654,14 @@ fn a_branch_with_no_common_history_is_a_usage_error() {
     repo.write("f.txt", "unrelated history\n");
     repo.commit("feat: orphan");
 
-    let err = git::landing(&repo.dir, "main", "feature", Window::DEFAULT).unwrap_err();
+    let err = git::landing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &repo.dir,
+        "main",
+        "feature",
+        Window::DEFAULT,
+    )
+    .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "no common history is bad input, not an internal failure"
@@ -676,7 +672,14 @@ fn a_branch_with_no_common_history_is_a_usage_error() {
 fn an_unresolvable_ref_is_a_usage_error() {
     let repo = seeded("landed-bad-ref");
     for (target, head) in [("main", "no-such-branch"), ("no-such-branch", "main")] {
-        let err = git::landing(&repo.dir, target, head, Window::DEFAULT).unwrap_err();
+        let err = git::landing(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo.dir,
+            target,
+            head,
+            Window::DEFAULT,
+        )
+        .unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
             "an unresolvable ref is bad input, not an internal failure"
@@ -743,8 +746,13 @@ verb = "clobber"
 effect = "write"
 "#;
 
-fn tables() -> batten::config::Config {
-    batten::config::parse(TABLES, "fixture batten.toml").expect("fixture config parses")
+fn tables() -> batten::config_model::Config {
+    batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        TABLES,
+        "fixture batten.toml",
+    )
+    .expect("fixture config parses")
 }
 
 #[test]
@@ -753,8 +761,8 @@ fn suppression_marker_counts_come_from_config_not_from_the_crate() {
     let repo = repo("markers-counted");
     // The tokens written into the tree are read out of the parsed config, so
     // this fixture cannot pass against a crate that hardcodes its own.
-    let waiver = &config.markers[0];
-    let scoped = &config.markers[1];
+    let waiver = &config.markers()[0];
+    let scoped = &config.markers()[1];
 
     repo.write(
         "src/a.txt",
@@ -771,8 +779,9 @@ fn suppression_marker_counts_come_from_config_not_from_the_crate() {
         &format!("{} {}\n", waiver.token, scoped.token),
     );
 
-    let hits = batten::markers::find(&repo.dir, &config.markers).expect("scan for markers");
-    let counts = batten::markers::counts(&config.markers, &hits);
+    let hits = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan for markers");
+    let counts = batten::markers::counts(config.markers(), &hits);
     assert_eq!(
         counts.get(&waiver.id),
         Some(&3),
@@ -794,14 +803,15 @@ fn marker_hits_are_pointers_and_never_the_matched_line() {
     let secret = "the-line-body-nobody-should-see";
     repo.write(
         "src/a.txt",
-        &format!("{} {secret}\n", config.markers[0].token),
+        &format!("{} {secret}\n", config.markers()[0].token),
     );
 
-    let hits = batten::markers::find(&repo.dir, &config.markers).expect("scan for markers");
+    let hits = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan for markers");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "src/a.txt");
     assert_eq!(hits[0].line, 1);
-    assert_eq!(hits[0].marker, config.markers[0].id);
+    assert_eq!(hits[0].marker, config.markers()[0].id);
     let rendered = format!("{hits:?}");
     assert!(
         !rendered.contains(secret),
@@ -813,7 +823,7 @@ fn marker_hits_are_pointers_and_never_the_matched_line() {
 fn marker_scanning_is_byte_stable_and_skips_binaries() {
     let config = tables();
     let repo = repo("markers-stable");
-    let token = &config.markers[0].token;
+    let token = &config.markers()[0].token;
     for name in ["src/z.txt", "src/a.txt", "src/m.txt"] {
         repo.write(name, &format!("{token}\n{token}\n"));
     }
@@ -821,8 +831,10 @@ fn marker_scanning_is_byte_stable_and_skips_binaries() {
     // the scan either.
     repo.write_bytes("src/blob.txt", &[0u8, 159, 146, 150]);
 
-    let first = batten::markers::find(&repo.dir, &config.markers).expect("scan");
-    let second = batten::markers::find(&repo.dir, &config.markers).expect("scan again");
+    let first = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan");
+    let second = batten::markers::find(&batten::fsio::files::Disk, &repo.dir, config.markers())
+        .expect("scan again");
     assert_eq!(first, second, "identical tree, identical hits");
     assert_eq!(first.len(), 6);
     let order: Vec<(&str, usize)> = first
@@ -842,7 +854,7 @@ fn no_markers_configured_finds_nothing() {
     let repo = repo("markers-none");
     repo.write("a.txt", "anything at all\n");
     assert!(
-        batten::markers::find(&repo.dir, &[])
+        batten::markers::find(&batten::fsio::files::Disk, &repo.dir, &[])
             .expect("scan")
             .is_empty()
     );
@@ -854,17 +866,17 @@ fn no_markers_configured_finds_nothing() {
 #[test]
 fn the_mutating_verb_table_is_config_driven() {
     let config = tables();
-    batten::verbs::validate(&config.verbs).expect("the fixture table is well formed");
+    batten::verbs::validate(config.verbs()).expect("the fixture table is well formed");
 
     // Both verbs are known only because the fixture config declares them.
-    let destructive = &config.verbs[0];
-    let write = &config.verbs[1];
+    let destructive = &config.verbs()[0];
+    let write = &config.verbs()[1];
     assert_eq!(
-        batten::verbs::classify(&config.verbs, &destructive.verb),
+        batten::verbs::classify(config.verbs(), &destructive.verb),
         Some(destructive)
     );
     assert_eq!(
-        batten::verbs::classify(&config.verbs, &write.verb),
+        batten::verbs::classify(config.verbs(), &write.verb),
         Some(write)
     );
     assert_eq!(
@@ -878,7 +890,7 @@ fn the_mutating_verb_table_is_config_driven() {
 fn an_undeclared_program_is_not_classified_as_mutating() {
     let config = tables();
     assert_eq!(
-        batten::verbs::classify(&config.verbs, "a-program-the-config-never-named"),
+        batten::verbs::classify(config.verbs(), "a-program-the-config-never-named"),
         None,
         "absence of information, which a consumer reads conservatively (§5)"
     );
@@ -890,8 +902,8 @@ fn verbs_are_partitioned_by_the_one_effect_vocabulary() {
     // `destructive` here means what it means everywhere else in the tool.
     let config = tables();
     let destructive =
-        batten::verbs::with_effect(&config.verbs, batten::effect::Effect::Destructive);
-    let write = batten::verbs::with_effect(&config.verbs, batten::effect::Effect::Write);
+        batten::verbs::with_effect(config.verbs(), batten::effect::Effect::Destructive);
+    let write = batten::verbs::with_effect(config.verbs(), batten::effect::Effect::Write);
     assert_eq!(destructive.len(), 1);
     assert_eq!(write.len(), 1);
     assert_ne!(destructive[0].verb, write[0].verb);
@@ -909,18 +921,33 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     // that loading never invokes it, which is how a green suite certified a
     // refusal production never performed.
     let empty_token = "version = 1\n\n[[marker]]\nid = \"waiver\"\ntoken = \"\"\n";
-    let err = batten::config::parse(empty_token, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        empty_token,
+        "fixture",
+    )
+    .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an empty token matches every line of every file"
     );
 
     let empty_id = "version = 1\n\n[[marker]]\nid = \"\"\ntoken = \"WAIVED\"\n";
-    let err = batten::config::parse(empty_id, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        empty_id,
+        "fixture",
+    )
+    .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     let empty_glob = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\nglob = \"\"\n";
-    let err = batten::config::parse(empty_glob, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        empty_glob,
+        "fixture",
+    )
+    .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an empty glob reads as everywhere and selects nothing"
@@ -928,14 +955,18 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
 
     // Two rows under one id make a count that answers no question.
     let twice = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"A\"\n\n[[marker]]\nid = \"w\"\ntoken = \"B\"\n";
-    let err = batten::config::parse(twice, "fixture").unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), twice, "fixture")
+            .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // The other direction, so the refusal is not merely "any marker table
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\n";
-    let config = batten::config::parse(valid, "fixture").expect("a valid marker table loads");
-    assert_eq!(config.markers.len(), 1);
+    let config =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), valid, "fixture")
+            .expect("a valid marker table loads");
+    assert_eq!(config.markers().len(), 1);
 }
 
 #[test]
@@ -948,22 +979,33 @@ fn a_verb_table_that_would_be_inert_is_refused_at_load() {
     // while demonstrating that loading never invoked it, so a green suite
     // certified a refusal production never performed (CLOUD-242).
     let inert = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"read\"\n";
-    let err = batten::config::parse(inert, "fixture").unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), inert, "fixture")
+            .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // Same for a verb declared twice: one verb, one effect, one redirect.
     let twice = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"write\"\n\n[[verb]]\nverb = \"x\"\neffect = \"write\"\n";
-    let err = batten::config::parse(twice, "fixture").unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), twice, "fixture")
+            .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // And the other direction, so the refusal is not merely "any verb table
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n";
-    let config = batten::config::parse(valid, "fixture").expect("a valid verb table loads");
-    assert_eq!(config.verbs.len(), 1);
+    let config =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), valid, "fixture")
+            .expect("a valid verb table loads");
+    assert_eq!(config.verbs().len(), 1);
 
     let unknown = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"nonsense\"\n";
-    let err = batten::config::parse(unknown, "fixture").unwrap_err();
+    let err = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
+        unknown,
+        "fixture",
+    )
+    .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an effect outside the vocabulary is bad config, not an internal failure"
@@ -1012,7 +1054,8 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     // minting a second runner — the read-effect half runs the non-spawning
     // kinds and *refuses* the rest loudly, which is what keeps a skipped gate
     // from exiting 0.
-    let config = batten::config::parse(
+    let config = batten::loader::config::parse(
+        &batten::loader::config::ParseCache::off(),
         "version = 1\n\n[[rule]]\nid = \"acceptance\"\nkind = \"command\"\nglob = \"**/*.txt\"\n\
          check = \"true\"\nseverity = \"deny\"\n",
         "fixture",
@@ -1022,8 +1065,9 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     repo.write("a.txt", "content\n");
 
     let err = batten::rules::run_static(
-        &config.rules,
-        &config.provisions,
+        &batten::loader::config::ParseCache::off(),
+        config.rules(),
+        config.provisions(),
         batten::policy::Vocabulary::from(&config),
         &repo.dir,
     )
@@ -1034,8 +1078,9 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     );
     assert!(
         batten::rules::run_all(
-            &config.rules,
-            &config.provisions,
+            &batten::loader::config::ParseCache::off(),
+            config.rules(),
+            config.provisions(),
             batten::policy::Vocabulary::from(&config),
             &repo.dir
         )
@@ -1053,8 +1098,8 @@ fn the_published_schema_takes_the_effect_vocabulary_from_one_place() {
     // `Effect::ALL`, and this asserts the committed schema still shows exactly
     // that list — a consumer validating `batten.toml` against the published
     // schema must accept precisely what the loader accepts, no more and no less.
-    let schema: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
+    let schema: batten_facts::json::Value = batten_facts::json::from_str(
+        &batten::fsio::stream::source_text(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/batten.schema.json"),
         )
         .expect("read the committed schema"),
@@ -1088,21 +1133,19 @@ fn the_crate_bakes_in_no_consumer_vocabulary() {
     // knows only their shape.
     let config = tables();
     let vocabulary: Vec<String> = config
-        .markers
+        .markers()
         .iter()
         .map(|marker| marker.token.clone())
-        .chain(config.verbs.iter().map(|verb| verb.verb.clone()))
+        .chain(config.verbs().iter().map(|verb| verb.verb.clone()))
         .collect();
 
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    // EVERY CRATE'S `src/`, RECURSIVELY (CLOUD-2833): since the split the
+    // library is not `crates/batten/src` alone, and a module one directory
+    // down was never read.
     let mut scanned = 0;
-    for entry in fs::read_dir(&src).expect("read src/") {
-        let path = entry.expect("read dir entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in common::engine_sources() {
         scanned += 1;
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         for token in &vocabulary {
             assert!(
                 !source.contains(token),
@@ -1123,16 +1166,21 @@ fn the_crate_bakes_in_no_consumer_vocabulary() {
 // sequence kind's session must follow a fork, and the other three kinds must
 // carry no session at all.
 
-/// A scratch store directory, wiped so a crashed prior run cannot mask anything.
-fn session_store(name: &str) -> PathBuf {
-    common::scratch(name)
+/// A session store the case owns: a parse cache over a fresh in-memory
+/// filesystem and the store's path on it (AU31), so no case touches the disk
+/// or shares a store.
+fn session_store(name: &str) -> (batten::loader::config::ParseCache, PathBuf) {
+    let cache = batten::loader::config::ParseCache::off()
+        .with_files(std::sync::Arc::new(batten::fsio::files::Memory::new()));
+    (cache, PathBuf::from(format!("/session-store-case/{name}")))
 }
 
 /// Record a chain `keys[0]` <- `keys[1]` <- …, each declaring the one before it
 /// as its parent, the way a run of separate forked processes would.
-fn fork_chain(dir: &Path, keys: &[&str]) {
+fn fork_chain(cache: &batten::loader::config::ParseCache, dir: &Path, keys: &[&str]) {
     for pair in keys.windows(2) {
         batten::session::observe(
+            cache,
             dir,
             &batten::session::Declared {
                 key: pair[1].to_owned(),
@@ -1150,13 +1198,13 @@ fn a_sequence_finding_open_at_fork_time_follows_the_fork() {
     // the parent opened keeps its identity in the trajectory that inherited the
     // working state. Asserted over `sequence_fingerprint` itself, because the
     // claim is about the identity and not about any rendering of it.
-    let dir = session_store("fork-identity");
-    fork_chain(&dir, &["alpha", "beta", "gamma"]);
+    let (cache, dir) = session_store("fork-identity");
+    fork_chain(&cache, &dir, &["alpha", "beta", "gamma"]);
 
     let opened = batten::identity::sequence_fingerprint("deny-then-bypass", "p", Some("alpha"));
     for descendant in ["beta", "gamma"] {
-        let resolved =
-            batten::session::sequence_session(&dir, descendant).expect("resolve the lineage");
+        let resolved = batten::session::sequence_session(&cache, &dir, descendant)
+            .expect("resolve the lineage");
         assert_eq!(
             batten::identity::sequence_fingerprint("deny-then-bypass", "p", Some(&resolved)),
             opened,
@@ -1167,8 +1215,8 @@ fn a_sequence_finding_open_at_fork_time_follows_the_fork() {
     // The other direction is what makes it a fork rule rather than
     // session-blindness: an unrelated session mints its OWN identity, which is
     // the entire reason the session is in the tuple.
-    let stranger =
-        batten::session::sequence_session(&dir, "stranger").expect("resolve an unforked session");
+    let stranger = batten::session::sequence_session(&cache, &dir, "stranger")
+        .expect("resolve an unforked session");
     assert_ne!(
         batten::identity::sequence_fingerprint("deny-then-bypass", "p", Some(&stranger)),
         opened,
@@ -1187,7 +1235,7 @@ fn no_session_scoped_field_enters_a_code_log_or_scope_identity() {
     // Asserted twice. First behaviourally: the three functions take no session,
     // so a caller cannot vary one, and a store with a lineage recorded in it
     // changes none of the three values.
-    let dir = session_store("fork-identity-audit");
+    let (cache, dir) = session_store("fork-identity-audit");
     let code = batten::identity::code_fingerprint(
         "r",
         "src/a.rs",
@@ -1198,7 +1246,7 @@ fn no_session_scoped_field_enters_a_code_log_or_scope_identity() {
     let log = batten::identity::log_fingerprint("r", "stdout", "template");
     let scope = batten::identity::scope_fingerprint("r", "src/a.rs");
 
-    fork_chain(&dir, &["alpha", "beta"]);
+    fork_chain(&cache, &dir, &["alpha", "beta"]);
     assert_eq!(
         batten::identity::code_fingerprint(
             "r",
@@ -1239,10 +1287,11 @@ fn no_session_scoped_field_enters_a_code_log_or_scope_identity() {
     // the same defect one target further on — it never ran on Windows, because
     // cargo stopped at the `--lib` failure before reaching the integration
     // tests.
-    let source =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/identity.rs"))
-            .expect("read identity.rs")
-            .replace("\r\n", "\n");
+    let source = batten::fsio::stream::source_text(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../batten-facts/src/identity.rs"),
+    )
+    .expect("read identity.rs")
+    .replace("\r\n", "\n");
     for name in [
         "pub fn code_fingerprint",
         "pub fn log_fingerprint",
@@ -1340,25 +1389,6 @@ fn line_of(source: &str, at: usize) -> usize {
     source[..at].lines().count().max(1)
 }
 
-/// Every `*.rs` under `dir`, recursively, in a stable order — a gate's failure
-/// message must not depend on `read_dir`'s filesystem-defined ordering.
-fn rust_sources(dir: &Path) -> Vec<PathBuf> {
-    let mut sources = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(next) = stack.pop() {
-        for entry in fs::read_dir(&next).expect("read a source directory") {
-            let path = entry.expect("read dir entry").path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-                sources.push(path);
-            }
-        }
-    }
-    sources.sort();
-    sources
-}
-
 /// The audit's own fixtures: one well-formed shape and the two failing ones that
 /// really shipped. `__DROP__` stands in for the needle so these are invisible to
 /// the scan over the real tree.
@@ -1417,28 +1447,27 @@ fn every_permission_drop_asserts_its_own_premise() {
     }
 
     // (b) The real sites.
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Every workspace crate's `src/` and `tests/` (CLOUD-2789): the split cut
+    // engine code out of `crates/batten`, and a drop there is still a drop.
     let mut files = 0;
     let mut sites = 0;
-    for dir in ["src", "tests"] {
-        for path in rust_sources(&crate_dir.join(dir)) {
-            let source = fs::read_to_string(&path).expect("read source");
-            files += 1;
-            let mut from = 0;
-            while let Some(rel) = source[from..].find(&needle) {
-                let at = from + rel;
-                sites += 1;
-                let (body, drop_at) = enclosing_fn(&source, at);
-                let verdict = premise_asserted(body, drop_at);
-                assert!(
-                    verdict.is_ok(),
-                    "{}:{}: {} (CLOUD-249)",
-                    path.display(),
-                    line_of(&source, at),
-                    verdict.unwrap_err()
-                );
-                from = at + needle.len();
-            }
+    for path in common::rust_sources() {
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
+        files += 1;
+        let mut from = 0;
+        while let Some(rel) = source[from..].find(&needle) {
+            let at = from + rel;
+            sites += 1;
+            let (body, drop_at) = enclosing_fn(&source, at);
+            let verdict = premise_asserted(body, drop_at);
+            assert!(
+                verdict.is_ok(),
+                "{}:{}: {} (CLOUD-249)",
+                path.display(),
+                line_of(&source, at),
+                verdict.unwrap_err()
+            );
+            from = at + needle.len();
         }
     }
     assert!(files > 0, "the audit must actually have read the crate");
@@ -1477,15 +1506,14 @@ fn no_suite_sets_the_state_dir_variables_itself() {
     // fail to notice a suite that isolates nothing at all. That second case is
     // exactly what the `windows` job is a required check for.
     let needle = xdg_needle();
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut offenders = Vec::new();
-    for path in rust_sources(&crate_dir.join("tests")) {
+    for path in common::test_sources() {
         // `common/` is where the one authority lives, so it is the one place the
         // variable is named — the carve-out IS the rule.
         if path.ends_with("common/mod.rs") {
             continue;
         }
-        let source = fs::read_to_string(&path).expect("read source");
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         let mut from = 0;
         while let Some(rel) = source[from..].find(&needle) {
             let at = from + rel;
@@ -1523,6 +1551,9 @@ fn no_suite_sets_the_state_dir_variables_itself() {
 #[test]
 fn the_declared_vocabulary_never_reads_an_ignored_directory() {
     let root = common::scratch("vocabulary-ignored-tree");
+    // ITS OWN REPOSITORY: the ignore rule is read where discovery stops, and a
+    // bare directory fell through to this checkout's.
+    common::init_repo(&root);
     fs::write(root.join(".gitignore"), "/target/\n").expect("write the ignore file");
     for (dir, token) in [
         ("target", "stale fixture token"),
@@ -1681,10 +1712,9 @@ fn every_path_override_is_composed_with_join_paths() {
     }
 
     // (b) The real sites.
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut sites = 0;
-    for path in rust_sources(&crate_dir.join("tests")) {
-        let source = fs::read_to_string(&path).expect("read source");
+    for path in common::test_sources() {
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         let mut from = 0;
         while let Some(rel) = source[from..].find(&needle) {
             let at = from + rel;
@@ -1739,13 +1769,12 @@ fn every_path_valued_toml_key_uses_a_literal_string() {
     // failed nine cases. Whether a value is a path is a judgement; which key it
     // sits under is a fact. Keys whose values are never paths are left alone
     // rather than swept in, so the rule stays about the thing that bites.
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // Collected rather than panicked on at the first hit: this class arrives in
     // batches — nine cases in one suite, four in another — and a gate that names
     // one offender per run turns one fix into one CI round trip each.
     let mut offenders = Vec::new();
-    for path in rust_sources(&crate_dir.join("tests")) {
-        let source = fs::read_to_string(&path).expect("read source");
+    for path in common::test_sources() {
+        let source = batten::fsio::stream::source_text(&path).expect("read source");
         for key in PATH_VALUED_KEYS {
             let needle = basic_string_interpolation(key);
             let mut from = 0;
@@ -1834,10 +1863,9 @@ fn a_nested_change_is_recognised_when_it_lands_on_a_moved_base() {
 /// complete, empty directories survive it (`objects/info`, `objects/pack`,
 /// `refs/heads`, `refs/tags`, `branches` are all empty in a fresh init and a
 /// files-only copy would drop them silently), the template is not stale, and the
-/// hooks samples plus `description` and `info/exclude` are carried — the last
-/// mattering because the engine reads `.git/info/exclude` as git's
-/// lowest-precedence repository source, so a fixture missing it is a different
-/// input to the code under test.
+/// hooks samples plus `description` and `info/exclude` are carried, so the
+/// copy is what `git` itself, which reads `info/exclude`, would find. The engine
+/// reads none (CLOUD-2904).
 // needs-real-fixture: CLOUD-1419 this case's whole subject is whether the copy
 // equals the fork, so one arm has to BE a real `git init`. Declaring it is the
 // admission `policy/fixture-forks.rego` reserves for a case whose assertion is
@@ -1845,17 +1873,39 @@ fn a_nested_change_is_recognised_when_it_lands_on_a_moved_base() {
 #[test]
 fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     let forked = common::scratch("template/forked");
-    common::git_in(&forked, &["init", "-q"]);
+    crate::common::init_main(&forked);
     common::git_in(&forked, &["config", "user.email", "t@example.com"]);
     common::git_in(&forked, &["config", "user.name", "t"]);
 
     let copied = common::scratch("template/copied");
     common::init_repo(&copied);
 
+    // THE FILES GIT NEVER NEEDS MAY BE ABSENT (67c0711a6): the template is now
+    // written in process as the layout `git init` and the two config calls
+    // leave, minus the hook samples, `description` and `info/exclude`, which
+    // git runs and reads only when present. Named here, so any OTHER path the
+    // copy lacks, an empty directory above all, still fails.
+    let optional = |relative: &str| {
+        relative == "description"
+            || relative == "info/exclude"
+            || (relative.starts_with("hooks/") && relative.ends_with(".sample"))
+            || relative == "hooks"
+    };
     let mut expected = entries(&forked.join(".git"));
     let mut found = entries(&copied.join(".git"));
     expected.sort();
     found.sort();
+    let forked_entries = expected.len();
+    let dropped: Vec<&(String, &str)> = expected
+        .iter()
+        .filter(|entry| !found.contains(entry))
+        .collect();
+    assert!(
+        dropped.iter().all(|(relative, _)| optional(relative)),
+        "the copy lacks a path git needs: {dropped:?}"
+    );
+    expected
+        .retain(|(relative, _)| !optional(relative) || found.iter().any(|(r, _)| r == relative));
     assert_eq!(
         found, expected,
         "the copy has to be path-for-path what the fork writes, directories \
@@ -1863,10 +1913,16 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     );
     // ANTI-VACUITY: both sides being empty would satisfy the equality above.
     assert!(
-        expected.len() > 10,
-        "a fresh `git init` writes the default template; {} entries means this \
-         case is comparing the wrong thing",
-        expected.len()
+        forked_entries > 10,
+        "a fresh `git init` writes the default template; {forked_entries} entries \
+         means this case is comparing the wrong thing"
+    );
+    // And the copy is no near-empty directory: HEAD, config and the object and
+    // ref directories git needs are all there.
+    assert!(
+        found.len() >= 10,
+        "the copy holds only {} entries",
+        found.len()
     );
 
     for (relative, kind) in &found {
@@ -1874,8 +1930,10 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
             continue;
         }
         assert_eq!(
-            fs::read(copied.join(".git").join(relative)).expect("the copied file"),
-            fs::read(forked.join(".git").join(relative)).expect("the forked file"),
+            batten::fsio::stream::source_bytes(copied.join(".git").join(relative))
+                .expect("the copied file"),
+            batten::fsio::stream::source_bytes(forked.join(".git").join(relative))
+                .expect("the forked file"),
             "{relative} differs between the copy and the fork"
         );
     }
@@ -1937,7 +1995,7 @@ fn the_pinned_base_ref_reads_back_as_git_resolves_it() {
         .build();
     assert_eq!(
         common::git_in(&dir, &["rev-parse", "refs/remotes/origin/main"]),
-        common::git_in(&dir, &["rev-parse", "HEAD"]),
+        crate::common::head(&dir),
         "the loose-ref write has to be what `update-ref` would have left"
     );
     assert!(
@@ -1974,7 +2032,7 @@ fn no_case_names_the_template_directory() {
         .into_iter()
         .filter(|path| path.starts_with(common::at_root("crates/batten/tests/it")))
         .flat_map(|path| {
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let text = batten::fsio::stream::source_text(&path).unwrap_or_default();
             text.lines()
                 .enumerate()
                 .filter(|(_, line)| line.contains("scratch(\"git-init-template"))
@@ -2091,6 +2149,40 @@ fn a_directory_is_a_template_only_when_it_carries_a_repositorys_own_files() {
 // directly: a repository, with the identity the template bakes into its config.
 // A fallback that forked `init` alone would pass `is_template` and still hand
 // every fixture an unset identity, so the identity is asserted, not assumed.
+// A COPY DATES THE TEMPLATE AS IN USE (#1276). The disk collector keeps a
+// `target/tmp` entry only if it was written since the earliest live test
+// process started, and the template is otherwise written once and read ever
+// after: lap 9's collector removed it under a live sweep. So the template is
+// first dated far in the past, then one copy has to bring its newest write
+// forward. A sibling's copy in between only moves it further forward, so the
+// shared state this touches cannot flip the verdict.
+#[test]
+fn a_fixture_copy_marks_the_shared_template_in_use() {
+    // A host where no template can be established forks `git init` per fixture
+    // and shares nothing a collector could remove, so the case fails there
+    // rather than passing having asserted nothing.
+    let template = common::git_init_template().expect("this host establishes the shared template");
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_hours(24);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(template.join("HEAD"))
+        .and_then(|head| head.set_modified(old))
+        .expect("date the template's HEAD in the past");
+    let dir = common::scratch("template-in-use").join("repo");
+    fs::create_dir_all(&dir).expect("create the fixture directory");
+
+    common::init_repo(&dir);
+
+    let after = fs::metadata(template.join("HEAD"))
+        .and_then(|meta| meta.modified())
+        .expect("read the template's HEAD mtime");
+    assert!(
+        after > old,
+        "a copy has to date the shared template as written now, or the disk \
+         collector removes it under a live suite"
+    );
+}
+
 #[test]
 fn the_route_taken_when_no_template_exists_builds_the_repository_the_template_would_have() {
     let dir = common::scratch("template-fallback").join("repo");
@@ -2114,5 +2206,51 @@ fn the_route_taken_when_no_template_exists_builds_the_repository_the_template_wo
         common::git_in(&dir, &["config", "user.name"]),
         "t",
         "both halves of the identity, for the same reason"
+    );
+}
+
+/// CLOUD-2789: the source census every shape gate sweeps reads EVERY workspace
+/// member, held to the member list read independently of it. Before the split
+/// `found.len() > 40` stood in for this, and a census narrowed back to
+/// `crates/batten` alone still passes that count — so the case also builds the
+/// narrowed census and requires the coverage check to name the crates it drops.
+#[test]
+fn every_workspace_crate_is_in_the_source_census() {
+    let members = common::workspace_members();
+    assert!(
+        members.len() > 1,
+        "the workspace has {} member(s), too few to be the split",
+        members.len()
+    );
+    let census = common::rust_sources();
+    for dir in ["src", "tests"] {
+        assert_eq!(
+            common::census_gaps(&members, &census, dir),
+            Vec::<PathBuf>::new(),
+            "the source census misses a member's `{dir}/`"
+        );
+    }
+    assert_eq!(
+        common::census_gaps(&members, &common::engine_sources(), "src"),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(
+        common::census_gaps(&members, &common::test_sources(), "tests"),
+        Vec::<PathBuf>::new()
+    );
+    // The narrowing this replaces the count for: `crates/batten` alone.
+    let batten_only: Vec<PathBuf> = members
+        .iter()
+        .filter(|member| member.ends_with("batten"))
+        .cloned()
+        .collect();
+    let narrowed = common::sources_of(&batten_only);
+    assert!(
+        narrowed.len() > 40,
+        "the narrowed census passes the old count"
+    );
+    assert!(
+        !common::census_gaps(&members, &narrowed, "src").is_empty(),
+        "a census of crates/batten alone is not refused"
     );
 }

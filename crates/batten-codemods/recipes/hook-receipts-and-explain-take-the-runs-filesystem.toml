@@ -1,0 +1,90 @@
+requires = "^1.16"
+summary = "The hook's state-repo hold and dispatch receipt facts, `policy explain`'s module read and the declared-release read take the run's filesystem (AU31): `call_facts` and `run_policy_explain` hand their parse cache's, `notice_once`, `engine_outdated` and `engine_pin` their own, and the reads and replacements below go through it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "declared_release",
+    "state_repo_for",
+    "state_repo_hold",
+    "dispatch_row_for",
+    "dispatch_row_state",
+    "row_rulings_for",
+    "receipt_fields",
+    "explain_name",
+    "owning_row",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "state_repo_for",
+    "dispatch_row_for",
+    "row_rulings_for",
+    "explain_name",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "call_facts",
+    "run_policy_explain",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "declared_release",
+    "state_repo_hold",
+    "receipt_fields",
+    "owning_row",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "state_repo_hold",
+  ] },
+]
+fixtures = [
+  { before = """
+fn call_facts(cache: &crate::config::ParseCache, envelope: &hook::Envelope) -> CallFacts {
+    CallFacts {
+        dispatch_row: dispatch_row_for(envelope),
+    }
+}
+fn dispatch_row_for(envelope: &hook::Envelope) -> Look {
+    dispatch_row_state(envelope.store(), "k")
+}
+fn dispatch_row_state(store: &Path, key: &str) -> &'static str {
+    receipt_fields(&store.join(key)).map_or("none", |_| "held")
+}
+fn receipt_fields(path: &Path) -> Option<Vec<String>> {
+    let text = crate::fsio::stream::source_text(path).ok()?;
+    Some(vec![text])
+}
+fn other(path: &Path) -> String {
+    crate::fsio::stream::source_text(path).unwrap_or_default()
+}
+#[test]
+fn a_receipt_names_its_fields() {
+    assert!(receipt_fields(Path::new("r")).is_none());
+}
+""", after = """
+fn call_facts(cache: &crate::config::ParseCache, envelope: &hook::Envelope) -> CallFacts {
+    CallFacts {
+        dispatch_row: dispatch_row_for(cache.files(), envelope),
+    }
+}
+fn dispatch_row_for(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) -> Look {
+    dispatch_row_state(files, envelope.store(), "k")
+}
+fn dispatch_row_state(files: &dyn crate::fsio::files::Files, store: &Path, key: &str) -> &'static str {
+    receipt_fields(files, &store.join(key)).map_or("none", |_| "held")
+}
+fn receipt_fields(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Vec<String>> {
+    let text = files.source_text_at(path).ok()?;
+    Some(vec![text])
+}
+fn other(path: &Path) -> String {
+    crate::fsio::stream::source_text(path).unwrap_or_default()
+}
+#[test]
+fn a_receipt_names_its_fields() {
+    assert!(receipt_fields(&crate::fsio::files::Disk, Path::new("r")).is_none());
+}
+""" },
+]

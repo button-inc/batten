@@ -49,12 +49,12 @@ fn manifest_name() -> String {
 /// and each asset's bytes by id. Ids start at 10 so no route's needle is a
 /// prefix of another's.
 fn serve(forge: &Path, tag: &str, assets: &[(String, String)]) {
-    let listing: Vec<serde_json::Value> = assets
+    let listing: Vec<batten_facts::json::Value> = assets
         .iter()
         .enumerate()
-        .map(|(index, (name, _))| serde_json::json!({"id": 10 + index, "name": name}))
+        .map(|(index, (name, _))| batten_facts::json::json!({"id": 10 + index, "name": name}))
         .collect();
-    let body = serde_json::json!({"tag_name": tag, "assets": listing}).to_string();
+    let body = batten_facts::json::json!({"tag_name": tag, "assets": listing}).to_string();
     write(
         forge,
         "release",
@@ -93,22 +93,22 @@ fn run_sums(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
     let mut args = vec!["release", "sums"];
     args.extend_from_slice(extra);
     args.extend(["--manifest", manifest.as_str(), "--out-dir"]);
-    common::batten()
+    crate::common::in_process()
         .args(&args)
         .arg(&out)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
 fn sums(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("out").join(manifest_name())).unwrap_or_default()
+    batten::fsio::stream::source_text(dir.join("out").join(manifest_name())).unwrap_or_default()
 }
 
 fn requests(forge: &Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 const RELEASE: &[&str] = &[
@@ -185,12 +185,13 @@ fn sha256sum_accepts_the_manifest_and_a_corrupted_asset_fails_it() {
 /// and the hex is the named file's digest.
 fn sums_hold(release: &Path) -> bool {
     use sha2::Digest as _;
-    let manifest = std::fs::read_to_string(release.join(manifest_name())).expect("the manifest");
+    let manifest =
+        batten::fsio::stream::source_text(release.join(manifest_name())).expect("the manifest");
     manifest.lines().all(|line| {
         let Some((hex, name)) = line.split_once("  ") else {
             return false;
         };
-        let Ok(bytes) = std::fs::read(release.join(name)) else {
+        let Ok(bytes) = batten::fsio::stream::source_bytes(release.join(name)) else {
             return false;
         };
         let digest: String =
@@ -252,12 +253,12 @@ fn no_tag_or_an_empty_tag_falls_back_to_the_latest_release() {
 #[test]
 fn a_draft_release_is_read_from_the_release_list() {
     let (dir, forge) = bench("draft", RELEASE);
-    let listing: Vec<serde_json::Value> = RELEASE
+    let listing: Vec<batten_facts::json::Value> = RELEASE
         .iter()
         .enumerate()
-        .map(|(index, name)| serde_json::json!({"id": 10 + index, "name": name}))
+        .map(|(index, name)| batten_facts::json::json!({"id": 10 + index, "name": name}))
         .collect();
-    let list = serde_json::json!([
+    let list = batten_facts::json::json!([
         {"tag_name": "v9.9.8", "draft": false, "assets": []},
         {"tag_name": "v9.9.9", "draft": true, "assets": listing},
     ]);
@@ -271,7 +272,7 @@ fn a_draft_release_is_read_from_the_release_list() {
         "list",
         &format!("HTTP/2 200\ncontent-type: application/json\n\n{list}\n"),
     );
-    let routes = std::fs::read_to_string(forge.join("routes")).expect("the routes exist");
+    let routes = batten::fsio::stream::source_text(forge.join("routes")).expect("the routes exist");
     write(&forge, "routes", &format!("/releases?\tlist\n{routes}"));
     let out = run_sums(&dir, &forge, &["v9.9.9"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -295,7 +296,7 @@ fn a_tag_neither_read_nor_listed_is_could_not_look() {
         "list",
         "HTTP/2 200\ncontent-type: application/json\n\n[{\"tag_name\": \"v9.9.8\", \"assets\": []}]\n",
     );
-    let routes = std::fs::read_to_string(forge.join("routes")).expect("the routes exist");
+    let routes = batten::fsio::stream::source_text(forge.join("routes")).expect("the routes exist");
     write(&forge, "routes", &format!("/releases?\tlist\n{routes}"));
     let out = run_sums(&dir, &forge, &["v9.9.9"]);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
@@ -308,8 +309,10 @@ fn a_tag_neither_read_nor_listed_is_could_not_look() {
 #[test]
 fn the_release_artifacts_run_only_by_dispatch() {
     use yaml_rust2::YamlLoader;
-    let text = std::fs::read_to_string(common::at_root(".github/workflows/release-artifacts.yml"))
-        .expect("the release artifacts workflow");
+    let text = batten::fsio::stream::source_text(common::at_root(
+        ".github/workflows/release-artifacts.yml",
+    ))
+    .expect("the release artifacts workflow");
     let docs = YamlLoader::load_from_str(&text).expect("the workflow parses as YAML");
     let on = docs[0]["on"].as_hash().expect("an `on:` map");
     let triggers: Vec<&str> = on.keys().filter_map(|key| key.as_str()).collect();
@@ -326,8 +329,10 @@ fn the_release_artifacts_run_only_by_dispatch() {
 #[test]
 fn the_cut_dispatches_the_artifacts_for_the_draft_it_created() {
     use yaml_rust2::{Yaml, YamlLoader};
-    let text = std::fs::read_to_string(common::at_root(".github/workflows/auto-release-land.yml"))
-        .expect("the release-landing workflow");
+    let text = batten::fsio::stream::source_text(common::at_root(
+        ".github/workflows/auto-release-land.yml",
+    ))
+    .expect("the release-landing workflow");
     let docs = YamlLoader::load_from_str(&text).expect("the workflow parses as YAML");
     let job = &docs[0]["jobs"]["cut"];
     let steps = job["steps"].as_vec().expect("the cut has steps");
@@ -356,8 +361,9 @@ fn the_cut_dispatches_the_artifacts_for_the_draft_it_created() {
         Some("write"),
         "the job token may dispatch a workflow"
     );
-    let release = std::fs::read_to_string(common::at_root(".github/workflows/release-plz.yml"))
-        .expect("the release workflow");
+    let release =
+        batten::fsio::stream::source_text(common::at_root(".github/workflows/release-plz.yml"))
+            .expect("the release workflow");
     assert!(
         !release.contains("gh workflow run release-artifacts.yml"),
         "release-plz no longer dispatches anything"

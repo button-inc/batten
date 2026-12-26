@@ -67,7 +67,7 @@ impl Canned {
 
 /// A scratch git directory for the validator store.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-forge-window-{name}"));
+    let dir = crate::common::outside_tmp().join(format!("batten-forge-window-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("git dir");
     dir
@@ -76,6 +76,7 @@ fn scratch(name: &str) -> PathBuf {
 /// Run one walk over canned pages.
 fn windowed(git_dir: &Path, canned: &Canned, path: &str, shape: Shape, max_pages: u32) -> Window {
     batten::forge::window_over(
+        &batten::fsio::files::Disk,
         git_dir,
         path,
         &[("per_page", "2")],
@@ -310,7 +311,7 @@ fn stopping(
     stop: Option<batten::forge::Stop<'_>>,
 ) -> Window {
     batten::forge::window_until(
-        store,
+        (&batten::fsio::files::Disk, store),
         "repos/o/r/actions/runs",
         &[("per_page", "2")],
         Shape::Wrapped("workflow_runs"),
@@ -346,7 +347,7 @@ fn a_row_past_the_window_ends_the_walk_and_the_window_is_whole() {
     // truncated.
     let store = scratch("stop-whole");
     let canned = forty();
-    let stop = |row: &serde_json::Value| row["id"].as_u64().is_some_and(|id| id < 40);
+    let stop = |row: &batten_facts::json::Value| row["id"].as_u64().is_some_and(|id| id < 40);
     let answer = stopping(&store, &canned, 5, Some(&stop));
     match answer {
         Window::Whole(rows) => {
@@ -384,7 +385,7 @@ fn a_stop_no_row_satisfies_changes_nothing() {
     // count puts it: the stop ends a walk, it never widens one into `Whole`.
     let store = scratch("stop-never");
     let canned = forty();
-    let never = |_: &serde_json::Value| false;
+    let never = |_: &batten_facts::json::Value| false;
     let answer = stopping(&store, &canned, 2, Some(&never));
     assert!(
         matches!(answer, Window::Truncated { read: 4, .. }),

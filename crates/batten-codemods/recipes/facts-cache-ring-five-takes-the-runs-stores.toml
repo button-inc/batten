@@ -1,0 +1,38 @@
+requires = "^1.18"
+summary = "The facts cache's readers four steps out (the hook's session and ratchet facts, a config lint's policy load, a shipped bundle's compile, a register's build, a counted document read and a reference row's citations) take where the run keeps its unit stores (AU31)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "session_facts",
+    "ratcheted_for",
+    "loaded_from_tree",
+    "compile_shipped",
+    "crate::policy::compile_shipped",
+    "build_register",
+    "document_in_file_counted",
+    "gather_citations",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn gather_citations(rule: &Rule) -> Option<Vec<String>> {
+    let note = "gather_citations(rule)"; // a decoy in a string
+    build_register(rule).ok().or_else(|| other::build_register(rule).ok())
+}
+fn run(rule: &Rule) -> bool {
+    // gather_citations(rule) in a comment
+    gather_citations(rule).is_some()
+}
+"""
+after = """
+fn gather_citations(stores: &dyn batten_facts::unit_store::Stores, rule: &Rule) -> Option<Vec<String>> {
+    let note = "gather_citations(rule)"; // a decoy in a string
+    build_register(stores, rule).ok().or_else(|| other::build_register(rule).ok())
+}
+fn run(rule: &Rule) -> bool {
+    // gather_citations(rule) in a comment
+    gather_citations(stores, rule).is_some()
+}
+"""

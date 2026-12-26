@@ -10,7 +10,7 @@
 //! Every writer appends to **its own shard** (`journal/shards/<id>.jsonl`), so
 //! the concurrent path has no shared mutable file and needs no lock at all.
 //! Folding shards into the merged log is the only single-writer step, and it
-//! takes an **OS advisory lock** — `flock`/`LockFileEx` via `fs4`, never a bare
+//! takes an **OS advisory lock** — `flock`/`LockFileEx` via std `File::try_lock`, never a bare
 //! lockfile. That distinction is load-bearing rather than stylistic: an advisory
 //! lock is released by the kernel when the process dies, and this repository's
 //! ambient ~2-minute foreground kill would otherwise strand a lockfile and brick
@@ -53,7 +53,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use fs4::TryLockError;
 use serde::{Deserialize, Serialize};
 
 use crate::findings::{
@@ -75,6 +74,9 @@ const MERGED_FILE: &str = "merged.jsonl";
 const FORMAT_FILE: &str = "format.json";
 /// The file the shard-merge advisory lock is taken on.
 const LOCK_FILE: &str = "merge.lock";
+/// Entries already read from their shard whose record did not exist yet
+/// (CLOUD-2820): retried on every merge until the record appears.
+const PENDING_FILE: &str = "pending.jsonl";
 
 /// The journal directory under a bound store.
 fn journal_dir(store_dir: &Path) -> PathBuf {
@@ -99,6 +101,13 @@ pub struct Format {
     pub generation: String,
     /// How many entries the merged log holds in this generation.
     pub seqno: u64,
+    /// How many bytes of each shard (by file name) the merge has folded
+    /// (CLOUD-2820). A merge folds only what lies past these marks, so an entry
+    /// is applied exactly once and a reopen it preceded stands. Absent in a
+    /// format written before the marks existed, which reads as "nothing
+    /// folded" and takes the full replay once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folded: BTreeMap<String, u64>,
 }
 
 impl Format {
@@ -110,6 +119,7 @@ impl Format {
             findings_schema: FINDINGS_SCHEMA,
             generation: mint_generation(store_dir, 0),
             seqno: 0,
+            folded: BTreeMap::new(),
         }
     }
 
@@ -188,20 +198,22 @@ fn format_path(store_dir: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the journal directory cannot be created or written.
-pub fn open(store_dir: &Path) -> Result<Access> {
+pub fn open(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Access> {
     let path = format_path(store_dir);
-    let format = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<Format>(&text)
+    // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
+    let format = match cache.files().open(&path) {
+        Ok(stream) => batten_facts::json::from_reader::<_, Format>(std::io::BufReader::new(stream))
             .with_context(|| format!("read the store format {}", path.display()))?,
-        Err(_) if legacy_records_exist(store_dir) => Format {
+        Err(_) if legacy_records_exist(cache, store_dir) => Format {
             schema: JOURNAL_SCHEMA,
             findings_schema: FINDINGS_SCHEMA_MIN,
             generation: mint_generation(store_dir, 0),
             seqno: 0,
+            folded: BTreeMap::new(),
         },
         Err(_) => {
             let fresh = Format::fresh(store_dir);
-            write_format(store_dir, &fresh)?;
+            write_format(cache, store_dir, &fresh)?;
             fresh
         }
     };
@@ -216,20 +228,28 @@ pub fn open(store_dir: &Path) -> Result<Access> {
 }
 
 /// Whether this store already holds records written before the journal existed.
-fn legacy_records_exist(store_dir: &Path) -> bool {
-    crate::findings::load_all(store_dir).is_ok_and(|records| !records.is_empty())
+fn legacy_records_exist(cache: &crate::config::ParseCache, store_dir: &Path) -> bool {
+    crate::findings::any(cache, store_dir)
 }
 
 /// Write the format record atomically.
-fn write_format(store_dir: &Path, format: &Format) -> Result<()> {
+fn write_format(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    format: &Format,
+) -> Result<()> {
+    let files = cache.files();
     let dir = journal_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the journal directory {}", dir.display()))?;
-    let json = serde_json::to_string_pretty(format)?;
+    let json = batten_facts::json::to_string_pretty(format)?;
     let temp = dir.join(format!("{FORMAT_FILE}.{}.tmp", std::process::id()));
-    crate::durable::replace(&temp, format!("{json}\n"))
+    files
+        .replace(&temp, format!("{json}\n").as_bytes())
         .with_context(|| format!("write the store format {}", temp.display()))?;
-    std::fs::rename(&temp, format_path(store_dir))
+    files
+        .rename(&temp, &format_path(store_dir))
         .with_context(|| format!("publish the store format in {}", dir.display()))?;
     Ok(())
 }
@@ -390,7 +410,12 @@ impl Origin {
 /// # Errors
 ///
 /// Returns an error when the shard cannot be created, written, or synced.
-pub fn append(store_dir: &Path, shard: &str, entry: &Entry) -> Result<()> {
+pub fn append(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    shard: &str,
+    entry: &Entry,
+) -> Result<()> {
     // STAMPED HERE, WHICH IS THE ONE PLACE THAT KNOWS WHEN (CLOUD-1252). Every
     // caller constructs its entry as a statement about a finding, and none of
     // them is the authority on the log's order; stamping at the append means no
@@ -403,11 +428,16 @@ pub fn append(store_dir: &Path, shard: &str, entry: &Entry) -> Result<()> {
     let stamped = match entry.at {
         Some(_) => entry.clone(),
         None => Entry {
-            at: Some(now_nanos()),
+            at: Some(now_nanos(&cache.clock())),
             ..entry.clone()
         },
     };
-    append_line(store_dir, shard, &serde_json::to_string(&stamped)?)
+    append_line(
+        cache,
+        store_dir,
+        shard,
+        &batten_facts::json::to_string(&stamped)?,
+    )
 }
 
 /// Nanoseconds since the Unix epoch, saturating at `u64::MAX`.
@@ -418,10 +448,10 @@ pub fn append(store_dir: &Path, shard: &str, entry: &Entry) -> Result<()> {
 /// field. It is never an error: a journal append must not fail because the clock
 /// did.
 ///
-/// Read through [`crate::cache::now`], whose clock a case can pin, so the case
-/// can hold this conversion to the reading (CLOUD-2509).
-fn now_nanos() -> u64 {
-    u64::try_from(crate::cache::now().as_nanos()).unwrap_or(u64::MAX)
+/// Read from the run's `clock`, which a case pins, so the case can hold this
+/// conversion to the reading (CLOUD-2509, AU30).
+fn now_nanos(clock: &batten_ambient::clock::Clock) -> u64 {
+    u64::try_from(crate::cache::now(clock).as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Append one already-encoded line to a shard, durably.
@@ -444,12 +474,20 @@ fn now_nanos() -> u64 {
 /// # Errors
 ///
 /// Returns an error when the shard cannot be created, written, or synced.
-pub fn append_line(store_dir: &Path, shard: &str, line: &str) -> Result<()> {
+pub fn append_line(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    shard: &str,
+    line: &str,
+) -> Result<()> {
+    let files = cache.files();
     let dir = shards_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the shard directory {}", dir.display()))?;
     let path = dir.join(format!("{shard}.jsonl"));
-    crate::durable::append(&path, line)
+    files
+        .append(&path, line)
         .with_context(|| format!("append to the shard {}", path.display()))
 }
 
@@ -468,12 +506,20 @@ pub fn append_line(store_dir: &Path, shard: &str, line: &str) -> Result<()> {
 ///
 /// Returns an error when the shard cannot be created, read, truncated, written,
 /// or synced.
-pub fn append_line_healing(store_dir: &Path, shard: &str, line: &str) -> Result<()> {
+pub fn append_line_healing(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    shard: &str,
+    line: &str,
+) -> Result<()> {
+    let files = cache.files();
     let dir = shards_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the shard directory {}", dir.display()))?;
     let path = dir.join(format!("{shard}.jsonl"));
-    crate::durable::append_whole_lines(&path, line)
+    files
+        .append_whole_lines(&path, line)
         .with_context(|| format!("append to the shard {}", path.display()))
 }
 
@@ -513,41 +559,40 @@ pub enum Fold {
 /// an answer rather than a fault, and a caller that pattern-matches only
 /// [`Fold::Records`] gets a compile error rather than a silent empty list.
 #[must_use]
-pub fn fold_lines(store_dir: &Path) -> Fold {
+pub fn fold_lines(cache: &crate::config::ParseCache, store_dir: &Path) -> Fold {
+    let files = cache.files();
     let dir = shards_dir(store_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let names = match files.list(&dir) {
+        Ok(names) => names,
         // ABSENT IS NOTHING, not unreadable: a store nobody has appended to has
         // no directory, and that is a genuine "no records" rather than a failure
         // to look. A store that exists and cannot be listed is the other arm.
-        return if dir.exists() {
-            Fold::Unreadable(dir)
-        } else {
-            Fold::Nothing
-        };
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Fold::Nothing,
+        Err(_) => return Fold::Unreadable(dir),
     };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    // Sorted by the listing: names under one directory sort as their paths do.
+    let paths: Vec<PathBuf> = names
+        .iter()
+        .map(|name| dir.join(name))
         .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
         .collect();
-    paths.sort();
 
     let mut all = Vec::new();
     for path in paths {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        // Only terminated lines: a torn final record is a crash mid-append, never
+        // a record, and `lines()` yields it like a whole one. Folded as they
+        // arrive (CLOUD-3134), never read whole.
+        let folded = files.open(&path).and_then(|stream| {
+            crate::fsio::stream::fold_terminated_lines_of(stream, (), |(), line| {
+                if !line.is_empty() {
+                    all.push(line.to_owned());
+                }
+                std::ops::ControlFlow::Continue(())
+            })
+        });
+        if folded.is_err() {
             return Fold::Unreadable(path);
-        };
-        // Only terminated lines. `split('\n')` then dropping the tail is what
-        // distinguishes a whole final record from a torn one; `lines()` cannot,
-        // because it yields an unterminated tail identically to a terminated one.
-        let mut parts: Vec<&str> = text.split('\n').collect();
-        let _torn_or_empty = parts.pop();
-        all.extend(
-            parts
-                .iter()
-                .filter(|line| !line.is_empty())
-                .map(|line| (*line).to_owned()),
-        );
+        }
     }
     if all.is_empty() {
         Fold::Nothing
@@ -583,31 +628,37 @@ pub enum Merge {
 }
 
 /// Read every shard's entries, in a deterministic order.
-fn read_shards(store_dir: &Path) -> Result<Vec<Entry>> {
+fn read_shards(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Vec<Entry>> {
+    let files = cache.files();
     let dir = shards_dir(store_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(names) = files.list(&dir) else {
         return Ok(Vec::new());
     };
-    // Sorted by shard path so a merge is a pure function of the shard contents,
-    // never of `read_dir` order (§6 byte-stability).
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    // Sorted by shard path, as the listing is, so a merge is a pure function of
+    // the shard contents, never of directory order (§6 byte-stability).
+    let paths: Vec<PathBuf> = names
+        .iter()
+        .map(|name| dir.join(name))
         .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
         .collect();
-    paths.sort();
 
     let mut all = Vec::new();
     for path in paths {
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("read the shard {}", path.display()))?;
         // A torn trailing line is dropped rather than failing the merge: the
         // writer will re-append it, and refusing to merge every other shard over
-        // one partial write would make a crash contagious.
-        all.extend(
-            text.lines()
-                .filter_map(|line| serde_json::from_str::<Entry>(line).ok()),
-        );
+        // one partial write would make a crash contagious. Folded as it arrives
+        // (CLOUD-3134).
+        files
+            .open(&path)
+            .and_then(|stream| {
+                crate::fsio::stream::fold_lines_of(stream, (), |(), line| {
+                    if let Ok(entry) = batten_facts::json::from_str::<Entry>(line) {
+                        all.push(entry);
+                    }
+                    std::ops::ControlFlow::Continue(())
+                })
+            })
+            .with_context(|| format!("read the shard {}", path.display()))?;
     }
     // CHRONOLOGICAL, NOT ALPHABETICAL, and the sort is what makes the position
     // `emission::assess` reads mean what it reads it as (CLOUD-1252). Path order
@@ -639,57 +690,142 @@ fn read_shards(store_dir: &Path) -> Result<Vec<Entry>> {
 ///
 /// Returns an error when the lock file, a shard, a record, or the format cannot
 /// be read or written.
-pub fn merge(store_dir: &Path) -> Result<Merge> {
+pub fn merge(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Merge> {
     let dir = journal_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    cache
+        .files()
+        .create_dir_all(&dir)
         .with_context(|| format!("create the journal directory {}", dir.display()))?;
     let lock_path = dir.join(LOCK_FILE);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("open the merge lock {}", lock_path.display()))?;
     // try_lock, never a blocking lock: a caller on the hook path has a latency
     // budget, and waiting on another session's merge would spend it on work that
-    // session is already doing. `WouldBlock` is the busy *outcome*; a genuine
+    // session is already doing. Another holder is the busy *outcome*; a genuine
     // I/O error on the lock file is still an error, because that is Batten
     // failing rather than another session winning.
-    // Fully qualified deliberately: `std::fs::File::try_lock` was stabilized in
-    // 1.89 with the same name, and an inherent method would silently win over
-    // the trait once the MSRV moves. Naming the trait pins which lock this is.
-    match fs4::FileExt::try_lock(&lock) {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(Merge::Busy),
-        Err(TryLockError::Error(err)) => {
-            return Err(anyhow::Error::from(err))
-                .with_context(|| format!("take the merge lock {}", lock_path.display()));
+    let Some(lock) = cache
+        .files()
+        .try_lock(&lock_path)
+        .with_context(|| format!("take the merge lock {}", lock_path.display()))?
+    else {
+        return Ok(Merge::Busy);
+    };
+
+    let mut format = match open(cache, store_dir)? {
+        Access::Writable(format) => format,
+        Access::DegradedReadOnly { format, .. } => {
+            // A degraded binary reads and dedupes but must not advance the log.
+            drop(lock);
+            return Ok(Merge::Merged { format, applied: 0 });
         }
+    };
+
+    // INCREMENTAL, NOT A REPLAY (CLOUD-2820). Every merge used to fold every
+    // entry in the log's history: on this repository's store that was 791
+    // record reads and a 2.1 MB rewrite of the merged log on every `stop`, with
+    // no shard grown. Worse, re-applying a folded disposition re-settled a
+    // finding a key loss had reopened (CLOUD-529's one bypass of the join).
+    // Each shard's folded byte count is kept in the format; a merge folds only
+    // what lies past it, plus the entries still pending a record.
+    //
+    // THE FULL REPLAY STAYS FOR WHAT THE MARKS CANNOT VOUCH FOR: a shard shorter
+    // than its mark (truncated or replaced) or a marked shard that is gone. A
+    // shard only grows by append, so anything else is a change the marks do not
+    // describe, and the replay is the answer that needs no history.
+    let shards = shard_sizes(cache, store_dir);
+    let grown_only = shards
+        .iter()
+        .all(|(name, len)| format.folded.get(name).is_none_or(|mark| mark <= len))
+        && format.folded.keys().all(|name| shards.contains_key(name));
+    if !grown_only || format.folded.is_empty() && format.seqno > 0 {
+        return replay(cache, store_dir, lock, format, &shards);
     }
 
-    let entries = read_shards(store_dir)?;
+    let (fresh, marks) = read_past_marks(cache, store_dir, &format.folded, &shards)?;
+    let pending = read_pending(cache, store_dir);
+    let resolvable = pending.iter().any(|entry| {
+        Fingerprint::from_hex(&entry.identity)
+            .is_ok_and(|fingerprint| crate::findings::is_recorded(cache, store_dir, fingerprint))
+    });
+    if fresh.is_empty() && !resolvable {
+        // Nothing new and nothing newly foldable: no record is read, and the
+        // merged log is not rewritten.
+        drop(lock);
+        return Ok(Merge::Merged { format, applied: 0 });
+    }
+
+    let mut todo = pending;
+    todo.extend(fresh.iter().cloned());
+    let (applied, still_pending) = fold(cache, store_dir, &todo)?;
+    if !fresh.is_empty() {
+        // The merged log stays the stable `at`-sort of every entry: what it held
+        // is already sorted, and the new entries join it in that order.
+        let mut all = read_merged(cache, store_dir);
+        all.extend(fresh);
+        all.sort_by_key(|entry| entry.at);
+        write_merged(cache, store_dir, &all)?;
+        format.seqno = all.len() as u64;
+    }
+    write_pending(cache, store_dir, &still_pending)?;
+    format.folded = marks;
+    write_format(cache, store_dir, &format)?;
+    // Explicit: the lock is released here, after the format is published, so a
+    // racing merger never reads a log and a format that disagree.
+    drop(lock);
+    Ok(Merge::Merged { format, applied })
+}
+
+/// The full replay: every shard folded onto the records and the merged log
+/// rewritten, then every shard marked as folded. What a store with no marks
+/// takes once, and what [`merge`] falls back to when a shard did not only grow.
+fn replay(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    lock: crate::fsio::files::Held,
+    mut format: Format,
+    shards: &BTreeMap<String, u64>,
+) -> Result<Merge> {
+    let entries = read_shards(cache, store_dir)?;
+    let (applied, pending) = fold(cache, store_dir, &entries)?;
+    write_merged(cache, store_dir, &entries)?;
+    write_pending(cache, store_dir, &pending)?;
+    format.seqno = entries.len() as u64;
+    format.folded = shards.clone();
+    write_format(cache, store_dir, &format)?;
+    drop(lock);
+    Ok(Merge::Merged { format, applied })
+}
+
+/// Fold `entries` onto their records, in order, writing each changed record
+/// once. Returns how many entries were applied and the entries whose record
+/// does not exist yet, which stay pending.
+fn fold(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    entries: &[Entry],
+) -> Result<(usize, Vec<Entry>)> {
     let mut applied = 0;
-    // FOLDED IN MEMORY, WRITTEN ONCE PER RECORD. The shards are append-only and
-    // every merge replays all of them, so writing the record once per ENTRY made
-    // each merge cost two fsync+rename pairs per entry in the log's whole history
-    // — 354k of each for 229 records on this repository's own store, over 400s
-    // for one `enforce`. The fold is the same sequential fold per identity (entry
-    // order is kept within each record), so the landed records are byte-identical;
-    // only the number of intermediate writes changes. A record the fold leaves
-    // unchanged is not rewritten at all.
+    let mut pending = Vec::new();
+    // FOLDED IN MEMORY, WRITTEN ONCE PER RECORD. Writing the record once per
+    // ENTRY cost two fsync+rename pairs per entry — 354k of each for 229 records
+    // on this repository's own store, over 400s for one `enforce`. The fold is
+    // the same sequential fold per identity (entry order is kept within each
+    // record), so the landed records are byte-identical; only the number of
+    // intermediate writes changes. A record the fold leaves unchanged is not
+    // rewritten at all.
     let mut folded: BTreeMap<Fingerprint, (FindingRecord, FindingRecord)> = BTreeMap::new();
-    for entry in &entries {
+    for entry in entries {
         let Ok(fingerprint) = Fingerprint::from_hex(&entry.identity) else {
             continue;
         };
         let record = match folded.entry(fingerprint) {
             std::collections::btree_map::Entry::Occupied(held) => &mut held.into_mut().1,
             std::collections::btree_map::Entry::Vacant(slot) => {
-                let Some(loaded) = crate::findings::load_one(store_dir, fingerprint)? else {
+                let Some(loaded) = crate::findings::load_one(cache, store_dir, fingerprint)? else {
                     // An entry for an identity with no record is not an error: the
                     // record may be GC'd, or the scan that mints it may not have run
-                    // here yet. Dropping the entry silently would lose a disposition,
-                    // so it stays in the shard and is folded when the record appears.
+                    // here yet. Dropping the entry would lose a disposition, so it
+                    // stays pending and is folded when the record appears.
+                    pending.push(entry.clone());
                     continue;
                 };
                 &mut slot.insert((loaded.clone(), loaded)).1
@@ -707,25 +843,131 @@ pub fn merge(store_dir: &Path) -> Result<Merge> {
     }
     for (loaded, record) in folded.values() {
         if record != loaded {
-            crate::findings::save_one(store_dir, record)?;
+            crate::findings::save_one(cache, store_dir, record)?;
         }
     }
+    Ok((applied, pending))
+}
 
-    let mut format = match open(store_dir)? {
-        Access::Writable(format) => format,
-        Access::DegradedReadOnly { format, .. } => {
-            // A degraded binary reads and dedupes but must not advance the log.
-            drop(lock);
-            return Ok(Merge::Merged { format, applied: 0 });
-        }
+/// Every shard's file name and length, sorted by name.
+fn shard_sizes(cache: &crate::config::ParseCache, store_dir: &Path) -> BTreeMap<String, u64> {
+    let files = cache.files();
+    let dir = shards_dir(store_dir);
+    let Ok(names) = files.list(&dir) else {
+        return BTreeMap::new();
     };
-    write_merged(store_dir, &entries)?;
-    format.seqno = entries.len() as u64;
-    write_format(store_dir, &format)?;
-    // Explicit: the lock is released here, after the format is published, so a
-    // racing merger never reads a log and a format that disagree.
-    drop(lock);
-    Ok(Merge::Merged { format, applied })
+    names
+        .into_iter()
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext == "jsonl")
+        })
+        .filter_map(|name| {
+            let len = files.meta(&dir.join(&name)).ok()?.len;
+            Some((name, len))
+        })
+        .collect()
+}
+
+/// The entries past each shard's mark, sorted by stamp, and the new marks.
+///
+/// Only whole lines are read: a torn tail stays behind the new mark and is read
+/// once its writer finishes it, exactly as [`read_shards`] drops it today.
+fn read_past_marks(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    marks: &BTreeMap<String, u64>,
+    shards: &BTreeMap<String, u64>,
+) -> Result<(Vec<Entry>, BTreeMap<String, u64>)> {
+    let mut fresh = Vec::new();
+    let mut moved = BTreeMap::new();
+    for (name, len) in shards {
+        let from = marks.get(name).copied().unwrap_or(0);
+        if from >= *len {
+            moved.insert(name.clone(), from);
+            continue;
+        }
+        let path = shards_dir(store_dir).join(name);
+        let mut bytes = Vec::new();
+        cache
+            .files()
+            .open(&path)
+            .and_then(|mut stream| std::io::Read::read_to_end(&mut stream, &mut bytes))
+            .with_context(|| format!("read the shard {}", path.display()))?;
+        let start = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
+        let tail = &bytes[start..];
+        let whole = tail
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        fresh.extend(
+            String::from_utf8_lossy(&tail[..whole])
+                .lines()
+                .filter_map(|line| batten_facts::json::from_str::<Entry>(line).ok()),
+        );
+        moved.insert(name.clone(), from + whole as u64);
+    }
+    fresh.sort_by_key(|entry| entry.at);
+    Ok((fresh, moved))
+}
+
+/// The pending entries' path.
+fn pending_path(store_dir: &Path) -> PathBuf {
+    journal_dir(store_dir).join(PENDING_FILE)
+}
+
+/// The entries still waiting for their record; absent or unreadable is none.
+fn read_pending(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
+    entries_of(cache, &pending_path(store_dir))
+}
+
+/// Every entry a JSON-lines file holds, folded as it arrives (CLOUD-3134); a
+/// line that does not parse, a torn tail included, is no entry, and an
+/// unreadable file holds none.
+fn entries_of(cache: &crate::config::ParseCache, path: &Path) -> Vec<Entry> {
+    cache
+        .files()
+        .open(path)
+        .and_then(|stream| {
+            crate::fsio::stream::fold_lines_of(stream, Vec::new(), |mut held, line| {
+                if let Ok(entry) = batten_facts::json::from_str::<Entry>(line) {
+                    held.push(entry);
+                }
+                std::ops::ControlFlow::Continue(held)
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// Publish the pending entries, removing the file when there are none.
+fn write_pending(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    pending: &[Entry],
+) -> Result<()> {
+    let files = cache.files();
+    let path = pending_path(store_dir);
+    if pending.is_empty() {
+        return match files.remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(anyhow::Error::from(err))
+                .with_context(|| format!("remove the pending entries {}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    let mut body = String::new();
+    for entry in pending {
+        body.push_str(&batten_facts::json::to_string(entry)?);
+        body.push('\n');
+    }
+    let temp = journal_dir(store_dir).join(format!("{PENDING_FILE}.{}.tmp", std::process::id()));
+    files
+        .replace(&temp, body.as_bytes())
+        .with_context(|| format!("write the pending entries {}", temp.display()))?;
+    files
+        .rename(&temp, &path)
+        .with_context(|| format!("publish the pending entries {}", path.display()))?;
+    Ok(())
 }
 
 /// The merged log's path.
@@ -734,17 +976,24 @@ fn merged_path(store_dir: &Path) -> PathBuf {
 }
 
 /// Rewrite the merged log for this generation.
-fn write_merged(store_dir: &Path, entries: &[Entry]) -> Result<()> {
+fn write_merged(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    entries: &[Entry],
+) -> Result<()> {
     let dir = journal_dir(store_dir);
     let temp = dir.join(format!("{MERGED_FILE}.{}.tmp", std::process::id()));
     let mut body = String::new();
     for entry in entries {
-        body.push_str(&serde_json::to_string(entry)?);
+        body.push_str(&batten_facts::json::to_string(entry)?);
         body.push('\n');
     }
-    crate::durable::replace(&temp, body)
+    let files = cache.files();
+    files
+        .replace(&temp, body.as_bytes())
         .with_context(|| format!("write the merged log {}", temp.display()))?;
-    std::fs::rename(&temp, merged_path(store_dir))
+    files
+        .rename(&temp, &merged_path(store_dir))
         .with_context(|| format!("publish the merged log in {}", dir.display()))?;
     Ok(())
 }
@@ -803,13 +1052,8 @@ impl Drain {
 /// Infallible by construction: an absent log is an empty one (the ordinary
 /// first-drain case), and an unparseable line is skipped the same way a torn
 /// shard line is. There is no failure a caller could act on differently.
-fn read_merged(store_dir: &Path) -> Vec<Entry> {
-    let Ok(text) = std::fs::read_to_string(merged_path(store_dir)) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
-        .collect()
+fn read_merged(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
+    entries_of(cache, &merged_path(store_dir))
 }
 
 /// The whole merged log, for a reader that holds no cursor and wants none.
@@ -821,8 +1065,8 @@ fn read_merged(store_dir: &Path) -> Vec<Entry> {
 /// bytes, no position — which is what keeps the emission policy a pure function
 /// of the log (CLOUD-165) instead of a second holder of drain state.
 #[must_use]
-pub fn all(store_dir: &Path) -> Vec<Entry> {
-    read_merged(store_dir)
+pub fn all(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
+    read_merged(cache, store_dir)
 }
 
 /// Everything after `cursor`, or a full resync when it cannot be honoured.
@@ -833,9 +1077,13 @@ pub fn all(store_dir: &Path) -> Vec<Entry> {
 /// # Errors
 ///
 /// Returns an error when the format or the merged log cannot be read.
-pub fn since(store_dir: &Path, cursor: Option<&Cursor>) -> Result<Drain> {
-    let format = open(store_dir)?.format().clone();
-    let entries = read_merged(store_dir);
+pub fn since(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    cursor: Option<&Cursor>,
+) -> Result<Drain> {
+    let format = open(cache, store_dir)?.format().clone();
+    let entries = read_merged(cache, store_dir);
     let current = Cursor {
         generation: format.generation.clone(),
         seqno: entries.len() as u64,
@@ -878,16 +1126,16 @@ pub fn since(store_dir: &Path, cursor: Option<&Cursor>) -> Result<Drain> {
 /// # Errors
 ///
 /// Returns an error when the format or the merged log cannot be written.
-pub fn new_generation(store_dir: &Path) -> Result<Format> {
-    let mut format = match open(store_dir)? {
+pub fn new_generation(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Format> {
+    let mut format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         // A degraded binary must not rotate a generation it cannot write.
         Access::DegradedReadOnly { format, .. } => return Ok(format),
     };
     format.generation = mint_generation(store_dir, format.seqno.wrapping_add(1));
     format.seqno = 0;
-    write_merged(store_dir, &[])?;
-    write_format(store_dir, &format)?;
+    write_merged(cache, store_dir, &[])?;
+    write_format(cache, store_dir, &format)?;
     Ok(format)
 }
 
@@ -912,8 +1160,8 @@ pub struct Migrated {
 ///
 /// Returns an error when the store is newer than this binary, or when a record
 /// or the format cannot be read or written.
-pub fn migrate(store_dir: &Path) -> Result<Migrated> {
-    let format = match open(store_dir)? {
+pub fn migrate(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Migrated> {
+    let format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         Access::DegradedReadOnly { reason, .. } => {
             return Err(crate::error::UsageError::raise(reason));
@@ -928,16 +1176,16 @@ pub fn migrate(store_dir: &Path) -> Result<Migrated> {
         });
     }
     let mut records = 0;
-    for mut record in crate::findings::load_all(store_dir)? {
+    for mut record in crate::findings::load_all(cache, store_dir)? {
         record.schema = FINDINGS_SCHEMA;
-        crate::findings::save_one(store_dir, &record)?;
+        crate::findings::save_one(cache, store_dir, &record)?;
         records += 1;
     }
     let upgraded = Format {
         findings_schema: FINDINGS_SCHEMA,
         ..format
     };
-    write_format(store_dir, &upgraded)?;
+    write_format(cache, store_dir, &upgraded)?;
     Ok(Migrated {
         records,
         from,
@@ -954,15 +1202,20 @@ pub fn migrate(store_dir: &Path) -> Result<Migrated> {
 /// # Errors
 ///
 /// Returns an error when a shard cannot be removed.
-pub fn gc_shards(store_dir: &Path, live: &BTreeSet<String>) -> Result<usize> {
+pub fn gc_shards(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    live: &BTreeSet<String>,
+) -> Result<usize> {
+    let files = cache.files();
     let dir = shards_dir(store_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(names) = files.list(&dir) else {
         return Ok(0);
     };
     let mut dropped = 0;
-    for path in entries
-        .flatten()
-        .map(|entry| entry.path())
+    for path in names
+        .iter()
+        .map(|name| dir.join(name))
         .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
     {
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
@@ -971,7 +1224,8 @@ pub fn gc_shards(store_dir: &Path, live: &BTreeSet<String>) -> Result<usize> {
         if live.contains(stem) {
             continue;
         }
-        std::fs::remove_file(&path)
+        files
+            .remove_file(&path)
             .with_context(|| format!("remove the shard {}", path.display()))?;
         dropped += 1;
     }
@@ -1004,19 +1258,57 @@ pub fn disposition_lines(records: &[FindingRecord]) -> Vec<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::findings::{Context, FINDINGS_SCHEMA, Instance, NotShown, Observation};
     use crate::identity::{FindingKind, SpanNormalization, StoredIdentity, code_fingerprint};
     use crate::severity::{AdvisoryTier, RuleSeverity};
 
+    /// The store's path on the case's own in-memory filesystem: nothing on
+    /// disk, so no two cases share it and none needs removing.
     fn store(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "batten-journal-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        PathBuf::from(format!("/batten-journal-case/{name}"))
+    }
+
+    /// The case's parse cache, over a fresh in-memory filesystem (AU31).
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
+
+    /// `path` holding `bytes`, written through the case's filesystem.
+    fn write_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> std::io::Result<()> {
+        cache.files().replace(path.as_ref(), bytes.as_ref())
+    }
+
+    /// The text at `path`, read through the case's filesystem.
+    fn text_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+    ) -> std::io::Result<String> {
+        cache.files().source_text(path.as_ref())
+    }
+
+    /// `path` and its parents made, through the case's filesystem.
+    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+        cache.files().create_dir_all(path.as_ref())
+    }
+
+    /// The file at `path` removed, through the case's filesystem.
+    fn remove_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+        cache.files().remove_file(path.as_ref())
+    }
+
+    /// The names in the directory at `path`, sorted, through the case's
+    /// filesystem.
+    fn names_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+    ) -> std::io::Result<Vec<String>> {
+        cache.files().list(path.as_ref())
     }
 
     fn identity_for(span: &str) -> StoredIdentity {
@@ -1068,16 +1360,15 @@ mod tests {
     #[test]
     fn the_stamp_is_the_readings_nanoseconds() {
         let epoch = std::time::UNIX_EPOCH;
-        assert_eq!(
-            crate::cache::clock::at(epoch + std::time::Duration::from_nanos(4_200), now_nanos),
-            4_200
-        );
+        let at = |instant| now_nanos(&batten_ambient::clock::Clock::fake_at(instant));
+        assert_eq!(at(epoch + std::time::Duration::from_nanos(4_200)), 4_200);
         let beyond = epoch + std::time::Duration::from_secs(u64::MAX / 1_000_000_000 + 1);
-        assert_eq!(crate::cache::clock::at(beyond, now_nanos), u64::MAX);
+        assert_eq!(at(beyond), u64::MAX);
     }
 
     #[test]
     fn conflicting_shards_converge_in_either_order() {
+        let cache = held_cache();
         // Acceptance (a): the precedence join is commutative, so two worktrees
         // racing to settle one finding land the same store whichever merges
         // first. Driven through the real shard files, not the enum alone.
@@ -1087,13 +1378,12 @@ mod tests {
             [Disposition::Acted, Disposition::RejectedWrong],
         ] {
             let dir = store(&format!("converge-{}", order[0].as_str()));
-            crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
-            append(&dir, "shard-a", &entry_for("TODO", order[0])).unwrap();
-            append(&dir, "shard-b", &entry_for("TODO", order[1])).unwrap();
-            assert!(matches!(merge(&dir).unwrap(), Merge::Merged { .. }));
-            let records = crate::findings::load_all(&dir).unwrap();
+            crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+            append(&cache, &dir, "shard-a", &entry_for("TODO", order[0])).unwrap();
+            append(&cache, &dir, "shard-b", &entry_for("TODO", order[1])).unwrap();
+            assert!(matches!(merge(&cache, &dir).unwrap(), Merge::Merged { .. }));
+            let records = crate::findings::load_all(&cache, &dir).unwrap();
             settled.push(records[0].disposition);
-            let _ = std::fs::remove_dir_all(&dir);
         }
         assert_eq!(settled[0], settled[1], "the merge must commute");
         assert_eq!(
@@ -1105,26 +1395,28 @@ mod tests {
 
     #[test]
     fn a_second_merge_of_the_same_shards_changes_nothing() {
+        let cache = held_cache();
         // Idempotence, the other half of the join law: a merge that raced and
         // lost is safe to repeat.
         let dir = store("idempotent");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
         append(
+            &cache,
             &dir,
             "shard-a",
             &entry_for("TODO", Disposition::RejectedByDesign),
         )
         .unwrap();
-        merge(&dir).unwrap();
-        let first = crate::findings::load_all(&dir).unwrap();
-        merge(&dir).unwrap();
-        let second = crate::findings::load_all(&dir).unwrap();
+        merge(&cache, &dir).unwrap();
+        let first = crate::findings::load_all(&cache, &dir).unwrap();
+        merge(&cache, &dir).unwrap();
+        let second = crate::findings::load_all(&cache, &dir).unwrap();
         assert_eq!(first, second);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_merge_rewrites_only_the_records_its_fold_changed() {
+        let cache = held_cache();
         // THE COST HALF of idempotence. Every merge replays every shard, so a
         // merge that wrote the record once per entry paid the log's whole history
         // in fsyncs on every run (354k renames for 229 records on this repo's own
@@ -1132,61 +1424,71 @@ mod tests {
         // parse ignores survives only if nothing rewrote the file — portable, where
         // an inode or mtime comparison is not.
         let dir = store("write-once");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
         for _ in 0..50 {
-            append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
+            append(
+                &cache,
+                &dir,
+                "shard-a",
+                &entry_for("TODO", Disposition::Acted),
+            )
+            .unwrap();
         }
-        merge(&dir).unwrap();
-        let path = std::fs::read_dir(dir.join("findings"))
+        merge(&cache, &dir).unwrap();
+        let path = names_in(&cache, dir.join("findings"))
             .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
+            .into_iter()
+            .map(|name| dir.join("findings").join(name))
             .find(|path| path.extension().is_some_and(|ext| ext == "json"))
             .expect("the record file");
-        let marked = format!("{}\n", std::fs::read_to_string(&path).unwrap());
-        std::fs::write(&path, &marked).unwrap();
-        merge(&dir).unwrap();
+        let marked = format!("{}\n", text_in(&cache, &path).unwrap());
+        write_in(&cache, &path, &marked).unwrap();
+        merge(&cache, &dir).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
+            text_in(&cache, &path).unwrap(),
             marked,
             "a merge whose fold changed nothing must not rewrite the record"
         );
         assert_eq!(
-            crate::findings::load_all(&dir).unwrap()[0].disposition,
+            crate::findings::load_all(&cache, &dir).unwrap()[0].disposition,
             Some(Disposition::Acted)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_held_lock_reports_busy_and_never_an_error() {
+        let cache = held_cache();
         // Lock contention must be an outcome, not a failure: the entries are
         // already durable, and a hook that turned this into a deny would refuse
         // an honest session over a race.
         let dir = store("busy");
-        std::fs::create_dir_all(journal_dir(&dir)).unwrap();
-        let held = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(journal_dir(&dir).join(LOCK_FILE))
-            .unwrap();
-        fs4::FileExt::try_lock(&held).unwrap();
-        assert_eq!(merge(&dir).unwrap(), Merge::Busy);
+        dir_in(&cache, journal_dir(&dir)).unwrap();
+        let held = cache
+            .files()
+            .try_lock(&journal_dir(&dir).join(LOCK_FILE))
+            .unwrap()
+            .expect("the case takes the lock first");
+        assert_eq!(merge(&cache, &dir).unwrap(), Merge::Busy);
         drop(held);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_stale_generation_forces_a_full_resync() {
+        let cache = held_cache();
         // Acceptance (d): a cursor from a dead generation cannot be turned into
         // a delta, so the handshake hands back everything.
         let dir = store("resync");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
-        append(&dir, "shard-a", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
 
-        let first = since(&dir, None).unwrap();
+        let first = since(&cache, &dir, None).unwrap();
         assert!(
             matches!(first, Drain::FullResync { .. }),
             "no cursor resyncs"
@@ -1194,112 +1496,122 @@ mod tests {
         let cursor = first.cursor().clone();
 
         // Caught up: nothing new.
-        let caught_up = since(&dir, Some(&cursor)).unwrap();
+        let caught_up = since(&cache, &dir, Some(&cursor)).unwrap();
         assert!(matches!(caught_up, Drain::Delta { .. }));
         assert!(caught_up.entries().is_empty());
 
         // GC rotates the generation, and the same cursor is now unusable.
-        new_generation(&dir).unwrap();
-        let after = since(&dir, Some(&cursor)).unwrap();
+        new_generation(&cache, &dir).unwrap();
+        let after = since(&cache, &dir, Some(&cursor)).unwrap();
         assert!(
             matches!(after, Drain::FullResync { .. }),
             "a cursor from a dead generation must resync, never delta"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_cursor_past_the_end_resyncs_rather_than_underflowing() {
+        let cache = held_cache();
         let dir = store("past-end");
-        merge(&dir).unwrap();
-        let format = open(&dir).unwrap().format().clone();
+        merge(&cache, &dir).unwrap();
+        let format = open(&cache, &dir).unwrap().format().clone();
         let ahead = Cursor {
             generation: format.generation,
             seqno: 99,
         };
         assert!(matches!(
-            since(&dir, Some(&ahead)).unwrap(),
+            since(&cache, &dir, Some(&ahead)).unwrap(),
             Drain::FullResync { .. }
         ));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_newer_store_is_read_only_never_an_error() {
+        let cache = held_cache();
         // Degraded read-only: dedupe keeps working, writes do not, and nothing
         // on this path denies.
         let dir = store("degraded");
         write_format(
+            &cache,
             &dir,
             &Format {
                 schema: JOURNAL_SCHEMA,
                 findings_schema: FINDINGS_SCHEMA + 1,
                 generation: "f".repeat(64),
                 seqno: 0,
+                folded: BTreeMap::new(),
             },
         )
         .unwrap();
-        let access = open(&dir).unwrap();
+        let access = open(&cache, &dir).unwrap();
         assert!(!access.is_writable());
         assert!(matches!(access, Access::DegradedReadOnly { .. }));
         // A merge against it must not advance the log.
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&cache, &dir).unwrap(),
             Merge::Merged { applied: 0, .. }
         ));
         // And migrating down is refused rather than silently truncating fields.
-        assert!(migrate(&dir).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(migrate(&cache, &dir).is_err());
     }
 
     #[test]
     fn migrate_upgrades_an_older_store_and_is_the_only_upgrade() {
+        let cache = held_cache();
         let dir = store("migrate");
         // A store written in the oldest version, holding one record.
         let mut old = record_for("TODO");
         old.schema = FINDINGS_SCHEMA_MIN;
-        crate::findings::save_one(&dir, &old).unwrap();
+        crate::findings::save_one(&cache, &dir, &old).unwrap();
         write_format(
+            &cache,
             &dir,
             &Format {
                 schema: JOURNAL_SCHEMA,
                 findings_schema: FINDINGS_SCHEMA_MIN,
                 generation: "a".repeat(64),
                 seqno: 0,
+                folded: BTreeMap::new(),
             },
         )
         .unwrap();
 
         // Opening does NOT upgrade it — that is the no-implicit-upgrade law.
         assert_eq!(
-            open(&dir).unwrap().format().findings_schema,
+            open(&cache, &dir).unwrap().format().findings_schema,
             FINDINGS_SCHEMA_MIN
         );
 
-        let migrated = migrate(&dir).unwrap();
+        let migrated = migrate(&cache, &dir).unwrap();
         assert_eq!(migrated.from, FINDINGS_SCHEMA_MIN);
         assert_eq!(migrated.to, FINDINGS_SCHEMA);
         assert_eq!(migrated.records, 1);
         assert_eq!(
-            open(&dir).unwrap().format().findings_schema,
+            open(&cache, &dir).unwrap().format().findings_schema,
             FINDINGS_SCHEMA
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn shards_are_dropped_when_their_worktree_dies() {
+        let cache = held_cache();
         let dir = store("shard-gc");
-        append(&dir, "alive", &entry_for("TODO", Disposition::Acted)).unwrap();
-        append(&dir, "dead", &entry_for("TODO", Disposition::Acted)).unwrap();
+        append(
+            &cache,
+            &dir,
+            "alive",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        append(&cache, &dir, "dead", &entry_for("TODO", Disposition::Acted)).unwrap();
         let live: BTreeSet<String> = ["alive".to_owned()].into_iter().collect();
-        assert_eq!(gc_shards(&dir, &live).unwrap(), 1);
-        assert_eq!(gc_shards(&dir, &live).unwrap(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(gc_shards(&cache, &dir, &live).unwrap(), 1);
+        assert_eq!(gc_shards(&cache, &dir, &live).unwrap(), 0);
     }
 
     #[test]
     fn an_unstamped_entry_still_merges_and_sorts_ahead_of_every_stamped_one() {
+        let cache = held_cache();
         // WRITE-OLD/READ-BOTH, ASSERTED ON THE ORDERING AND NOT ONLY ON THE PARSE
         // (CLOUD-1252). A binary predating `Entry::at` writes lines with no stamp,
         // and a store can hold both kinds at once for as long as a fleet is mixed.
@@ -1311,7 +1623,7 @@ mod tests {
         // Written by hand rather than through `append`, because `append` is
         // exactly what stamps: this is the older binary's bytes, and there is no
         // other way to produce them from this one.
-        let old = serde_json::to_string(&Entry {
+        let old = batten_facts::json::to_string(&Entry {
             identity: identity_for("TODO").fingerprint.to_hex(),
             rule: "old".to_owned(),
             origin: Origin::Scan,
@@ -1324,10 +1636,10 @@ mod tests {
         .unwrap();
         // `zzz` sorts ABOVE `aaa`, so path order alone would put the stamped entry
         // second. The stamp is what has to decide, in the other direction.
-        append_line(&dir, "zzz", &old).unwrap();
-        append(&dir, "aaa", &entry_for("TODO", Disposition::Acted)).unwrap();
+        append_line(&cache, &dir, "zzz", &old).unwrap();
+        append(&cache, &dir, "aaa", &entry_for("TODO", Disposition::Acted)).unwrap();
 
-        let merged = read_shards(&dir).unwrap();
+        let merged = read_shards(&cache, &dir).unwrap();
         assert_eq!(merged.len(), 2, "no entry is dropped by the sort");
         assert_eq!(
             merged[0].rule, "old",
@@ -1335,7 +1647,6 @@ mod tests {
         );
         assert!(merged[0].at.is_none());
         assert!(merged[1].at.is_some(), "and `append` stamped the other");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1359,8 +1670,8 @@ mod tests {
             presentation: Presentation::NotShown(NotShown::OverCardinalityCap),
             at: None,
         };
-        let json = serde_json::to_string(&entry).unwrap();
-        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
+        let json = batten_facts::json::to_string(&entry).unwrap();
+        assert_eq!(batten_facts::json::from_str::<Entry>(&json).unwrap(), entry);
     }
 
     // Write-old/read-both at the FIELD level (CLOUD-529). An entry written by a
@@ -1375,7 +1686,7 @@ mod tests {
             r#"{{"identity":"{}","rule":"r","presentation":"shown"}}"#,
             identity_for("TODO").fingerprint.to_hex()
         );
-        let entry: Entry = serde_json::from_str(&json).unwrap();
+        let entry: Entry = batten_facts::json::from_str(&json).unwrap();
         assert_eq!(entry.origin, Origin::Drain);
         assert_eq!(entry.context, None);
         assert_eq!(entry.observation, None);
@@ -1396,7 +1707,7 @@ mod tests {
             presentation: Presentation::Shown,
             at: None,
         };
-        let json = serde_json::to_string(&entry).unwrap();
+        let json = batten_facts::json::to_string(&entry).unwrap();
         assert!(!json.contains("origin"), "{json}");
         assert!(!json.contains("context"), "{json}");
         assert!(!json.contains("observation"), "{json}");
@@ -1409,13 +1720,15 @@ mod tests {
     // `effective_fp_rates` divides by.
     #[test]
     fn a_scan_entry_never_overwrites_the_drains_presentation() {
+        let cache = held_cache();
         let dir = store("scan-presentation");
         let mut record = record_for("TODO");
         record.presentation = Presentation::NotShown(NotShown::DrainSuppressed);
-        crate::findings::save_one(&dir, &record).unwrap();
+        crate::findings::save_one(&cache, &dir, &record).unwrap();
 
         let fingerprint = record.identity.fingerprint;
         append(
+            &cache,
             &dir,
             "shard",
             &Entry {
@@ -1430,9 +1743,9 @@ mod tests {
             },
         )
         .unwrap();
-        merge(&dir).unwrap();
+        merge(&cache, &dir).unwrap();
 
-        let folded = crate::findings::load_one(&dir, fingerprint)
+        let folded = crate::findings::load_one(&cache, &dir, fingerprint)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1444,6 +1757,7 @@ mod tests {
         // moves the field, so the assertion above is about the origin and not about
         // the merge having skipped the record.
         append(
+            &cache,
             &dir,
             "shard",
             &Entry {
@@ -1458,15 +1772,14 @@ mod tests {
             },
         )
         .unwrap();
-        merge(&dir).unwrap();
+        merge(&cache, &dir).unwrap();
         assert_eq!(
-            crate::findings::load_one(&dir, fingerprint)
+            crate::findings::load_one(&cache, &dir, fingerprint)
                 .unwrap()
                 .unwrap()
                 .presentation,
             Presentation::Shown
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Occurrence state has exactly one writer, `findings::record`. An evaluation
@@ -1475,12 +1788,14 @@ mod tests {
     // field — two writers converging by luck rather than by design.
     #[test]
     fn a_folded_observation_never_reaches_the_record() {
+        let cache = held_cache();
         let dir = store("scan-observation");
         let record = record_for("TODO");
-        crate::findings::save_one(&dir, &record).unwrap();
+        crate::findings::save_one(&cache, &dir, &record).unwrap();
         let fingerprint = record.identity.fingerprint;
 
         append(
+            &cache,
             &dir,
             "shard",
             &Entry {
@@ -1495,9 +1810,9 @@ mod tests {
             },
         )
         .unwrap();
-        merge(&dir).unwrap();
+        merge(&cache, &dir).unwrap();
 
-        let folded = crate::findings::load_one(&dir, fingerprint)
+        let folded = crate::findings::load_one(&cache, &dir, fingerprint)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1505,7 +1820,6 @@ mod tests {
             Observation::Observed(1),
             "the instance still says what the scan that wrote it said"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // `all` and `since` read the same bytes and differ in what they take: a policy
@@ -1513,36 +1827,49 @@ mod tests {
     // it does not hold.
     #[test]
     fn all_reads_the_log_without_taking_a_position() {
+        let cache = held_cache();
         let dir = store("all-no-cursor");
-        assert!(all(&dir).is_empty(), "an absent log is an empty one");
+        assert!(
+            all(&cache, &dir).is_empty(),
+            "an absent log is an empty one"
+        );
         let record = record_for("TODO");
-        crate::findings::save_one(&dir, &record).unwrap();
-        append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
-        merge(&dir).unwrap();
-        assert_eq!(all(&dir).len(), 1);
-        assert_eq!(all(&dir), since(&dir, None).unwrap().entries().to_vec());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::findings::save_one(&cache, &dir, &record).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
+        assert_eq!(all(&cache, &dir).len(), 1);
+        assert_eq!(
+            all(&cache, &dir),
+            since(&cache, &dir, None).unwrap().entries().to_vec()
+        );
     }
 
     /// Fails by: a fresh store opened at the oldest record version or left
     /// without its format file, or a pre-journal store opened at the newest.
     #[test]
     fn a_store_opens_at_the_version_its_records_were_written_in() {
+        let cache = held_cache();
         let fresh = store("open-fresh");
-        let access = open(&fresh).unwrap();
+        let access = open(&cache, &fresh).unwrap();
         assert!(access.is_writable());
         assert_eq!(access.format().findings_schema, FINDINGS_SCHEMA);
         assert!(
-            format_path(&fresh).is_file(),
+            cache.files().exists(&format_path(&fresh)),
             "a fresh store records its format"
         );
 
         let legacy = store("open-legacy");
-        crate::findings::save_one(&legacy, &record_for("TODO")).unwrap();
-        let access = open(&legacy).unwrap();
+        crate::findings::save_one(&cache, &legacy, &record_for("TODO")).unwrap();
+        let access = open(&cache, &legacy).unwrap();
         assert_eq!(access.format().findings_schema, FINDINGS_SCHEMA_MIN);
         assert!(
-            !format_path(&legacy).exists(),
+            !cache.files().exists(&format_path(&legacy)),
             "migration writes it, not open"
         );
         let degraded = Access::DegradedReadOnly {
@@ -1550,8 +1877,6 @@ mod tests {
             reason: String::new(),
         };
         assert!(!degraded.is_writable());
-        let _ = std::fs::remove_dir_all(&fresh);
-        let _ = std::fs::remove_dir_all(&legacy);
     }
 
     /// Fails by: two generations minted alike, which would accept a stale
@@ -1568,36 +1893,403 @@ mod tests {
     /// healing append leaving a torn fragment to glue onto its record.
     #[test]
     fn a_fold_reads_whole_lines_of_shards_and_a_healing_append_drops_a_torn_tail() {
+        let cache = held_cache();
         let dir = store("fold-lines");
         let shards = shards_dir(&dir);
-        std::fs::create_dir_all(&shards).unwrap();
-        std::fs::write(shards.join("a.jsonl"), "x\n\ny\ntorn").unwrap();
-        std::fs::write(shards.join("b.txt"), "z\n").unwrap();
+        dir_in(&cache, &shards).unwrap();
+        write_in(&cache, shards.join("a.jsonl"), "x\n\ny\ntorn").unwrap();
+        write_in(&cache, shards.join("b.txt"), "z\n").unwrap();
         assert_eq!(
-            fold_lines(&dir),
+            fold_lines(&cache, &dir),
             Fold::Records(vec!["x".to_owned(), "y".to_owned()])
         );
-        append_line_healing(&dir, "a", "w").unwrap();
+        append_line_healing(&cache, &dir, "a", "w").unwrap();
         assert_eq!(
-            fold_lines(&dir),
+            fold_lines(&cache, &dir),
             Fold::Records(vec!["x".to_owned(), "y".to_owned(), "w".to_owned()])
         );
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CLOUD-2820. Fails by: a merge re-applying an entry it already folded, so a
+    /// finding reopened after a key loss (the one bypass of the disposition
+    /// join, CLOUD-529) is settled again by the next merge.
+    #[test]
+    fn a_reopened_finding_stays_open_across_a_merge() {
+        let cache = held_cache();
+        let dir = store("reopen-holds");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
+        let mut record = crate::findings::load_all(&cache, &dir).unwrap().remove(0);
+        assert_eq!(record.disposition, Some(Disposition::Acted));
+        assert!(record.reopen());
+        crate::findings::save_one(&cache, &dir, &record).unwrap();
+        merge(&cache, &dir).unwrap();
+        assert_eq!(
+            crate::findings::load_all(&cache, &dir).unwrap()[0].disposition,
+            None,
+            "a folded entry must not be folded again over a reopen"
+        );
+    }
+
+    /// CLOUD-2820. Fails by: a merge with no new shard bytes rewriting the
+    /// merged log, the O(log) cost every `stop` paid. A trailing line the
+    /// reader skips survives only if nothing rewrote the file.
+    #[test]
+    fn a_merge_with_no_new_entries_touches_no_record() {
+        let cache = held_cache();
+        let dir = store("no-new-entries");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
+        let merged = merged_path(&dir);
+        let marked = format!("{}\n", text_in(&cache, &merged).unwrap());
+        write_in(&cache, &merged, &marked).unwrap();
+        assert!(matches!(
+            merge(&cache, &dir).unwrap(),
+            Merge::Merged { applied: 0, .. }
+        ));
+        assert_eq!(
+            text_in(&cache, &merged).unwrap(),
+            marked,
+            "a merge with nothing new must not rewrite the merged log"
+        );
+    }
+
+    /// Fails by: a store that has never folded a byte (`seqno` 0, no marks)
+    /// taken for one whose marks were lost, so an empty merge replays and
+    /// rewrites the merged log.
+    #[test]
+    fn a_merge_of_a_store_that_never_folded_does_not_replay() {
+        let cache = held_cache();
+        let dir = store("never-folded");
+        merge(&cache, &dir).unwrap();
+        let merged = merged_path(&dir);
+        write_in(&cache, &merged, "marker\n").unwrap();
+        assert!(matches!(
+            merge(&cache, &dir).unwrap(),
+            Merge::Merged { applied: 0, .. }
+        ));
+        assert_eq!(
+            text_in(&cache, &merged).unwrap(),
+            "marker\n",
+            "a store with nothing folded and nothing new is not replayed"
+        );
+    }
+
+    /// Fails by: a pending file that cannot be removed for any reason but
+    /// absence read as removed, so the stale entries stay behind silently.
+    #[test]
+    fn a_pending_file_that_cannot_be_removed_is_an_error() {
+        let cache = held_cache();
+        let dir = store("pending-unremovable");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        dir_in(&cache, pending_path(&dir).join("occupied")).unwrap();
+        assert!(merge(&cache, &dir).is_err());
+    }
+
+    /// CLOUD-2820. Fails by: an entry whose record did not exist yet being lost
+    /// once its shard bytes are behind the high-water mark.
+    #[test]
+    fn an_entry_whose_record_appears_later_is_folded_then() {
+        let cache = held_cache();
+        let dir = store("record-later");
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("LATER", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
+        assert!(crate::findings::load_all(&cache, &dir).unwrap().is_empty());
+        crate::findings::save_one(&cache, &dir, &record_for("LATER")).unwrap();
+        merge(&cache, &dir).unwrap();
+        assert_eq!(
+            crate::findings::load_all(&cache, &dir).unwrap()[0].disposition,
+            Some(Disposition::Acted),
+            "the pending entry is folded once its record exists"
+        );
+    }
+
+    /// CLOUD-2820. Fails by: folding in two rounds landing other records or
+    /// another merged log than folding once, with distinct stamps and no reopen.
+    #[test]
+    fn incremental_and_full_merges_land_the_same_records() {
+        let cache = held_cache();
+        let entries: Vec<(&str, Entry)> = (0_u64..12)
+            .map(|i| {
+                let span = if i % 3 == 0 { "ONE" } else { "TWO" };
+                let disposition =
+                    [Disposition::RejectedWrong, Disposition::Acted][(i % 2) as usize];
+                let mut entry = entry_for(span, disposition);
+                entry.at = Some(1_000 + 7 * i);
+                (if i % 2 == 0 { "shard-a" } else { "shard-b" }, entry)
+            })
+            .collect();
+        let land = |name: &str, rounds: &[std::ops::Range<usize>]| {
+            let dir = store(name);
+            for span in ["ONE", "TWO"] {
+                crate::findings::save_one(&cache, &dir, &record_for(span)).unwrap();
+            }
+            for round in rounds {
+                for (shard, entry) in &entries[round.clone()] {
+                    append(&cache, &dir, shard, entry).unwrap();
+                }
+                merge(&cache, &dir).unwrap();
+            }
+            (
+                crate::findings::load_all(&cache, &dir).unwrap(),
+                text_in(&cache, merged_path(&dir)).unwrap(),
+            )
+        };
+        assert_eq!(
+            land("fold-once", std::slice::from_ref(&(0..12))),
+            land("fold-twice", &[0..5, 5..12])
+        );
+    }
+
+    /// A store with a merged log but no marks (written before marks existed)
+    /// takes the full replay, never an incremental fold of every shard byte
+    /// onto the log it already holds.
+    ///
+    /// Fails by: that store read as marked-and-grown, so every entry lands in
+    /// the merged log a second time and `seqno` counts it twice.
+    #[test]
+    fn a_log_with_no_marks_is_replayed_rather_than_appended_to() {
+        let cache = held_cache();
+        let dir = store("unmarked-log");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        for _ in 0..2 {
+            append(
+                &cache,
+                &dir,
+                "shard-a",
+                &entry_for("TODO", Disposition::Acted),
+            )
+            .unwrap();
+        }
+        merge(&cache, &dir).unwrap();
+        let mut format = open(&cache, &dir).unwrap().format().clone();
+        assert_eq!(format.seqno, 2, "the premise: a log of two entries");
+        assert!(!format.folded.is_empty(), "the premise: the merge marked");
+        format.folded.clear();
+        write_format(&cache, &dir, &format).unwrap();
+        let Merge::Merged { format, .. } = merge(&cache, &dir).unwrap() else {
+            panic!("the lock is free");
+        };
+        assert_eq!(format.seqno, 2);
+        assert!(!format.folded.is_empty(), "the replay marks every shard");
+        assert_eq!(
+            text_in(&cache, merged_path(&dir)).unwrap().lines().count(),
+            2
+        );
+    }
+
+    /// Fails by: an incremental merge marking a shard short of the newline that
+    /// ends its last whole line, so the next merge re-reads a byte it already
+    /// folded rather than starting where the fold stopped.
+    #[test]
+    fn an_incremental_merge_marks_a_shard_through_its_last_newline() {
+        let cache = held_cache();
+        let dir = store("mark-through-newline");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        let sizes = shard_sizes(&cache, &dir);
+        // The premise: one shard, ending on the newline its one entry wrote.
+        assert_eq!(sizes.len(), 1, "{sizes:?}");
+        let Merge::Merged { format, .. } = merge(&cache, &dir).unwrap() else {
+            panic!("the lock is free");
+        };
+        assert_eq!(format.folded, sizes);
     }
 
     /// Fails by: a merge reporting a count other than the entries it applied.
     #[test]
     fn a_merge_counts_every_entry_it_applied() {
+        let cache = held_cache();
         let dir = store("merge-count");
-        crate::findings::save_one(&dir, &record_for("TODO")).unwrap();
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
         for _ in 0..2 {
-            append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
+            append(
+                &cache,
+                &dir,
+                "shard",
+                &entry_for("TODO", Disposition::Acted),
+            )
+            .unwrap();
         }
         assert!(matches!(
-            merge(&dir).unwrap(),
+            merge(&cache, &dir).unwrap(),
             Merge::Merged { applied: 2, .. }
         ));
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fails by: the marks' two vouchers joined by `||`, so a marked shard that
+    /// is gone is merged incrementally over marks that no longer describe the
+    /// shards, rather than replayed.
+    #[test]
+    fn a_marked_shard_that_is_gone_forces_a_replay() {
+        let cache = held_cache();
+        let dir = store("merge-gone");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-b",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
+        let gone = names_in(&cache, shards_dir(&dir))
+            .unwrap()
+            .into_iter()
+            .map(|name| shards_dir(&dir).join(name))
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("shard-b"))
+            })
+            .expect("the second shard's file");
+        remove_in(&cache, gone).unwrap();
+        let Merge::Merged { format, applied } = merge(&cache, &dir).unwrap() else {
+            panic!("the merge ran");
+        };
+        assert_eq!(applied, 1, "the remaining shard is replayed");
+        assert_eq!(format.folded.len(), 1, "{:?}", format.folded);
+    }
+
+    /// Fails by: a shard shorter than its mark (truncated or replaced) read
+    /// past that mark as if it had only grown, so what it now holds is never
+    /// folded; only the full replay reads it.
+    #[test]
+    fn a_shard_shorter_than_its_mark_is_replayed() {
+        let cache = held_cache();
+        let dir = store("merge-shorter");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        for _ in 0..2 {
+            append(
+                &cache,
+                &dir,
+                "shard",
+                &entry_for("TODO", Disposition::Acted),
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            merge(&cache, &dir).unwrap(),
+            Merge::Merged { applied: 2, .. }
+        ));
+        let shard = shards_dir(&dir).join("shard.jsonl");
+        let text = text_in(&cache, &shard).unwrap();
+        let first = text.lines().next().unwrap();
+        write_in(&cache, &shard, format!("{first}\n")).unwrap();
+        assert!(
+            matches!(
+                merge(&cache, &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
+            "the replay folds the one entry the shorter shard holds"
+        );
+    }
+
+    /// Fails by: a fresh store (no marks, `seqno` 0) taken for a store with
+    /// history and no marks (`>=` for `>`), so its first merge replays and
+    /// rewrites the merged log with nothing to fold.
+    #[test]
+    fn a_fresh_store_with_nothing_to_fold_rewrites_no_merged_log() {
+        let cache = held_cache();
+        let dir = store("merge-fresh");
+        assert!(matches!(
+            merge(&cache, &dir).unwrap(),
+            Merge::Merged { applied: 0, .. }
+        ));
+        assert!(!cache.files().exists(&merged_path(&dir)));
+    }
+
+    /// Fails by: an incremental merge's mark moved past a torn final fragment,
+    /// so once a writer completes that line the next merge reads it from its
+    /// middle and the entry is never folded.
+    ///
+    /// The torn fragment follows a whole new line: a merge that reads nothing
+    /// new returns before it writes the marks, so only one that folds an entry
+    /// records where it stopped.
+    #[test]
+    fn a_torn_tail_completed_after_a_merge_is_folded_whole() {
+        let cache = held_cache();
+        let dir = store("merge-torn-tail");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        for _ in 0..3 {
+            append(
+                &cache,
+                &dir,
+                "shard",
+                &entry_for("TODO", Disposition::Acted),
+            )
+            .unwrap();
+        }
+        let shard = shards_dir(&dir).join("shard.jsonl");
+        let whole = text_in(&cache, &shard).unwrap();
+        let ends: Vec<usize> = whole.match_indices('\n').map(|(at, _)| at + 1).collect();
+        let torn = ends[1] + (ends[2] - ends[1]) / 2;
+        write_in(&cache, &shard, &whole[..ends[0]]).unwrap();
+        assert!(
+            matches!(
+                merge(&cache, &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
+            "the first line is folded, and the shard marked"
+        );
+        // Past the mark now: the incremental read folds the second line and
+        // must leave the third's torn fragment behind the mark it records.
+        write_in(&cache, &shard, &whole[..torn]).unwrap();
+        assert!(
+            matches!(
+                merge(&cache, &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
+            "the whole second line is folded"
+        );
+        write_in(&cache, &shard, &whole).unwrap();
+        assert!(
+            matches!(
+                merge(&cache, &dir).unwrap(),
+                Merge::Merged { applied: 1, .. }
+            ),
+            "the completed third line is folded from its start"
+        );
     }
 
     /// Fails by: a record's line carrying anything but its pointers.
@@ -1610,6 +2302,38 @@ mod tests {
                 "{} r unsettled shown",
                 record.identity.fingerprint.to_hex()
             )]
+        );
+    }
+
+    /// Fails by: a merge whose marked shard is gone taken incrementally, so the
+    /// gone shard's mark outlives it rather than being replayed away.
+    #[test]
+    fn a_marked_shard_that_is_gone_forces_the_full_replay() {
+        let cache = held_cache();
+        let dir = store("shard-gone");
+        crate::findings::save_one(&cache, &dir, &record_for("TODO")).unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-a",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        append(
+            &cache,
+            &dir,
+            "shard-b",
+            &entry_for("TODO", Disposition::Acted),
+        )
+        .unwrap();
+        merge(&cache, &dir).unwrap();
+        let gone = shard_sizes(&cache, &dir).into_keys().next().unwrap();
+        remove_in(&cache, shards_dir(&dir).join(&gone)).unwrap();
+        let merged = merge(&cache, &dir).unwrap();
+        let left = shard_sizes(&cache, &dir);
+        assert!(
+            matches!(&merged, Merge::Merged { format, .. } if format.folded == left),
+            "{merged:?}"
         );
     }
 }

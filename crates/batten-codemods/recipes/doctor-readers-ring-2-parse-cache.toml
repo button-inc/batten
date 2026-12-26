@@ -1,0 +1,10 @@
+requires = "^1.3"
+summary = "The doctor module's hook-wiring diagnosis takes the run's parse cache (AU26, AU31): the callers of a reader that now takes the cache take it too and hand it down; its cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "diagnose_hooks",
+    "hook_wiring_check",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

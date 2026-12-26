@@ -1,0 +1,43 @@
+requires = "^1.18"
+summary = "The eighth ring of the toolchain pin's repair (AU30) inside the mutation schema: reached, whose build keys ask the pinned compiler, takes the run's parse cache (hook's and session_watch's namesakes are left alone)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "reached",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn reached(root: &Path) -> Result<u8> {
+    let note = "reached(root)"; // a decoy in a string
+    // reached(root) in a comment
+    let _ = graph.reached(root);
+    build_keys(cache, root)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = reached(Path::new("."));
+    }
+}
+"""
+after = """
+fn reached(cache: &crate::config::ParseCache, root: &Path) -> Result<u8> {
+    let note = "reached(root)"; // a decoy in a string
+    // reached(root) in a comment
+    let _ = graph.reached(root);
+    build_keys(cache, root)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = reached(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

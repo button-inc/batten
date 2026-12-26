@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn cap_repo(name: &str, manifest: &str, bot: &str) -> PathBuf {
@@ -78,10 +78,9 @@ fn cap_repo(name: &str, manifest: &str, bot: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/cap-drift.rego",
-        &std::fs::read_to_string(common::at_root("policy/cap-drift.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/cap-drift.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -279,7 +278,7 @@ fn output_is_pointer_only() {
 fn the_real_trees_two_sets_agree() {
     // The self-consumption case the retiring suite ended on.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "bound carry missing"],
     );
     assert_eq!(

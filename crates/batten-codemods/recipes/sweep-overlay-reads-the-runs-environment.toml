@@ -1,0 +1,51 @@
+requires = "^1.21"
+summary = "A sweep's overlay and job-cost variables are read from the run's environment, never a test-only process slot or the process's own (CLOUD-2904 AU30): `overlay_var` and every reader over it take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/stable.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "overlay_var",
+    "super::overlay_var",
+    "declared_mb",
+    "declared_disk_mb",
+    "declared_judge_mb",
+    "Self::declared_disk_mb",
+    "mutate::JobCost::declared_disk_mb",
+    "mutate::JobCost::declared_judge_mb",
+    "twice",
+    "stable::twice",
+    "overlay_features",
+    "row_overlay",
+    "judges_on",
+    "Overlay::declared",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn declared_mb(name: &str) -> Result<u64> {
+    let note = "overlay_var(name)";
+    let raw = overlay_var(name);
+    raw
+}
+fn run(cache: &ParseCache, root: &Path) -> bool {
+    let _ = Overlay::declared(root);
+    stable::twice()
+}
+"""
+after = """
+fn declared_mb(cache: &crate::config::ParseCache, name: &str) -> Result<u64> {
+    let note = "overlay_var(name)";
+    let raw = overlay_var(cache, name);
+    raw
+}
+fn run(cache: &ParseCache, root: &Path) -> bool {
+    let _ = Overlay::declared(cache, root);
+    stable::twice(cache)
+}
+"""

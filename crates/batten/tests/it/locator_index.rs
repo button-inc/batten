@@ -159,8 +159,8 @@ fn the_index_is_byte_stable_whatever_order_entries_arrive_in() {
     // in — both assertions below stay green with `kept.sort()` deleted, which
     // means they were testing that recording works, not that it is byte-stable.
     // The claim is about the FILE, so the file is what gets compared.
-    let one_bytes = std::fs::read(&one_at).expect("the first index");
-    let two_bytes = std::fs::read(&two_at).expect("the second index");
+    let one_bytes = batten::fsio::stream::source_bytes(&one_at).expect("the first index");
+    let two_bytes = batten::fsio::stream::source_bytes(&two_at).expect("the second index");
     assert_eq!(
         one_bytes, two_bytes,
         "the same set recorded in two orders is the same bytes"
@@ -342,7 +342,7 @@ fn a_reader_never_sees_a_truncated_index_mid_record() {
         !at.with_extension("staged").exists(),
         "the staging file is renamed into place, never left beside the index"
     );
-    let bytes = std::fs::read(&at).expect("the index reads whole");
+    let bytes = batten::fsio::stream::source_bytes(&at).expect("the index reads whole");
     assert!(
         bytes.ends_with(b"\n") && !bytes.is_empty(),
         "a published index is a complete file, never a truncation"

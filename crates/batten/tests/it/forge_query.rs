@@ -121,8 +121,7 @@ fn consumer(name: &str, since: &str) -> (PathBuf, PathBuf) {
     init_repo(&dir);
     write(&dir, "batten.toml", &config(since));
     write(&dir, "policy/reads-the-runs.rego", READS_THE_RUNS);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the query"]);
+    crate::common::commit_all(&dir, "declare the query");
     let forge = scratch(&format!("forge-query-{name}-forge"));
     (dir, forge)
 }
@@ -138,12 +137,12 @@ fn respond(forge: &Path, n: u32, status: u16, body: &str) {
 
 /// `batten <args>` in `dir` against the fixture forge, naming the repository.
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -158,7 +157,7 @@ fn query(dir: &Path, forge: &Path) -> Output {
 
 /// What the fixture recorded about the requests that went out.
 fn requests(forge: &Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 #[test]
@@ -213,7 +212,7 @@ fn a_declared_query_is_walked_reduced_and_decided_over() {
     // title the forge sent is NOT recorded (rule 4, decided at the declaration)
     // — and one closing line a module can hold the row count to.
     let branch = git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let record = std::fs::read_to_string(batten::recorder::record_path(
+    let record = batten::fsio::stream::source_text(batten::recorder::record_path(
         &dir.join(".git"),
         "runs",
         &branch,
@@ -400,8 +399,7 @@ fn a_query_whose_family_no_record_row_declares_is_refused_at_load() {
         ),
     );
     write(&dir, "policy/reads-the-runs.rego", READS_THE_RUNS);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the query"]);
+    crate::common::commit_all(&dir, "declare the query");
     let refused = common::run(&dir, &["config", "lint"]);
     assert_eq!(
         refused.status.code(),
@@ -409,4 +407,28 @@ fn a_query_whose_family_no_record_row_declares_is_refused_at_load() {
         "a query no module can read is a config fault\n{}",
         stderr(&refused)
     );
+}
+
+/// Fails by: a span refused only when BOTH its instants are unreadable, so a
+/// readable `from` lets an unreadable `to` through (and the reverse).
+#[test]
+fn a_span_with_either_instant_unreadable_is_refused_at_load() {
+    let linted = |name: &str, from: &str, to: &str| {
+        let dir = scratch(&format!("forge-query-span-{name}"));
+        init_repo(&dir);
+        let span = format!(
+            "\n[[forge.query.span]]\nname = \"age\"\nfrom = \"{from}\"\nto = \"{to}\"\nunit = \"days\"\n"
+        );
+        write(&dir, "batten.toml", &format!("{}{span}", config("")));
+        write(&dir, "policy/reads-the-runs.rego", READS_THE_RUNS);
+        crate::common::commit_all(&dir, "declare the span");
+        let out = common::run(&dir, &["config", "lint"]);
+        (out.status.code(), stderr(&out))
+    };
+    let (clean, said) = linted("clean", "created_at", "created_at");
+    assert_ne!(clean, Some(1), "a readable span is no fault\n{said}");
+    for (name, from, to) in [("to", "created_at", "a..b"), ("from", "a..b", "created_at")] {
+        let (code, said) = linted(name, from, to);
+        assert_eq!(code, Some(1), "{name}: {said}");
+    }
 }

@@ -1,0 +1,41 @@
+requires = "^1.21"
+summary = "A findings store and its baseline are found under the run's state root, never the process's (CLOUD-2904 AU30): the store's resolve, scan and adopt and the baseline's path, load, save and existence check take the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/store.rs", "crates/batten/src/baseline.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resolve",
+    "scan_stores",
+    "adopt_in",
+    "path",
+    "load",
+    "save",
+    "any_baseline_exists",
+    "store::resolve",
+    "crate::store::resolve",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn path(files: &dyn Files, root: &Path) -> Result<Option<PathBuf>> {
+    let note = "store::resolve(files, root)";
+    let opened = store::resolve(files, root)?;
+    Ok(x::store::resolve(files, root))
+}
+fn load(files: &dyn Files, root: &Path) -> Result<()> {
+    let _ = path(files, root)?;
+    Ok(())
+}
+"""
+after = """
+pub fn path(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Result<Option<PathBuf>> {
+    let note = "store::resolve(files, root)";
+    let opened = store::resolve(cache, files, root)?;
+    Ok(x::store::resolve(files, root))
+}
+fn load(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Result<()> {
+    let _ = path(cache, files, root)?;
+    Ok(())
+}
+"""

@@ -1,0 +1,23 @@
+requires = "^1.9"
+summary = "Callers of the receipt store's publish and pull pass the run's parse cache paired with its forge fixture (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/tests"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "batten::land::receipts::publish",
+    "batten::land::receipts::publish_mutate",
+    "batten::land::receipts::pull",
+    "land::receipts::publish",
+    "land::receipts::publish_mutate",
+    "land::receipts::pull",
+    "receipts::publish",
+    "receipts::publish_mutate",
+    "receipts::pull",
+  ], pair = [
+    "cache",
+    "fixture",
+  ], at = [
+    0,
+    1,
+  ] },
+]

@@ -1,0 +1,68 @@
+requires = "^1.16"
+summary = "the hook's session-setup readers hand the record store the run's filesystem from their parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/tests/it/pin_write.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "session_setup::started",
+    "session_setup::owes_task",
+    "session_setup::prepare",
+    "session_setup::state",
+    "session_setup::installed",
+    "session_setup::record_parent",
+    "session_setup::parent_record",
+    "session_setup::run",
+    "session_setup::surface",
+    "batten::session_setup::record_parent",
+    "session_parent_for",
+    "install_pending_for",
+    "annotate_peer_messages",
+    "prepare_session_setup",
+    "surface_session_setup",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "session_setup::run",
+    "session_setup::parent_record",
+    "session_parent_for",
+    "install_pending_for",
+    "annotate_peer_messages",
+    "prepare_session_setup",
+    "surface_session_setup",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "call_facts",
+    "rewrite_post_tool",
+    "dispatch_handlers",
+    "collect_batch_advice",
+    "filed_rows_rung",
+    "run_session_setup",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::session_setup::record_parent",
+  ], from = [
+    "files",
+    "&crate::fsio::files::Disk",
+  ], to = "&batten::fsio::files::Disk", within = [
+    "record",
+  ] },
+]
+fixtures = [
+  { before = """
+fn call_facts(cache: &config::ParseCache, envelope: &hook::Envelope) -> Facts {
+    let s = "session_parent_for(envelope)";
+    session_parent_for(envelope)
+}
+fn session_parent_for(envelope: &hook::Envelope) -> Option<Value> {
+    session_setup::parent_record(&git_dir, session)
+}
+""", after = """
+fn call_facts(cache: &config::ParseCache, envelope: &hook::Envelope) -> Facts {
+    let s = "session_parent_for(envelope)";
+    session_parent_for(cache.files(), envelope)
+}
+fn session_parent_for(files: &dyn crate::fsio::files::Files, envelope: &hook::Envelope) -> Option<Value> {
+    session_setup::parent_record(files, &git_dir, session)
+}
+""" },
+]

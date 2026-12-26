@@ -1,0 +1,128 @@
+requires = "^1.22"
+summary = "A `record.rs` reader handing git the process slot takes an environment (the named and derived stores and their wrappers) or the run's cache (`record plan`, `keyed`, `keyed show`); the cache holders here hand `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_plan",
+    "run_keyed",
+    "run_keyed_show",
+    "run_named",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "named_path",
+    "store_derived",
+    "stored_derived",
+    "clear_kind",
+    "clear_named",
+    "load_named",
+    "store_named",
+    "restore_derived",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "named_path",
+    "store_derived",
+    "stored_derived",
+    "clear_kind",
+    "clear_named",
+    "load_named",
+    "store_named",
+    "restore_derived",
+    "crate::git::common_dir",
+    "crate::git::store_git_dir",
+    "git::store_git_dir",
+    "git::current_branch",
+    "git::common_dir",
+    "git::git_dir",
+    "crate::git::git_dir",
+    "crate::git::head_commit",
+    "crate::git::record_key",
+    "crate::git::current_branch",
+    "crate::git::resolve_ref",
+    "crate::git::open",
+    "crate::git::repo_root",
+    "crate::git::tracked_paths",
+    "crate::lap_tree::record_key",
+    "crate::lap_tree::keyed_branch",
+    "crate::lap_tree::is_lap_tree",
+    "crate::lap_tree::lap_branch",
+    "crate::lap_tree::of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "named_path",
+    "store_derived",
+    "stored_derived",
+    "clear_kind",
+    "clear_named",
+    "load_named",
+    "store_named",
+    "restore_derived",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "named_path",
+    "store_derived",
+    "stored_derived",
+    "clear_kind",
+    "clear_named",
+    "load_named",
+    "store_named",
+    "restore_derived",
+    "crate::git::common_dir",
+    "crate::git::store_git_dir",
+    "git::store_git_dir",
+    "git::current_branch",
+    "git::common_dir",
+    "git::git_dir",
+    "crate::git::git_dir",
+    "crate::git::head_commit",
+    "crate::git::record_key",
+    "crate::git::current_branch",
+    "crate::git::resolve_ref",
+    "crate::git::open",
+    "crate::git::repo_root",
+    "crate::git::tracked_paths",
+    "crate::lap_tree::record_key",
+    "crate::lap_tree::keyed_branch",
+    "crate::lap_tree::is_lap_tree",
+    "crate::lap_tree::lap_branch",
+    "crate::lap_tree::of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_plan",
+    "run_keyed",
+    "run_keyed_show",
+    "run_named",
+    "decide_record",
+    "run_derive",
+    "run_probe",
+    "run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn named_path(root: &Path) -> Option<String> {
+    let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn run_derive(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    named_path(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    named_path(root)
+}
+"""
+after = """
+fn named_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::git_dir(env, root).ok()
+}
+fn run_derive(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    named_path(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    named_path(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

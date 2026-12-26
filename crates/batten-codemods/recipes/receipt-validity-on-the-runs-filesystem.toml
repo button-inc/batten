@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "A named or branch receipt's validity is read through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/receipt.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "named_validity",
+    "branch_validity",
+    "branch_validity_with",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

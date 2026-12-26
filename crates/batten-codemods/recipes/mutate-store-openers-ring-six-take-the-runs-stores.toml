@@ -1,0 +1,36 @@
+requires = "^1.18"
+summary = "The sixth ring of the mutation sweep's unit-store callers takes where the run keeps its unit stores (AU31): the resume census (`held_census_with`, `held_census`); cases hand the disk set until they own an in-memory one"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/tests/it/step_journal.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "held_census_with",
+    "resume::held_census_with",
+    "held_census",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn held_census(root: &Path, env: &str) -> Result<Judged> {
+    let note = "held_census_with(root, env)"; // a decoy in a string
+    held_census_with(root, env, || Ok(String::new()))
+}
+fn cases(root: &Path) -> Result<Judged> {
+    // held_census(root, "") in a comment
+    held_census(root, "")
+}
+"""
+after = """
+pub fn held_census(stores: &dyn batten_facts::unit_store::Stores, root: &Path, env: &str) -> Result<Judged> {
+    let note = "held_census_with(root, env)"; // a decoy in a string
+    held_census_with(stores, root, env, || Ok(String::new()))
+}
+fn cases(root: &Path) -> Result<Judged> {
+    // held_census(root, "") in a comment
+    held_census(stores, root, "")
+}
+"""

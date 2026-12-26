@@ -1,0 +1,45 @@
+requires = "^1.21"
+summary = "A lap tree is judged clean under the environment handed in (CLOUD-2904 AU30): `lap_tree::staged`, `provision` and `provision_detached` take it and hand it to `git::uncommitted`; the lap's provisioning hands the run's; cases hand a sealed one"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_tree.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/land_lap.rs",
+  "crates/batten/tests/it/land.rs",
+  "crates/batten/tests/it/prune_watch.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::lap_tree::staged",
+    "crate::lap_tree::provision",
+    "lap_tree::provision",
+    "batten::lap_tree::provision",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::lap_tree::staged",
+    "crate::lap_tree::provision",
+    "lap_tree::provision",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "provision_the_lap",
+    "publish_at_landing_entry",
+    "run_graph_staged",
+    "at_commit",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn provision_the_lap(cache: &ParseCache, owner: &Path, commit: &str) -> Result<LapTree> {
+    let note = "lap_tree::provision(owner, commit)";
+    lap_tree::provision(owner, commit)
+}
+"""
+after = """
+fn provision_the_lap(cache: &ParseCache, owner: &Path, commit: &str) -> Result<LapTree> {
+    let note = "lap_tree::provision(owner, commit)";
+    lap_tree::provision(&cache.env(), owner, commit)
+}
+"""

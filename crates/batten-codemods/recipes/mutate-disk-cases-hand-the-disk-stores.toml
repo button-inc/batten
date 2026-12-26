@@ -1,0 +1,48 @@
+requires = "^1.18"
+summary = "The mutation integration cases whose sweep, recorder or fixture writes real directories hand the disk's unit stores (AU31) until each owns an in-memory set: the reach and journal readers, the case-record writer, the seal and census helpers, and the fake suite's in-process sweep"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/common/mod.rs",
+  "crates/batten/tests/it/mutate_schema.rs",
+  "crates/batten/tests/it/receipt_conformance_traced.rs",
+  "crates/batten/tests/it/step_journal.rs",
+  "crates/batten/tests/it/receipt_publish.rs",
+  "crates/batten/tests/it/unit_store.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "stable::keep",
+    "resume::held_census_in",
+    "batten::mutate::schema::swept_in",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "&batten_facts::unit_store::OnDisk", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::mutate::schema::passed_count",
+    "batten::mutate::schema::journal_text",
+    "batten::mutate::schema::journal",
+    "batten::mutate::schema::swept_in",
+    "batten::mutate::schema::sealed_cases",
+    "batten::mutate::schema::write_case_record",
+    "schema::seal_tested_with",
+    "schema::seal_tested",
+  ], from = [
+    "stores",
+  ], to = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn mutate_state(dir: &Path, journal: &str) {
+    let note = "batten::mutate::schema::journal(stores, dir)"; // a decoy in a string
+    batten::mutate::schema::journal(stores, &dir.join("verdicts"), journal).unwrap();
+    other::journal(stores, dir);
+    stable::keep(dir, &case, &functions).expect("keep");
+}
+"""
+after = """
+fn mutate_state(dir: &Path, journal: &str) {
+    let note = "batten::mutate::schema::journal(stores, dir)"; // a decoy in a string
+    batten::mutate::schema::journal(&batten_facts::unit_store::OnDisk, &dir.join("verdicts"), journal).unwrap();
+    other::journal(stores, dir);
+    stable::keep(&batten_facts::unit_store::OnDisk, dir, &case, &functions).expect("keep");
+}
+"""

@@ -1,0 +1,72 @@
+requires = "^1.18"
+summary = "The home directory is read from the run's environment (CLOUD-2904 AU30): `hook::home_dir` and `startup::registration` take the run's parse cache, `HOME` is read through `cache.env()`, and every caller already holds the cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/startup.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "home_dir",
+    "hook::home_dir",
+    "crate::hook::home_dir",
+    "registration",
+    "startup::registration",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "home_dir",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    let note = "batten_ambient::host::var(\\"HOME\\")"; // a decoy in a string
+    // batten_ambient::host::var("HOME") in a comment
+    batten_ambient::host::var("HOME")
+        .map(PathBuf::from)
+        .or_else(|| strategy().map(|strategy| strategy.home_dir().to_path_buf()))
+}
+
+pub fn registration(files: &dyn Files, root: &Path) -> Outcome {
+    let Some(home) = crate::hook::home_dir() else { return Outcome::None };
+    let mine = std::env::home_dir();
+    Outcome::At(home)
+}
+
+fn holder(cache: &crate::config::ParseCache, here: &Path) {
+    let home = hook::home_dir();
+    let _ = startup::registration(cache.files(), here);
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("HOME")
+}
+"""
+after = """
+pub(crate) fn home_dir(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+    let note = "batten_ambient::host::var(\\"HOME\\")"; // a decoy in a string
+    // batten_ambient::host::var("HOME") in a comment
+    cache.env().var("HOME")
+        .map(PathBuf::from)
+        .or_else(|| strategy().map(|strategy| strategy.home_dir().to_path_buf()))
+}
+
+pub fn registration(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Outcome {
+    let Some(home) = crate::hook::home_dir(cache) else { return Outcome::None };
+    let mine = std::env::home_dir();
+    Outcome::At(home)
+}
+
+fn holder(cache: &crate::config::ParseCache, here: &Path) {
+    let home = hook::home_dir(cache);
+    let _ = startup::registration(cache, cache.files(), here);
+}
+
+fn unlisted() -> Option<String> {
+    batten_ambient::host::var("HOME")
+}
+"""

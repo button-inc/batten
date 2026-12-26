@@ -1,0 +1,65 @@
+requires = "^1.16"
+summary = "a branch's red-head record is written, read, judged and cleared through the run's filesystem, with the check-read receipts it stats, handed down from the run's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_red_head",
+    "land::record_red_head",
+    "read_red_head",
+    "red_head_fact",
+    "land::red_head_fact",
+    "clear_red_head",
+    "land::clear_red_head",
+    "run_was_read",
+    "red_head_for",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "read_red_head",
+    "land::record_red_head",
+    "land::clear_red_head",
+    "red_head_for",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "red_head_owed",
+    "run_land_wait",
+    "call_facts",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "clear_red_head",
+  ], from = [
+    "files",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "retire_branch",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn red_head_owed(cache: &ParseCache, root: &Path, branch: &str) -> Option<()> {
+    let s = "read_red_head(root, branch)";
+    read_red_head(root, branch);
+    None
+}
+fn read_red_head(root: &Path, branch: &str) -> Look<RedHead> {
+    run_was_read(store, id);
+    Look::IsNot
+}
+fn run_was_read(store: &Path, id: &str) -> bool {
+    false
+}
+""", after = """
+pub fn red_head_owed(cache: &ParseCache, root: &Path, branch: &str) -> Option<()> {
+    let s = "read_red_head(root, branch)";
+    read_red_head(cache.files(), root, branch);
+    None
+}
+fn read_red_head(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) -> Look<RedHead> {
+    run_was_read(files, store, id);
+    Look::IsNot
+}
+fn run_was_read(files: &dyn crate::fsio::files::Files, store: &Path, id: &str) -> bool {
+    false
+}
+""" },
+]

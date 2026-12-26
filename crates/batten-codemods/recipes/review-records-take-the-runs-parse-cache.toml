@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "The review fact reads and dispatches its records through the run's filesystem (AU31): the store's four functions take the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/review.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "dispatch",
+    "for_body",
+    "read",
+    "resolve",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]

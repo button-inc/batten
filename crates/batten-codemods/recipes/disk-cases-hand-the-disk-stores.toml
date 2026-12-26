@@ -1,0 +1,38 @@
+requires = "^1.11"
+summary = "integration cases that keep their records on the real disk hand the record-store openers the disk's stores (AU31), until each case moves onto an in-memory store with its filesystem"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/admission.rs",
+  "crates/batten/tests/it/filed_row_review.rs",
+  "crates/batten/tests/it/plan_complete.rs",
+  "crates/batten/tests/it/receipt_conformance_traced.rs",
+  "crates/batten/tests/it/stop_posture.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "admission::consume",
+    "admission::load",
+    "batten::claim::claimed_token",
+    "batten::mutate::resume::run_case",
+  ], from = [
+    "stores",
+  ], to = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn case(root: &Path) {
+    let note = "admission::load(stores, files, root)";
+    let stores = 1; // a local named alike, in another call
+    other::load(stores, root);
+    admission::load(stores, &batten::fsio::files::Disk, root, &address);
+}
+"""
+after = """
+fn case(root: &Path) {
+    let note = "admission::load(stores, files, root)";
+    let stores = 1; // a local named alike, in another call
+    other::load(stores, root);
+    admission::load(&batten_facts::unit_store::OnDisk, &batten::fsio::files::Disk, root, &address);
+}
+"""

@@ -1,0 +1,51 @@
+requires = "^1.18"
+summary = "The child spawns that reach the toolchain pin's repair take the run's parse cache (AU30), so the repair's memo is the run's; `exec.rs` alone, where an unrelated `run_one` lives"
+edition = "2024"
+roots = ["crates/batten/src/exec.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "spawn_resolving",
+    "rules::spawn_resolving",
+    "resolved_argv",
+    "piped_child",
+    "spawn_child",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn resolved_argv(root: &Path, program: &str) -> Vec<String> {
+    let note = "rules::spawn_resolving(Some(root), program)"; // a decoy in a string
+    crate::rules::spawn_resolving(Some(root), program, |p, extra| Ok(vec![]))
+}
+async fn run_one(root: &Path) {
+    // resolved_argv(root, x) in a comment
+    let _ = self.resolved_argv(root, "x");
+    let _ = resolved_argv(root, "x");
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::resolved_argv(Path::new("."), "x");
+    }
+}
+"""
+after = """
+fn resolved_argv(cache: &crate::config::ParseCache, root: &Path, program: &str) -> Vec<String> {
+    let note = "rules::spawn_resolving(Some(root), program)"; // a decoy in a string
+    crate::rules::spawn_resolving(cache, Some(root), program, |p, extra| Ok(vec![]))
+}
+async fn run_one(root: &Path) {
+    // resolved_argv(root, x) in a comment
+    let _ = self.resolved_argv(root, "x");
+    let _ = resolved_argv(cache, root, "x");
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::resolved_argv(&crate::config::ParseCache::off(), Path::new("."), "x");
+    }
+}
+"""

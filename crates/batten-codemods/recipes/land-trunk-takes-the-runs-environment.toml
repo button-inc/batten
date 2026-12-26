@@ -1,0 +1,53 @@
+requires = "^1.22"
+summary = "A landing's trunk and target are read under an environment handed in: `land_trunk` and `land_target` take it, the readers holding the run hand `&cache.env()`, `status` its own (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/worktree.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "land_trunk",
+    "land_target",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "git::remote_default_branch",
+    "git::remotes",
+    "land_trunk",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "land_trunk",
+    "land_target",
+    "status",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "land_trunk",
+    "land_target",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "declared_trunk",
+    "claim_trunk",
+    "committed_trunk",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn land_target(repo: &Path) -> Option<String> {
+    let note = "land_trunk(repo)";
+    land_trunk(repo)
+}
+pub fn claim_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Option<String> {
+    land_trunk(repo)
+}
+"""
+after = """
+pub fn land_target(env: &batten_ambient::host::HostEnv, repo: &Path) -> Option<String> {
+    let note = "land_trunk(repo)";
+    land_trunk(env, repo)
+}
+pub fn claim_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Option<String> {
+    land_trunk(&cache.env(), repo)
+}
+"""

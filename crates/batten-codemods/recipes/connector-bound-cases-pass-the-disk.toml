@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "The connector-bound cases hand `mcp::bound` the disk their fixtures write (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/connector_bound.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mcp::bound",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

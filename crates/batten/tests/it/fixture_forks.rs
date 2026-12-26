@@ -32,7 +32,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate id the module declares.
 const FORK_ADDED: &str = "test add duplicate";
@@ -60,14 +61,13 @@ const FORKING_LONG: &str = r#"    git_in(&dir, &["init", "--quiet"]);"#;
 // the engine over a branch that has some.
 fn repo(name: &str, base: &[(&str, &str)], head: &[(&str, &str)]) -> PathBuf {
     let root = common::scratch(name);
-    common::git_in(&root, &["init", "--quiet"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     // A seed so the base commit is never empty even when `base` is.
     fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let at = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(&root, &["update-ref", "refs/remotes/origin/main", &at]);
+    crate::common::commit_all(&root, "base");
+    let at = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &at);
 
     write_all(&root, head);
     install_module(&root);
@@ -98,7 +98,7 @@ fn install_module(root: &Path) {
 /// The committed row's shape, so a registration the loader would reject cannot
 /// pass here.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "test fix duplicate",
         "kind": "policy",
         "scope": "tree",
@@ -115,6 +115,7 @@ fn scan(root: &Path) -> rules::Scan {
     let verdicts = common::verdicts_in(root);
     let patterns = common::committed_patterns();
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -223,28 +224,6 @@ fn the_long_init_spelling_reaches_the_same_row() {
     );
 }
 
-/// THE CASE THAT KEEPS THE GATE FROM REFUSING ITS OWN MECHANISM.
-/// `common/mod.rs` is where the surviving `git init` builds the template every
-/// other fixture copies, so a rule refusing it would refuse the thing it exists
-/// to protect — the shape a gate does not survive. `#MUTANT
-/// harness-exemption-may-widen` reddens exactly here.
-#[test]
-fn the_harness_module_may_still_build_the_template() {
-    let root = repo(
-        "fixture-forks-harness",
-        &[],
-        &[(
-            "crates/batten/tests/it/common/mod.rs",
-            &format!("{FORKING}\n"),
-        )],
-    );
-    assert!(
-        verdicts(&root).is_empty(),
-        "the harness owns the one surviving fork; refusing it would refuse the \
-         template every other fixture copies"
-    );
-}
-
 /// AN EDITED FILE IS A COMPARISON, NOT A SNAPSHOT. This is the arm that reads
 /// `base-lines`, and it is the one a `with input as` case cannot prove: the map
 /// is built by the engine from the base rev, and a module reading a key the
@@ -348,7 +327,7 @@ fn a_path_outside_the_suite_is_not_this_rules_business() {
     let root = repo(
         "fixture-forks-outside",
         &[],
-        &[("crates/batten/src/git.rs", &format!("{FORKING}\n"))],
+        &[("crates/batten-core/src/git.rs", &format!("{FORKING}\n"))],
     );
     assert!(
         verdicts(&root).is_empty(),

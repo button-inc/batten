@@ -1,0 +1,22 @@
+requires = "^1.16"
+summary = "Cases pulling and retaining receipt rows hand the store a fresh parse cache over the real filesystem their repositories live on (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::land::receipts::publish",
+    "batten::land::receipts::publish_mutate",
+    "batten::land::receipts::publish_rows",
+    "batten::land::receipts::pull",
+    "batten::land::receipts::pull_mutate",
+    "batten::land::receipts::pull_rows",
+    "batten::land::receipts::retain_shared",
+    "receipts::publish",
+    "receipts::publish_mutate",
+    "receipts::publish_rows",
+    "receipts::pull",
+    "receipts::pull_mutate",
+    "receipts::pull_rows",
+    "receipts::retain_shared",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

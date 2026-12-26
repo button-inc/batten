@@ -1,0 +1,18 @@
+requires = "^1.3"
+summary = "The lib module's readers of the config loader's convenience functions take the run's parse cache (AU26, AU31) and hand it down; their cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "committed_stages",
+    "config_delta",
+    "conserves_arms",
+    "lease_config",
+    "mutate_table",
+    "reach_of",
+    "retain_at_entry",
+    "run_codemod",
+    "run_preset_eject",
+    "verify_environment",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

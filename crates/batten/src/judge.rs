@@ -84,67 +84,19 @@
 //! meaning — [`Verdict`] enumerates them.
 //!
 //! And a verdict, however it lands, is **advisory**: nothing here constructs a
-//! [`crate::rules::Finding`], so `any_blocking` and `--fail-on-warning` cannot
+//! [`crate::findings::Finding`], so `any_blocking` and `--fail-on-warning` cannot
 //! see a judge outcome. The advisory surface is unable to block by type rather
 //! than by policy.
 
 use std::path::Path;
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: a judge IS a program `[judge].run` names, and its verdict is advisory by type — nothing here constructs a Finding, so the spawn cannot block (CLOUD-93)"
-)]
-use std::process::Command;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::error::UsageError;
 use crate::identity;
-use crate::rules::PathSet;
-
-/// The `[judge]` table: what the judge may put in a model call.
-///
-/// Every field defaults to the refusing reading, so a `[judge]` table that
-/// merely exists sends nothing but pointers and hashes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Judge {
-    /// The content classes admitted **raw** into a model call. Empty — the
-    /// default — means pointer-only: no span bytes cross at all.
-    ///
-    /// A class named here is admitted and nothing else is. There is deliberately
-    /// no "all" spelling: a config that wants both classes names both, so the
-    /// diff that widens the boundary shows what it widened.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub raw: Vec<PayloadClass>,
-    /// The ceiling on assembled payload bytes. Absent means
-    /// [`DEFAULT_MAX_PAYLOAD_BYTES`].
-    ///
-    /// There is deliberately **no** key for what happens over the `protected`
-    /// set: one protected member refuses the invocation, full stop. See the
-    /// module docs for why that key was removed rather than defaulted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_payload_bytes: Option<usize>,
-    /// The judge command, as a template. The first whitespace-separated token is
-    /// a program on the operator's `PATH`, **executed directly and never through
-    /// a shell** — so this is data a reviewer can read, not a script.
-    ///
-    /// Absent is legal on its own: a `[judge]` table predates the judge that
-    /// reads it (CLOUD-135 landed first), and a repository that declared a
-    /// boundary and no command must keep loading. It is a judge **row** that
-    /// cannot resolve without one — see [`argv`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<String>,
-    /// The model the operator's command should use, substituted into [`Judge::run`]
-    /// at each `{{model}}` placeholder.
-    ///
-    /// **Opaque to the engine**: never parsed, never validated against a list,
-    /// never used to decide anything. Batten has no opinion about which model a
-    /// consumer judges with, and a build that shipped a roster would be stating
-    /// one — plus going stale (non-negotiable rule 1: the fact is the consumer's).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
+use crate::path_set::PathSet;
+// The section's declaration lives with the model (CLOUD-2789).
+use crate::config_model::{Judge, PayloadClass};
 
 /// The `{{model}}` placeholder [`Judge::model`] substitutes for in [`Judge::run`].
 ///
@@ -156,7 +108,7 @@ pub const MODEL_PLACEHOLDER: &str = "{{model}}";
 
 /// The argv a judge row's command resolves to: program first, arguments after.
 ///
-/// Splitting on whitespace is the same reading [`crate::rules::Rule::program`]
+/// Splitting on whitespace is the same reading [`crate::config_model::Rule::program`]
 /// gives a `command` rule's `check`, and for the same reason — one authority for
 /// "which token is the program", so a `doctor` PATH probe and the runner can
 /// never disagree about which binary they are talking about.
@@ -268,7 +220,12 @@ pub const SIGNALLED: i32 = -1;
 /// [`UsageError`] (→ exit `1`) when the program cannot be spawned — the
 /// `command`-kind precedent: a program a config names and `PATH` does not have is
 /// a config error about the invocation, never a policy verdict about the repo.
-pub fn invoke(rule: &str, argv: &[String], payload: &[u8]) -> anyhow::Result<Verdict> {
+pub fn invoke(
+    cache: &crate::config::ParseCache,
+    rule: &str,
+    argv: &[String],
+    payload: &[u8],
+) -> anyhow::Result<Verdict> {
     use std::io::Write as _;
 
     let Some((program, arguments)) = argv.split_first() else {
@@ -284,13 +241,9 @@ pub fn invoke(rule: &str, argv: &[String], payload: &[u8]) -> anyhow::Result<Ver
     // discipline each was written to assert. `invoke` sets no `current_dir`, so
     // `.` is where its own spawn resolves a relative program name and therefore
     // where rung 3 must read one from.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the config names the program and the exit code is the whole contract, so there is nothing to move in-process (CLOUD-93)"
-    )]
     let mut child =
-        crate::rules::spawn_resolving(Some(Path::new(".")), program, |program, extra| {
-            Command::new(program)
+        crate::rules::spawn_resolving(cache, Some(Path::new(".")), program, |program, extra| {
+            batten_ambient::process::declared_in(&cache.env(), program)
                 .args(extra)
                 .args(arguments)
                 .stdin(std::process::Stdio::piped())
@@ -340,31 +293,6 @@ pub fn effective_cap(authority: Option<usize>, local: Option<usize>) -> usize {
     match local {
         Some(local) => base.min(local),
         None => base,
-    }
-}
-
-/// A class of content that could cross into a model call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum PayloadClass {
-    /// The bytes of one matched span.
-    SpanText,
-    /// The bytes of a whole file.
-    FileText,
-}
-
-impl PayloadClass {
-    /// Every class, so a census cannot go stale — the `Effect::ALL` idiom.
-    pub const ALL: &'static [PayloadClass] = &[PayloadClass::SpanText, PayloadClass::FileText];
-
-    /// The stable token, used in config, output, and the hash preimage.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            PayloadClass::SpanText => "span_text",
-            PayloadClass::FileText => "file_text",
-        }
     }
 }
 
@@ -641,7 +569,7 @@ pub fn assemble(
     // Serialization cannot fail for this type — every field is a string, a
     // number, or a Vec of the same — but the boundary must not panic, so an
     // unexpected failure refuses at the cap rather than unwrapping.
-    let serialized = serde_json::to_vec(&payload).unwrap_or_default();
+    let serialized = batten_facts::json::to_vec(&payload).unwrap_or_default();
     if serialized.len() > cap {
         return Err(Refusal::OverCap {
             rule: rule.id.clone(),
@@ -677,7 +605,7 @@ fn pointer_of(span: &Span) -> Option<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     const SECRET: &[u8] = b"AKIAIOSFODNN7EXAMPLE trailing-secret-bytes";
     const UNMATCHED: &[u8] = b"UNMATCHED-FILE-SENTINEL-nothing-selected-this";
     const ENV_SENTINEL: &[u8] = b"ENV-VALUE-SENTINEL-never-a-payload-input";
@@ -929,7 +857,7 @@ mod tests {
             model: None,
         };
         let assembled = assemble_ok(&spans, Some(&judge));
-        let record = serde_json::to_vec(&assembled.record).unwrap();
+        let record = batten_facts::json::to_vec(&assembled.record).unwrap();
 
         assert_eq!(assembled.record.rule, "a-rule");
         assert_eq!(assembled.record.matched_files, 2);
@@ -964,8 +892,8 @@ mod tests {
         let second = assemble_ok(&spans, Some(&judge));
         assert_eq!(first.serialized, second.serialized);
         assert_eq!(
-            serde_json::to_vec(&first.record).unwrap(),
-            serde_json::to_vec(&second.record).unwrap()
+            batten_facts::json::to_vec(&first.record).unwrap(),
+            batten_facts::json::to_vec(&second.record).unwrap()
         );
     }
 
@@ -1099,7 +1027,8 @@ mod tests {
     fn a_program_that_is_not_on_path_is_a_usage_error_naming_it() {
         let judge = runner("batten-judge-stub-that-does-not-exist", None);
         let argv = argv("r", Some(&judge)).unwrap();
-        let err = invoke("r", &argv, b"{}").expect_err("an absent program refuses");
+        let err = invoke(&crate::config::ParseCache::off(), "r", &argv, b"{}")
+            .expect_err("an absent program refuses");
         assert!(
             err.to_string()
                 .contains("batten-judge-stub-that-does-not-exist"),
@@ -1118,7 +1047,7 @@ mod tests {
             "read -r line; case \"$line\" in *PAYLOAD-SENTINEL*) exit 2;; *) exit 9;; esac";
         let argv = vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
         assert_eq!(
-            invoke("r", &argv, payload).unwrap(),
+            invoke(&crate::config::ParseCache::off(), "r", &argv, payload).unwrap(),
             Verdict::Raised,
             "the judge saw the payload on stdin, and its 2 is the verdict"
         );
@@ -1130,7 +1059,10 @@ mod tests {
             (3, Verdict::Unresolved(3)),
         ] {
             let argv = vec!["sh".to_owned(), "-c".to_owned(), format!("exit {code}")];
-            assert_eq!(invoke("r", &argv, payload).unwrap(), want);
+            assert_eq!(
+                invoke(&crate::config::ParseCache::off(), "r", &argv, payload).unwrap(),
+                want
+            );
         }
     }
 

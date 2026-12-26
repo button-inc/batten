@@ -1,0 +1,114 @@
+requires = "^1.16"
+summary = "the lap record's and named records' callers take where the run keeps its unit stores (AU31); a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "directives_owed_path",
+    "record_wait",
+    "land::record_wait",
+    "push_commit",
+    "settle_race",
+    "record_disk",
+    "land::record_disk",
+    "super::record_disk",
+    "record_line",
+    "land::record_line",
+    "super::record_line",
+    "record_lines",
+    "land::record_lines",
+    "record_decided_mechanisms",
+    "super::record_decided_mechanisms",
+    "after_the_sweep_in",
+    "batten::after_the_sweep_in",
+    "report_directives",
+    "seed_passes",
+    "mutate::resume::seed_passes",
+    "restore_derived",
+    "crate::record::restore_derived",
+    "store_named",
+    "record::store_named",
+    "crate::record::store_named",
+    "load_named",
+    "crate::record::load_named",
+    "clear_named",
+    "record::clear_named",
+    "crate::record::clear_named",
+    "clear_kind",
+    "record::clear_kind",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "append",
+    "crate::recorder::record_wait_entry",
+    "filed_scan",
+    "crate::recorder::record_lap_line",
+    "store_derived",
+    "named_path",
+    "run_plan",
+    "recorded_stores",
+    "crate::recorder::recorded_stores",
+    "crate::record::stored_derived",
+    "after_miss",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "verified_by_receipt",
+    "verify",
+    "attempt",
+    "publish_slot",
+    "publish_over",
+    "pull_rows",
+    "retain_shared",
+    "replace_slot",
+    "held_slot",
+    "run_land_singleton",
+    "provision_the_lap",
+    "run_land_fast_forward",
+    "run_land_wait",
+    "disk_admits",
+    "filed_here_rows",
+    "retain_at_entry",
+    "record_census",
+    "run_derive",
+    "run_probe",
+    "decide_record",
+    "hold_decide",
+    "run",
+    "recorded_for_digest",
+    "record_as",
+    "run_step_once",
+    "answer_hit",
+    "step_lock_ending",
+    "say_waiting",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn clear_named(files: &dyn Files, root: &Path, name: &str) -> Result<()> {
+    let path = named_path(stores, files, root, name)?;
+    Ok(())
+}
+fn hold_decide(cache: &ParseCache, root: &Path) -> Result<()> {
+    let note = "clear_named(files, root, n)"; // a decoy in a string
+    crate::recorder::record_wait_entry(stores, cache.files(), root, "held");
+    clear_named(cache.files(), root, "decide")
+}
+fn other(files: &dyn Files, root: &Path) -> Result<()> {
+    store::clear_named(files, root, "x") // a longer path names another function
+}
+"""
+after = """
+pub fn clear_named(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path, name: &str) -> Result<()> {
+    let path = named_path(stores, files, root, name)?;
+    Ok(())
+}
+fn hold_decide(cache: &ParseCache, root: &Path) -> Result<()> {
+    let note = "clear_named(files, root, n)"; // a decoy in a string
+    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "held");
+    clear_named(stores, cache.files(), root, "decide")
+}
+fn other(files: &dyn Files, root: &Path) -> Result<()> {
+    store::clear_named(files, root, "x") // a longer path names another function
+}
+"""

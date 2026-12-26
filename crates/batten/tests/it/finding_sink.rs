@@ -1,7 +1,7 @@
 //! `[tasks.finding-sink-check]` — a turn that cites `path:line` evidence and
 //! gives it no OPEN row stranded a finding (CLOUD-252, CLOUD-475, CLOUD-775) —
 //! over the compiled binary: `batten record decide turn-writes` reads the turn
-//! (`crates/batten/src/turn.rs`) and `policy/finding-sink.rego` decides
+//! (`crates/batten-base/src/turn.rs`) and `policy/finding-sink.rego` decides
 //! (CLOUD-843).
 //!
 //! Every case runs the COMMITTED task's argv (read out of `mise.toml`) against
@@ -15,34 +15,34 @@
 // ported: mise-tasks/finding-sink-check.sh subject:mise.toml crates/batten/tests/it/finding_sink.rs
 // ported: tests/finding-sink-check.bats subject:mise.toml crates/batten/tests/it/finding_sink.rs
 // carried: "[tasks.finding-sink-check] body" policy/finding-sink.rego crates/batten/tests/it/finding_sink.rs
-// carried: "[tasks.finding-sink-check] body, the reading" crates/batten/src/turn.rs kind:mechanism crates/batten/tests/it/finding_sink.rs
+// carried: "[tasks.finding-sink-check] body, the reading" crates/batten-base/src/turn.rs kind:mechanism crates/batten/tests/it/finding_sink.rs
 // carried: "THE STRANDED FINDING: path:line evidence with no durable write is reported" policy/finding-sink.rego
 // carried: "the same turn with a tracker write is clean" policy/finding-sink.rego
-// carried: "prose with no path:line is clean — ordinary conversation is not noise" crates/batten/src/turn.rs kind:mechanism
+// carried: "prose with no path:line is clean — ordinary conversation is not noise" crates/batten-base/src/turn.rs kind:mechanism
 // carried: "a durable write counts under the UUID prefix, not only the readable alias" policy/finding-sink.rego
 // carried: "CLOUD-475: a COMMENT alone is not a home — recorded is not scheduled" policy/finding-sink.rego
 // carried: "CLOUD-475: comment PLUS a new open row is a home — the CLOUD-473 shape" policy/finding-sink.rego
 // carried: "CLOUD-475: save_issue WITH an id is an annotation, not a filing" policy/finding-sink.rego
 // carried: "a memory write counts as durable too, not only the tracker" policy/finding-sink.rego
 // carried: "a read-only tool call is not a durable write" policy/finding-sink.rego
-// carried: "a subagent's write is not credited to the orchestrator's turn" crates/batten/src/turn.rs kind:mechanism
-// carried: "a subagent's prose is not judged as the orchestrator's" crates/batten/src/turn.rs kind:mechanism
-// carried: "a tool_result does not open a new turn" crates/batten/src/turn.rs kind:mechanism
-// carried: "POINTER, NEVER PAYLOAD: the report carries no byte of the prose" crates/batten/src/turn.rs kind:mechanism
-// carried: "ONLY THE LAST TURN is judged — an earlier stranding is not re-reported" crates/batten/src/turn.rs kind:mechanism
-// carried: "a stranding in the last turn fires even when earlier turns were clean" crates/batten/src/turn.rs kind:mechanism
+// carried: "a subagent's write is not credited to the orchestrator's turn" crates/batten-base/src/turn.rs kind:mechanism
+// carried: "a subagent's prose is not judged as the orchestrator's" crates/batten-base/src/turn.rs kind:mechanism
+// carried: "a tool_result does not open a new turn" crates/batten-base/src/turn.rs kind:mechanism
+// carried: "POINTER, NEVER PAYLOAD: the report carries no byte of the prose" crates/batten-base/src/turn.rs kind:mechanism
+// carried: "ONLY THE LAST TURN is judged — an earlier stranding is not re-reported" crates/batten-base/src/turn.rs kind:mechanism
+// carried: "a stranding in the last turn fires even when earlier turns were clean" crates/batten-base/src/turn.rs kind:mechanism
 // carried: "a path:line-looking string that is not a source file does not fire" batten.toml
 // carried: "ANTI-VACUITY: a transcript with no turns exits 0 and says it judged nothing" crates/batten/src/lib.rs kind:verb
 // carried: "ANTI-VACUITY: the suite's own fired case is reachable" policy/finding-sink.rego
 // carried: "CLOUD-775: an annotation on a TERMINAL row still reports — CLOUD-475 survives" policy/finding-sink.rego
 // carried: "CLOUD-775: an amendment to a NON-TERMINAL row is a home" policy/finding-sink.rego
-// carried: "CLOUD-775: a row this clone has no recorded read of is not a home" crates/batten/src/turn.rs kind:mechanism
+// carried: "CLOUD-775: a row this clone has no recorded read of is not a home" crates/batten-base/src/turn.rs kind:mechanism
 // carried: "CLOUD-775: a receipt that recorded no column is not a home either" policy/finding-sink.rego
 // carried: "CLOUD-775: an unrecognised column is not a home" policy/finding-sink.rego
 // carried: "CLOUD-775: a comment on an OPEN row is a home, named by issueId" policy/finding-sink.rego
 // carried: "CLOUD-775: every open column the board carries is a home" policy/finding-sink.rego
-// carried: "CLOUD-775: an id that is not an issue key is not a home" crates/batten/src/turn.rs kind:mechanism
-// carried: "the mediated route files through batten mcp call, and a mediated read is not a home" crates/batten/src/turn.rs kind:mechanism
+// carried: "CLOUD-775: an id that is not an issue key is not a home" crates/batten-base/src/turn.rs kind:mechanism
+// carried: "the mediated route files through batten mcp call, and a mediated read is not a home" crates/batten-base/src/turn.rs kind:mechanism
 // carried: "#1052: a row's column is known only from a read receipt, which a listing never mints" batten.toml
 // changed: "a firing exits 1 with turn:<n> finding-without-durable-write" crates/batten/src/lib.rs a firing is `check`'s exit 2 with the pointer `turn:<n>` and the rule `turn file missing`: one exit table, no per-verb exception, and the stop handler's door says an exit 2 exactly as it said an exit 1
 // changed: "the refusal names the practice: OPEN row" batten.toml the practice is the verdict's gloss and class, which `policy explain turn file missing` prints, rather than a sentence the task wrote beside the pointer
@@ -67,11 +67,14 @@ const CITED: &str = "The ordering key is wrong at mise-tasks/checks-green.sh:164
 /// The committed task's argv after `cargo run --quiet -p batten --`, split the
 /// way `sh` splits it: whitespace, and single quotes grouping.
 fn committed_argv() -> Vec<String> {
-    let text = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let text =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("the manifest");
     let parsed: toml::Value = toml::from_str(&text).expect("mise.toml parses");
-    let run = parsed["tasks"]["finding-sink-check"]["run"]
-        .as_str()
-        .expect("the task is one argv string");
+    let run = common::rendered(
+        parsed["tasks"]["finding-sink-check"]["run"]
+            .as_str()
+            .expect("the task is one argv string"),
+    );
     let (_, argv) = run
         .split_once(" -- ")
         .expect("the task runs the engine with `cargo run ... --`");
@@ -98,8 +101,8 @@ fn committed_argv() -> Vec<String> {
 /// A scratch repository registering the real module, the committed pattern
 /// rows, and the rule, verdict and record the module needs.
 fn repo_at(repo: &Path) {
-    let module =
-        std::fs::read_to_string(common::at_root("policy/finding-sink.rego")).expect("the module");
+    let module = batten::fsio::stream::source_text(common::at_root("policy/finding-sink.rego"))
+        .expect("the module");
     common::write(repo, "policy/finding-sink.rego", &module);
     let mut config = String::from(
         r#"version = 1
@@ -130,8 +133,7 @@ writer = "mise run finding-sink-check"
     config.push_str(&common::declared_patterns());
     common::write(repo, "batten.toml", &config);
     common::init_repo(repo);
-    common::git_in(repo, &["add", "-A"]);
-    common::git_in(repo, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(repo, "register the module");
     std::fs::create_dir_all(repo.join(".git/batten-receipts")).expect("receipts");
 }
 
@@ -155,45 +157,45 @@ impl Turns {
         }
     }
 
-    fn line(mut self, value: &serde_json::Value) -> Self {
+    fn line(mut self, value: &batten_facts::json::Value) -> Self {
         let _ = writeln!(self.lines, "{value}");
         self
     }
 
     fn prompt(self) -> Self {
         self.line(
-            &serde_json::json!({"type":"user","isSidechain":false,"message":{"content":"go"}}),
+            &batten_facts::json::json!({"type":"user","isSidechain":false,"message":{"content":"go"}}),
         )
     }
 
     fn say(self, text: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"text","text":text}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"text","text":text}]}}))
     }
 
     fn tool(self, name: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
     }
 
     /// A call naming a row that already exists, by `id` or `issueId`.
     fn on_row(self, name: &str, field: &str, key: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{field:key}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{field:key}}]}}))
     }
 
     /// A `Bash` block running `command` — the route this repository files through.
     fn bash(self, command: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":command}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":command}}]}}))
     }
 
     fn result(self) -> Self {
-        self.line(&serde_json::json!({"type":"user","isSidechain":false,"message":{"content":[{"type":"tool_result","content":"ok"}]}}))
+        self.line(&batten_facts::json::json!({"type":"user","isSidechain":false,"message":{"content":[{"type":"tool_result","content":"ok"}]}}))
     }
 
     fn sub_say(self, text: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":text}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":text}]}}))
     }
 
     fn sub_tool(self, name: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
     }
 
     /// Field 5 of the read receipt: the column this clone saw on its last read.
@@ -234,7 +236,7 @@ impl Turns {
     /// The check over a host `Stop` payload, the shape the handler door pipes.
     fn check_stop(&self) -> (Option<i32>, String, String) {
         self.write();
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "Stop",
             "transcript_path": self.transcript().display().to_string(),
         });
@@ -331,6 +333,35 @@ fn ordinary_prose_and_non_source_colons_do_not_fire() {
     }
 }
 
+/// Fails by: `record decide` deciding with the whole ruleset rather than the
+/// rules it names, so a rule that never reads the turn refuses a clean one
+/// (CLOUD-2789).
+#[test]
+fn the_decision_is_the_named_rules_alone() {
+    let turns = Turns::new("named-rules");
+    let mut config =
+        batten::fsio::stream::source_text(turns.repo.join("batten.toml")).expect("the config");
+    config.push_str(
+        "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nseverity = \"deny\"\n\
+         glob = \"**/*.rs\"\npattern = \"TODO\"\nno_fix_reason = \"delete the marker\"\n",
+    );
+    common::write(&turns.repo, "batten.toml", &config);
+    common::write(&turns.repo, "src/a.rs", "fn main() {}\n// TODO fix me\n");
+    crate::common::commit_all(&turns.repo, "a rule that refuses the tree");
+    let bystander = common::run(&turns.repo, &["check", "--rule", "no-todo"]);
+    assert_eq!(
+        bystander.status.code(),
+        Some(2),
+        "the premise: the other rule refuses"
+    );
+    clean(
+        &turns
+            .prompt()
+            .say("Rebased onto main and pushed. The gate is green.")
+            .check(),
+    );
+}
+
 #[test]
 fn a_comment_alone_is_not_a_home() {
     let turns = Turns::new("comment")
@@ -342,7 +373,7 @@ fn a_comment_alone_is_not_a_home() {
     // from a READ receipt, which a listing never mints. The committed verdict
     // row carries both, and `policy explain` is where a reader meets them.
     let explained = common::run(
-        &common::at_root("."),
+        common::committed_repo(),
         &["policy", "explain", "turn file missing"],
     );
     let said = format!(
@@ -377,7 +408,7 @@ fn a_comment_alone_is_not_a_home() {
 fn a_subagents_write_is_not_credited_to_the_turn() {
     let turns = Turns::new("sub-write")
         .prompt()
-        .say("Broken at crates/batten/src/git.rs:100.")
+        .say("Broken at crates/batten-core/src/git.rs:100.")
         .sub_tool("mcp__Linear__save_issue");
     fired(&turns.check(), 1);
     // Nor is its prose judged as the orchestrator's.
@@ -534,8 +565,8 @@ fn a_row_with_no_readable_open_column_is_not_a_home() {
 fn outside_a_checkout_the_check_abstains() {
     let outside = common::scratch_outside_tree("finding-sink", "outside");
     let transcript = outside.join("transcript.jsonl");
-    let prompt = serde_json::json!({"type":"user","message":{"content":"go"}});
-    let say = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":CITED}]}});
+    let prompt = batten_facts::json::json!({"type":"user","message":{"content":"go"}});
+    let say = batten_facts::json::json!({"type":"assistant","message":{"content":[{"type":"text","text":CITED}]}});
     std::fs::write(&transcript, format!("{prompt}\n{say}\n")).expect("the transcript");
     let command = committed_argv();
     let args: Vec<&str> = command.iter().map(String::as_str).collect();
@@ -613,7 +644,8 @@ fn a_concurrent_decide_waits_for_the_one_holding_the_record() {
         .write(true)
         .open(turns.repo.join(".git/batten-record-decide.lock"))
         .expect("the decide lock");
-    fs4::FileExt::lock(&lock).expect("hold it, as a concurrent decide would");
+    lock.try_lock()
+        .expect("hold it, as a concurrent decide would; free in a fresh fixture");
     let mut child = common::batten()
         .args(committed_argv())
         .current_dir(&turns.repo)
@@ -637,9 +669,7 @@ fn a_concurrent_decide_waits_for_the_one_holding_the_record() {
         .any(|line| line.contains("waiting on a concurrent decide"));
     drop(lock);
     let rest: Vec<String> = said.map_while(Result::ok).collect();
-    let out = child
-        .wait_with_output()
-        .expect("the decide finishes once released");
+    let out = crate::common::finished(child).expect("the decide finishes once released");
     let both = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -652,10 +682,78 @@ fn a_concurrent_decide_waits_for_the_one_holding_the_record() {
     fired(&(out.status.code(), String::new(), both), 1);
 }
 
+/// **A DECIDE KILLED WAITING ON ITS LOCK LEAVES THE LOCK TO ITS HOLDER**
+/// (CLOUD-2970 part 9). Killed while parked on a held lock, the decide must
+/// neither take it nor break it; once the holder lets go, the next decide
+/// resumes from its entry and fires.
+///
+/// Fails by: a kill that frees or steals the holder's lock, or a killed wait
+/// leaving state that stops the next decide.
+#[test]
+fn a_decide_killed_waiting_on_its_lock_leaves_the_lock_to_its_holder() {
+    let turns = Turns::new("killed-decide").prompt().say(CITED);
+    turns.write();
+    let path = turns.repo.join(".git/batten-record-decide.lock");
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .expect("the decide lock")
+    };
+    let lock = open();
+    lock.try_lock().expect("hold it; free in a fresh fixture");
+    let mut child = common::batten()
+        .args(committed_argv())
+        .current_dir(&turns.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the decide");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(turns.transcript().display().to_string().as_bytes())
+        .expect("hand it the transcript");
+    let mut said = BufReader::new(child.stderr.take().expect("stderr")).lines();
+    let waited = said
+        .by_ref()
+        .map_while(Result::ok)
+        .any(|line| line.contains("waiting on a concurrent decide"));
+    assert!(waited, "the decide never parked on the held lock");
+    child.kill().expect("SIGKILL the parked decide");
+    let _ = child.wait();
+    assert!(
+        open().try_lock().is_err(),
+        "the holder still holds the lock after the waiter's kill"
+    );
+    drop(lock);
+    let out = common::batten()
+        .args(committed_argv())
+        .current_dir(&turns.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output_with_stdin(&turns.transcript().display().to_string())
+        .expect("the next decide finishes");
+    fired(
+        &(
+            out.status.code(),
+            String::new(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ),
+        1,
+    );
+}
+
 /// The declared door the engine's end-of-turn ladder runs.
 #[test]
 fn the_stop_handler_row_runs_this_task() {
-    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("the config");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("finding_sink"))
+        .expect("the config");
     let config: toml::Value = toml::from_str(&text).expect("parses");
     let rows = config["hook"]["handler"].as_array().expect("handler rows");
     let row = rows

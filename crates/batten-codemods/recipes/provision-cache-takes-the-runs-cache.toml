@@ -1,0 +1,40 @@
+requires = "^1.21"
+summary = "A provisioned tool's cache lives under the run's state root, never the process's (CLOUD-2904 AU30): `provision::cache_root` and `binary_path` take the run's parse cache, and every caller hands its own"
+edition = "2024"
+roots = [
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/secrets.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "cache_root",
+    "binary_path",
+    "resolve_scanner",
+    "provision::cache_root",
+    "provision::binary_path",
+    "crate::provision::binary_path",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn binary_path(repo_root: &Path, entry: &Provision) -> Result<PathBuf> {
+    let note = "cache_root(repo_root)";
+    Ok(cached_binary(&entry_dir(&cache_root(repo_root)?, entry), entry))
+}
+fn site(cache: &ParseCache, repo: &Path) -> Result<PathBuf> {
+    let _ = crate::lap_tree::cache_root(repo);
+    provision::cache_root(repo)
+}
+"""
+after = """
+pub fn binary_path(cache: &crate::config::ParseCache, repo_root: &Path, entry: &Provision) -> Result<PathBuf> {
+    let note = "cache_root(repo_root)";
+    Ok(cached_binary(&entry_dir(&cache_root(cache, repo_root)?, entry), entry))
+}
+fn site(cache: &ParseCache, repo: &Path) -> Result<PathBuf> {
+    let _ = crate::lap_tree::cache_root(repo);
+    provision::cache_root(cache, repo)
+}
+"""

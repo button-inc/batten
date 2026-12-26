@@ -1,0 +1,54 @@
+requires = "^1.22"
+summary = "The lease's smart-HTTP push and fetches open repositories under the environment of the run whose forge fixture drives them (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "replace-let-initializer", name = "env", from = "batten_ambient::host::current().unwrap_or_default()", to = "fixture.env()", within = [
+    "fetch_advertised",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "git::objects_to_send",
+    "crate::git::objects_to_send",
+    "git::recent_commits",
+    "crate::git::recent_commits",
+    "git::has_object",
+    "crate::git::has_object",
+    "git::objects_missing",
+    "crate::git::objects_missing",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&fixture.env()", within = [
+    "push",
+    "fetch_heads",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn fetch_advertised(fixture: &crate::rest::Fixture, repo: &Path) -> bool {
+    let env = batten_ambient::host::current().unwrap_or_default();
+    let note = "crate::git::has_object(&batten_ambient::host::current().unwrap_or_default(), repo)";
+    crate::git::has_object(&env, repo)
+}
+fn fetch_heads(fixture: &crate::rest::Fixture, repo: &Path) -> bool {
+    crate::git::has_object(&batten_ambient::host::current().unwrap_or_default(), repo)
+}
+fn elsewhere(repo: &Path) -> bool {
+    let env = batten_ambient::host::current().unwrap_or_default();
+    crate::git::has_object(&batten_ambient::host::current().unwrap_or_default(), repo)
+}
+"""
+after = """
+fn fetch_advertised(fixture: &crate::rest::Fixture, repo: &Path) -> bool {
+    let env = fixture.env();
+    let note = "crate::git::has_object(&batten_ambient::host::current().unwrap_or_default(), repo)";
+    crate::git::has_object(&env, repo)
+}
+fn fetch_heads(fixture: &crate::rest::Fixture, repo: &Path) -> bool {
+    crate::git::has_object(&fixture.env(), repo)
+}
+fn elsewhere(repo: &Path) -> bool {
+    let env = batten_ambient::host::current().unwrap_or_default();
+    crate::git::has_object(&batten_ambient::host::current().unwrap_or_default(), repo)
+}
+"""

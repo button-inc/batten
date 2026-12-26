@@ -1,0 +1,47 @@
+requires = "^1.16"
+summary = "The landing's lap-record cases own a fresh in-memory filesystem (AU31): the record is written and read through the store the case binds, while the git repository the case commits to stays real"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_recorded_line_reads_back_from_the_branchs_lap_record",
+    "a_waits_entry_line_reaches_the_branch_head_names",
+    "the_verified_head_is_the_latest_verdict_and_only_a_clean_one",
+    "a_head_pushed_mid_gate_is_raced_never_rewound_by_the_verified_push",
+    "a_head_behind_the_remote_is_never_admitted",
+    "a_remote_is_admitted_only_by_this_clone_s_own_record_of_it",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "a_recorded_line_reads_back_from_the_branchs_lap_record",
+    "a_waits_entry_line_reaches_the_branch_head_names",
+    "the_verified_head_is_the_latest_verdict_and_only_a_clean_one",
+    "a_head_pushed_mid_gate_is_raced_never_rewound_by_the_verified_push",
+    "a_head_behind_the_remote_is_never_admitted",
+    "a_remote_is_admitted_only_by_this_clone_s_own_record_of_it",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn a_head_behind_the_remote_is_never_admitted() {
+    let root = crate::scratch::scratch("land-behind");
+    std::fs::write(root.join("sibling.txt"), "theirs\\n").unwrap();
+    let note = "crate::fsio::files::Disk"; // a decoy in a string
+    super::record_disk(&crate::fsio::files::Disk, &root, &branch, &lines).unwrap();
+}
+fn a_torn_lap_record_tail_never_swallows_the_next_record() {
+    super::record_line(&crate::fsio::files::Disk, &root, "work", "x").unwrap();
+}
+"""
+after = """
+fn a_head_behind_the_remote_is_never_admitted() {
+    let files = crate::fsio::files::Memory::new();
+    let root = crate::scratch::scratch("land-behind");
+    std::fs::write(root.join("sibling.txt"), "theirs\\n").unwrap();
+    let note = "crate::fsio::files::Disk"; // a decoy in a string
+    super::record_disk(&files, &root, &branch, &lines).unwrap();
+}
+fn a_torn_lap_record_tail_never_swallows_the_next_record() {
+    super::record_line(&crate::fsio::files::Disk, &root, "work", "x").unwrap();
+}
+"""

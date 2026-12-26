@@ -38,7 +38,7 @@ pub fn exercise_hook_decode(data: &[u8]) {
         return;
     };
 
-    for &harness in batten::hook::Harness::ALL {
+    for &harness in <batten::config_model::Harness as batten::hook::HarnessExt>::ALL {
         let first = batten::hook::decode(harness, raw);
 
         // DETERMINISM. Mediation happens once per tool call and its verdict is
@@ -119,19 +119,23 @@ pub fn exercise_config_parse(data: &[u8]) {
     // DETERMINISM, same reason as above: `config show` is byte-stable by
     // contract (house-style §6), which is a claim about the parse as much as
     // about the printing.
-    let parsed = batten::config::parse(text, "fuzz");
+    let parsed =
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), text, "fuzz");
     assert_eq!(
         parsed.is_ok(),
-        batten::config::parse(text, "fuzz").is_ok(),
+        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), text, "fuzz")
+            .is_ok(),
         "parse is not a function of its input"
     );
 
     // The override surface is a SECOND type, not a second reading of `Config`
     // (CLOUD-239), so it is a second decision and gets its own exercise.
-    let overridden = batten::config::parse_override(text, "fuzz");
+    // An empty in-memory tree: the parse reads no disk (AU31).
+    let files = batten::fsio::files::Memory::new();
+    let overridden = batten::loader::config::parse_override(&files, text, "fuzz");
     assert_eq!(
         overridden.is_ok(),
-        batten::config::parse_override(text, "fuzz").is_ok(),
+        batten::loader::config::parse_override(&files, text, "fuzz").is_ok(),
         "parse_override is not a function of its input"
     );
 
@@ -150,9 +154,13 @@ pub fn exercise_config_parse(data: &[u8]) {
         // emitter cannot write is a disagreement between the two halves of the
         // config surface, which is a finding rather than a case to tolerate.
         let emitted =
-            batten::config::emit(&config).expect("an accepted Config must be re-emittable");
-        let reread = batten::config::parse(&emitted, "fuzz")
-            .expect("an accepted Config must survive its own emitted form");
+            batten::loader::config::emit(&config).expect("an accepted Config must be re-emittable");
+        let reread = batten::loader::config::parse(
+            &batten::loader::config::ParseCache::off(),
+            &emitted,
+            "fuzz",
+        )
+        .expect("an accepted Config must survive its own emitted form");
         assert_eq!(
             config, reread,
             "the loader accepted a value it does not read back: a silently-wrong parse"
@@ -162,9 +170,9 @@ pub fn exercise_config_parse(data: &[u8]) {
         // signature, which is a promise it can only keep if it terminates on
         // every `Config` the parser accepts — including the degenerate ones a
         // human would never write.
-        let base = batten::config::Config::declaring_nothing();
-        let against_empty = batten::trust::weakenings(&base, &config);
-        let against_self = batten::trust::weakenings(&config, &config);
+        let base = batten::config_model::Config::declaring_nothing();
+        let against_empty = batten::loader::trust::weakenings(&base, &config);
+        let against_self = batten::loader::trust::weakenings(&config, &config);
 
         // A config never weakens ITSELF. This is the property that makes the
         // report meaningful: a clamp reporting drift between a file and its own

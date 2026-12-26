@@ -1,0 +1,76 @@
+requires = "^1.18"
+summary = "The fourth ring of the toolchain pin's repair outside `exec.rs` (AU30): every caller of the piped entries and the owned runners, the replay union and the step's miss hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/review.rs",
+  "crates/batten/src/sweep.rs",
+  "crates/batten/src/ci_step.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/repair.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/forge_event.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/tokens.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/probe.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "exec::run_in_with_env_on",
+    "exec::run_owned_on",
+    "exec::piped",
+    "exec::piped_argv",
+    "run_union",
+    "run_miss",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn run_union(tree: &Path, argv: &[String]) -> Option<u8> {
+    let note = "crate::exec::piped_argv(tree, argv)"; // a decoy in a string
+    // exec::piped(tree, x) in a comment
+    let _ = gate.piped(tree, "x");
+    let _ = dist::piped(tree, "x");
+    crate::exec::piped_argv(tree, argv)
+}
+fn replay(cache: &crate::config::ParseCache, tree: &Path) {
+    let _ = run_union(tree, &[]);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::run_union(Path::new("."), &[]);
+    }
+}
+"""
+after = """
+fn run_union(cache: &crate::config::ParseCache, tree: &Path, argv: &[String]) -> Option<u8> {
+    let note = "crate::exec::piped_argv(tree, argv)"; // a decoy in a string
+    // exec::piped(tree, x) in a comment
+    let _ = gate.piped(tree, "x");
+    let _ = dist::piped(tree, "x");
+    crate::exec::piped_argv(cache, tree, argv)
+}
+fn replay(cache: &crate::config::ParseCache, tree: &Path) {
+    let _ = run_union(cache, tree, &[]);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::run_union(&crate::config::ParseCache::off(), Path::new("."), &[]);
+    }
+}
+"""

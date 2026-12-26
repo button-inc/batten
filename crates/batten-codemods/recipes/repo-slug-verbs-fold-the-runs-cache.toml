@@ -1,0 +1,79 @@
+requires = "^1.18"
+summary = "The verbs that took the run's parse cache for `race::repo_slug` and went over clippy's argument limit fold it beside the forge they already took (CLOUD-2904 AU30): joined into the tuple a CI signal, forge record or sums run takes, or paired with the forge fixture or the filesystem"
+edition = "2024"
+roots = [
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/release.rs",
+  "crates/batten/src/release_state.rs",
+]
+steps = [
+  { primitive = "join-tuple-argument", functions = [
+    "run_nonverdict",
+    "crate::ci_signal::run_nonverdict",
+    "run_forge",
+    "crate::record::run_forge",
+    "run_sums",
+    "release::run_sums",
+  ], first = "cache", at = 0 },
+  { primitive = "pair-arguments", functions = [
+    "base_moved",
+    "run_bake",
+    "crate::release_state::run_bake",
+    "run_bake_in",
+  ], pair = [
+    "cache",
+    "fixture",
+  ], at = [
+    0,
+    1,
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_record",
+    "release::run_record",
+  ], pair = [
+    "files",
+    "fixture",
+  ], at = [
+    2,
+    3,
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn run_forge(
+    cache: &crate::config::ParseCache,
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    root: &Path,
+) -> Result<ExitCode> {
+    Ok(ExitCode::Success)
+}
+
+fn run_bake(cache: &crate::config::ParseCache, fixture: &crate::rest::Fixture, root: &Path) {}
+
+fn holder(cache: &crate::config::ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
+    let forged = crate::record::run_forge(cache, (files, fixture), root);
+    let baked = crate::release_state::run_bake(cache, fixture, root);
+    let recorded = release::run_record(cache, stores, files, fixture, root);
+    let receipted = receipt::run_record(cache, root, files, fixture);
+}
+"""
+after = """
+pub fn run_forge(
+    (cache, files, fixture): (&crate::config::ParseCache, &dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    root: &Path,
+) -> Result<ExitCode> {
+    Ok(ExitCode::Success)
+}
+
+fn run_bake((cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture), root: &Path) {}
+
+fn holder(cache: &crate::config::ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
+    let forged = crate::record::run_forge((cache, files, fixture), root);
+    let baked = crate::release_state::run_bake((cache, fixture), root);
+    let recorded = release::run_record(cache, stores, (files, fixture), root);
+    let receipted = receipt::run_record(cache, root, files, fixture);
+}
+"""

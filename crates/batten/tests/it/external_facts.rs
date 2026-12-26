@@ -36,7 +36,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, git_in, scratch, scratch_outside_tree, stderr, stdout, write};
+use common::{batten, scratch, scratch_outside_tree, stderr, stdout, write};
 
 /// The environment variable the fixture rows resolve their root beneath.
 ///
@@ -169,7 +169,7 @@ fn fixture(name: &str, config: &str, wiring: Option<&str>) -> (PathBuf, PathBuf)
     let repo = scratch(&format!("external-facts-{name}"));
     write(&repo, "batten.toml", config);
     write(&repo, "probe.rego", PROBE);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
 
     // OUTSIDE the repository, which is the whole point: a path under the
     // checkout would be reachable through `documents` and would prove nothing
@@ -193,7 +193,7 @@ fn check(repo: &Path, root: Option<&Path>) -> Output {
         // said nothing.
         None => command.env_remove(ROOT_VAR),
     };
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

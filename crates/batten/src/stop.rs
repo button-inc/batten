@@ -113,7 +113,7 @@ impl StopFacts {
         if !self.blocks() {
             return Vec::new();
         }
-        let mut lines = self.at_risk.as_ref().map(AtRisk::lines).unwrap_or_default();
+        let mut lines = self.at_risk.as_ref().map_or_default(AtRisk::lines);
         lines.extend(
             self.pending
                 .iter()
@@ -161,7 +161,7 @@ impl StopFacts {
             );
         Some(Refusal::declared(
             RULE,
-            crate::verdict::Native::StopConditionUnmet,
+            crate::error::Native::StopConditionUnmet,
             &subjects,
             fix,
         ))
@@ -181,16 +181,17 @@ impl StopFacts {
 /// `must_land_on` resolves to no commit, the same reading `worktree status`
 /// gives a target its author named and got wrong.
 pub fn facts(
+    cache: &crate::config::ParseCache,
     repo: Option<&Path>,
     must_land_on: Option<&str>,
     store_dir: Option<&Path>,
 ) -> Result<StopFacts> {
     let at_risk = match repo {
-        Some(repo) => Some(crate::worktree::status(repo, must_land_on)?),
+        Some(repo) => Some(crate::worktree::status(&cache.env(), repo, must_land_on)?),
         None => None,
     };
     let pending = match store_dir {
-        Some(dir) => pending_denials(dir)?,
+        Some(dir) => pending_denials(cache, dir)?,
         None => Vec::new(),
     };
     Ok(StopFacts { at_risk, pending })
@@ -233,11 +234,6 @@ pub enum Watch {
 /// crashed record, which `stop_hook_active` cannot provide (it resets whenever
 /// a reminder lands between Stops). The caller drops the records already
 /// spoken about before asking, so one old corpse cannot hide a newer crash.
-//MUTANT-SUITE crates/batten/src/stop.rs
-//MUTANT watchdog-undeclared|s@^        .find(\x7centry\x7c table.relaunch.contains(\&entry.task) \&\& !live.contains(\&entry.task))?;$@        .find(\x7centry\x7c !live.contains(\&entry.task))?;@|an_undeclared_crash_is_quiet
-//MUTANT watchdog-relaunch-ignored|s@ \&\& !live.contains(\&entry.task))?;$@)?;@|a_relaunch_under_way_is_quiet
-//MUTANT watchdog-reboot-ignored|s@^    if started.is_some_and(\x7cstarted\x7c started < boot) {$@    if false {@|a_crash_before_this_boot_relaunches
-//MUTANT watchdog-too-fast|s@^    if lived.is_some_and(\x7clived\x7c lived >= table.min_lifetime_secs) {$@    if lived.is_some() {@|a_crash_under_the_floor_is_advice
 #[must_use]
 pub fn watchdog(
     abandoned: &[crate::task::Entry],
@@ -276,8 +272,8 @@ pub fn watchdog(
 /// Only `deny`-severity findings block. A `warn` that has not been settled is
 /// exactly what an advisory is for, and blocking a turn on one would make the
 /// severity axis meaningless.
-fn pending_denials(store_dir: &Path) -> Result<Vec<Pending>> {
-    let mut pending: Vec<Pending> = findings::load_all(store_dir)?
+fn pending_denials(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Vec<Pending>> {
+    let mut pending: Vec<Pending> = findings::load_all(cache, store_dir)?
         .into_iter()
         .filter(|record| record.severity == RuleSeverity::Deny)
         .filter(|record| record.disposition.is_none())
@@ -308,6 +304,7 @@ fn discharge_of(check: &Check) -> Option<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::worktree::Unlanded;
 
     fn clean() -> AtRisk {
@@ -315,6 +312,7 @@ mod tests {
             uncommitted: 0,
             unpushed: None,
             no_upstream: None,
+            upstream_not_computable: None,
             unlanded: Unlanded::Landed,
         }
     }
@@ -479,11 +477,11 @@ mod tests {
                 RuleSeverity::Deny,
                 Some(crate::findings::Disposition::Acted),
             ),
-            stored("open-warning", RuleSeverity::Warn, None),
+            stored("open-warning", RuleSeverity::Advise, None),
         ] {
-            findings::save_one(&dir, &record).unwrap();
+            findings::save_one(&crate::config::ParseCache::off(), &dir, &record).unwrap();
         }
-        let facts = facts(None, None, Some(&dir)).unwrap();
+        let facts = facts(&crate::config::ParseCache::off(), None, None, Some(&dir)).unwrap();
         assert_eq!(
             facts.pending,
             vec![pending("open-denial", Some("mise run"))]

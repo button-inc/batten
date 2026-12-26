@@ -1,0 +1,37 @@
+requires = "^1.2"
+summary = "every board-check case's `Declared` carries the run's parse cache, so the Ready lint reads review records through the run's filesystem (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/board_check.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Declared", after = "grammar", field = "cache", value = "&crate::config::ParseCache::off()" },
+]
+fixtures = [
+  { before = """
+// board_check::Declared { grammar }
+fn f() {
+    let s = "Declared { grammar, }";
+    let o = Other {
+        grammar,
+    };
+    let d = board_check::Declared {
+        board,
+        grammar: &grammar,
+        root: &root,
+    };
+}
+""", after = """
+// board_check::Declared { grammar }
+fn f() {
+    let s = "Declared { grammar, }";
+    let o = Other {
+        grammar,
+    };
+    let d = board_check::Declared {
+        board,
+        grammar: &grammar,
+        cache: &crate::config::ParseCache::off(),
+        root: &root,
+    };
+}
+""" },
+]

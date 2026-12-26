@@ -44,7 +44,14 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
+use crate::config_model::BRANCH_KEYED_RECEIPTS;
+use crate::config_model::LAP_RECORD;
 use crate::gitwrite::{self, Rebase};
+use crate::mutate::schema::RunSuite;
+use crate::pipeline::Step;
+use crate::preset_catalog::RED_HEAD;
+
+pub mod receipts;
 
 /// What one replay did.
 ///
@@ -158,22 +165,24 @@ fn columnar(value: &str) -> String {
 /// A transport failure, a reference the remote does not advertise, or an odb that
 /// will not take the objects.
 pub(crate) fn advance(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     reference: &str,
     tracking: &str,
 ) -> Result<String> {
-    let fetched = crate::lease::fetch(remote, root, reference)
+    let fetched = crate::lease::fetch(fixture, remote, root, reference)
         .with_context(|| format!("land: fetch {reference} from the remote"))?;
     // EMPTY IS NOT A FAILURE — `Fetched::objects` is empty when the odb already
     // had the commit, which is the common case on a quiet base. Writing an empty
     // slice is a no-op and the ref still has to move, so there is no early
     // return here.
-    gitwrite::write_objects(root, &fetched.objects)
+    gitwrite::write_objects(&cache.env(), root, &fetched.objects)
         .with_context(|| format!("land: write the objects {reference} brought"))?;
-    gitwrite::set_ref(root, tracking, &fetched.head)
+    gitwrite::set_ref(&cache.env(), root, tracking, &fetched.head)
         .with_context(|| format!("land: move {tracking} to the fetched head"))?;
-    prune(root, &fetched.advertised);
+    prune(cache, root, &fetched.advertised);
     Ok(fetched.head)
 }
 
@@ -206,16 +215,21 @@ pub enum Linearity {
 /// the fetch is HTTPS-only (`fetch::get`), and this is the half that decides.
 // A merge commit is a history the integration tier builds, so that tier judges
 // this function's mutants.
-//MUTANT-SUITE crates/batten/tests/it/linear_check.rs
 #[must_use]
-pub fn linearity(root: &Path, tip: &str, head: &str, requires_line: bool) -> Linearity {
-    if !gitwrite::carries(root, tip, head) {
+pub fn linearity(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    tip: &str,
+    head: &str,
+    requires_line: bool,
+) -> Linearity {
+    if !gitwrite::carries(&cache.env(), root, tip, head) {
         return Linearity::Behind;
     }
     if !requires_line {
         return Linearity::Linear;
     }
-    match gitwrite::merges_in(root, tip, head) {
+    match gitwrite::merges_in(&cache.env(), root, tip, head) {
         None => Linearity::Unwalkable,
         Some(merges) if !merges.is_empty() => Linearity::Woven(merges),
         Some(_) => Linearity::Linear,
@@ -237,14 +251,15 @@ pub fn linearity(root: &Path, tip: &str, head: &str, requires_line: bool) -> Lin
 /// # Errors
 ///
 /// A present `batten.toml` that will not load.
-pub fn requires_line(root: &Path) -> Result<bool> {
+pub fn requires_line(cache: &crate::config::ParseCache, root: &Path) -> Result<bool> {
     let site = crate::config::authority_site(root, None);
-    if !site.path.is_file() {
+    if !cache.files().is_file(&site.path) {
         return Ok(true);
     }
-    Ok(crate::config::load_site(&site)?
+    Ok(crate::config::load_site(cache, &site)?
         .0
-        .ci
+        .ci()
+        .as_ref()
         .and_then(|ci| ci.required_linear_history)
         .unwrap_or(true))
 }
@@ -264,31 +279,23 @@ pub fn requires_line(root: &Path) -> Result<bool> {
 /// # Errors
 ///
 /// When the repository cannot be read or the ref cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/land_tracking.rs
-//MUTANT landed-trunk-left-stale|s@^    gitwrite::set_ref(root, \&tracking_ref(reference), \&head)?;$@@|a_landed_branch_leaves_the_tracking_ref_at_the_landed_head
-pub fn record_landed_trunk(root: &Path, reference: &str, branch: &str) -> Result<bool> {
-    let Some(head) = crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))? else {
+pub fn record_landed_trunk(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    reference: &str,
+    branch: &str,
+) -> Result<bool> {
+    let Some(head) = crate::git::resolve_ref(&cache.env(), root, &format!("refs/heads/{branch}"))?
+    else {
         return Ok(false);
     };
-    gitwrite::set_ref(root, &tracking_ref(reference), &head)?;
+    gitwrite::set_ref(
+        &cache.env(),
+        root,
+        &crate::lease::tracking_ref(&cache.env(), reference),
+        &head,
+    )?;
     Ok(true)
-}
-
-/// The tracking prefix this clone keeps the landing remote's refs under.
-///
-/// One spelling, because [`tracking_ref`] writes into it and [`prune`] deletes
-/// out of it: a prune keyed to a different prefix than the writer uses either
-/// deletes nothing or deletes the writer's own refs.
-///
-/// **THE PREFIX AND THE ADVERTISEMENT MUST NAME THE SAME REMOTE** (review of
-/// #848). This was a `const` reading `origin` while `advance` fetched from
-/// `$LAND_LOCK_REMOTE`, so a consumer whose landing remote is not `origin` had
-/// its FIRST lap delete every `origin/*` tracking ref that other remote does not
-/// advertise — a prune is destructive, so the mismatch is not a no-op in the
-/// forgiving direction. [`crate::lease::remote_name`] is the one authority on
-/// which remote that is, and every sibling already reads it.
-fn tracking_prefix() -> String {
-    format!("refs/remotes/{}/", crate::lease::remote_name())
 }
 
 /// Delete the tracking refs the remote no longer advertises.
@@ -308,12 +315,16 @@ fn tracking_prefix() -> String {
 /// The caller is mid-replay with a moved base; a tracking ref that would not
 /// list or would not delete must not replace that with an error. The next lap
 /// takes another advertisement and tries again.
-fn prune(root: &Path, advertised: &[String]) {
-    let Ok(local) = crate::git::refs(root) else {
+fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) {
+    let Ok(local) = crate::git::refs(&cache.env(), root) else {
         return;
     };
-    for reference in stale_tracking(&local, advertised, &tracking_prefix()) {
-        let _ = gitwrite::delete_ref(root, &reference);
+    for reference in stale_tracking(
+        &local,
+        advertised,
+        &crate::lease::tracking_prefix(&cache.env()),
+    ) {
+        let _ = gitwrite::delete_ref(&cache.env(), root, &reference);
     }
 }
 
@@ -371,15 +382,17 @@ pub fn stale_tracking(local: &[String], advertised: &[String], prefix: &str) -> 
 /// for every lap: the driver passes `&[]` so an unattended loop can never apply
 /// one, which is [`crate::gitwrite::rebase_resolving`]'s whole precondition.
 pub fn replay(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     reference: &str,
     branch: &str,
     resolutions: &[String],
 ) -> Result<Replay> {
-    let tracking = tracking_ref(reference);
-    advance(root, remote, reference, &tracking)?;
-    replay_onto(root, &tracking, branch, resolutions)
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
+    advance(cache, fixture, root, remote, reference, &tracking)?;
+    replay_onto(cache, root, &tracking, branch, resolutions)
 }
 
 /// The half of [`replay`] that runs once the tracking ref is in place: rebase,
@@ -406,20 +419,34 @@ pub fn replay(
 /// a resolution spent on the wrong path is a resolution the right one did not
 /// get. An internal error when the record cannot be written.
 pub fn replay_onto(
+    cache: &crate::config::ParseCache,
     root: &Path,
     tracking: &str,
     branch: &str,
     resolutions: &[String],
 ) -> Result<Replay> {
-    let from = pre_replay_head(root, branch);
-    let outcome =
-        gitwrite::rebase_resolving(root, &format!("refs/heads/{branch}"), tracking, resolutions)
-            .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
+    let from = pre_replay_head(cache, root, branch);
+    let generated = generated_commands(cache, root)?;
+    // IN A LAP WORKTREE THE REPLAY MOVES ONLY ITS DETACHED `HEAD` (CLOUD-2971):
+    // the worktree shares every ref with the checkout, so rebasing the branch
+    // there would move the agent's branch under it.
+    let detached = resolutions.is_empty() && crate::lap_tree::is_lap_tree(&cache.env(), root);
+    let reference = if detached {
+        String::from("HEAD")
+    } else {
+        format!("refs/heads/{branch}")
+    };
+    let outcome = if detached {
+        gitwrite::replay_detached(&cache.env(), root, "HEAD", tracking, tracking)
+    } else {
+        gitwrite::rebase_resolving(&cache.env(), root, &reference, tracking, resolutions)
+    }
+    .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
     let replayed = match outcome {
         Rebase::Conflicted { commit, paths } => Replay::Conflicted { commit, paths },
         Rebase::Current => Replay::Current,
         Rebase::Replayed { head, commits } => Replay::Replayed {
-            head,
+            head: regenerate(cache, root, &reference, &generated)?.unwrap_or(head),
             commits,
             from,
         },
@@ -429,8 +456,106 @@ pub fn replay_onto(
     // on conflict cannot tell "this lap replayed cleanly" from "no lap has run",
     // and the module reads the LAST line precisely so a resolved conflict stops
     // refusing — which only works if the resolution writes a line of its own.
-    record(root, branch, &replayed)?;
+    record(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        branch,
+        &replayed,
+    )?;
     Ok(replayed)
+}
+
+/// Each generated path and the argv that regenerates it (CLOUD-2904): every
+/// path `.gitattributes` marks `merge=generated`, with its `[land.generated]`
+/// row. Empty when no path is marked.
+///
+/// # Errors
+///
+/// A [`UsageError`] naming each marked path with no declared command: a replay
+/// would take its replayed side and nothing would ever regenerate it. A present
+/// `batten.toml` that will not load.
+pub fn generated_commands(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let marked = gitwrite::generated_paths(root);
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let site = crate::config::authority_site(root, None);
+    let declared = if cache.files().is_file(&site.path) {
+        crate::config::load_site(cache, &site)?
+            .0
+            .land()
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |land| {
+                land.generated.clone()
+            })
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let missing: Vec<&str> = marked
+        .iter()
+        .filter(|path| declared.get(*path).is_none_or(Vec::is_empty))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(crate::error::UsageError::raise(format!(
+            "land: generated paths with no regenerate command: {} — `.gitattributes` marks \
+             each `merge=generated`, and `[land.generated]` declares none for it",
+            missing.join(", ")
+        )));
+    }
+    Ok(marked
+        .into_iter()
+        .filter_map(|path| declared.get(&path).cloned().map(|argv| (path, argv)))
+        .collect())
+}
+
+/// Regenerate each generated path in the replayed tree and commit the ones whose
+/// bytes changed onto `reference` (CLOUD-2904), before anything verifies the
+/// head. The new head, or `None` when nothing changed.
+///
+/// # Errors
+///
+/// A command that will not spawn or exits non-zero, named by its path, or a
+/// commit that will not write.
+pub fn regenerate(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    reference: &str,
+    generated: &[(String, Vec<String>)],
+) -> Result<Option<String>> {
+    if generated.is_empty() {
+        return Ok(None);
+    }
+    // THE REPLAYED TREE IS THE CHILD'S DIRECTORY, published as a lap's tree is:
+    // `exec` runs a child there and in no other, so the replayed generator
+    // renders the replayed inputs, never the checkout's.
+    let tree = [(
+        String::from(crate::lap_tree::TREE_VAR),
+        root.display().to_string(),
+    )];
+    for (path, argv) in generated {
+        let code = crate::exec::run_in_env(cache, root, argv, &tree)
+            .with_context(|| format!("land: regenerate {path}"))?;
+        if code != crate::exit::ExitCode::Success {
+            return Err(crate::error::UsageError::raise(format!(
+                "land: regenerate {path}: its command exited {code:?}"
+            )));
+        }
+    }
+    let paths: Vec<String> = generated.iter().map(|(path, _)| path.clone()).collect();
+    gitwrite::commit_regenerated(
+        &cache.env(),
+        root,
+        reference,
+        &paths,
+        &format!("chore: regenerate {}", paths.join(", ")),
+    )
+    .context("land: commit the regenerated paths")
 }
 
 /// [`replay`], and on a conflict a candidate per conflicted path (CLOUD-1956).
@@ -445,15 +570,21 @@ pub fn replay_onto(
 /// As [`replay`], plus a git dir that will not resolve or a candidate that will
 /// not write.
 pub fn replay_proposing(
+    (cache, stores, files): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
+    fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
     reference: &str,
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let tracking = tracking_ref(reference);
-    advance(root, remote, reference, &tracking)?;
-    replay_onto_proposing(root, &tracking, branch, resolutions)
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
+    advance(cache, fixture, root, remote, reference, &tracking)?;
+    replay_onto_proposing(cache, stores, files, root, &tracking, branch, resolutions)
 }
 
 /// The half of [`replay_proposing`] after the fetch, for [`replay_onto`]'s reason:
@@ -464,16 +595,20 @@ pub fn replay_proposing(
 /// As [`replay_onto`], plus a git dir that will not resolve or a candidate that
 /// will not write.
 pub fn replay_onto_proposing(
+    cache: &crate::config::ParseCache,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     tracking: &str,
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let into = crate::git::git_dir(root)
+    let into = crate::git::store_git_dir(&cache.env(), root)
         .context("land: the git dir holding proposals will not resolve")?
         .join("batten-propose");
-    let from = pre_replay_head(root, branch);
+    let from = pre_replay_head(cache, root, branch);
     let (outcome, candidates) = gitwrite::rebase_proposing(
+        &cache.env(),
         root,
         &format!("refs/heads/{branch}"),
         tracking,
@@ -490,7 +625,7 @@ pub fn replay_onto_proposing(
             from,
         },
     };
-    record(root, branch, &replayed)?;
+    record(&cache.env(), stores, files, root, branch, &replayed)?;
     Ok((replayed, candidates))
 }
 
@@ -531,42 +666,6 @@ pub fn proposal_lines(reference: &str, candidates: &[gitwrite::Candidate]) -> Ve
     lines
 }
 
-/// Where a remote reference is tracked locally.
-///
-/// `refs/heads/main` on the remote is `refs/remotes/origin/main` here. Written as
-/// a function rather than formatted at the call site so the one place that
-/// decides this is greppable, and so a caller cannot pass a tracking ref where a
-/// remote one belongs.
-/// **THE `refs/heads/` PREFIX, NEVER THE LAST SEGMENT** (review of #848). This
-/// read `reference.rsplit('/').next()`, which is the leaf — so a consumer whose
-/// trunk is `release/1.x` got `refs/remotes/origin/1.x`, and `advance` then wrote
-/// the trunk's head into the tracking ref belonging to an unrelated branch named
-/// `1.x` while `stale` compared this branch's freshness against it. A slashed
-/// branch name is ordinary, not exotic.
-///
-/// `lease::lands_by_fast_forward` states the rule in this same crate — "ONE
-/// PREFIX, NEVER EVERY LEADING ONE" — and uses `strip_prefix` for it. A short
-/// name passes through unchanged, which is what the driver hands in.
-pub(crate) fn tracking_ref(reference: &str) -> String {
-    format!("{}{}", tracking_prefix(), short_ref(reference))
-}
-
-/// A branch's SHORT name — the whole of it, slashes included.
-///
-/// Extracted rather than repeated because it has two readers and they must not
-/// disagree about which trunk they name: [`tracking_ref`] builds the local ref,
-/// and the driver's staleness config builds the endpoint path
-/// (`git/ref/heads/<name>`). Both were `rsplit('/')` once and the fix reached
-/// only one of them, so a consumer on `release/1.x` had a tracking ref pointing
-/// at an unrelated `1.x` AND a staleness poll asking the forge for a ref that
-/// does not exist — one defect, two spellings, and only the first was found.
-pub(crate) fn short_ref(reference: &str) -> &str {
-    reference
-        .strip_prefix("refs/heads/")
-        .unwrap_or(reference)
-        .trim_start_matches('/')
-}
-
 /// Append this lap's outcome to the branch's record.
 ///
 /// PUBLIC BECAUSE THE SECOND TIER HAS TO DRIVE IT. `replay` needs a real remote,
@@ -586,64 +685,198 @@ pub(crate) fn short_ref(reference: &str) -> &str {
 /// # Errors
 ///
 /// A store directory or file that will not open or append.
-pub fn record(root: &Path, branch: &str, outcome: &Replay) -> Result<()> {
-    append(root, branch, std::slice::from_ref(&outcome.line()))
+pub fn record(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    outcome: &Replay,
+) -> Result<()> {
+    append_lap_record(
+        env,
+        stores,
+        files,
+        root,
+        branch,
+        std::slice::from_ref(&outcome.line()),
+    )
 }
 
 /// Append the disk watcher's lines (`disk-collected …`, `disk-unlink-ms …`) to
-/// this branch's lap record, once the landing has returned (CLOUD-2197).
+/// this branch's lap record as each collection ends (CLOUD-2197, CLOUD-2782):
+/// the watcher's record sink calls it from the collection's own thread, one
+/// batched append per collection, so its lines never interleave with a lap's.
 ///
 /// # Errors
 ///
 /// A record that cannot be written.
-pub fn record_disk(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
-    append(root, branch, lines)
+pub fn record_disk(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> Result<()> {
+    append_lap_record(env, stores, files, root, branch, lines)
 }
 
-/// Append `lines` to this branch's lap record.
+/// Whether `step`'s answer ends a held lap, and with which code (CLOUD-2783).
 ///
-/// ONE WRITER FOR BOTH FAMILIES, because the store is shared: a replay outcome
-/// and a wait outcome go to the same file and are told apart by their KIND
-/// column, so two writers computing the path separately would be two authorities
-/// over one location.
+/// Only a FINAL verify does: `0` green or `2` refused. A verify's `3` is not a
+/// verdict — a reclaimed or voided gate laps exactly as it does unheld — and no
+/// other step holds, so the replay before it still runs and nothing after it
+/// (the lease, the push, the ready) is ever entered.
+#[must_use]
+pub fn held_after(step: Step, code: crate::exit::ExitCode) -> Option<crate::exit::ExitCode> {
+    use crate::exit::ExitCode;
+    (step == Step::Verify && matches!(code, ExitCode::Success | ExitCode::Violation))
+        .then_some(code)
+}
+
+/// A held lap's record line: its head, then the wall time of its entry and of
+/// each step it ran, in order (CLOUD-2783). The phase that dominates an
+/// unchanged-head lap is read off this line, never guessed.
+#[must_use]
+pub fn held_line(head: &str, entry_ms: u128, phases: &[(Step, u128)]) -> String {
+    phases.iter().fold(
+        format!("held {head} entry-ms={entry_ms}"),
+        |mut line, (step, ms)| {
+            use std::fmt::Write as _;
+            let _ = write!(line, " {}-ms={ms}", step.as_str());
+            line
+        },
+    )
+}
+
+/// `land lap --hold` and its clock (CLOUD-2783): whether a final verify ends
+/// the landing, and what the entry and each step of the last lap cost.
+#[derive(Debug)]
+pub struct Hold {
+    on: bool,
+    started: std::time::Instant,
+    entry_ms: Option<u128>,
+    phases: Vec<(Step, u128)>,
+}
+
+impl Hold {
+    /// A landing that began now, held or not.
+    #[must_use]
+    pub fn new(on: bool) -> Self {
+        Self {
+            on,
+            started: std::time::Instant::now(),
+            entry_ms: None,
+            phases: Vec::new(),
+        }
+    }
+
+    /// A lap opens: the entry is the time to the first one, and each lap's
+    /// phases start afresh.
+    pub fn lap(&mut self) {
+        let started = self.started;
+        self.entry_ms
+            .get_or_insert_with(|| started.elapsed().as_millis());
+        self.phases.clear();
+    }
+
+    /// Run one step, keeping its wall time.
+    pub fn time<T>(&mut self, step: Step, run: impl FnOnce() -> T) -> T {
+        let began = std::time::Instant::now();
+        let answer = run();
+        self.phases.push((step, began.elapsed().as_millis()));
+        answer
+    }
+
+    /// The code a held lap ends with after `step` answered `code`, or `None`.
+    #[must_use]
+    pub fn after(&self, step: Step, code: crate::exit::ExitCode) -> Option<crate::exit::ExitCode> {
+        held_after(step, code).filter(|_| self.on)
+    }
+
+    /// The held lap's record line for `head`.
+    #[must_use]
+    pub fn line(&self, head: &str) -> String {
+        held_line(head, self.entry_ms.unwrap_or_default(), &self.phases)
+    }
+}
+
+/// The lap-record name of a phase a kill can land inside (CLOUD-2970 part 1):
+/// `phase <name> <sha>` is written as it is entered. `None` for a step that
+/// is not one of those phases.
+#[must_use]
+pub const fn phase_name(step: crate::pipeline::Step) -> Option<&'static str> {
+    use crate::pipeline::Step;
+    match step {
+        Step::Lease => Some("lease"),
+        Step::Push => Some("push"),
+        Step::Ready => Some("ready"),
+        Step::Wait => Some("wait"),
+        Step::FastForward => Some("fast-forward"),
+        _ => None,
+    }
+}
+
+/// Append one line (a held lap, an engine use) to this branch's lap record, through the record's
+/// one door.
 ///
-/// A DETACHED HEAD HAS NOTHING TO KEY ON, exactly as the claim receipt does not,
-/// so the write is skipped rather than failing the lap. The work itself happened
-/// either way, and turning "nowhere to write this down" into "the lap failed"
-/// would report a verdict about the clone as a verdict about the branch.
+/// # Errors
 ///
-/// ONE OPEN FOR THE WHOLE BATCH, which is what makes `record_wait`'s both-arms
-/// signature mean something: a race's two lines land together or not at all,
-/// rather than leaving a record with a winner and no loser — the exact shape a
-/// lap reading both sides would also produce.
+/// A record that cannot be written.
+pub fn record_line(
+    env: &batten_ambient::host::HostEnv,
+    (stores, files): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
+    root: &Path,
+    branch: &str,
+    line: &str,
+) -> Result<()> {
+    append_lap_record(env, stores, files, root, branch, &[line.to_owned()])
+}
+
+/// Append `lines` (a lap's ledger rows) to this branch's lap record in one write.
 ///
-/// The one public door is [`record_disk`]: the watcher's lines reach the record
-/// through it, after the landing, so the record keeps one writer.
-fn append(root: &Path, branch: &str, lines: &[String]) -> Result<()> {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
-        return Ok(());
-    };
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
-    let path = crate::recorder::record_path(&git_dir, LAP_RECORD, branch, claim.as_deref());
-    let directory = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(directory)
-        .with_context(|| format!("land: create the record store {}", directory.display()))?;
-    let text: String = lines.iter().fold(String::new(), |mut text, line| {
-        text.push_str(line);
-        text.push('\n');
-        text
-    });
-    if text.is_empty() {
+/// # Errors
+///
+/// A record that cannot be written.
+pub fn record_lines(
+    env: &batten_ambient::host::HostEnv,
+    (stores, files): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> Result<()> {
+    if lines.is_empty() {
         return Ok(());
     }
-    crate::durable::append(&path, &text)
-        .with_context(|| format!("land: append to the lap record {}", path.display()))
+    append_lap_record(env, stores, files, root, branch, lines)
+}
+
+/// Append `lines` to this branch's lap record, through [`crate::recorder::append_lap`].
+fn append_lap_record(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> Result<()> {
+    crate::recorder::append_lap(env, stores, files, root, branch, lines)
 }
 
 /// The branch's sha before a replay rewrites it, or `-` — the record's
 /// could-not-look spelling — when the ref will not resolve.
-fn pre_replay_head(root: &Path, branch: &str) -> String {
-    crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))
+fn pre_replay_head(cache: &crate::config::ParseCache, root: &Path, branch: &str) -> String {
+    if crate::lap_tree::is_lap_tree(&cache.env(), root) {
+        return crate::git::head_commit(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
+    }
+    crate::git::resolve_ref(&cache.env(), root, &format!("refs/heads/{branch}"))
         .ok()
         .flatten()
         .unwrap_or_else(|| String::from("-"))
@@ -660,8 +893,13 @@ fn pre_replay_head(root: &Path, branch: &str) -> String {
 /// clone's own head. Whatever it reads, admission still requires containment or
 /// an exact sha this clone pushed, so an older partition can only admit this
 /// clone's own work.
-fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+pub(crate) fn branch_lap_lines(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Vec<String> {
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return Vec::new();
     };
     let unpartitioned = crate::recorder::record_path(&git_dir, LAP_RECORD, branch, None);
@@ -672,35 +910,46 @@ fn branch_lap_lines(root: &Path, branch: &str) -> Vec<String> {
         return Vec::new();
     };
     let prefix = format!("{name}.");
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = files.list(dir) else {
         return Vec::new();
     };
-    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|file| file == name || file.starts_with(&prefix))
-        })
-        .filter_map(|entry| {
-            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
-            Some((modified, entry.path()))
+    // Oldest partition first, by the seam's change identity (its modification
+    // time): a later claim's lines land after an earlier one's.
+    let mut partitions: Vec<(std::time::Duration, std::path::PathBuf)> = entries
+        .into_iter()
+        .filter(|file| file == name || file.starts_with(&prefix))
+        .filter_map(|file| {
+            let path = dir.join(file);
+            let (_, modified) = files.identity(&path)?;
+            Some((modified, path))
         })
         .collect();
-    files.sort();
-    files
+    partitions.sort();
+    partitions
         .iter()
-        .filter_map(|(_, path)| std::fs::read_to_string(path).ok())
-        .flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter_map(|(_, path)| {
+            files
+                .open(path)
+                .map(crate::fsio::stream::lines_of)
+                .ok()?
+                .collect::<std::io::Result<Vec<_>>>()
+                .ok()
+        })
+        .flatten()
         .collect()
 }
 
 /// Whether `ancestor` is reachable from `tip` — every commit it carries is
 /// already in `tip`'s history.
-fn contains(root: &Path, tip: &str, ancestor: &str) -> bool {
+fn tip_contains(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    tip: &str,
+    ancestor: &str,
+) -> bool {
     ancestor == tip
-        || crate::git::commits_in_range(root, tip, ancestor).is_ok_and(|outside| outside.is_empty())
+        || crate::git::commits_in_range(env, root, tip, ancestor)
+            .is_ok_and(|outside| outside.is_empty())
 }
 
 /// Whether a push of `head` may replace `remote` on this branch (CLOUD-2056).
@@ -720,15 +969,27 @@ fn contains(root: &Path, tip: &str, ancestor: &str) -> bool {
 /// An absent remote ref is admitted: there is nothing to lose, and the
 /// receive-pack CAS still refuses if it appears before the swap.
 #[must_use]
-//MUTANT admits-ignored|s@^    if last_pushed.as_deref() == Some(remote) {$@    if true {@|a_sibling_commit_on_the_branch_is_never_admitted
-//MUTANT replay-chain-unfollowed|s@^    for line in lines.iter().rev() {$@    for line in lines.iter() {@|a_branch_replayed_twice_replaces_its_first_pre_rebase_head
-//MUTANT patch-identity-unasked|s@^    if crate::git::patches_contained(root, head, remote) {$@    if false {@|a_hand_pushed_head_replayed_onto_trunk_is_admitted
-//MUTANT lease-reads-one-partition|s@^    let prefix = format!("{name}.");$@    let prefix = format!("{name}.unread.");@|a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head
-pub fn admitted(root: &Path, branch: &str, remote: &str, head: &str) -> bool {
-    if remote == crate::lease::ZERO || contains(root, head, remote) {
+pub fn head_admitted(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    remote: &str,
+    head: &str,
+) -> bool {
+    if remote == crate::lease::ZERO || tip_contains(env, root, head, remote) {
         return true;
     }
-    let lines = branch_lap_lines(root, branch);
+    // A REWIND IS NEVER ADMITTED (CLOUD-2971). A head the remote already
+    // carries, behind it, adds nothing and removes every commit past it — the
+    // frozen lap that moved the shared branch back to 3f59075ae and dropped four
+    // siblings' commits. No record below can admit it: a `push landed` line or a
+    // replay chain only says this clone saw the remote, never that losing what
+    // is past the head is wanted. The remote moved; the lap laps again.
+    if tip_contains(env, root, remote, head) {
+        return false;
+    }
+    let lines = branch_lap_lines(env, files, root, branch);
     let last_pushed = lines.iter().rev().find_map(|line| {
         let columns: Vec<&str> = line.split(' ').collect();
         (columns.len() == 4 && columns[0] == "push" && columns[1] == "landed")
@@ -743,7 +1004,7 @@ pub fn admitted(root: &Path, branch: &str, remote: &str, head: &str) -> bool {
     // sibling's work and every lap's push was refused while the gate passed.
     // Every commit on it being a change `head` already carries is the same
     // admission by patch identity rather than by record.
-    if crate::git::patches_contained(root, head, remote) {
+    if crate::git::patches_contained(env, root, head, remote) {
         return true;
     }
     // THE REPLAYS CHAIN, newest first. A branch replayed twice before it pushes
@@ -759,17 +1020,17 @@ pub fn admitted(root: &Path, branch: &str, remote: &str, head: &str) -> bool {
             && columns[0] == "rebase"
             && columns[1] == "replayed"
             && columns[3] != "-"
-            && reached.iter().any(|tip| contains(root, tip, columns[2]))
+            && reached
+                .iter()
+                .any(|tip| tip_contains(env, root, tip, columns[2]))
         {
             reached.push(columns[3].to_owned());
         }
     }
-    reached[1..].iter().any(|tip| contains(root, tip, remote))
+    reached[1..]
+        .iter()
+        .any(|tip| tip_contains(env, root, tip, remote))
 }
-
-/// The record this module writes, and the one `record::VERB_WRITTEN` names so a
-/// module can read it back.
-pub const LAP_RECORD: &str = "lap";
 
 /// Which arm of the lap's raced wait an answer came from (CLOUD-1338).
 ///
@@ -854,8 +1115,9 @@ pub enum Waited {
     /// **THE ARM THAT WAS MISSING, and its absence was not a gap in the type but
     /// an hour of runner time per lap.** The green arm broke only on
     /// `Verdict::Green`, so a red required check was indistinguishable from a
-    /// pending one: the loop asked its whole count — 3600 by default — and then
-    /// reported [`Waited::Unanswered`], which laps. A branch with one failing
+    /// pending one: the loop asked its whole count — 3600 by default, a bound
+    /// since removed (CLOUD-2253 A2) — and then reported no answer, which lapped.
+    /// A branch with one failing
     /// test therefore bought a fresh matrix per lap and waited out an hour on
     /// each. The predecessor stopped on red, and `tests/land.bats` says so in as
     /// many words: *"red CI stops the lap without asking for the merge"*.
@@ -874,31 +1136,43 @@ pub enum Waited {
     ///
     /// **THE STATE THAT HELD THE FLEET'S LEASE (CLOUD-497).** Every required check
     /// is terminal and at least one required name's newest run is masked, so the
-    /// reading cannot change without a new event. [`Waited::Unanswered`] laps, and
-    /// lapping this re-asks a question already closed while
+    /// reading cannot change without a new event. Lapping this re-asks a
+    /// question already closed while
     /// `refs/heads/batten-land-lock` renews off a live process rather than off
     /// progress — so one branch in an unrecognised dead end stopped every other
     /// session from landing for as long as its process stayed alive.
     ///
-    /// **Separate from `Unanswered` although both exit `3`,** because the exit
+    /// **Separate from `Unread` although both exit `3`,** because the exit
     /// code is not the discriminator here and never was: `seen` is. That is
     /// already how a red reading is told from a stale one in the same cell, and
     /// [`progress_of`] is the one table over the pair.
     /// The forge answered none of the first
     /// [`crate::pr_watch::UNANSWERED_BEFORE_REFUSING`] asks (CLOUD-1215), so no
-    /// reading was taken at all. Distinct from `Unanswered`, which asked its
-    /// count and read `Pending` every time: that IS a reading, this is not.
+    /// reading was taken at all. A FAULT, never a wait outcome (CLOUD-2253 A2):
+    /// it names the fault and stops, and never re-drafts or cancels.
     Unread,
     DeadEnd {
         /// Which required names are masked, as pointers.
         findings: Vec<crate::checks_green::Finding>,
     },
-    /// Neither question answered inside the lap's bound.
-    ///
-    /// **Exit `3`'s reading, and not an error.** A wait that ran out of asks has
-    /// learned nothing, which is a different state from either answer and from a
-    /// failure — the caller laps again rather than concluding anything.
-    Unanswered,
+    /// The forge refused the checks read outright — `401`, `403` or `404` — on
+    /// the ask it answered so (CLOUD-2253 A2). An answer, not a could-not-look:
+    /// the credential or the repository is wrong, so the wait fails on the first
+    /// one and names its status rather than asking again.
+    Refused {
+        /// The status the forge answered.
+        status: u16,
+    },
+    /// The pull request's head moved off the sha being waited on: somebody
+    /// pushed the branch, so this sha's runs answer about a head nobody will
+    /// land (CLOUD-2253 A2).
+    Moved {
+        /// Where the pull request's head points now.
+        head: String,
+    },
+    /// The branch has no open pull request any more: it was closed or merged
+    /// under the wait (CLOUD-2253 A2). Nothing further will be asked of it.
+    Closed,
 }
 
 /// Whether the undo cancels the runs still spending on this head.
@@ -913,8 +1187,6 @@ pub enum Waited {
 ///
 /// An UNREAD wait keeps its runs too (CLOUD-1215): nobody read them, so nothing
 /// says they are waste.
-//MUTANT-SUITE crates/batten/tests/it/land_lap.rs
-//MUTANT unread-wait-abandons-its-runs|s@    !matches!(seen, Some(TapVerdict::Red \x7c TapVerdict::Unread))@    !matches!(seen, Some(TapVerdict::Red))@|an_unread_wait_neither_re_drafts_nor_cancels
 #[must_use]
 pub const fn abandons_the_runs(seen: Option<TapVerdict>) -> bool {
     !matches!(seen, Some(TapVerdict::Red | TapVerdict::Unread))
@@ -931,10 +1203,10 @@ pub const fn abandons_the_runs(seen: Option<TapVerdict>) -> bool {
 ///
 /// So after a fresh ready, a dead end is believed only once EVERY name it masks
 /// has registered a run the first reading did not hold. Until then it is the
-/// state the wait exists to sit in. A ready whose runs never register spends the
-/// ask count and answers [`Waited::Unanswered`], which laps: that is the honest
-/// reading of a matrix that never started, and it costs asks rather than a false
-/// stop. A count, never a clock, for the reason [`Ledger`] gives.
+/// state the wait exists to sit in. A required name whose run never registers is
+/// decided on the head's check suites instead (`never_emitted`, CLOUD-2253 A2):
+/// every suite registered and concluded with the name absent is a dead end, and
+/// no count of asks stands in for that event.
 ///
 /// **EACH MASKED NAME, NOT ANY REQUIRED ONE** (CLOUD-2189). Believing the dead
 /// end once any required name re-registered stopped a consumer's lap three
@@ -982,57 +1254,72 @@ pub fn registered_since(
 /// answer was always at least one green-arm round trip late. That is the latency
 /// the race exists to remove.
 ///
-/// # The bound is a COUNT
+/// # NO BOUND BUT THE EVENTS (CLOUD-2253 A2)
 ///
-/// `asks` is how many times each arm asks, never a deadline. A wall clock would
-/// reintroduce the VM-reap gap `mem:workflow/landing-loop` records, and
-/// `clippy.toml`'s timer ban is the mechanism that refuses one in this crate. The
-/// delay between asks is the server's own interval — a derived delay bounded by a
-/// real exit condition, which is the shape `run-shape-guard` admits.
+/// Neither arm counts its asks. The wait ends on a terminal reading — Green,
+/// Red, a dead end, the trunk moving, the pull request's head moving, or it
+/// closing — or on a forge fault, named. A budget of asks was a deadline in
+/// other units over a wait CI already bounds itself. The delay between asks is
+/// the server's own interval, conditional requests answered `304`.
 ///
-/// # Errors
+/// `primed` is a check-runs reading of this head the lap already took — Ready's
+/// (CLOUD-2253 A7) — answering the first ask in place of a second read.
+/// `branch` names the pull request whose head and state the wait also reads;
+/// `None` reads neither.
 ///
-/// Only for a stream that will not accept output. **Every failure to reach the
-/// forge is a could-not-look**: the arm reports nothing that cycle and asks
-/// again, because a lap that concluded from an unreachable forge would decide
-/// about the network rather than about the work.
-pub fn wait(
-    config: &crate::pr_watch::Config,
-    roster: &crate::checks_green::Roster,
-    trunk: &crate::main_watch::Config,
-    asks: u32,
-    fresh_ready: bool,
-    heartbeat: &(dyn Fn(u64) + Sync),
-    out: &mut dyn std::io::Write,
-) -> Result<Waited> {
-    wait_reading(config, roster, trunk, asks, fresh_ready, heartbeat, out).map(|(waited, _)| waited)
-}
-
-/// [`wait`], and beside its verdict the [`RedReading`] a red one was taken over
+/// Beside its verdict, the [`RedReading`] a red one was taken over
 /// (CLOUD-2270): which failed runs a push over this head owes a read, and which
 /// checks the stop abandoned still running.
 ///
 /// # Errors
 ///
-/// [`wait`]'s.
+/// Only for a stream that will not accept output. **Every failure to reach the
+/// forge is a could-not-look**: the arm reports nothing that cycle and asks
+/// again, until the forge has answered none of
+/// [`crate::pr_watch::UNANSWERED_BEFORE_REFUSING`] asks.
 pub fn wait_reading(
-    config: &crate::pr_watch::Config,
-    roster: &crate::checks_green::Roster,
-    trunk: &crate::main_watch::Config,
-    asks: u32,
-    fresh_ready: bool,
+    fixture: &crate::rest::Fixture,
+    (config, roster, trunk): (
+        &crate::pr_watch::Config,
+        &crate::checks_green::Roster,
+        &crate::main_watch::Config,
+    ),
+    (fresh_ready, branch): (bool, Option<&str>),
+    primed: Option<crate::rest::Answer>,
     heartbeat: &(dyn Fn(u64) + Sync),
     out: &mut dyn std::io::Write,
 ) -> Result<(Waited, RedReading)> {
+    let pulls = branch.map(|branch| {
+        let owner = config.repo.split('/').next().unwrap_or(&config.repo);
+        format!(
+            "repos/{}/pulls?head={owner}:{branch}&state=open&per_page=1",
+            config.repo
+        )
+    });
+    let pull = |etag: Option<&str>| {
+        pulls
+            .as_deref()
+            .and_then(|path| crate::rest::get(fixture, path, etag))
+    };
+    let suites_path = format!(
+        "repos/{}/commits/{}/check-suites?per_page=100",
+        config.repo, config.sha
+    );
+    let suites = |etag: Option<&str>| crate::rest::get(fixture, &suites_path, etag);
+    // THE HOST'S CLOCK: no run value reaches the wait yet (AU30).
+    let clock = batten_ambient::clock::Clock::host();
     raced(
         (config, roster, trunk),
-        (asks, fresh_ready),
+        fresh_ready,
         heartbeat,
         out,
         &Waiting {
-            checks: &|etag| crate::pr_watch::read(config, etag),
-            trunk: &|etag| crate::main_watch::read(trunk, etag),
-            pause: &crate::pr_watch::pause_until,
+            checks: &|etag| crate::pr_watch::read(fixture, config, etag),
+            trunk: &|etag| crate::main_watch::read(fixture, trunk, etag),
+            pause: &|seconds, stop| crate::pr_watch::pause_until(&clock, seconds, stop),
+            primed,
+            pull: pulls.is_some().then_some(&pull as Reader<'_>),
+            suites: Some(&suites),
         },
     )
 }
@@ -1055,6 +1342,325 @@ struct Waiting<'a> {
     trunk: Reader<'a>,
     /// The wait between asks, abandoned when the flag is raised.
     pause: &'a (dyn Fn(f64, &std::sync::atomic::AtomicBool) + Sync),
+    /// A reading of the checks the lap already took, answering the first ask
+    /// (CLOUD-2253 A7). Never after a ready fired: its runs are not in it.
+    primed: Option<crate::rest::Answer>,
+    /// The branch's open pull request, read beside the trunk on its interval:
+    /// its head moving or its closing ends the wait (CLOUD-2253 A2). `None`
+    /// where no branch was named, which reads nothing.
+    pull: Option<Reader<'a>>,
+    /// The head's check suites, read when a required name has no run: every
+    /// suite registered and concluded with the name still absent means no
+    /// workflow emits it for this head (CLOUD-2253 A2). `None` reads nothing.
+    suites: Option<Reader<'a>>,
+}
+
+/// The ids of the check suites a reading names, and whether every one of them
+/// has completed, or `None` where no reading was taken (CLOUD-2253 A2).
+fn suites_reading(
+    answer: Option<&crate::rest::Answer>,
+) -> Option<(std::collections::BTreeSet<u64>, bool)> {
+    let answer = answer.filter(|answer| answer.is_reading())?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
+    let suites = document.get("check_suites")?.as_array()?;
+    let ids = suites
+        .iter()
+        .filter_map(|suite| suite.get("id").and_then(batten_facts::json::Value::as_u64))
+        .collect();
+    let closed = suites.iter().all(|suite| {
+        suite
+            .get("status")
+            .and_then(batten_facts::json::Value::as_str)
+            == Some("completed")
+    });
+    Some((ids, closed))
+}
+
+/// Whether a suites reading proves the unregistered names are emitted by no
+/// workflow for this head (CLOUD-2253 A2): at least one suite, every one
+/// concluded, and — after a fresh ready — one the first reading did not hold,
+/// so the ready's own workflows are among them. `before` is filled from the
+/// first reading after a fresh ready.
+fn never_emitted(
+    reading: Option<(std::collections::BTreeSet<u64>, bool)>,
+    fresh_ready: bool,
+    before: &mut Option<std::collections::BTreeSet<u64>>,
+) -> bool {
+    let Some((ids, closed)) = reading else {
+        return false;
+    };
+    let registered = if fresh_ready {
+        match before {
+            None => {
+                *before = Some(ids.clone());
+                false
+            }
+            Some(seen) => ids.iter().any(|id| !seen.contains(id)),
+        }
+    } else {
+        true
+    };
+    closed && !ids.is_empty() && registered
+}
+
+/// The required names `runs` holds no run of, less the ones the roster lets be
+/// absent (CLOUD-2253 A2): what a head no workflow emits for is missing.
+fn run_less(
+    runs: &[crate::checks_green::Run],
+    roster: &crate::checks_green::Roster,
+) -> Vec<String> {
+    roster
+        .required
+        .iter()
+        .filter(|name| !roster.absent_ok.contains(name))
+        .filter(|name| !runs.iter().any(|run| &run.name == *name))
+        .cloned()
+        .collect()
+}
+
+/// What one reading of the branch's open pull request says about a wait on
+/// `sha` (CLOUD-2253 A2): `Closed` when the forge answered and holds none,
+/// `Moved` when its head is another sha, and `None` — keep waiting — on an
+/// open pull request still at `sha` or a reading that could not be taken.
+fn pull_ended(answer: Option<&crate::rest::Answer>, sha: &str) -> Option<Waited> {
+    let answer = answer.filter(|answer| answer.is_reading())?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
+    let entries = document.as_array()?;
+    let Some(entry) = entries.first() else {
+        return Some(Waited::Closed);
+    };
+    let head = entry
+        .pointer("/head/sha")
+        .and_then(batten_facts::json::Value::as_str)?;
+    (head != sha).then(|| Waited::Moved {
+        head: head.to_owned(),
+    })
+}
+
+/// Where [`checks_arm`] reports: the race's channel and flag, and the slot a red
+/// verdict's reading rides in.
+struct Report<'a> {
+    /// The race's one channel; the first message is the verdict.
+    send: std::sync::mpsc::Sender<Waited>,
+    /// Raised by whichever arm answers, read by both after every reading.
+    stop: &'a std::sync::atomic::AtomicBool,
+    /// The reading a red verdict was taken over (CLOUD-2270).
+    red: &'a std::sync::Mutex<RedReading>,
+}
+
+impl Report<'_> {
+    /// Answer the race, unless the other arm already did.
+    fn answer(&self, waited: Waited) {
+        if !self.stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            drop(self.send.send(waited));
+        }
+    }
+
+    /// Whether the other arm answered.
+    fn answered(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The statuses that are the forge refusing the read rather than failing to
+/// answer it (CLOUD-2253 A2): the credential or the repository is wrong, and
+/// asking again changes neither.
+fn refused_read(answer: Option<&crate::rest::Answer>) -> Option<u16> {
+    answer
+        .map(|answer| answer.status)
+        .filter(|status| matches!(status, 401 | 403 | 404))
+}
+
+/// The green arm of [`raced`]: the checks, on the forge's interval, until a
+/// terminal answer or the other arm's.
+///
+/// **NO ASK COUNT ENDS IT** (CLOUD-2253 A2). A budget of asks at a fixed
+/// interval is a deadline in other units, on a wait whose real end is an event:
+/// CI bounds itself (each job's timeout, the forge's own run limits), and a
+/// matrix longer than the budget was abandoned every lap. The arm ends on Green,
+/// Red or a dead end, on a refused read, or on a forge that answered nothing at
+/// all — the last two faults, named, never a wait outcome.
+///
+/// Lifted out of [`raced`] for `clippy::too_many_lines`, the remedy
+/// [`watch_arm`] took for the same lint: one nameable arm of the race.
+fn checks_arm(
+    (config, roster): (&crate::pr_watch::Config, &crate::checks_green::Roster),
+    fresh_ready: bool,
+    heartbeat: &(dyn Fn(u64) + Sync),
+    waiting: &Waiting<'_>,
+    report: &Report<'_>,
+) {
+    let mut poll = crate::pr_watch::Poll::default();
+    // The runs already on the head when a fresh ready's wait first read
+    // it; see `registered_since`. `None` until that first reading.
+    let mut before_ready: Option<std::collections::BTreeSet<u64>> = None;
+    // And the check suites on it then, for `never_emitted`'s reason.
+    let mut suites_before: Option<std::collections::BTreeSet<u64>> = None;
+    // THE FIRST ASK IS ANSWERED BY READY'S READING WHERE THERE IS ONE
+    // (CLOUD-2253 A7): the same head, read moments ago, and its validator makes
+    // the second ask a conditional one.
+    let mut primed = waiting.primed.clone();
+    // EVERY ARM READS ONCE BEFORE IT ASKS WHETHER THE OTHER ANSWERED
+    // (CLOUD-2936): the race decides which verdict is sent, never whether an
+    // arm looked. A check before the first read made that a draw between two
+    // thread starts, and the losing arm's read ran on one recording of
+    // unchanged code and not the next. A late answer is dropped ([`Report::answer`]).
+    loop {
+        // The conditional read is `pr_watch`'s, so the argv, the client
+        // and the empty-string-on-failure posture stay its business and
+        // this arm only decides when to ask.
+        let raw = primed.take().or_else(|| (waiting.checks)(poll.etag()));
+        if let Some(status) = refused_read(raw.as_ref()) {
+            report.answer(Waited::Refused { status });
+            return;
+        }
+        let interval = poll.absorb(raw.as_ref(), config.interval);
+        // THE HOLDER'S HEARTBEAT, AND THIS LOOP IS THE ONLY PLACE THAT
+        // SPENDS REAL TIME (review of #848). A lap acquires its lease
+        // once and then waits out a whole matrix here, so without a beat
+        // the TTL lapses mid-wait and a rival takes a lease this process
+        // still believes it holds. The predecessor backgrounded a
+        // heartbeat process; this is that obligation, in the one loop
+        // whose iterations are seconds rather than microseconds.
+        //
+        // A CALLBACK RATHER THAN A `lease` CALL, because `land` must not
+        // depend on `lease` — `module-layering` refuses the edge, and
+        // the caller is where the terms and this clone's identity
+        // already live. It decides its own cadence; this only says WHEN
+        // there is time to spend.
+        //
+        // IT CARRIES THE READING'S SIGNATURE, WHICH IS WHAT KEEPS A
+        // HEALTHY WAIT FROM READING AS A STALL (CLOUD-1703). The lease's
+        // progress token is a `phase_since`/`sig_at` pair, and neither
+        // moves inside this loop — the phase was pushed once on entry, so
+        // a wait longer than the stall bound published an unchanging
+        // token and a rival could take the lease from a lap that was
+        // healthily watching CI. The signature moves when the CHECK RUNS
+        // move, which is the thing whose gaps that bound was measured
+        // against. Still a number and not a lease call: what the caller
+        // does with it stays the caller's.
+        heartbeat(poll.signature());
+        if fresh_ready && before_ready.is_none() && !poll.runs().is_empty() {
+            before_ready = Some(poll.runs().iter().map(|run| run.id).collect());
+        }
+        // A FORGE THAT ANSWERS NOTHING IS A FAULT, NAMED, NEVER A WAIT OUTCOME
+        // (CLOUD-1215, CLOUD-2253 A2). `pr_watch::watch`'s never-answered bound,
+        // kept only as the fault's exit: it never re-drafts or cancels.
+        if poll.unanswered_from_the_start() >= crate::pr_watch::UNANSWERED_BEFORE_REFUSING {
+            report.answer(Waited::Unread);
+            return;
+        }
+        // EVERY TERMINAL ANSWER ENDS THE WAIT, not only the one the lap
+        // hopes for. Breaking on `Green` alone made a red head
+        // byte-identical to a pending one.
+        match crate::checks_green::decide(poll.runs(), roster) {
+            Ok(crate::checks_green::Verdict::Green) => {
+                report.answer(Waited::Green {
+                    verdict: String::from("green"),
+                });
+                return;
+            }
+            Ok(crate::checks_green::Verdict::Red(findings)) => {
+                let reading = red_runs(poll.runs(), roster, &findings);
+                if let Ok(mut slot) = report.red.lock() {
+                    *slot = reading;
+                }
+                report.answer(Waited::Red { findings });
+                return;
+            }
+            // AND THE THIRD TERMINAL ANSWER (CLOUD-497): a closed required
+            // set with a masked name. Nothing further is coming.
+            Ok(crate::checks_green::Verdict::DeadEnd(findings))
+                if registered_since(before_ready.as_ref(), poll.runs(), &findings) =>
+            {
+                report.answer(Waited::DeadEnd { findings });
+                return;
+            }
+            // A REQUIRED NAME NO WORKFLOW EMITS FOR THIS HEAD (CLOUD-2253 A2):
+            // decided on the event — every suite registered and concluded — and
+            // never by asking until a count runs out. A dead end, with the
+            // names as its pointers.
+            //
+            // ANY PENDING, NOT ONLY `Unregistered`: `decide` reads a head whose
+            // required names have no graded run at all as `Running { 0, 0 }`,
+            // which is exactly the head no workflow emits for — so the names
+            // are read off the runs here rather than off the verdict's arm.
+            Ok(crate::checks_green::Verdict::Pending(_))
+                if !run_less(poll.runs(), roster).is_empty()
+                    && waiting.suites.is_some_and(|suites| {
+                        never_emitted(
+                            suites_reading(suites(None).as_ref()),
+                            fresh_ready,
+                            &mut suites_before,
+                        )
+                    }) =>
+            {
+                let findings = run_less(poll.runs(), roster)
+                    .into_iter()
+                    .map(|check| crate::checks_green::Finding {
+                        check,
+                        conclusion: String::from("never-emitted"),
+                    })
+                    .collect();
+                report.answer(Waited::DeadEnd { findings });
+                return;
+            }
+            // Pending is the state this loop exists to sit in, and a
+            // roster that cannot decide was refused before the loop.
+            Ok(
+                crate::checks_green::Verdict::Pending(_) | crate::checks_green::Verdict::DeadEnd(_),
+            )
+            | Err(_) => {}
+        }
+        // INTERRUPTIBLE, because the OTHER arm may answer during this
+        // wait and `thread::scope` joins this one before the verdict can
+        // be acted on (review of #848).
+        if report.answered() {
+            return;
+        }
+        (waiting.pause)(interval, report.stop);
+    }
+}
+
+/// The staleness arm of [`raced`]: the trunk, and beside it the branch's own
+/// pull request, on the trunk's interval until one of them ends the wait or the
+/// other arm answers (CLOUD-2253 A2: no ask count ends it either).
+fn trunk_arm(
+    (config, trunk): (&crate::pr_watch::Config, &crate::main_watch::Config),
+    waiting: &Waiting<'_>,
+    report: &Report<'_>,
+) {
+    let mut poll = crate::main_watch::Poll::default();
+    // Read once before asking whether the other arm answered, for
+    // [`checks_arm`]'s reason (CLOUD-2936).
+    loop {
+        let raw = (waiting.trunk)(poll.etag());
+        let interval = poll.absorb(raw.as_ref(), trunk.interval);
+        if let Some(moved) = poll.moved(&trunk.base) {
+            report.answer(Waited::Stale {
+                base: moved.to_owned(),
+            });
+            return;
+        }
+        // THE PULL REQUEST'S OWN END: its head moved, or it closed or merged.
+        // A merge by fast-forward also moves the trunk, which the read above
+        // answers first; a close never does.
+        if let Some(ended) = waiting
+            .pull
+            .and_then(|pull| pull_ended(pull(None).as_ref(), &config.sha))
+        {
+            report.answer(ended);
+            return;
+        }
+        // `pr_watch`'s pause deliberately, not a second one: there is one
+        // sleep in this crate and it carries the one `disallowed_methods`
+        // exemption, so a second arm cannot grow a timer of its own.
+        // Interruptible, for the sibling arm's reason.
+        if report.answered() {
+            return;
+        }
+        (waiting.pause)(interval, report.stop);
+    }
 }
 
 /// [`wait_reading`] over the reads and pause `waiting` names.
@@ -1064,7 +1670,7 @@ fn raced(
         &crate::checks_green::Roster,
         &crate::main_watch::Config,
     ),
-    (asks, fresh_ready): (u32, bool),
+    fresh_ready: bool,
     heartbeat: &(dyn Fn(u64) + Sync),
     out: &mut dyn std::io::Write,
     waiting: &Waiting<'_>,
@@ -1086,163 +1692,31 @@ fn raced(
     // verdict reads the reading the verdict was taken over.
     let red = std::sync::Mutex::new(RedReading::default());
 
-    let waited = std::thread::scope(|scope| {
-        let green = tx.clone();
-        let stop = &decided;
-        let red_slot = &red;
-        drop(scope.spawn(move || {
-            let mut poll = crate::pr_watch::Poll::default();
-            // The runs already on the head when a fresh ready's wait first read
-            // it; see `registered_since`. `None` until that first reading.
-            let mut before_ready: Option<std::collections::BTreeSet<u64>> = None;
-            for ask in 1..=asks {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                // The conditional read is `pr_watch`'s, so the argv, the client
-                // and the empty-string-on-failure posture stay its business and
-                // this arm only decides when to ask.
-                let raw = (waiting.checks)(poll.etag());
-                let interval = poll.absorb(raw.as_ref(), config.interval);
-                // THE HOLDER'S HEARTBEAT, AND THIS LOOP IS THE ONLY PLACE THAT
-                // SPENDS REAL TIME (review of #848). A lap acquires its lease
-                // once and then waits out a whole matrix here, so without a beat
-                // the TTL lapses mid-wait and a rival takes a lease this process
-                // still believes it holds. The predecessor backgrounded a
-                // heartbeat process; this is that obligation, in the one loop
-                // whose iterations are seconds rather than microseconds.
-                //
-                // A CALLBACK RATHER THAN A `lease` CALL, because `land` must not
-                // depend on `lease` — `module-layering` refuses the edge, and
-                // the caller is where the terms and this clone's identity
-                // already live. It decides its own cadence; this only says WHEN
-                // there is time to spend.
-                //
-                // IT CARRIES THE READING'S SIGNATURE, WHICH IS WHAT KEEPS A
-                // HEALTHY WAIT FROM READING AS A STALL (CLOUD-1703). The lease's
-                // progress token is a `phase_since`/`sig_at` pair, and neither
-                // moves inside this loop — the phase was pushed once on entry, so
-                // a wait longer than the stall bound published an unchanging
-                // token and a rival could take the lease from a lap that was
-                // healthily watching CI. The signature moves when the CHECK RUNS
-                // move, which is the thing whose gaps that bound was measured
-                // against. Still a number and not a lease call: what the caller
-                // does with it stays the caller's.
-                heartbeat(poll.signature());
-                if fresh_ready && before_ready.is_none() && !poll.runs().is_empty() {
-                    before_ready = Some(poll.runs().iter().map(|run| run.id).collect());
-                }
-                // AND THE SAME NEVER-ANSWERED BOUND `pr_watch::watch` TAKES
-                // (review of #848). A credential the forge refuses answers a
-                // could-not-look to every request, so this arm would spend its
-                // whole ask count — 3600 by default — learning nothing, while
-                // the lap holds the lease and the operator sees one line. Left
-                // to the `Unanswered` verdict, which is what the lap already
-                // laps on, so the shape of the refusal is unchanged.
-                // NOT `Unanswered` (CLOUD-1215): no request was answered, so no
-                // reading was taken, and `Unanswered` read as `Pending` re-drafted
-                // the head and cancelled its runs on a forge it could not read.
-                if poll.unanswered_from_the_start() >= crate::pr_watch::UNANSWERED_BEFORE_REFUSING {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    drop(green.send(Waited::Unread));
-                    return;
-                }
-                // BOTH TERMINAL ANSWERS END THE WAIT, not only the one the lap
-                // hopes for. Breaking on `Green` alone made a red head
-                // byte-identical to a pending one for the whole ask count.
-                match crate::checks_green::decide(poll.runs(), roster) {
-                    Ok(crate::checks_green::Verdict::Green) => {
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        drop(green.send(Waited::Green {
-                            verdict: String::from("green"),
-                        }));
-                        return;
-                    }
-                    Ok(crate::checks_green::Verdict::Red(findings)) => {
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        let reading = red_runs(poll.runs(), roster, &findings);
-                        if let Ok(mut slot) = red_slot.lock() {
-                            *slot = reading;
-                        }
-                        drop(green.send(Waited::Red { findings }));
-                        return;
-                    }
-                    // AND THE THIRD TERMINAL ANSWER (CLOUD-497): a closed required
-                    // set with a masked name. It ends the wait for the same reason
-                    // the two above do — nothing further is coming — and it must
-                    // end it HERE rather than by running out of asks, because
-                    // running out spells `Unanswered`, which laps.
-                    Ok(crate::checks_green::Verdict::DeadEnd(findings))
-                        if registered_since(before_ready.as_ref(), poll.runs(), &findings) =>
-                    {
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        drop(green.send(Waited::DeadEnd { findings }));
-                        return;
-                    }
-                    // Pending is the state this loop exists to sit in, and a
-                    // roster that cannot decide was refused before the loop.
-                    Ok(
-                        crate::checks_green::Verdict::Pending(_)
-                        | crate::checks_green::Verdict::DeadEnd(_),
-                    )
-                    | Err(_) => {}
-                }
-                // INTERRUPTIBLE, because the OTHER arm may answer during this
-                // wait and `thread::scope` joins this one before the verdict can
-                // be acted on. Checking the flag only at the loop head held a
-                // finished landing for a whole interval — survivable at the
-                // poll's one second, and not once `wait_for` began honouring a
-                // rate-limit backoff measured in minutes (review of #848).
-                // NO PAUSE AFTER THE LAST ASK: there is nothing left to wait
-                // for, and a rate-limit backoff measured in minutes would hold
-                // an unanswered race that long (CLOUD-2113's test hang).
-                if ask < asks {
-                    (waiting.pause)(interval, stop);
-                }
-            }
-        }));
+    let report = Report {
+        send: tx.clone(),
+        stop: &decided,
+        red: &red,
+    };
+    let stale = Report {
+        send: tx.clone(),
+        stop: &decided,
+        red: &red,
+    };
+    // THE LAST LIVE SENDER MUST BE DROPPED OR THE RECV BELOW NEVER RETURNS
+    // once both arms have ended; this one is the outer handle.
+    drop(tx);
+    // BOTH ARMS AT ONCE through the one thread door (CLOUD-3135): the first
+    // to answer raises `decided`, the other ends on it, and both are joined
+    // before the first answer is read.
+    let ((), ()) = batten_ambient::thread::both(
+        move || checks_arm((config, roster), fresh_ready, heartbeat, waiting, &report),
+        move || trunk_arm((config, trunk), waiting, &stale),
+    );
+    let waited = rx.recv().ok();
 
-        let stale = tx.clone();
-        drop(scope.spawn(move || {
-            let mut poll = crate::main_watch::Poll::default();
-            for ask in 1..=asks {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                let raw = (waiting.trunk)(poll.etag());
-                let interval = poll.absorb(raw.as_ref(), trunk.interval);
-                if let Some(moved) = poll.moved(&trunk.base) {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    drop(stale.send(Waited::Stale {
-                        base: moved.to_owned(),
-                    }));
-                    return;
-                }
-                // `pr_watch`'s pause deliberately, not a second one: there is one
-                // sleep in this crate and it carries the one `disallowed_methods`
-                // exemption, so a second arm cannot grow a timer of its own.
-                //
-                // Interruptible for the reason the sibling arm states: this arm
-                // loses the race most of the time, and holding the scope open
-                // through its last interval delays every verdict the other one
-                // reaches.
-                // NO PAUSE AFTER THE LAST ASK: there is nothing left to wait
-                // for, and a rate-limit backoff measured in minutes would hold
-                // an unanswered race that long (CLOUD-2113's test hang).
-                if ask < asks {
-                    (waiting.pause)(interval, stop);
-                }
-            }
-        }));
-
-        // THE LAST LIVE SENDER MUST BE DROPPED OR THE RECV BELOW NEVER RETURNS.
-        // Both arms exhausting `asks` without answering closes their clones; this
-        // one is the outer handle and would keep the channel open forever.
-        drop(tx);
-        rx.recv().ok()
-    });
-
-    let waited = waited.unwrap_or(Waited::Unanswered);
+    // EVERY ARM ENDS BY ANSWERING, so the channel closes unanswered only if
+    // both arms died; that is could-not-look, the fault, never a pending wait.
+    let waited = waited.unwrap_or(Waited::Unread);
     let reading = match &waited {
         Waited::Red { .. } => red.into_inner().unwrap_or_default(),
         _ => RedReading::default(),
@@ -1303,24 +1777,23 @@ pub fn answers(sha: &str, green: Option<&str>, stale: Option<&str>) -> Vec<Answe
 /// # Errors
 ///
 /// A store directory or file that will not open or append.
-pub fn record_wait(root: &Path, branch: &str, answers: &[Answered]) -> Result<()> {
-    append(
+pub fn record_wait(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    answers: &[Answered],
+) -> Result<()> {
+    append_lap_record(
+        env,
+        stores,
+        files,
         root,
         branch,
         &answers.iter().map(Answered::line).collect::<Vec<_>>(),
     )
 }
-
-/// The receipt family recording a head whose wait stopped red (CLOUD-2270).
-///
-/// Branch-keyed, `red-head.<slug>`, and REPLACED rather than appended: it
-/// answers "what does this branch's head owe a push", which is current state,
-/// never history. `red-head` reads it as a mediated fact.
-///
-/// Also the PRESET's name, by construction rather than coincidence: the
-/// manifest spells itself with this constant, so the landing's "is the preset
-/// enabled" lookup and the record cannot be renamed apart.
-pub const RED_HEAD: &str = "red-head";
 
 /// A red reading's two pointer lists: each failed required check's newest run
 /// as `(id, name)`, and each required check whose newest run is still going.
@@ -1355,7 +1828,6 @@ pub fn red_runs(
 /// record and every name a single path component.
 // The record's writer, reader and clear are judged over the compiled binary and
 // the real post-tool mint, which only the integration tier runs (CLOUD-2270).
-//MUTANT-SUITE crates/batten/tests/it/head_push_unread.rs
 #[must_use]
 pub fn red_head_slug(branch: &str) -> String {
     branch.replace('%', "%25").replace('/', "%2F")
@@ -1368,8 +1840,12 @@ fn red_head_file(store: &Path, branch: &str) -> std::path::PathBuf {
 }
 
 /// Where a branch's red-head record lives, or `None` with no git dir.
-fn red_head_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::git_dir(root).ok()?;
+fn red_head_path(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    branch: &str,
+) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     Some(red_head_file(&crate::minted::store_path(&git_dir), branch))
 }
 
@@ -1380,13 +1856,21 @@ fn red_head_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
 /// # Errors
 ///
 /// A store directory or file that will not open or write.
-pub fn record_red_head(root: &Path, branch: &str, sha: &str, reading: &RedReading) -> Result<()> {
+pub fn record_red_head(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    sha: &str,
+    reading: &RedReading,
+) -> Result<()> {
     let (failed, running) = (&reading.failed, &reading.running);
-    let Some(path) = red_head_path(root, branch) else {
+    let Some(path) = red_head_path(env, root, branch) else {
         return Ok(());
     };
-    let directory = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(directory)
+    let directory = path.parent().unwrap_or(root);
+    files
+        .create_dir_all(directory)
         .with_context(|| format!("land: create the record store {}", directory.display()))?;
     let lines = std::iter::once(format!("head {sha}"))
         .chain(
@@ -1396,7 +1880,8 @@ pub fn record_red_head(root: &Path, branch: &str, sha: &str, reading: &RedReadin
         )
         .chain(running.iter().map(|name| format!("running {name}")));
     let text: String = lines.map(|line| line + "\n").collect();
-    crate::durable::replace(&path, text)
+    files
+        .replace(&path, text.as_bytes())
         .with_context(|| format!("land: write the red-head record {}", path.display()))
 }
 
@@ -1410,10 +1895,12 @@ pub const CHECK_LOG_READ: &str = "check-log-read";
 pub const CHECK_RUN_READ: &str = "check-run-read";
 
 /// Whether the failed run `id` was read: either receipt pays it.
-fn run_was_read(store: &Path, id: &str) -> bool {
-    [CHECK_LOG_READ, CHECK_RUN_READ]
-        .iter()
-        .any(|family| store.join(format!("{family}.{id}")).is_file())
+fn run_was_read(files: &dyn crate::fsio::files::Files, store: &Path, id: &str) -> bool {
+    [CHECK_LOG_READ, CHECK_RUN_READ].iter().any(|family| {
+        files
+            .meta(&store.join(format!("{family}.{id}")))
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+    })
 }
 
 /// A branch's red-head record as read, each failed run's `read` already asked
@@ -1438,14 +1925,17 @@ impl RedHead {
     ///
     /// An id that is not all digits was not written by [`record_red_head`] and
     /// is never joined onto a path: it is parsed unread.
-    fn parse(text: &str, read: impl Fn(&str) -> bool) -> Self {
+    fn parse<L: AsRef<str>>(
+        lines: impl IntoIterator<Item = L>,
+        read: impl Fn(&str) -> bool,
+    ) -> Self {
         let mut record = Self {
             head: String::new(),
             failed: Vec::new(),
             running: Vec::new(),
         };
-        for line in text.lines() {
-            let Some((kind, rest)) = line.split_once(' ') else {
+        for line in lines {
+            let Some((kind, rest)) = line.as_ref().split_once(' ') else {
                 continue;
             };
             match kind {
@@ -1491,19 +1981,34 @@ impl RedHead {
 
 /// `branch`'s red-head record. `IsNot` with none; `CouldNotLook` outside a
 /// repository or on a record that will not read.
-fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
-    let Some(path) = red_head_path(root, branch) else {
+fn read_red_head(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> crate::facts::Look<RedHead> {
+    let Some(path) = red_head_path(env, root, branch) else {
         return crate::facts::Look::CouldNotLook;
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    let lines = match files.open(&path).map(crate::fsio::stream::lines_of) {
+        Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return crate::facts::Look::IsNot;
         }
         Err(_) => return crate::facts::Look::CouldNotLook,
     };
-    let store = path.parent().unwrap_or(Path::new("."));
-    crate::facts::Look::Is(RedHead::parse(&text, |id| run_was_read(store, id)))
+    let store = path.parent().unwrap_or(root);
+    // STREAMED (S1): a read that fails part way is could-not-look, as the
+    // whole read's failure was, never a record cut short.
+    let mut torn = false;
+    let record = RedHead::parse(
+        lines.map_while(|line| line.map_err(|_| torn = true).ok()),
+        |id| run_was_read(files, store, id),
+    );
+    if torn {
+        return crate::facts::Look::CouldNotLook;
+    }
+    crate::facts::Look::Is(record)
 }
 
 /// The current branch's red-head record as the `red-head` fact projects it:
@@ -1513,15 +2018,19 @@ fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
 /// on); `CouldNotLook` outside a repository or on a record that will not read.
 /// `read` is [`run_was_read`]'s stat of a receipt, never the log itself.
 #[must_use]
-pub fn red_head_fact(root: &Path) -> crate::facts::Look<serde_json::Value> {
-    let Ok(branch) = crate::git::current_branch(root) else {
+pub fn red_head_fact(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> crate::facts::Look<batten_facts::json::Value> {
+    let Ok(branch) = crate::git::current_branch(env, root) else {
         return crate::facts::Look::CouldNotLook;
     };
     let Some(branch) = branch else {
         return crate::facts::Look::IsNot;
     };
-    match read_red_head(root, &branch) {
-        crate::facts::Look::Is(record) => match serde_json::to_value(record) {
+    match read_red_head(env, files, root, &branch) {
+        crate::facts::Look::Is(record) => match batten_facts::json::to_value(record) {
             Ok(document) => crate::facts::Look::Is(document),
             Err(_) => crate::facts::Look::CouldNotLook,
         },
@@ -1545,16 +2054,21 @@ pub fn red_head_fact(root: &Path) -> crate::facts::Look<serde_json::Value> {
 /// The record is read first: most landings start green and have none, so the
 /// config is loaded only when a record could owe something.
 #[must_use]
-pub fn red_head_owed(root: &Path, branch: &str) -> Option<Vec<String>> {
-    let crate::facts::Look::Is(record) = read_red_head(root, branch) else {
+pub fn red_head_owed(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+) -> Option<Vec<String>> {
+    let crate::facts::Look::Is(record) = read_red_head(&cache.env(), cache.files(), root, branch)
+    else {
         return None;
     };
     let owed = record.owed()?;
     let site = crate::config::authority_site(root, None);
-    let enabled = site.path.is_file()
-        && crate::config::load_site(&site).is_ok_and(|(config, _)| {
+    let enabled = cache.files().is_file(&site.path)
+        && crate::config::load_site(cache, &site).is_ok_and(|(config, _)| {
             config
-                .rules
+                .rules()
                 .iter()
                 .any(|rule| rule.preset.as_deref() == Some(RED_HEAD))
         });
@@ -1567,11 +2081,16 @@ pub fn red_head_owed(root: &Path, branch: &str) -> Option<Vec<String>> {
 /// # Errors
 ///
 /// A record that exists and will not be removed.
-pub fn clear_red_head(root: &Path, branch: &str) -> Result<bool> {
-    let Some(path) = red_head_path(root, branch) else {
+pub fn clear_red_head(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Result<bool> {
+    let Some(path) = red_head_path(env, root, branch) else {
         return Ok(false);
     };
-    match std::fs::remove_file(&path) {
+    match files.remove_file(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error)
@@ -1629,11 +2148,279 @@ impl Pushed {
 ///
 /// A transport failure, an unreadable report, or a HEAD this clone cannot
 /// resolve. A rejected update is [`Pushed::Raced`] rather than an error.
-pub fn push(root: &Path, remote: &str, branch: &str) -> Result<Pushed> {
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+pub fn push_head(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Pushed> {
+    let head =
+        crate::git::head_commit(&fixture.env(), root).context("land: read this clone's HEAD")?;
+    push_commit(stores, files, fixture, root, remote, branch, head)
+}
+
+/// How many pushes a landing's entry publish attempts before it stops
+/// (CLOUD-1353): one push, then up to three replay-and-retry rounds. Replaying
+/// once per sibling push is cheap; an unbounded loop against a fleet is not.
+pub const ENTRY_PUSH_ATTEMPTS: u32 = 4;
+
+/// What a landing's entry publish did with this clone's commits (CLOUD-1353).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryPublish {
+    /// The remote's branch now reads this sha.
+    Pushed(String),
+    /// This many attempts raced, or a replay over an unmoved tip made no
+    /// progress: the commits are still only local.
+    Raced(u32),
+    /// Replaying onto the branch's own remote conflicted: the lap's one stop.
+    Conflicted {
+        /// The original commit that would not replay.
+        commit: String,
+        /// The paths that would not merge.
+        paths: Vec<String>,
+    },
+    /// A transport error: the push, the fetch or the replay got no answer.
+    Unreached(String),
+}
+
+/// What a raced entry push does next, by [`after_race`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRace {
+    /// Push again.
+    Retry,
+    /// Stop: another attempt cannot make progress.
+    Stop,
+}
+
+/// After a raced push and a replay onto the branch's own remote, whether to
+/// push again. A `Replayed` branch has something new to offer; a `Current` one
+/// only when the remote tip moved since the previous attempt, because otherwise
+/// the head already contains the remote the push lost to and no retry can do
+/// better. `Conflicted` is the caller's stop before this is asked.
+#[must_use]
+pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
+    match replay {
+        Replay::Current if !tip_moved => AfterRace::Stop,
+        Replay::Current | Replay::Replayed { .. } | Replay::Conflicted { .. } => AfterRace::Retry,
+    }
+}
+
+/// Put this clone's committed `branch` on `remote` before any lap verifies
+/// (CLOUD-1353): **EVERY COMMIT ON THE REMOTE BEFORE THE LAP FREEZES ONE.**
+///
+/// A push that races — a sibling pushed the shared branch, so `admit` refuses or
+/// the CAS is lost — fetches the branch's own remote tip, replays this clone's
+/// commits onto it, and pushes again, at most [`ENTRY_PUSH_ATTEMPTS`] times. The
+/// caller guarantees a clean tree on `refs/heads/<branch>`: `run_land_lap`
+/// refuses a dirty one and reattaches a detached HEAD before it gets here.
+///
+/// # Errors
+///
+/// None today: every failure is an [`EntryPublish`] arm, because the entry
+/// publish is durability and never stops a landing on a transport error.
+pub fn publish_at_entry(
+    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<EntryPublish> {
+    let tracking = crate::lease::tracking_ref(&cache.env(), branch);
     let reference = format!("refs/heads/{branch}");
-    let admit = |old: &str| admitted(root, branch, old, &head);
-    let outcome = crate::lease::push(remote, root, &reference, &head, &admit)
+    let mut attempts: u32 = 0;
+    let mut last_tip: Option<String> = None;
+    loop {
+        attempts += 1;
+        match push_head(cache.stores(), files, fixture, root, remote, branch) {
+            Ok(Pushed::Landed(head)) => return Ok(EntryPublish::Pushed(head)),
+            Ok(Pushed::Raced) => {}
+            Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
+        }
+        if attempts >= ENTRY_PUSH_ATTEMPTS {
+            return Ok(EntryPublish::Raced(attempts));
+        }
+        let tip = match advance(cache, fixture, root, remote, &reference, &tracking) {
+            Ok(tip) => tip,
+            Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
+        };
+        let tip_moved = last_tip.as_deref() != Some(tip.as_str());
+        last_tip = Some(tip);
+        let replay = match catch_up(cache, root, &tracking, branch) {
+            Ok(replay) => replay,
+            Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
+        };
+        if let Replay::Conflicted { commit, paths } = replay {
+            return Ok(EntryPublish::Conflicted { commit, paths });
+        }
+        if after_race(&replay, tip_moved) == AfterRace::Stop {
+            return Ok(EntryPublish::Raced(attempts));
+        }
+    }
+}
+
+/// Bring `branch` level with its own remote at `tracking` after a raced push.
+///
+/// **A TRUNK REPLAY CATCHES UP BY GRAFT, NEVER BY REPLAY** (CLOUD-2904). A
+/// branch replayed onto the trunk records `rebase replayed H F`, F being the
+/// remote tip it rewrote. When a sibling then pushes the remote past F, the
+/// replay this used to run, of H onto the remote, carried the trunk's whole
+/// history onto the stale branch, conflicting at the trunk's first commit
+/// that touched a path the branch did too. What the remote gained is only
+/// `F..T`, so that range is grafted onto H, and the graft is recorded as a
+/// replay from T, so [`admitted`]'s replay chain lets the push replace T
+/// under the lease. Any other head replays onto the remote as before.
+///
+/// # Errors
+///
+/// As [`replay_onto`], and a graft that cannot be attempted.
+pub fn catch_up(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    tracking: &str,
+    branch: &str,
+) -> Result<Replay> {
+    let Some((head, from, tip)) = trunk_replay(cache, cache.files(), root, tracking, branch) else {
+        return replay_onto(cache, root, tracking, branch, &[]);
+    };
+    let outcome = gitwrite::graft(
+        &cache.env(),
+        root,
+        tracking,
+        &format!("refs/heads/{branch}"),
+        &from,
+        &head,
+    )
+    .with_context(|| format!("land: graft {from}..{tracking} onto {branch}"))?;
+    let grafted = match outcome {
+        Rebase::Conflicted { commit, paths } => Replay::Conflicted { commit, paths },
+        Rebase::Current => Replay::Current,
+        Rebase::Replayed { head, commits } => Replay::Replayed {
+            head,
+            commits,
+            from: tip,
+        },
+    };
+    record(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        branch,
+        &grafted,
+    )?;
+    Ok(grafted)
+}
+
+/// `(head, from, tip)` when `branch`'s head is the newest recorded replay and
+/// that replay's pre-image is behind the remote tip it never carried: a trunk
+/// replay a sibling pushed past. `None` for every other head.
+fn trunk_replay(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    tracking: &str,
+    branch: &str,
+) -> Option<(String, String, String)> {
+    let head = pre_replay_head(cache, root, branch);
+    let tip = crate::git::resolve_ref(&cache.env(), root, tracking)
+        .ok()
+        .flatten()?;
+    if head == "-" || tip_contains(&cache.env(), root, &head, &tip) {
+        return None;
+    }
+    let from = branch_lap_lines(&cache.env(), files, root, branch)
+        .iter()
+        .rev()
+        .find_map(|line| {
+            let columns: Vec<&str> = line.split(' ').collect();
+            (columns.len() == 4
+                && columns[0] == "rebase"
+                && columns[1] == "replayed"
+                && columns[2] == head
+                && columns[3] != "-")
+                .then(|| columns[3].to_owned())
+        })?;
+    (from != tip
+        && tip_contains(&cache.env(), root, &tip, &from)
+        && !tip_contains(&cache.env(), root, &head, &from))
+    .then_some((head, from, tip))
+}
+
+/// The head this branch's most recent gate run passed, or `None` when its
+/// most recent run did not pass or it has none (#1276).
+///
+/// **THE LATEST VERDICT, NOT THE LATEST PASS:** a head that passed and was
+/// then refused is not one to publish, so a refused or stalled run after a
+/// clean one answers `None`.
+#[must_use]
+pub fn last_verified(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Option<String> {
+    let lines = branch_lap_lines(env, files, root, branch);
+    let latest = lines
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("verify "))?;
+    let mut columns = latest.split_whitespace().skip(1);
+    match (columns.next(), columns.next()) {
+        (Some("clean"), Some(sha)) => Some(sha.to_owned()),
+        _ => None,
+    }
+}
+
+/// Push the head this lap's gate passed — never whatever `HEAD` is by the time
+/// the push runs (#1276).
+///
+/// The lap used to push `HEAD`, so a commit made mid-gate was published,
+/// readied and spent a matrix on with no local verdict at all. A remote someone
+/// pushed past the verified head refuses the swap ([`Pushed::Raced`]), and the
+/// lap goes round again.
+///
+/// **A COMMIT MADE WHILE THE GATE RUNS IS NOT A WORKFLOW** (CLOUD-2781). This
+/// doc used to call pushing a draft mid-lap the workflow, which held for the
+/// push and not for the gate: every stage reads the working tree, so the edit
+/// reached the stages still to run and the verdict judged a tree no stage saw
+/// whole. Since CLOUD-2971 the gate runs in the lap's own worktree, frozen at
+/// the commit it judges, so an edit in the owner's checkout cannot reach it;
+/// a commit made meanwhile is pushed past the verified head and refused as
+/// [`Pushed::Raced`].
+///
+/// # Errors
+///
+/// No passing verdict on record for this branch, or [`push`]'s.
+pub fn push_verified(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Pushed> {
+    let verified = last_verified(&fixture.env(), files, root, branch).with_context(|| {
+        format!("land: {branch}'s latest gate run did not pass, so there is no head to push")
+    })?;
+    push_commit(stores, files, fixture, root, remote, branch, verified)
+}
+
+/// Push `head` to `branch`'s own ref under receive-pack's compare-and-swap.
+fn push_commit(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    head: String,
+) -> Result<Pushed> {
+    let reference = format!("refs/heads/{branch}");
+    let admit = |old: &str| head_admitted(&fixture.env(), files, root, branch, old, &head);
+    let outcome = crate::lease::push(fixture, remote, root, &reference, &head, &admit)
         .with_context(|| format!("land: push {reference}"))?;
     let pushed = match outcome {
         crate::lease::Outcome::Applied => Pushed::Landed(head),
@@ -1643,8 +2430,121 @@ pub fn push(root: &Path, remote: &str, branch: &str) -> Result<Pushed> {
         // for prose to travel down, which rule 4 refuses.
         crate::lease::Outcome::Rejected { .. } => Pushed::Raced,
     };
-    append(root, branch, std::slice::from_ref(&pushed.line()))?;
+    append_lap_record(
+        &fixture.env(),
+        stores,
+        files,
+        root,
+        branch,
+        std::slice::from_ref(&pushed.line()),
+    )?;
     Ok(pushed)
+}
+
+/// The variable the lap's own gate runs under (CLOUD-2707): set by
+/// `run_land_verify_seen` on the gate it spawns, and read by `land placed`, so
+/// the lap's own gate is never advised to run the lap.
+pub const LAP_GATE: &str = "BATTEN_LAND_GATE";
+
+/// The pid of the lap whose gate a process runs under (CLOUD-2783): set by
+/// `run_land_verify_seen` beside [`LAP_GATE`], and read by the write hold so a
+/// call is exempt only from ITS OWN lap. Not a marker but an identity: a suite
+/// case that takes the singleton with its own pid is still held by it, and the
+/// suite's scrub of [`LAP_GATE`] (CLOUD-2707) does not reach it.
+pub const LAP_PID: &str = batten_facts::unit_store::LAP_PID_ENV;
+
+/// The store a `land` runs over, published with [`LAP_PID`] to every step it
+/// dispatches: the git dir its receipts live in.
+pub const LAP_STORE: &str = batten_facts::unit_store::LAP_STORE_ENV;
+
+/// Whether this process runs under a lap over its own store:
+/// [`in_lap_for`] over the environment and the store at `.`, answered once
+/// per directory and environment it read. Never once per process (#1276): an
+/// in-process caller enters several fixtures and scopes several
+/// environments, and the first one's answer stood for every later call.
+type Asked = (Option<std::path::PathBuf>, Option<String>, Option<String>);
+
+/// The run's two disk seams, which a landing's record writers always take
+/// together: where its unit stores open and its filesystem (AU31).
+type Seams<'a> = (
+    &'a dyn batten_facts::unit_store::Stores,
+    &'a dyn crate::fsio::files::Files,
+);
+/// [`in_this_lap`]'s answers, per directory and environment asked.
+static ANSWERS: std::sync::Mutex<Vec<(Asked, bool)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn in_this_lap() -> bool {
+    let pid = batten_ambient::host::var(LAP_PID);
+    let store = batten_ambient::host::var(LAP_STORE);
+    let asked: Asked = (std::path::absolute(".").ok(), pid.clone(), store.clone());
+    if let Some(answer) = ANSWERS.lock().ok().and_then(|held| {
+        held.iter()
+            .find(|(seen, _)| *seen == asked)
+            .map(|(_, answer)| *answer)
+    }) {
+        return answer;
+    }
+    let here = crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        Path::new("."),
+    )
+    .ok();
+    let answer = in_lap_for(
+        pid.is_some(),
+        store
+            .map(std::ffi::OsString::from)
+            .as_deref()
+            .map(Path::new),
+        here.as_deref(),
+    );
+    if let Ok(mut held) = ANSWERS.lock() {
+        held.push((asked, answer));
+    }
+    answer
+}
+
+/// Whether a process is in a lap: one published a pid, and the store it runs
+/// over (`lap_store`) is this process's own (`here`).
+///
+/// NEVER [`LAP_PID`] ALONE (9 Dec): every process under a lap inherits it, a
+/// suite case's own fixture `step run` included, and one in lap mode armed no
+/// drainer, so it never published its passes: a fresh container beside it
+/// re-ran 20 of 20 cases, and conformance F3 read 68 KB. Nor the land
+/// singleton's holder: `land verify` holds none and is a lap over its store.
+pub(crate) fn in_lap_for(lap: bool, lap_store: Option<&Path>, here: Option<&Path>) -> bool {
+    let same = |a: &Path, b: &Path| crate::git::canonical(a) == crate::git::canonical(b);
+    lap && matches!((lap_store, here), (Some(store), Some(here)) if same(store, here))
+}
+
+/// Where a gate run stands relative to `land` (CLOUD-2707).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// The lap itself is running the gate.
+    Lap,
+    /// The head is still being iterated: uncommitted work, or commits on no
+    /// remote, or a clone whose remotes could not be read.
+    Iterating,
+    /// A committed, pushed head outside the lap: the run is legitimate, and
+    /// `land` is the step after it, answering this head from the run's receipt.
+    BeforeLand,
+}
+
+/// Decide where a gate run stands (CLOUD-2707). It only chooses whether to
+/// advise; nothing here refuses, and could-not-look is iterating, so an
+/// unreadable remote says nothing rather than something false.
+#[must_use]
+pub const fn placement(
+    under_lap: bool,
+    uncommitted: usize,
+    on_a_remote: Option<bool>,
+) -> Placement {
+    if under_lap {
+        Placement::Lap
+    } else if uncommitted > 0 || !matches!(on_a_remote, Some(true)) {
+        Placement::Iterating
+    } else {
+        Placement::BeforeLand
+    }
 }
 
 /// What the lap's verification said about this head.
@@ -1746,6 +2646,280 @@ pub enum Refusal {
         /// composed here: which reclaim to run is that repository's vocabulary.
         remedy: String,
     },
+    /// The gate answered clean, but the lap ran more than its scenario's
+    /// `[lap_ceiling]` allows, or its counts could not be read (CLOUD-2982).
+    Ceiling(Breach),
+}
+
+/// How a lap broke its scenario's ceiling (CLOUD-2982).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Breach {
+    /// One unit's count exceeded its ceiling.
+    Over {
+        /// The scenario the lap was classified as.
+        scenario: Scenario,
+        /// `step`, `case` or `mutant`.
+        unit: &'static str,
+        /// What the lap ran.
+        ran: u64,
+        /// What the ceiling allows.
+        ceiling: u64,
+    },
+    /// The counts under the lap's task pid could not be read: never clean.
+    Unread {
+        /// The scenario the lap was classified as.
+        scenario: Scenario,
+    },
+}
+
+impl Breach {
+    /// The record line that follows `verify refused <sha> -`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Self::Over {
+                scenario,
+                unit,
+                ran,
+                ceiling,
+            } => {
+                format!(
+                    "{LAP_RECORD} ceiling {} {unit} {ran} {ceiling}",
+                    scenario.as_str()
+                )
+            }
+            Self::Unread { scenario } => {
+                format!("{LAP_RECORD} ceiling {} unread", scenario.as_str())
+            }
+        }
+    }
+
+    /// The operator's error, without the `::error:: ` prefix.
+    #[must_use]
+    pub fn message(&self, pid: Option<u32>) -> String {
+        match self {
+            Self::Over {
+                scenario,
+                unit,
+                ran,
+                ceiling,
+            } => format!(
+                "land: lap ceiling {} exceeded: ran {ran} {unit}(s) against a ceiling of {ceiling}",
+                scenario.as_str()
+            ),
+            Self::Unread { scenario } => format!(
+                "land: lap ceiling {} unread: the step counts under task {} could not be read",
+                scenario.as_str(),
+                pid.map_or_else(|| "-".to_owned(), |pid| pid.to_string())
+            ),
+        }
+    }
+}
+
+/// Which change a lap is judging, read before it records its own verdict
+/// (CLOUD-2982). Only b, c and p carry a ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scenario {
+    /// No local baseline and no valid pulled receipt.
+    Cold,
+    /// The local baseline is HEAD.
+    B,
+    /// No local baseline, and a valid verify receipt for HEAD was pulled.
+    B2,
+    /// The diff is confined to `//` and `//!` comments and whitespace in `.rs` files.
+    C,
+    /// The diff is confined to the `engine` line of `batten.toml`.
+    P,
+    /// Any other diff.
+    Other,
+}
+
+impl Scenario {
+    /// The name `[lap_ceiling.<name>]` uses.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cold => "cold",
+            Self::B => "b",
+            Self::B2 => "b2",
+            Self::C => "c",
+            Self::P => "p",
+            Self::Other => "other",
+        }
+    }
+
+    /// Whether `[lap_ceiling.<name>]` may hold this scenario.
+    #[must_use]
+    pub const fn ceilinged(self) -> bool {
+        matches!(self, Self::B | Self::C | Self::P)
+    }
+}
+
+/// One changed path: its text at the baseline and at HEAD, `None` where absent.
+pub type ChangedText = (String, Option<String>, Option<String>);
+
+/// Classify a lap from its two facts and its diff (CLOUD-2982). Pure.
+#[must_use]
+pub fn classify(
+    last_verified: Option<&str>,
+    pulled_valid: bool,
+    changed: &[ChangedText],
+) -> Scenario {
+    if last_verified.is_none() {
+        return if pulled_valid {
+            Scenario::B2
+        } else {
+            Scenario::Cold
+        };
+    }
+    if changed.is_empty() {
+        return Scenario::B;
+    }
+    if let [(path, Some(before), Some(after))] = changed
+        && path == crate::config_model::CONFIG_FILE
+        && engine_only(before, after)
+    {
+        return Scenario::P;
+    }
+    let comments = changed.iter().all(|(path, before, after)| {
+        std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            && matches!((before, after), (Some(b), Some(a)) if comments_only(b, a))
+    });
+    if comments {
+        Scenario::C
+    } else {
+        Scenario::Other
+    }
+}
+
+/// Whether two texts differ only on lines that start with `engine`.
+fn engine_only(before: &str, after: &str) -> bool {
+    let rest = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("engine"))
+            .map(str::to_owned)
+            .collect()
+    };
+    before != after && rest(before) == rest(after)
+}
+
+/// Whether two Rust sources differ only in `//`, `//!` and whitespace tokens.
+/// A `///` outer doc comment is its own kind and stays compared.
+fn comments_only(before: &str, after: &str) -> bool {
+    let keyed = |text: &str| -> Vec<(ra_ap_syntax::SyntaxKind, String)> {
+        batten_facts::source::rust_parse(text, ra_ap_syntax::Edition::Edition2024)
+            .syntax_node()
+            .descendants_with_tokens()
+            .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+            .filter(|token| !crate::mutate::schema::unkeyed(token.kind()))
+            .map(|token| (token.kind(), token.text().to_owned()))
+            .collect()
+    };
+    before != after && keyed(before) == keyed(after)
+}
+
+/// [`classify`] over this clone: the diff from `last_verified` to `head`.
+///
+/// # Errors
+///
+/// When the repository cannot be read at either revision.
+pub fn scenario_of(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    last_verified: Option<&str>,
+    pulled_valid: bool,
+    head: &str,
+) -> Result<Scenario> {
+    let Some(base) = last_verified else {
+        return Ok(classify(None, pulled_valid, &[]));
+    };
+    let text = |rev: &str, path: &str| crate::git::show(&cache.env(), root, rev, path).ok();
+    // A LAST VERIFIED HEAD THAT NO LONGER RESOLVES IS NO LAST HEAD (CLOUD-3044
+    // D4): a rebase gives the branch new ids, and a gc then prunes the one
+    // last verified. The scenario widens to the unbased one; refusing the lap
+    // over a commit nobody can read decided nothing about the work.
+    if crate::git::tree_of(&cache.env(), root, base).is_err() {
+        return Ok(classify(None, pulled_valid, &[]));
+    }
+    let changed: Vec<ChangedText> =
+        crate::git::paths_changed_between(&cache.env(), root, base, head)?
+            .into_iter()
+            .map(|path| {
+                let (before, after) = (text(base, &path), text(head, &path));
+                (path, before, after)
+            })
+            .collect();
+    Ok(classify(Some(base), pulled_valid, &changed))
+}
+
+/// Hold a gate's verdict to its scenario's ceiling (CLOUD-2982). Pure.
+///
+/// A clean verdict whose counts exceed `limits` (`>`, never `>=`), or whose
+/// counts could not be read (`None`), becomes a [`Refusal::Ceiling`]. Any other
+/// verdict passes unchanged: a gate's refusal outranks a breach.
+#[must_use]
+pub fn held_to_ceiling(
+    verified: Verified,
+    scenario: Scenario,
+    limits: &crate::config_model::LapCeiling,
+    counts: Option<crate::lap_counts::Counts>,
+) -> Verified {
+    let Verified::Clean(sha) = verified else {
+        return verified;
+    };
+    let breach = match counts {
+        None => Some(Breach::Unread { scenario }),
+        Some(counts) => [
+            ("step", counts.steps, limits.steps),
+            ("case", counts.cases, limits.cases),
+            ("mutant", counts.mutants, limits.mutants),
+        ]
+        .into_iter()
+        .find_map(|(unit, ran, ceiling)| {
+            ceiling
+                .filter(|ceiling| ran > *ceiling)
+                .map(|ceiling| Breach::Over {
+                    scenario,
+                    unit,
+                    ran,
+                    ceiling,
+                })
+        }),
+    };
+    match breach {
+        Some(breach) => Verified::Refused {
+            sha,
+            cause: Refusal::Ceiling(breach),
+        },
+        None => Verified::Clean(sha),
+    }
+}
+
+/// What [`verify`] holds a clean verdict to: the lap's scenario, its limits,
+/// and where its counts live (CLOUD-2982).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ceiling {
+    /// The scenario the lap was classified as.
+    pub scenario: Scenario,
+    /// The store the counts were written under.
+    pub git_dir: std::path::PathBuf,
+    /// The lap's task pid; `None` reads as unread, never as skipped.
+    pub pid: Option<u32>,
+    /// The `[lap_ceiling.<scenario>]` values.
+    pub limits: crate::config_model::LapCeiling,
+}
+
+impl Ceiling {
+    /// Hold `verified` to this ceiling, reading the counts under its pid.
+    #[must_use]
+    pub fn hold(&self, verified: Verified) -> Verified {
+        let counts = self
+            .pid
+            .and_then(|pid| crate::lap_counts::read(&self.git_dir, pid));
+        held_to_ceiling(verified, self.scenario, &self.limits, counts)
+    }
 }
 
 impl Verified {
@@ -1808,13 +2982,25 @@ impl Verified {
 /// # Errors
 ///
 /// A HEAD this clone cannot resolve, or a lap record that will not append.
-pub fn verified_by_receipt(root: &Path, branch: &str, receipt: &str) -> Result<Option<Verified>> {
-    if receipt.is_empty() || !crate::receipt::head_receipt_valid(receipt) {
+pub fn verified_by_receipt(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+    receipt: &str,
+) -> Result<Option<Verified>> {
+    if receipt.is_empty() || !crate::receipt::head_receipt_valid(cache, receipt) {
         return Ok(None);
     }
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = clone_head(cache, root)?;
     let verified = Verified::Clean(head);
-    append(root, branch, std::slice::from_ref(&verified.line()))?;
+    append_lap_record(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        branch,
+        std::slice::from_ref(&verified.line()),
+    )?;
     Ok(Some(verified))
 }
 
@@ -1837,18 +3023,20 @@ pub fn verified_by_receipt(root: &Path, branch: &str, receipt: &str) -> Result<O
 /// start the program. A gate that RAN and refused is [`Verified::Refused`], not
 /// an error: that is an answer about the tree.
 pub fn verify(
-    root: &Path,
-    branch: &str,
+    (cache, branch): (&crate::config::ParseCache, &str),
+    (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
     command: &[String],
     published: &[(String, String)],
-    environment: &[crate::outputs::OutputPattern],
+    environment: &[crate::config_model::OutputPattern],
+    boundary: &crate::exec::Boundary,
+    ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
     if command.is_empty() {
         return Err(crate::error::UsageError::raise(String::from(
             "land: no verify command is configured, and this engine does not know what verifying means here",
         )));
     }
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = clone_head(cache, root)?;
     // THE RESOLVED ROOT, NEVER THE ANCHOR — and this is the only call
     // `exec::run_in` has, so getting it wrong made the verb unreachable rather
     // than merely awkward. `exec`'s capture store is keyed by the repository's
@@ -1865,7 +3053,13 @@ pub fn verify(
     // wrapped it in a context naming the gate — so a boundary that never started
     // the program read as the program having run and failed. `LAND_VERIFY=true`
     // and `LAND_VERIFY=false` were byte-identical.
+    // THE OWNER'S ROOT, ON PURPOSE: it keys the capture store and the group
+    // note (`exec::run_one`). The lap's tree reaches the spawn as
+    // `BATTEN_LAP_TREE`, which is where its tools resolve (task #31).
     let started = crate::git::repo_root(root).context("land: resolve this clone's root")?;
+    // THE BOUNDARY IS GIVEN, NEVER ARMED HERE (CLOUD-2991): the process armed
+    // it once at its start, and the driver's stderr line names which.
+    let _ = boundary;
     // A REFUSAL TRAVELS AS AN ERROR THROUGH THIS BOUNDARY, because `exec` exists
     // to pass a child's status through to the caller. Here it is an ANSWER, so
     // the two are told apart rather than collapsed: a code that came back at all
@@ -1909,21 +3103,99 @@ pub fn verify(
     // sibling that answers it. Both readings from one function would produce
     // opposite verdicts over identical bytes.
     let mut log = Vec::new();
-    let classified =
-        crate::exec::classify_in_env(&started, command, environment, &VERIFY_SETTINGS, published)
-            .map(|(code, found, handles)| {
-                log = handles;
-                (code, found)
-            });
+    // THE GATE'S OWN WINDOW: the low-water mark it is judged by is read from here.
+    crate::low_water::reset();
+    // A LAP WORKTREE'S STAGES BUILD INTO `lap_tree::lap_target` AND KNOW THEIR
+    // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
+    let mut published = published.to_vec();
+    published.extend(crate::lap_tree::stage_env(cache, root, branch));
+    // UNDER THE LAP'S BOUNDARY (plan G3): inside a lap cgroup the gate's group
+    // is owned whatever mise's marker says, so the race's cancel has a group.
+    // A LAP RUN IN PROCESS RUNS ITS OWN ENGINE'S GRAPH IN PROCESS (CLOUD-2904):
+    // the gate's argv names this engine's `step graph run`, so no second engine
+    // starts. A spawned lap, and any other gate, spawns as before.
+    let in_process = crate::lap_env::current()
+        .is_some()
+        .then(|| graph_groups(command))
+        .flatten();
+    // THE SHARED TARGET'S LEASE, TAKEN BEFORE CARGO PLANS (CLOUD-2907): a
+    // checkout build holding it is waited out, and a handover from the checkout
+    // drops the workspace units the two alias, so this gate's cargo rebuilds
+    // them from the lap's sources and never fails for it. Released when the
+    // gate returns, whatever it answered.
+    let lease = crate::lap_tree::is_lap_tree(&cache.env(), root)
+        .then(|| crate::lap_tree::lap_target(&crate::lap_tree::owner_of(&cache.env(), root)))
+        .filter(|target| target.join("CACHEDIR.TAG").is_file());
+    if let Some(target) = &lease {
+        crate::build_lease::take(target, crate::build_lease::Side::Lap, std::process::id())?;
+    }
+    let classified = match in_process {
+        Some(groups) => {
+            graph_in_process(cache, run_suite, &started, &groups, &published).map(
+                |(code, bytes)| {
+                    let found =
+                        crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
+                    // STORED AND POINTED AT, as the spawned gate's output is
+                    // (CLOUD-2223): an in-process graph named no log (#1276).
+                    if let Ok(capture) = crate::capture::store(
+                        cache,
+                        cache.files(),
+                        &started,
+                        crate::capture::Stream::Stderr,
+                        &bytes,
+                    ) {
+                        log = vec![capture.handle()];
+                    }
+                    (code, found)
+                },
+            )
+        }
+        None => crate::exec::classify_bounded(
+            cache,
+            &started,
+            command,
+            environment,
+            &VERIFY_SETTINGS,
+            &published,
+            boundary,
+        )
+        .map(|(code, found, handles)| {
+            log = handles;
+            (code, found)
+        }),
+    };
+    if let Some(target) = &lease {
+        let _ = crate::build_lease::release(target, crate::build_lease::Side::Lap);
+    }
     let verified = match classified {
-        Ok(ran) => gate_said(head, ran, environment),
+        Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),
     };
+    // HELD TO ITS CEILING BEFORE THE APPEND (CLOUD-2982), so a breach is never
+    // recorded clean: the clean line is written here and nowhere later.
+    let verified = match ceiling {
+        Some(ceiling) => ceiling.hold(verified),
+        None => verified,
+    };
     let mut lines = vec![verified.line()];
+    if let Verified::Refused {
+        cause: Refusal::Ceiling(breach),
+        ..
+    } = &verified
+    {
+        lines.push(breach.line());
+    }
     if !log.is_empty() {
         lines.push(format!("{VERIFY_LOG} {} {}", verified.sha(), log.join(" ")));
     }
-    append(root, branch, &lines)?;
+    append_lap_record(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        branch,
+        &lines,
+    )?;
     Ok(verified)
 }
 
@@ -1934,11 +3206,117 @@ pub fn verify(
 /// a restated default is a field whose deletion changes nothing (CLOUD-2509);
 /// the assertion below pins it at compile time, so a default flipped for
 /// another caller cannot stream a gate log into the lap.
-const VERIFY_SETTINGS: crate::exec::ExecConfig = crate::exec::ExecConfig {
+/// [`verify`] under `lap`, the scope the race's caller held, where it held one
+/// (CLOUD-2904): the gate thread sees no scope it was not handed, so the race
+/// reads its caller's scope before it starts the thread, as it does the forge's.
+fn verify_in_scope(
+    cache: &crate::config::ParseCache,
+    run_suite: &crate::mutate::schema::RunSuite,
+    lap: Option<crate::lap_env::LapEnv>,
+    (root, branch): (&Path, &str),
+    gate: Gate<'_>,
+    boundary: &crate::exec::Boundary,
+    ceiling: Option<&Ceiling>,
+) -> Result<Verified> {
+    let run = || {
+        verify(
+            (cache, branch),
+            (run_suite, root),
+            gate.command,
+            gate.published,
+            gate.environment,
+            boundary,
+            ceiling,
+        )
+    };
+    match lap {
+        Some(env) => crate::lap_env::with_env(env, run),
+        None => run(),
+    }
+}
+
+/// The groups of a gate argv that is this engine's `step graph run <groups>`,
+/// or `None` for any other argv, or one carrying a flag.
+fn graph_groups(command: &[String]) -> Option<Vec<String>> {
+    let [engine, step, graph, run, groups @ ..] = command else {
+        return None;
+    };
+    let named = Path::new(engine)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
+    (named == Some("batten")
+        && (step, graph, run) == (&"step".to_owned(), &"graph".to_owned(), &"run".to_owned())
+        && !groups.is_empty()
+        && groups.iter().all(|group| !group.starts_with('-')))
+    .then(|| groups.to_vec())
+}
+
+/// `step graph run <groups>` in this process, in `root`, with `published` as
+/// its published variables (CLOUD-2904): the gate a spawned lap starts. Its
+/// lines go to this process's stderr, as a spawned gate's echo did, and are
+/// returned for the output patterns. The working directory is put back.
+fn graph_in_process(
+    cache: &crate::config::ParseCache,
+    run_suite: &crate::mutate::schema::RunSuite,
+    root: &Path,
+    groups: &[String],
+    published: &[(String, String)],
+) -> Result<(i32, Vec<u8>)> {
+    /// Puts the working directory and the published variables back when
+    /// dropped, unwinding included: an armed stop unwinds through the graph,
+    /// and a process left in the lap's checkout read every later relative
+    /// path there, a deleted one included (X2, 17 Dec).
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+            crate::exec::publish(Vec::new());
+        }
+    }
+    let here = std::env::current_dir().context("land: no working directory")?;
+    crate::exec::publish(published.to_vec());
+    let restore = Restore(here);
+    std::env::set_current_dir(root)
+        .with_context(|| format!("land: {} will not enter", root.display()))?;
+    let mut lines = Vec::new();
+    // THE GATE'S OWN WORDS IN ITS LOG (#1276): the nodes' children write into
+    // the collection, as a spawned graph's wrote into the stderr its caller
+    // stored, and the graph's own lines follow them.
+    let (ran, children) = crate::exec::collect_child_output(|| {
+        crate::step::run_graph(cache, run_suite, groups, None, &mut lines)
+    });
+    let lines = [children.merged, lines].concat();
+    drop(restore);
+    // ITS PROGRESS LINES ONLY, as a spawned gate's capture echoed them
+    // (`ChildSink`'s discard with echo): the gate's own words are in the log,
+    // never streamed.
+    let progress: Vec<u8> = lines
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| crate::exec::is_progress_line(&String::from_utf8_lossy(line)))
+        .flatten()
+        .copied()
+        .collect();
+    std::io::Write::write_all(&mut crate::exec::stderr(), &progress)
+        .context("land: echo the gate")?;
+    Ok((ran?.code(), lines))
+}
+
+const VERIFY_SETTINGS: crate::config_model::ExecConfig = crate::config_model::ExecConfig {
     manage_process_group: true,
-    ..crate::exec::ExecConfig::DEFAULT
+    // EACH STAGE'S RESULT AS IT LANDS (#1276): the log stays stored and named
+    // by a pointer at the end, but a lap that ran an hour said nothing until
+    // then. One line per stage and per mutant row, never the payload.
+    progress: crate::config_model::ExecProgress::Echo,
+    ..crate::config_model::ExecConfig::DEFAULT
 };
-const _: () = assert!(VERIFY_SETTINGS.manage_process_group && !VERIFY_SETTINGS.tee);
+const _: () = assert!(
+    VERIFY_SETTINGS.manage_process_group
+        && !VERIFY_SETTINGS.tee
+        && matches!(
+            VERIFY_SETTINGS.progress,
+            crate::config_model::ExecProgress::Echo
+        )
+);
 
 /// What a gate that RAN said about `head`: its exit code first, then the
 /// declared patterns its output matched.
@@ -1948,7 +3326,8 @@ const _: () = assert!(VERIFY_SETTINGS.manage_process_group && !VERIFY_SETTINGS.t
 fn gate_said(
     head: String,
     ran: (i32, Vec<crate::outputs::Hit>),
-    environment: &[crate::outputs::OutputPattern],
+    environment: &[crate::config_model::OutputPattern],
+    low_water: Option<u64>,
 ) -> Verified {
     match ran {
         (0, _) => Verified::Clean(head),
@@ -1986,6 +3365,20 @@ fn gate_said(
                 ),
             },
         },
+        // A FULL VOLUME IS MEASURED, NEVER MATCHED IN TEXT (#1276). The disk
+        // watcher read the volume throughout the gate ([`disk_watch::low_water`]);
+        // a gate that refused while free space reached zero refused for the
+        // environment, whatever its log says, and one that refused with space to
+        // spare refused the tree, whatever its log says. The `disk-full` text row
+        // matched a mutant's diff on #1276 while the watcher read gigabytes free.
+        (_, _) if low_water == Some(0) => Verified::Refused {
+            sha: head,
+            cause: Refusal::Environment {
+                remedy: String::from(
+                    "the volume's free space reached 0 MiB while the gate ran, as the disk watcher measured it, so this is the environment rather than your branch: free space outside the declared [prune] roots, or lower [prune] max_free_mb so collection starts sooner",
+                ),
+            },
+        },
         (_, found) => Verified::Refused {
             sha: head,
             // THE FIRST DECLARED ROW THAT MATCHED, in declaration order, and one
@@ -2014,11 +3407,15 @@ const VERIFY_LOG: &str = "verify-log";
 /// The gate's output is stored, not streamed: measured on #1132, one task log
 /// read whole was 57,764 tokens, of which two lines were the verdict. This is the
 /// pointer the driver prints in its place.
-//MUTANT-SUITE crates/batten/tests/it/land_verify_advice.rs
-//MUTANT verify-log-unrecorded|s@^        lines.push(format!("{VERIFY_LOG} {} {}", verified.sha(), log.join(" ")));$@        drop(log.join(" "));@|a_gate_s_output_is_stored_and_pointed_at
 #[must_use]
-pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
-    branch_lap_lines(root, branch)
+pub fn verify_log(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    sha: &str,
+) -> Vec<String> {
+    branch_lap_lines(env, files, root, branch)
         .iter()
         .rev()
         .find_map(|line| {
@@ -2027,6 +3424,121 @@ pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
                 .then(|| words.map(ToOwned::to_owned).collect())
         })
         .unwrap_or_default()
+}
+
+/// The gate one lap runs: its argv, the variables published to it, and the
+/// output patterns its environment declares.
+#[derive(Debug, Clone, Copy)]
+pub struct Gate<'g> {
+    /// The gate's argv.
+    pub command: &'g [String],
+    /// Variables published into the gate's environment.
+    pub published: &'g [(String, String)],
+    /// The declared output patterns.
+    pub environment: &'g [crate::config_model::OutputPattern],
+}
+
+/// The lap record's `watch` line: the root, the tip the watcher armed on,
+/// and where the tracking ref stands now.
+fn record_watch(
+    (cache, (stores, files)): (&crate::config::ParseCache, Seams<'_>),
+    owner: &Path,
+    branch: &str,
+    started_tip: Option<&str>,
+    tracking: &str,
+) {
+    drop(record_line(
+        &cache.env(),
+        (stores, files),
+        owner,
+        branch,
+        &format!(
+            "{LAP_RECORD} watch {} {} {}",
+            owner.display(),
+            started_tip.unwrap_or("none"),
+            crate::git::resolve_ref(&cache.env(), owner, tracking)
+                .ok()
+                .flatten()
+                .map_or_else(
+                    || format!("{tracking}=none"),
+                    |tip| format!("{tracking}={tip}")
+                ),
+        ),
+    ));
+}
+
+/// The pushed tip of `branch`, where it has moved past `started_tip` since the
+/// lap began; recorded before the caller cancels (8 Dec).
+fn branch_moved_since(
+    (cache, (stores, files)): (&crate::config::ParseCache, Seams<'_>),
+    owner: &Path,
+    branch: &str,
+    tracking: &str,
+    started_tip: Option<&String>,
+) -> Option<String> {
+    let tip = crate::git::resolve_ref(&cache.env(), owner, tracking)
+        .ok()
+        .flatten()?;
+    // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a lap
+    // verifying an unpushed head sees the tracking ref behind it, and read as
+    // "moved" it restarted 1,068 times without reaching `phase lease`
+    // (`land_lap` kill case).
+    let moved = started_tip
+        .is_some_and(|was| {
+            moved_past(
+                was,
+                &tip,
+                crate::git::is_ancestor(&cache.env(), owner, &tip, was)
+                    .ok()
+                    .flatten()
+                    == Some(true),
+            )
+        })
+        .then_some(tip);
+    // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that armed and
+    // still ran on past a push said nothing about whether it saw the move or
+    // failed to stop the gate.
+    if let Some(tip) = &moved {
+        drop(record_line(
+            &cache.env(),
+            (stores, files),
+            owner,
+            branch,
+            &format!("{LAP_RECORD} moved {tip}"),
+        ));
+    }
+    moved
+}
+
+/// The trunk a race watches and the base this lap replayed onto: the
+/// tracking ref's commit, or the trunk's recorded base where it does not
+/// resolve. `None` where no trunk is watched.
+fn trunk_watched<'a>(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    trunk: Option<(&'a crate::main_watch::Config, &str)>,
+) -> Option<(&'a crate::main_watch::Config, String)> {
+    trunk.map(|(trunk, reference)| {
+        let replayed_onto = crate::git::resolve_ref(
+            &cache.env(),
+            root,
+            &crate::lease::tracking_ref(&cache.env(), reference),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| trunk.base.clone());
+        (trunk, replayed_onto)
+    })
+}
+
+/// This clone's `HEAD`, discovered under the run's environment (CLOUD-2904
+/// AU30), so a ceiling the run states fences the walk.
+///
+/// # Errors
+///
+/// When the clone's `HEAD` cannot be read.
+pub(crate) fn clone_head(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+    crate::git::head_commit(&cache.env(), root).context("land: read this clone's HEAD")
 }
 
 /// The gate, raced against the base it was asked about (CLOUD-423's other half).
@@ -2054,7 +3566,7 @@ pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
 ///
 /// # NO NEW TIMER, WHICH IS A CONSTRAINT RATHER THAN A CONVENIENCE
 ///
-/// This is [`wait`]'s shape reused, deliberately: one `thread::scope`, one
+/// This is [`wait_reading`]'s shape reused, deliberately: one `thread::scope`, one
 /// channel, `recv` taking whichever arm answers first, and one `stop` flag both
 /// arms read. The watcher's pause is [`crate::pr_watch::pause_until`] — *"there
 /// is one sleep in this crate and it carries the one `disallowed_methods`
@@ -2064,7 +3576,7 @@ pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
 /// waiver.
 ///
 /// **The watcher's loop is bounded by the gate, not by an ask count**, and that
-/// is the difference from [`wait`]'s arms. A watcher outliving its gate would be
+/// is the difference from [`wait_reading`]'s arms. A watcher outliving its gate would be
 /// the unbounded loop CLOUD-1338 refuses; here the sibling's completion sets
 /// `stop`, which is a real terminal state rather than a guess at one.
 ///
@@ -2085,22 +3597,16 @@ pub fn verify_log(root: &Path, branch: &str, sha: &str) -> Vec<String> {
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
-    root: &Path,
+    run @ (cache, seams): (&crate::config::ParseCache, Seams<'_>),
+    (run_suite, fixture, root): (&RunSuite, &crate::rest::Fixture, &Path),
     branch: &str,
-    command: &[String],
-    published: &[(String, String)],
-    environment: &[crate::outputs::OutputPattern],
+    gate: Gate<'_>,
     trunk: Option<(&crate::main_watch::Config, &str)>,
-    stall: Option<&Stall>,
+    (stall, ceiling): (Option<&Stall>, Option<&Ceiling>),
+    boundary: &crate::exec::Boundary,
 ) -> Result<Verified> {
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
-    let watched = trunk.map(|(trunk, reference)| {
-        let replayed_onto = crate::git::resolve_ref(root, &tracking_ref(reference))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| trunk.base.clone());
-        (trunk, replayed_onto)
-    });
+    let head = clone_head(cache, root)?;
+    let watched = trunk_watched(cache, root, trunk);
     let started = std::time::Instant::now();
     // THE ROOT THE GATE'S GROUP NOTE IS WRITTEN UNDER, resolved once for both
     // arms' cancel: `verify` hands `exec` the resolved repository root, and the
@@ -2110,12 +3616,11 @@ pub fn verify_raced(
     // THE DISK IS NOT THIS RACE'S ARM ANY MORE (CLOUD-2197): one watcher spans
     // the whole landing (`disk_watch::around`), and a volume that cannot hold
     // the gate is refused before it starts by the step's own pre-check.
-    if watched.is_none() && stall.is_none() {
-        // No trunk to read, so a gate's "main moved" cannot be confirmed — and
-        // an unconfirmed `2` is a refusal of the tree (see [`confirmed`]).
-        return verify(root, branch, command, published, environment)
-            .map(|verified| confirmed(verified, None));
-    }
+    // NO EARLY RETURN WITHOUT A TRUNK OR A STALL (8 Dec): the race always runs,
+    // because the branch watcher is an arm of it, and a lap that skipped the
+    // race never ended on a newer pushed head. With nothing watched the gate's
+    // answer is confirmed against `None`, as the early return did.
+    //
     // The race below MOVES `watched` into the watcher arm; the gate's own answer
     // is confirmed against the same base afterwards, so it keeps a copy.
     let confirm_against = watched.clone();
@@ -2126,49 +3631,115 @@ pub fn verify_raced(
     // gate was actually stopped, and a lap that reclaimed nothing spent the
     // minutes anyway. Reported rather than inferred from the verdict.
     let (cancelled, reclaimed_rx) = std::sync::mpsc::channel();
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let stop = &stop;
+    // SHARED WITH THE GATE'S POOL JOB, which outlives no borrow (CLOUD-3135).
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bell = std::sync::Arc::new(Bell::default());
 
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
     let seed = stall.and_then(|stall| still(None, (stall.progress)(&stall.git_dir, stall.pid)));
-    let raced = std::thread::scope(|scope| {
-        let gate = tx.clone();
-        drop(scope.spawn(move || {
-            let answer = verify(root, branch, command, published, environment);
-            // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
-            // as an arm fired answers only if it got there first. Set before the
-            // send, so the arms' next flag read ends them.
-            if !stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                drop(gate.send(Raced::Gate(answer)));
-            }
-        }));
-
+    let lap = crate::lap_env::current();
+    // THE CALLER'S HOST SCOPE GOES WITH THE GATE (CLOUD-2904): the grouping
+    // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
+    // scope it was not handed, so an in-process caller stating its environment
+    // had the gate decide on its harness's instead.
+    let host = batten_ambient::host::current();
+    // THE GATE IS THE RUNTIME POOL'S ONE BLOCKING JOB AND EACH ARM A TASK
+    // (CLOUD-3135): the arms race it on this thread's runtime, woken by the
+    // bell, never a scope of threads polling a flag.
+    let runtime = batten_ambient::runtime::shared().context("land: build the race's runtime")?;
+    let raced = runtime.block_on(async {
+        let gate_job = gate_on_pool(
+            (cache, run_suite),
+            (root, branch, gate),
+            (boundary, ceiling),
+            (lap, host),
+            (
+                std::sync::Arc::clone(&stop),
+                std::sync::Arc::clone(&bell),
+                tx.clone(),
+            ),
+        );
         let arms = Arms {
             raced: tx.clone(),
             cancelled,
-            stop,
+            stop: &stop,
+            bell: &bell,
         };
         let owner = owner.as_path();
-        if let Some(stall) = stall {
-            let stalls = arms.clone();
-            drop(scope.spawn(move || stall_arm(owner, stall, seed, &stalls)));
+        let stalling = async {
+            if let Some(stall) = stall {
+                stall_arm(owner, stall, seed, &arms).await;
+            }
+        };
+        let elapsed = || started.elapsed();
+        let tracking = format!("refs/remotes/origin/{branch}");
+        let started_tip = lap_start_tip(cache, root, owner, &tracking);
+        // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
+        // restarted on a push, and nothing said whether the arm had a tip to
+        // compare or returned at once.
+        record_watch(run, owner, branch, started_tip.as_deref(), &tracking);
+        let moved = || branch_moved_since(run, owner, branch, &tracking, started_tip.as_ref());
+        let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| -> Pending<'_, _> {
+            Box::pin(read_until_rung(
+                (trunk.clone(), etag.map(str::to_owned)),
+                // THE RUN'S FORGE GOES WITH EACH READ AS A VALUE (CLOUD-3126,
+                // AU19): reads run on the runtime's pool, which a per-thread
+                // scope never reached; an owned value does, wherever they run.
+                (&bell, fixture.clone()),
+                &crate::main_watch::read,
+            ))
+        };
+        let pause = |seconds: f64| -> Pending<'_, ()> { Box::pin(pause_on(&bell, seconds)) };
+        let seam = Watcher {
+            read: &read,
+            elapsed: &elapsed,
+            pause: &pause,
+            branch_moved: &moved,
+            watch_branch: started_tip.is_some(),
+        };
+        {
+            let watching = watch_arm(owner, watched.as_ref(), &seam, &arms);
+            // EVERY ARM ENDS BEFORE THE ANSWER IS READ, as the scope joined them.
+            let mut gate_job = std::pin::pin!(gate_job);
+            let mut stalling = std::pin::pin!(stalling);
+            let mut watching = std::pin::pin!(watching);
+            let mut ended = [false; 3];
+            std::future::poll_fn(|cx| {
+                use std::future::Future as _;
+                if !ended[0] {
+                    ended[0] = gate_job.as_mut().poll(cx).is_ready();
+                }
+                if !ended[1] {
+                    ended[1] = stalling.as_mut().poll(cx).is_ready();
+                }
+                if !ended[2] {
+                    ended[2] = watching.as_mut().poll(cx).is_ready();
+                }
+                if ended.iter().all(|done| *done) {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
         }
-        drop(scope.spawn(move || {
-            let elapsed = || started.elapsed();
-            let seam = Watcher {
-                read: &crate::main_watch::read,
-                elapsed: &elapsed,
-                pause: &crate::pr_watch::pause_until,
-            };
-            watch_arm(owner, watched.as_ref(), &seam, &arms);
-        }));
-
+        drop(arms);
         drop(tx);
         rx.recv().ok()
     });
+    // NO RACE'S CANCEL OUTLIVES IT (CLOUD-2904): a tombstone left by a cancel
+    // that beat this gate's spawn, and that no gate then honoured, must not
+    // reap the next gate this process runs. A crash ends the pid it is keyed
+    // by, so only a race that returns can leave one, and this clears it.
+    crate::exec::clear_cancel(&owner);
+    // A STOP RAISED IN THE GATE ENDS THE LAP HERE, as a kill there ended the
+    // process: the gate answered the race only so this wait could end.
+    #[cfg(debug_assertions)]
+    batten_ambient::stop::reraise();
 
     settle_race(
+        (seams.0, seams.1, fixture),
         &Settle {
             root,
             branch,
@@ -2178,6 +3749,76 @@ pub fn verify_raced(
         },
         raced,
     )
+}
+
+/// The race's gate as the runtime pool's one blocking job (CLOUD-3135): its
+/// arguments owned, the caller's host scope re-entered on the pool, and its
+/// answer sent only if it claims the race first. It reads no forge: the run's
+/// forge value goes to the trunk watcher alone (AU19).
+fn gate_on_pool(
+    (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
+    (root, branch, gate): (&Path, &str, Gate<'_>),
+    (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
+    (lap, host): (
+        Option<crate::lap_env::LapEnv>,
+        Option<batten_ambient::host::HostEnv>,
+    ),
+    (stop, bell, to_race): (
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<Bell>,
+        std::sync::mpsc::Sender<Raced>,
+    ),
+) -> compio::runtime::JoinHandle<()> {
+    let (root, branch) = (root.to_path_buf(), branch.to_owned());
+    let (command, published, environment) = (
+        gate.command.to_vec(),
+        gate.published.to_vec(),
+        gate.environment.to_vec(),
+    );
+    let (boundary, ceiling) = (boundary.clone(), ceiling.cloned());
+    // THE RUN'S SUITE IS OWNED ON THE POOL (AU15), as every argument beside it.
+    let run_suite = run_suite.clone();
+    // AND THE RUN'S CACHE (AU30): a clone shares the run's counts and memos and
+    // carries its environment, so the gate on the pool's thread is this run's.
+    // The process default stood here, and an in-process lap keyed its steps on
+    // the process's environment, not the one the case stated.
+    let cache = cache.clone();
+    compio::runtime::spawn_blocking(move || {
+        {
+            let gate = Gate {
+                command: &command,
+                published: &published,
+                environment: &environment,
+            };
+            let run = || {
+                verify_in_scope(
+                    &cache,
+                    &run_suite,
+                    lap,
+                    (&root, &branch),
+                    gate,
+                    &boundary,
+                    ceiling.as_ref(),
+                )
+            };
+            // A GATE THAT UNWINDS STILL ANSWERS THE RACE (17 Dec): it sent
+            // nothing, and the race waited on its channel for ever, a real lap
+            // on any panic and an in-process one on an armed stop (X6b's K5).
+            // The stop itself is re-raised by the race's caller.
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match host {
+                Some(env) => batten_ambient::host::with_env(env, run),
+                None => run(),
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("land: the gate stopped before it answered")));
+            // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that
+            // finished as an arm fired answers only if it got there first.
+            let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
+            bell.ring();
+            if !already {
+                drop(to_race.send(Raced::Gate(answer)));
+            }
+        }
+    })
 }
 
 /// What [`settle_race`] needs from the lap that raced, bundled so its signature
@@ -2199,10 +3840,18 @@ struct Settle<'a> {
 /// No escalation arm any more (CLOUD-2197): the collector never drops a cache a
 /// running gate reads — a held tree is skipped and the working set is kept — so
 /// a red gate is the tree's, whatever the watcher did meanwhile.
-fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
+fn settle_race(
+    (stores, files, fixture): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+    ),
+    settle: &Settle<'_>,
+    raced: Option<Raced>,
+) -> Result<Verified> {
     match raced {
         Some(Raced::Gate(answer)) => {
-            answer.map(|verified| confirmed(verified, settle.confirm_against))
+            answer.map(|verified| confirmed(fixture, verified, settle.confirm_against))
         }
         // RECORDED LIKE ANY OTHER REFUSAL, through the one arm that already maps
         // to a LAP rather than a stop (CLOUD-318). The lap does not need to learn
@@ -2220,7 +3869,10 @@ fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
             // is the pointer; whether the kill landed is the half that says this
             // mechanism is live rather than merely present.
             let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
-            append(
+            append_lap_record(
+                &fixture.env(),
+                stores,
+                files,
                 settle.root,
                 settle.branch,
                 &[
@@ -2239,12 +3891,57 @@ fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
                 beats,
             };
             let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
-            append(
+            append_lap_record(
+                &fixture.env(),
+                stores,
+                files,
                 settle.root,
                 settle.branch,
                 &[
                     verified.line(),
                     format!("{LAP_RECORD} gate-stalled {beats} {reclaimed}"),
+                ],
+            )?;
+            Ok(verified)
+        }
+        // A GATE STEP ANSWERED RED FROM ITS RECEIPT (CLOUD-2253) is a refusal
+        // of this tree, recorded with the step and whether the cancel landed.
+        Some(Raced::Red(step)) => {
+            let verified = Verified::Refused {
+                sha: settle.head.clone(),
+                cause: Refusal::Tree,
+            };
+            let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
+            append_lap_record(
+                &fixture.env(),
+                stores,
+                files,
+                settle.root,
+                settle.branch,
+                &[
+                    verified.line(),
+                    format!("{LAP_RECORD} gate-red {step} {reclaimed}"),
+                ],
+            )?;
+            Ok(verified)
+        }
+        // BELOW THE DISK FLOOR (CLOUD-3018): the environment, recorded with
+        // both numbers and whether the cancel landed.
+        Some(Raced::Disk(free, floor)) => {
+            let verified = Verified::Refused {
+                sha: settle.head.clone(),
+                cause: disk_refusal(free, floor),
+            };
+            let reclaimed = settle.reclaimed.try_recv().unwrap_or(false);
+            append_lap_record(
+                &fixture.env(),
+                stores,
+                files,
+                settle.root,
+                settle.branch,
+                &[
+                    verified.line(),
+                    format!("{LAP_RECORD} gate-disk {free} {floor} {reclaimed}"),
                 ],
             )?;
             Ok(verified)
@@ -2283,9 +3980,8 @@ fn settle_race(settle: &Settle<'_>, raced: Option<Raced>) -> Result<Verified> {
 /// claim is unconfirmed and the refusal stays the tree's. A lap that stopped
 /// where it could have lapped costs one re-run; a lap that lapped a refused tree
 /// costs the whole budget, which is the defect this exists to keep closed.
-//MUTANT-SUITE crates/batten/src/land.rs
-//MUTANT unconfirmed-move-laps|s@                cause: if moved { Refusal::Moved } else { Refusal::Tree },@                cause: Refusal::Moved,@|an_unconfirmed_move_is_a_refusal_of_the_tree
 fn confirmed(
+    fixture: &crate::rest::Fixture,
     verified: Verified,
     watched: Option<&(&crate::main_watch::Config, String)>,
 ) -> Verified {
@@ -2296,7 +3992,7 @@ fn confirmed(
         } => {
             let moved = watched.is_some_and(|(trunk, replayed_onto)| {
                 let mut poll = crate::main_watch::Poll::default();
-                let answer = crate::main_watch::read(trunk, poll.etag());
+                let answer = crate::main_watch::read(fixture, trunk, poll.etag());
                 let _pace = poll.absorb(answer.as_ref(), trunk.interval);
                 poll.moved(replayed_onto).is_some()
             });
@@ -2353,8 +4049,6 @@ pub fn still(run: Option<Still>, seen: Option<String>) -> Option<Still> {
 /// reports no step under the task leaves the stamp as it found it however long
 /// it runs, so a still stamp is evidence of a stall only from a gate that has
 /// shown it reports at all.
-//MUTANT self-stall-never-wins|s@^    beats > 0 \&\& matches!(run, Some(run) if run.reported \&\& run.beats >= beats)$@    false@|a_frozen_advance_stalls_and_a_moving_one_does_not
-//MUTANT self-stall-on-silence|s@ if run.reported \&\& @ if @|a_frozen_advance_stalls_and_a_moving_one_does_not
 #[must_use]
 pub const fn stalled(run: Option<&Still>, beats: u32) -> bool {
     beats > 0 && matches!(run, Some(run) if run.reported && run.beats >= beats)
@@ -2374,6 +4068,16 @@ pub enum Reconcile {
     },
 }
 
+/// Whether the trunk already holds `head` at a landing's entry (CLOUD-2904 R7
+/// (b)): a lap killed after the fast-forward and before the landing was
+/// recorded left exactly this, and the next start records it rather than
+/// lapping a branch that has landed. A trunk nobody could read (`None`) is
+/// could-not-look, never a landing.
+#[must_use]
+pub fn landed_at_entry(trunk: Option<&str>, head: &str) -> bool {
+    trunk.is_some_and(|trunk| trunk == head)
+}
+
 /// Reconcile a ready pull request left by a killed lap, from observation alone
 /// (CLOUD-2371).
 ///
@@ -2385,18 +4089,28 @@ pub enum Reconcile {
 /// - No pull request, or a draft: nothing is spending. `Leave`.
 /// - Ready on the head this run holds: the running matrix grades what this run
 ///   pushes, so it is adopted. `Leave`.
-/// - Ready on a head that is not an ancestor: somebody else's push or a
-///   diverged branch, and could-not-tell is never a cancel. `Leave`.
+/// - Ready on a head that is not an ancestor and this clone's branch never
+///   held: somebody else's push or a diverged branch, and could-not-tell is
+///   never a cancel. `Leave`.
 /// - Ready on a strict ancestor: this branch's own superseded push, whose runs
 ///   grade a tree it will never land. `AbandonAndRedraft`.
-//MUTANT reconcile-ignores-a-stale-head|s@if head != local_head \&\& superseded@if head != local_head \&\& false@|entry_reconcile_cancels_only_a_superseded_ready_head
-//MUTANT reconcile-cancels-a-foreign-head|s@if head != local_head \&\& superseded@if head != local_head@|entry_reconcile_cancels_only_a_superseded_ready_head
+/// - Ready on a head this clone's branch once held and has since `replaced`
+///   (a rebase or replay after the ready, CLOUD-2904 R7 (a)): its runs grade a
+///   tree nobody will land, and leaving them to the workflow's
+///   `cancel-in-progress` pays for a matrix until the next push. Same answer.
 #[must_use]
-pub fn entry_reconcile(pr: Option<(bool, &str)>, local_head: &str, superseded: bool) -> Reconcile {
+pub fn entry_reconcile(
+    pr: Option<(bool, &str)>,
+    local_head: &str,
+    superseded: bool,
+    replaced: bool,
+) -> Reconcile {
     match pr {
-        Some((true, head)) if head != local_head && superseded => Reconcile::AbandonAndRedraft {
-            stale: head.to_owned(),
-        },
+        Some((true, head)) if head != local_head && (superseded || replaced) => {
+            Reconcile::AbandonAndRedraft {
+                stale: head.to_owned(),
+            }
+        }
         _ => Reconcile::Leave,
     }
 }
@@ -2411,6 +4125,11 @@ pub struct Stall {
     pub pid: u32,
     /// The pause between readings: the lease's beat.
     pub beat: std::time::Duration,
+    /// How often the red slot is read, on its own cadence rather than the
+    /// beat's (CLOUD-2253 C12): [`RED_EVERY`] in production. A field, so a case
+    /// drives the cadence as data rather than waiting out a real second
+    /// (CLOUD-2904).
+    pub red_every: std::time::Duration,
     /// How many beats with no advance stall the gate.
     pub beats: u32,
     /// The task's progress as one comparable token, or `None` where there is
@@ -2419,6 +4138,30 @@ pub struct Stall {
     /// whole seconds and a step can start within the second the lap entered
     /// verify.
     pub progress: fn(&std::path::Path, u32) -> Option<String>,
+    /// The gate step answered from a failure receipt under the task, if any
+    /// (CLOUD-2253): read each beat, it cancels the gate at once.
+    pub red: fn(&std::path::Path, u32) -> Option<String>,
+    /// The disk floor (CLOUD-3018): the volume's free MiB, read with the red
+    /// slot, and the floor below which the gate is stopped. `None` reads no
+    /// disk.
+    pub disk: Option<DiskFloor>,
+}
+
+/// A floor the gate is stopped under, before the volume fills (CLOUD-3018).
+///
+/// A LAP THAT FILLS ITS DISK DIES WITH NO VERDICT: measured, a lap started with
+/// 15 GB free, the collector freed less each pass as the lap's own live build
+/// grew, and the lap died at `No space left on device`, exit 3. Below this
+/// floor the gate is cancelled and the lap answers a refusal naming the disk.
+#[derive(Debug, Clone)]
+pub struct DiskFloor {
+    /// The floor, in MiB.
+    pub floor_mb: u64,
+    /// The volume's free MiB at the clone's git directory, read under the
+    /// run's environment (a stated reading wins), or `None` unread.
+    pub free_mb: fn(&batten_ambient::host::HostEnv, &std::path::Path) -> Option<u64>,
+    /// The environment the run that armed this floor states (CLOUD-2904 AU30).
+    pub host_env: batten_ambient::host::HostEnv,
 }
 
 /// Which arm of a raced gate answered. The gate's `Result` travels whole so a
@@ -2427,6 +4170,11 @@ enum Raced {
     Gate(Result<Verified>),
     Moved(String),
     Stalled(u32),
+    /// A gate step answered from its failure receipt (CLOUD-2253).
+    Red(String),
+    /// The volume fell below the disk floor: its free MiB and the floor
+    /// (CLOUD-3018).
+    Disk(u64, u64),
 }
 
 /// Where the racing arms (watcher and stall) report, bundled so their
@@ -2439,7 +4187,62 @@ struct Arms<'a> {
     cancelled: std::sync::mpsc::Sender<bool>,
     /// The flag both arms read; the gate's completion sets it.
     stop: &'a std::sync::atomic::AtomicBool,
+    /// Rung beside the flag, so an arm's pause ends the moment the race is
+    /// decided rather than at its next look at the flag.
+    bell: &'a Bell,
 }
+
+/// The race's stop, rung once: every arm's pause ends the moment it rings
+/// (CLOUD-3126), from whichever thread rings it.
+///
+/// A WAKER LIST, NEVER A POLL (CLOUD-3135): an arm's pause is a future racing
+/// the clock against [`Bell::rung`], and a ring wakes every one parked on it,
+/// so the race ends when the gate answers rather than at an arm's next look.
+#[derive(Default)]
+struct Bell(std::sync::Mutex<(bool, Vec<std::task::Waker>)>);
+
+impl Bell {
+    /// Ready once this bell has rung; pending, and woken by the ring, before.
+    fn rung(&self) -> impl std::future::Future<Output = ()> + '_ {
+        std::future::poll_fn(move |cx| {
+            let Ok(mut held) = self.0.lock() else {
+                return std::task::Poll::Ready(());
+            };
+            if held.0 {
+                return std::task::Poll::Ready(());
+            }
+            held.1.push(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+    }
+
+    /// Ring: every pause ends, now and from here on.
+    fn ring(&self) {
+        if let Ok(mut held) = self.0.lock() {
+            held.0 = true;
+            for waker in held.1.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+}
+
+/// Wait `seconds`, ending at once when `bell` rings or has rung. A non-finite
+/// or non-positive wait returns at once, as `pause_until`'s does.
+async fn pause_on(bell: &Bell, seconds: f64) {
+    if !(seconds.is_finite() && seconds > 0.0) {
+        return;
+    }
+    let _ = batten_ambient::clock::within(std::time::Duration::from_secs_f64(seconds), bell.rung())
+        .await;
+}
+
+/// A future an arm's seam answers with, borrowing what the race lends it.
+type Pending<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
+
+/// The watcher arm's read of the trunk ref, as a future the race polls.
+type TrunkRead<'a> = dyn Fn(&crate::main_watch::Config, Option<&str>) -> Pending<'a, Option<crate::rest::Answer>>
+    + 'a;
 
 /// The watcher arm's read, its clock and its pause: the forge, the time since
 /// the gate started and the crate's one sanctioned delay in production.
@@ -2450,18 +4253,63 @@ struct Arms<'a> {
 /// refuses.
 struct Watcher<'a> {
     /// One conditional read of the trunk ref.
-    read: &'a dyn Fn(&crate::main_watch::Config, Option<&str>) -> Option<crate::rest::Answer>,
+    read: &'a TrunkRead<'a>,
     /// The time since the gate started.
     elapsed: &'a dyn Fn() -> std::time::Duration,
-    /// The wait before the next read, abandoned when the flag is raised.
-    pause: &'a dyn Fn(f64, &std::sync::atomic::AtomicBool),
+    /// The wait before the next read, ended when the race is decided.
+    pause: &'a dyn Fn(f64) -> Pending<'a, ()>,
+    /// The branch's newer pushed tip, once one replaced the tip this lap
+    /// started from (plan G3): the lap stops and the loop laps the new head.
+    branch_moved: &'a dyn Fn() -> Option<String>,
+    /// Whether the branch tip is polled at all: a lap with no tip to compare
+    /// against keeps the arm's old exit when no trunk is watched.
+    watch_branch: bool,
+}
+
+/// How often the watcher looks for a newer pushed branch tip, in seconds: a
+/// local ref read, so it costs nothing to ask.
+const BRANCH_POLL_SECS: f64 = 30.0;
+
+/// The tip a lap starts from, which a newer pushed tip replaces.
+///
+/// A CLONE THAT NEVER FETCHED THE BRANCH HAS NO TRACKING REF until its first
+/// push creates one (8 Dec: a restarted container's lap read `None`, so the
+/// watcher returned at once and a push mid-lap never ended it). The checkout's
+/// own head is then the tip it laps.
+///
+/// THE COMMIT THE LAP VERIFIES COMES FIRST (8 Dec): read from the tracking ref
+/// when the arm starts, a push landing between the lap tree's checkout and the
+/// arm became the start tip, so a lap on the older commit never ended. The lap
+/// tree's own `HEAD` is that commit; the tracking ref answers only where it
+/// cannot be read.
+/// Whether the branch's tracking tip `tip` moved past the lap's `start`: a
+/// different commit the lap's commit does not contain (`contained` false). A
+/// tip behind an unpushed `start` is not a move.
+fn moved_past(start: &str, tip: &str, contained: bool) -> bool {
+    start != tip && !contained
+}
+
+fn lap_start_tip(
+    cache: &crate::config::ParseCache,
+    lap: &Path,
+    owner: &Path,
+    tracking: &str,
+) -> Option<String> {
+    crate::git::resolve_ref(&cache.env(), lap, "HEAD")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            crate::git::resolve_ref(&cache.env(), owner, tracking)
+                .ok()
+                .flatten()
+        })
 }
 
 /// The watcher arm of [`verify_raced`]: the trunk, on the server's interval.
 ///
 /// Lifted out whole for `clippy::too_many_lines`, the remedy `lib.rs` takes for
 /// the same lint — it is one nameable step, the arm that is not the gate.
-fn watch_arm(
+async fn watch_arm(
     root: &Path,
     watched: Option<&(&crate::main_watch::Config, String)>,
     seam: &Watcher<'_>,
@@ -2472,10 +4320,20 @@ fn watch_arm(
     // interval — served by the crate's one sanctioned delay.
     let mut next_poll = std::time::Duration::ZERO;
     while !arms.stop.load(std::sync::atomic::Ordering::Relaxed) {
-        let mut pause = f64::INFINITY;
+        // A NEWER PUSHED HEAD ENDS THIS LAP (plan G3): its finished stages are
+        // published, so the next lap on the new head reuses them.
+        if let Some(tip) = (seam.branch_moved)() {
+            win(root, arms, Raced::Moved(tip));
+            return;
+        }
+        let mut pause = if seam.watch_branch {
+            BRANCH_POLL_SECS
+        } else {
+            f64::INFINITY
+        };
         if let Some((trunk, replayed_onto)) = watched {
             if (seam.elapsed)() >= next_poll {
-                let answer = (seam.read)(trunk, poll.etag());
+                let answer = (seam.read)(trunk, poll.etag()).await;
                 let interval = poll.absorb(answer.as_ref(), trunk.interval);
                 if let Some(base) = poll.moved(replayed_onto) {
                     // THE KILL IS THE POINT. Without it this arm wins the race
@@ -2499,13 +4357,92 @@ fn watch_arm(
                 };
                 next_poll = (seam.elapsed)() + std::time::Duration::from_secs_f64(interval);
             }
-            pause = next_poll.saturating_sub((seam.elapsed)()).as_secs_f64();
+            pause = pause.min(next_poll.saturating_sub((seam.elapsed)()).as_secs_f64());
         }
         if !pause.is_finite() {
             return;
         }
-        (seam.pause)(pause, arms.stop);
+        (seam.pause)(pause).await;
     }
+}
+
+/// How often a trunk read in flight looks at the race's stop flag: the slice
+/// `pr_watch::pause_until` checks its own stop flag at.
+#[cfg(test)]
+const READ_STOP_SECS: f64 = 1.0 / 128.0;
+
+/// One read of trunk's ref from the run's forge: `main_watch::read`, or a
+/// case's stand-in for it.
+type ForgeTrunkRead = dyn Fn(
+        &crate::rest::Fixture,
+        &crate::main_watch::Config,
+        Option<&str>,
+    ) -> Option<crate::rest::Answer>
+    + Sync;
+
+/// `read` over `trunk` on the runtime's blocking pool, abandoned once `bell`
+/// rings (9 Dec, crash-only; CLOUD-3135): the arm's own read, a task racing the
+/// ring, so a decided race never waits on the forge. The run's forge value
+/// goes with the read to the pool (CLOUD-3126, AU19).
+async fn read_until_rung(
+    (trunk, etag): (crate::main_watch::Config, Option<String>),
+    (bell, fixture): (&Bell, crate::rest::Fixture),
+    read: &'static ForgeTrunkRead,
+) -> Option<crate::rest::Answer> {
+    let mut reading = std::pin::pin!(compio::runtime::spawn_blocking(move || {
+        read(&fixture, &trunk, etag.as_deref())
+    }));
+    let mut rung = std::pin::pin!(bell.rung());
+    std::future::poll_fn(|cx| {
+        use std::future::Future as _;
+        if let std::task::Poll::Ready(read) = reading.as_mut().poll(cx) {
+            return std::task::Poll::Ready(read.ok().flatten());
+        }
+        rung.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
+
+/// `read` over `trunk`, abandoned once `stop` is set (9 Dec, crash-only).
+///
+/// A DECIDED RACE NEVER WAITS ON THE FORGE: `verify_raced`'s scope joins every
+/// arm, and a trunk read in flight is bounded only by the fetch's one-minute
+/// total, so a gate that had answered held its lap for up to a minute per lap,
+/// and a fixture with no forge never finished (`a_lap_over_a_dirty_checkout_
+/// runs_and_keeps_the_edit`, backtraced at `land.rs:3465`). The read runs on
+/// the runtime's blocking pool; an abandoned one ends at its own bound, its
+/// answer unread. `None`, a read that could not look, when the race ended
+/// first or no runtime could be built.
+#[cfg(test)]
+fn read_until_stopped(
+    (fixture, trunk): (&crate::rest::Fixture, &crate::main_watch::Config),
+    etag: Option<&str>,
+    stop: &std::sync::atomic::AtomicBool,
+    read: &'static ForgeTrunkRead,
+) -> Option<crate::rest::Answer> {
+    let (trunk, etag) = (trunk.clone(), etag.map(str::to_owned));
+    // THE RUN'S FORGE GOES WITH THE READ AS A VALUE (CLOUD-3126, AU19): the
+    // read runs on the runtime's pool, which no per-thread scope reached.
+    let fixture = fixture.clone();
+    let runtime = batten_ambient::runtime::shared().ok()?;
+    // THE READ IS THE RUNTIME POOL'S, ITS WAIT A TASK (CLOUD-3135), never a
+    // thread of its own: the answer ends the wait the moment it lands, and the
+    // stop flag is read at its cadence. An abandoned read ends at its own
+    // bound on the pool, its answer unread.
+    runtime.block_on(async move {
+        let mut reading = std::pin::pin!(compio::runtime::spawn_blocking(move || {
+            read(&fixture, &trunk, etag.as_deref())
+        }));
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            let slice = std::time::Duration::from_secs_f64(READ_STOP_SECS);
+            if let Some(done) = batten_ambient::clock::within(slice, reading.as_mut()).await {
+                return done.ok().flatten();
+            }
+        }
+    })
 }
 
 /// An arm winning the race: claim it, name the winner, then cancel the gate's
@@ -2520,7 +4457,9 @@ fn watch_arm(
 /// dropping it does nothing. A receiver gone before either send lands is the
 /// race resolving without this arm, which the verdict already handles.
 fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
-    if arms.stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    let already = arms.stop.swap(true, std::sync::atomic::Ordering::Relaxed);
+    arms.bell.ring();
+    if already {
         return;
     }
     drop(arms.raced.send(raced));
@@ -2537,16 +4476,87 @@ fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
 /// not evidence this one is wedged. The pause is the crate's one sanctioned
 /// delay, bounded by the gate through `stop`, so this arm never outlives the
 /// gate it watches.
-fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
+async fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
     let mut run = seed;
+    // THE RED SLOT HAS ITS OWN CADENCE (CLOUD-2253 C12). It was read once a
+    // beat, so a red step stopped the gate up to a whole beat — 30 s by
+    // default — after it was filed. It is a file read, so it is read every
+    // `RED_EVERY`, and the stall's progress keeps the beat: one progress
+    // reading per `ticks` red readings.
+    let tick = stall.beat.min(stall.red_every);
+    let ticks = ticks_per_beat(stall.beat, tick);
+    let mut tick_of_beat = 0_u32;
     while !arms.stop.load(std::sync::atomic::Ordering::Relaxed) {
-        run = still(run, (stall.progress)(&stall.git_dir, stall.pid));
-        if stalled(run.as_ref(), stall.beats) {
-            win(root, arms, Raced::Stalled(stall.beats));
+        // A KNOWN-RED STEP ENDS THE GATE AT ONCE (CLOUD-2253): its siblings'
+        // minutes would only say red again, so the lap does not wait for them.
+        if let Some(step) = (stall.red)(&stall.git_dir, stall.pid) {
+            win(root, arms, Raced::Red(step));
             return;
         }
-        crate::pr_watch::pause_until(stall.beat.as_secs_f64(), arms.stop);
+        // BELOW THE DISK FLOOR THE GATE STOPS WITH A VERDICT (CLOUD-3018),
+        // rather than writing on until the volume is full and the lap dies
+        // with none.
+        if let Some(floor) = &stall.disk
+            && let Some(free) = below_floor(
+                (floor.free_mb)(&floor.host_env, &stall.git_dir),
+                floor.floor_mb,
+            )
+        {
+            win(root, arms, Raced::Disk(free, floor.floor_mb));
+            return;
+        }
+        if tick_of_beat == 0 {
+            run = still(run, (stall.progress)(&stall.git_dir, stall.pid));
+            if stalled(run.as_ref(), stall.beats) {
+                win(root, arms, Raced::Stalled(stall.beats));
+                return;
+            }
+        }
+        tick_of_beat = next_tick(tick_of_beat, ticks);
+        pause_on(arms.bell, tick.as_secs_f64()).await;
     }
+}
+
+/// The free MiB a reading `free` stands at when it is below `floor`, or `None`
+/// at or above it, or unread (CLOUD-3018).
+const fn below_floor(free: Option<u64>, floor: u64) -> Option<u64> {
+    match free {
+        Some(free) if free < floor => Some(free),
+        _ => None,
+    }
+}
+
+/// The refusal a lap stopped under the disk floor answers (CLOUD-3018): the
+/// environment, with the two numbers.
+fn disk_refusal(free: u64, floor: u64) -> Refusal {
+    Refusal::Environment {
+        remedy: format!(
+            "the volume fell to {free} MiB free, under the {floor} MiB floor, with the collector unable to free more, so the lap was stopped before the disk filled: this is the environment rather than your branch; free space outside the declared [prune] roots and run it again"
+        ),
+    }
+}
+
+/// The red slot's cadence: a file read, so cheap enough to ask each second
+/// (CLOUD-2253 C12). What [`Stall::red_every`] is unless a caller says
+/// otherwise.
+pub const RED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The tick after `at` in a beat of `ticks`, wrapping to `0` where the next
+/// beat starts: the stall's progress is read on tick `0` alone, so once a beat
+/// and never once a red reading (CLOUD-2253 C12).
+const fn next_tick(at: u32, ticks: u32) -> u32 {
+    (at + 1) % ticks
+}
+
+/// How many `tick`s make one `beat`, never fewer than one, so the stall's
+/// progress is still read once a beat whatever the red cadence is.
+fn ticks_per_beat(beat: std::time::Duration, tick: std::time::Duration) -> u32 {
+    if tick.is_zero() {
+        return 1;
+    }
+    u32::try_from(beat.as_millis() / tick.as_millis().max(1))
+        .unwrap_or(u32::MAX)
+        .max(1)
 }
 
 /// Has the base moved since this lap replayed onto it?
@@ -2565,7 +4575,7 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
 /// result is then discarded if the base moved. So the gate's minutes are still
 /// spent where the predecessor could reclaim them; what is saved is the CI matrix
 /// and the fast-forward round trip behind it, which is the metered half. Aborting
-/// early needs a poller that can be stopped mid-wait; [`wait`] now has that shape
+/// early needs a poller that can be stopped mid-wait; [`wait_reading`] now has that shape
 /// (a scoped pair over a stop flag), and applying it to the GATE is a different
 /// problem — the gate is a spawn, not a poll — so CLOUD-423's other half stays
 /// open rather than being claimed here.
@@ -2575,7 +4585,7 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
 /// This is [`crate::main_watch`]'s poll asked exactly once, not ref discovery. A
 /// single unconditional ref advertisement is affordable in isolation — that is
 /// what made an earlier revision of this function look fine — but it is the same
-/// question [`wait`] asks in a loop, and answering one question two ways is how
+/// question [`wait_reading`] asks in a loop, and answering one question two ways is how
 /// the two readings drift. The first ask carries no validator and costs a full
 /// body; every later lap's does, because the [`crate::main_watch::Poll`] is the
 /// lap's.
@@ -2598,61 +4608,21 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
 /// at no rate-limit cost, which is the entire reason the interval is affordable.
 #[must_use]
 pub fn stale(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
     root: &Path,
     poll: &mut crate::main_watch::Poll,
     trunk: &crate::main_watch::Config,
     reference: &str,
 ) -> Option<String> {
-    let tracking = tracking_ref(reference);
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     // The base this lap actually replayed onto, read from the ref `advance` set
     // rather than passed down through five signatures. Local, so it costs nothing
     // and cannot itself fail to reach anybody.
-    let replayed_onto = crate::git::resolve_ref(root, &tracking).ok()??;
-    let answer = crate::main_watch::read(trunk, poll.etag());
+    let replayed_onto = crate::git::resolve_ref(&cache.env(), root, &tracking).ok()??;
+    let answer = crate::main_watch::read(fixture, trunk, poll.etag());
     let _pace = poll.absorb(answer.as_ref(), trunk.interval);
     poll.moved(&replayed_onto).map(ToOwned::to_owned)
-}
-
-/// One step of the lap, named so the table below reads as a table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Step {
-    /// Advance the base and replay this branch onto it.
-    Replay,
-    /// Run the consumer's gate over this head.
-    Verify,
-    /// Take the landing lease, so one branch at a time spends a matrix.
-    ///
-    /// **NOTHING TOOK IT, AND THE WHOLE COMPENSATION CLUSTER ASSUMED SOMETHING
-    /// DID** (review of #848). `Compensation::ReleaseLease` was declared on
-    /// `Push`, `unwind_lap` computed `mine` from `lease::observe`, and
-    /// `closes_the_tap` refused to re-draft unless `singleton_held` — but the
-    /// only callers of `run_lease_acquire` were the `batten lease` CLI and the
-    /// hand-back. So `mine` was always false, the tap never closed, and after a
-    /// red wait the pull request stayed READY: every later push bought another
-    /// matrix on a failure nobody had fixed, which is the exact leak
-    /// `closes_the_tap`'s own header says it exists to plug.
-    ///
-    /// **BEFORE `Ready`, which is the predecessor's placement.** `land.sh` ran
-    /// `land-lock acquire` before readying, for the reason `Ready`'s own doc
-    /// gives: readying is the site that buys the matrix, so the serialisation
-    /// has to be upstream of it or it serialises nothing that costs money.
-    Lease,
-    /// Ask the gates that read the pull request's BODY, then commit to review.
-    ///
-    /// **A step of its own rather than a clause inside the push**, because it is
-    /// where a lap stops being free: readying is what starts CI, so it is the one
-    /// site that buys a matrix and the last place a refusal costs nothing. The
-    /// bash ran these three gates BEFORE its own conditional ready block, for
-    /// the same reason stated the other way round: a lap that happened not to
-    /// re-ready must not be a way through.
-    Ready,
-    /// Push under receive-pack's compare-and-swap.
-    Push,
-    /// Race green against stale and act on whichever answers.
-    Wait,
-    /// Ask the bot to land this head, and read the keyed answer.
-    FastForward,
 }
 
 /// What the lap does once a step has answered.
@@ -2667,6 +4637,301 @@ pub enum Progress {
     Stop,
     /// The head is on the landing target.
     Landed,
+}
+
+/// What an unconfirmed landing owes the next stop, carried in the branch's lap
+/// record (CLOUD-2996).
+///
+/// **ON DISK, NEVER IN MEMORY**: the lap that could not confirm its landing
+/// laps on, and a kill between the two laps would otherwise lose the ready
+/// pull request and the live runs it still owes. The line is
+/// `carry <sha> <verdict> <steps,...>`; a later `carry-spent <sha>` closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carry {
+    /// The head the carrying lap left, which a carried `CancelRuns` cancels.
+    pub sha: String,
+    /// The verdict that lap's wait saw — the guard for a carried `CancelRuns`.
+    pub verdict: Option<TapVerdict>,
+    /// The stop it owes, in order.
+    pub steps: Vec<Step>,
+}
+
+const CARRY: &str = "carry";
+const CARRY_SPENT: &str = "carry-spent";
+
+impl Carry {
+    /// The record line for this carry.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let steps: Vec<&str> = self.steps.iter().map(|step| step.as_str()).collect();
+        format!(
+            "{CARRY} {} {} {}",
+            self.sha,
+            self.verdict.map_or("-", TapVerdict::token),
+            if steps.is_empty() {
+                String::from("-")
+            } else {
+                steps.join(",")
+            }
+        )
+    }
+
+    /// The line that marks this carry spent.
+    #[must_use]
+    pub fn spent_line(&self) -> String {
+        format!("{CARRY_SPENT} {}", self.sha)
+    }
+}
+
+/// The carries still open in `lines`, oldest first: each `carry` line no later
+/// `carry-spent` for its sha follows. A malformed line is skipped.
+#[must_use]
+pub fn open_carries(lines: &[String]) -> Vec<Carry> {
+    let mut open: Vec<Carry> = Vec::new();
+    for line in lines {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some(CARRY), Some(sha)) => {
+                let (Some(verdict), Some(steps)) = (words.next(), words.next()) else {
+                    continue;
+                };
+                let steps: Option<Vec<Step>> = if steps == "-" {
+                    Some(Vec::new())
+                } else {
+                    steps.split(',').map(Step::stop_only_from).collect()
+                };
+                let Some(steps) = steps else {
+                    continue;
+                };
+                open.push(Carry {
+                    sha: sha.to_owned(),
+                    verdict: TapVerdict::from_token(verdict),
+                    steps,
+                });
+            }
+            (Some(CARRY_SPENT), Some(sha)) => open.retain(|carry| carry.sha != sha),
+            _ => {}
+        }
+    }
+    open
+}
+
+/// The carries still open on this branch's lap record.
+#[must_use]
+pub fn carries(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) -> Vec<Carry> {
+    open_carries(&branch_lap_lines(env, files, root, branch))
+}
+
+/// What a stop does with the carries it finds, given the merge re-read
+/// (CLOUD-2996 Q1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarryFate {
+    /// The merge happened: mark every carry spent and run none of it.
+    Retire,
+    /// The forge says not merged: run the carried steps with this stop's own.
+    Run,
+    /// Nobody could say: run none of it and keep it carried. Lapping is the
+    /// cheap direction, and cancelling on an unread answer may cancel trunk's
+    /// own post-merge runs.
+    Keep,
+}
+
+/// The fate of the open carries, from what the forge said about the merge.
+#[must_use]
+pub const fn carry_fate(merged: &crate::fast_forward::Merged) -> CarryFate {
+    match merged {
+        crate::fast_forward::Merged::Yes => CarryFate::Retire,
+        crate::fast_forward::Merged::No => CarryFate::Run,
+        crate::fast_forward::Merged::Unreadable(_) => CarryFate::Keep,
+    }
+}
+
+/// One act a stop decided on, in the order it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopAct {
+    /// Cancel the runs on this head.
+    Cancel(String),
+    /// The head is red: its other runs report, so none is cancelled.
+    CancelSkippedRed,
+    /// No CI reading was taken, so this head's runs are left alone.
+    CancelSkippedUnread(String),
+    /// Re-draft the pull request.
+    Redraft,
+    /// The tap stays open; prints nothing (`closes_the_tap` answered no).
+    RedraftDeclined,
+    /// Hand the landing lease back.
+    HandBackLease,
+}
+
+impl StopAct {
+    /// The line printed for an act that is decided rather than performed —
+    /// `None` for one whose line depends on the forge's answer.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Self::CancelSkippedRed => Some(String::from(
+                "land: cancel skipped — the head is red, so its other runs are not cancelled; a ready push to this branch would supersede them",
+            )),
+            Self::CancelSkippedUnread(sha) => Some(format!(
+                "land: cancel skipped — no CI reading was taken, so {sha} stays ready and its runs are left alone"
+            )),
+            Self::Cancel(_) | Self::Redraft | Self::RedraftDeclined | Self::HandBackLease => None,
+        }
+    }
+}
+
+/// The facts a stop reads before it acts, gathered once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopFacts {
+    /// This lap's verdict.
+    pub seen: Option<TapVerdict>,
+    /// This clone's head now, if it read.
+    pub live_head: Option<String>,
+    /// The tap as read live: lease held, draft state, this lap's verdict.
+    pub tap: Tap,
+}
+
+/// Decide each act of a stop, in order (CLOUD-2996 Q2).
+///
+/// `own` is the last entered row's `on_stop`; `carried` the open carries this
+/// stop runs (fate [`CarryFate::Run`]). A step in both runs once under THIS
+/// lap's guard. A `CancelRuns` only a carry owes runs once per carry, against
+/// the carried sha under the carried verdict. `Redraft` always reads this lap's
+/// verdict and the live tap: a carried `Green` could never re-draft.
+#[must_use]
+pub fn stop_plan(own: &[Step], carried: &[Carry], facts: &StopFacts) -> Vec<StopAct> {
+    let carried_steps: Vec<Step> = carried
+        .iter()
+        .flat_map(|carry| carry.steps.iter().copied())
+        .collect();
+    let mut acts = Vec::new();
+    for step in crate::pipeline::merge_on_stop(&carried_steps, own) {
+        match step {
+            Step::CancelRuns if own.contains(&Step::CancelRuns) => {
+                acts.push(cancel_act(facts.seen, facts.live_head.clone()));
+            }
+            Step::CancelRuns => {
+                for carry in carried.iter().filter(|carry| carry.steps.contains(&step)) {
+                    acts.push(cancel_act(carry.verdict, Some(carry.sha.clone())));
+                }
+            }
+            Step::Redraft => acts.push(if closes_the_tap(&facts.tap) {
+                StopAct::Redraft
+            } else {
+                StopAct::RedraftDeclined
+            }),
+            Step::HandBackLease => acts.push(StopAct::HandBackLease),
+            _ => {}
+        }
+    }
+    acts
+}
+
+fn cancel_act(verdict: Option<TapVerdict>, sha: Option<String>) -> StopAct {
+    if abandons_the_runs(verdict) {
+        return StopAct::Cancel(sha.unwrap_or_default());
+    }
+    if verdict == Some(TapVerdict::Unread) {
+        StopAct::CancelSkippedUnread(sha.unwrap_or_default())
+    } else {
+        StopAct::CancelSkippedRed
+    }
+}
+
+/// Whose base this lap's tree is sitting on when a step answers.
+///
+/// The one fact that decides whether a refused gate is a statement about THIS
+/// branch (CLOUD-1306).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// The branch is replayed onto trunk itself. A gate's refusal is about this
+    /// tree and nothing else.
+    Own,
+    /// The branch is replayed onto a lease holder's unlanded commits — "the main
+    /// that is about to exist". A gate's refusal is about this tree **and** that
+    /// borrowed base, and nothing in the exit code separates them.
+    Borrowed,
+}
+
+impl Basis {
+    /// The basis for a lap whose bet is or is not outstanding.
+    ///
+    /// One place that turns "is a bet live" into this reading, so a caller cannot
+    /// spell the mapping backwards — which on this type would silently invert the
+    /// whole cell it qualifies.
+    #[must_use]
+    pub const fn of(speculating: bool) -> Self {
+        if speculating {
+            Self::Borrowed
+        } else {
+            Self::Own
+        }
+    }
+}
+
+/// Did THIS clone just redden the metered matrix on a base of its own?
+///
+/// The predicate behind the poison cooldown (CLOUD-1797). It is the same cell
+/// [`progress_of`] answers `Stop` for, narrowed by the basis, and each part of
+/// it is load-bearing:
+///
+/// - **`Wait` and `Violation`** is the wait's OWN refusal. Keying on a red
+///   reading alone would fire on a wait that succeeded while a stale red sat in
+///   `seen` — the defect `progress_of`'s own comment records one cell below.
+/// - **`Red`, never `Pending` or `None`.** A could-not-look is not a poisoning,
+///   and a cooldown placed on a network blip holds a clone back over nothing.
+/// - **`Own`, never `Borrowed`.** On a borrowed base the red may be the
+///   speculated base's fault, so charging it here would let a neighbour's bad
+///   tree evict an innocent agent — the asymmetry `charge_the_lap` already
+///   refuses for the same reason.
+///
+/// Pure, and free-standing rather than a branch inside the lap, so the cell can
+/// be decided in a test instead of only through a git resolution and a
+/// filesystem write.
+#[must_use]
+pub const fn poisons_this_clone(
+    step: Step,
+    code: crate::exit::ExitCode,
+    seen: Option<TapVerdict>,
+    basis: Basis,
+) -> bool {
+    matches!(
+        (step, code, seen, basis),
+        (
+            Step::Wait,
+            crate::exit::ExitCode::Violation,
+            Some(TapVerdict::Red),
+            Basis::Own
+        )
+    )
+}
+
+/// [`progress_of`], with a verify whose gate was cancelled for stalling
+/// stopping the landing first (CLOUD-2369): what the lap does next with one
+/// step's whole answer.
+///
+/// `gate_stalled` is its own signal rather than a [`TapVerdict`]: `seen` is the
+/// CI checks reading, latched across steps and read by the tap and the undo, and
+/// a local gate that stalled is not a fact about any check. Only the verify
+/// raises it; the same exit 3 without it is a reclaimed gate, which laps.
+#[must_use]
+pub const fn lap_progress(
+    step: Step,
+    code: crate::exit::ExitCode,
+    gate_stalled: bool,
+    seen: Option<TapVerdict>,
+    basis: Basis,
+) -> Progress {
+    if gate_stalled {
+        Progress::Stop
+    } else {
+        progress_of(step, code, seen, basis)
+    }
 }
 
 /// What a lap does with `code` from `step`.
@@ -2731,123 +4996,6 @@ pub enum Progress {
 /// qualifies — rather than as an `if` in the driver, which is where the last
 /// thing needing per-step room ended up and what the declared pipeline exists to
 /// stop happening again.
-impl Step {
-    /// The phase token this step registers under.
-    ///
-    /// **Written out rather than derived from `Debug`, because the registry is a
-    /// STORE and a rename must not silently move what is in it** (CLOUD-425). A
-    /// reader — `mise run alive`, or `lease::progress_of` comparing a phase to
-    /// the one before it — is matching text another process wrote, possibly by an
-    /// older build. Lower case for the same reason: it is a token, not a label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Replay => "replay",
-            Self::Verify => "verify",
-            Self::Lease => "lease",
-            Self::Ready => "ready",
-            Self::Push => "push",
-            Self::Wait => "wait",
-            Self::FastForward => "fast-forward",
-        }
-    }
-}
-
-/// Whose base this lap's tree is sitting on when a step answers.
-///
-/// The one fact that decides whether a refused gate is a statement about THIS
-/// branch (CLOUD-1306).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Basis {
-    /// The branch is replayed onto trunk itself. A gate's refusal is about this
-    /// tree and nothing else.
-    Own,
-    /// The branch is replayed onto a lease holder's unlanded commits — "the main
-    /// that is about to exist". A gate's refusal is about this tree **and** that
-    /// borrowed base, and nothing in the exit code separates them.
-    Borrowed,
-}
-
-impl Basis {
-    /// The basis for a lap whose bet is or is not outstanding.
-    ///
-    /// One place that turns "is a bet live" into this reading, so a caller cannot
-    /// spell the mapping backwards — which on this type would silently invert the
-    /// whole cell it qualifies.
-    #[must_use]
-    pub const fn of(speculating: bool) -> Self {
-        if speculating {
-            Self::Borrowed
-        } else {
-            Self::Own
-        }
-    }
-}
-
-/// Did THIS clone just redden the metered matrix on a base of its own?
-///
-/// The predicate behind the poison cooldown (CLOUD-1797). It is the same cell
-/// [`progress_of`] answers `Stop` for, narrowed by the basis, and each part of
-/// it is load-bearing:
-///
-/// - **`Wait` and `Violation`** is the wait's OWN refusal. Keying on a red
-///   reading alone would fire on a wait that succeeded while a stale red sat in
-///   `seen` — the defect `progress_of`'s own comment records one cell below.
-/// - **`Red`, never `Pending` or `None`.** A could-not-look is not a poisoning,
-///   and a cooldown placed on a network blip holds a clone back over nothing.
-/// - **`Own`, never `Borrowed`.** On a borrowed base the red may be the
-///   speculated base's fault, so charging it here would let a neighbour's bad
-///   tree evict an innocent agent — the asymmetry `charge_the_lap` already
-///   refuses for the same reason.
-///
-/// Pure, and free-standing rather than a branch inside the lap, so the cell can
-/// be decided in a test instead of only through a git resolution and a
-/// filesystem write.
-//MUTANT-SUITE crates/batten/tests/it/lease_lifecycle.rs
-//MUTANT poison-never-recorded|s@    matches!(@    !matches!(@|a_red_wait_on_this_clones_own_base_is_what_poisons_it
-#[must_use]
-pub const fn poisons_this_clone(
-    step: Step,
-    code: crate::exit::ExitCode,
-    seen: Option<TapVerdict>,
-    basis: Basis,
-) -> bool {
-    matches!(
-        (step, code, seen, basis),
-        (
-            Step::Wait,
-            crate::exit::ExitCode::Violation,
-            Some(TapVerdict::Red),
-            Basis::Own
-        )
-    )
-}
-
-/// [`progress_of`], with a verify whose gate was cancelled for stalling
-/// stopping the landing first (CLOUD-2369): what the lap does next with one
-/// step's whole answer.
-///
-/// `gate_stalled` is its own signal rather than a [`TapVerdict`]: `seen` is the
-/// CI checks reading, latched across steps and read by the tap and the undo, and
-/// a local gate that stalled is not a fact about any check. Only the verify
-/// raises it; the same exit 3 without it is a reclaimed gate, which laps.
-//MUTANT-SUITE crates/batten/src/land.rs
-//MUTANT stall-laps|s@^    if gate_stalled {$@    if false {@|a_stalled_verify_stops_the_landing
-#[must_use]
-pub const fn lap_progress(
-    step: Step,
-    code: crate::exit::ExitCode,
-    gate_stalled: bool,
-    seen: Option<TapVerdict>,
-    basis: Basis,
-) -> Progress {
-    if gate_stalled {
-        Progress::Stop
-    } else {
-        progress_of(step, code, seen, basis)
-    }
-}
-
 #[must_use]
 pub const fn progress_of(
     step: Step,
@@ -2884,6 +5032,15 @@ pub const fn progress_of(
     {
         return Progress::Stop;
     }
+    // AND A FORGE FAULT STOPS, NAMED, where it used to lap (CLOUD-2253 A2). A
+    // wait that took no reading because the forge answered nothing is not a
+    // wait outcome another lap improves: the lap re-asks the same forge. Same
+    // code, told apart by `seen`, as the dead end one cell up.
+    if let (Step::Wait, crate::exit::ExitCode::Internal, Some(TapVerdict::Unread)) =
+        (step, code, seen)
+    {
+        return Progress::Stop;
+    }
     // A REFUSED GATE OVER A BORROWED BASE IS NOT YET THIS BRANCH'S ANSWER.
     //
     // `progress`'s stop cell reasons that "the replay and the gate both answer
@@ -2911,9 +5068,9 @@ pub const fn progress_of(
     // borrowed base, so the same gate runs again over this branch on trunk — and
     // a refusal THERE arrives with `Basis::Own` and stops, carrying the evidence
     // the first refusal lacked. That is one extra local gate run, which costs no
-    // CI matrix at all, to avoid blaming an author for a neighbour's tree. The
-    // driver bounds the repeat under `Bound::SpeculativeRefusals` so a base that
-    // keeps refusing cannot lap forever.
+    // CI matrix at all, to avoid blaming an author for a neighbour's tree. It
+    // cannot repeat: the lap it buys runs on this branch's own base, where a
+    // refusal is `Basis::Own` and stops.
     if let (Step::Verify, crate::exit::ExitCode::Violation, Basis::Borrowed) = (step, code, basis) {
         return Progress::Lap;
     }
@@ -2966,9 +5123,8 @@ pub const fn progress(step: Step, code: crate::exit::ExitCode) -> Progress {
         // claimed the same, and `land.rs`'s own `Refusal::Moved` doc said "WHICH
         // LAPS RATHER THAN STOPPING". So the one self-healing refusal class was
         // the loop's hardest stop: exit 3 on lap 1, after printing that a replay
-        // was coming. `charge_the_lap`'s reclaim arm, `Ledger::reclaimed`,
-        // `Bound::GateReclaims` and `$LAND_MAX_GATE_RECLAIMS` were all
-        // unreachable behind it — a mechanism whose every part existed and whose
+        // was coming. The whole reclaim path was unreachable behind it — a
+        // mechanism whose every part existed and whose
         // entry cell voided it, which is the dead-gate class this repository
         // gates for elsewhere and shipped here.
         (Step::Push | Step::Lease, Violation)
@@ -2996,9 +5152,12 @@ pub const fn progress(step: Step, code: crate::exit::ExitCode) -> Progress {
         // `Verify`'s VIOLATION stops and its could-not-look laps, which is the
         // split the arm above explains: a refused tree is a decision no rebase
         // clears, and a raced base is one a replay fixes.
+        // STOP-ONLY STEPS ARE NEVER WALKED: `Pipeline::validate` refuses one in
+        // `steps`, so no lap reaches these cells. Stop, should one ever be.
         (Step::Replay, Violation | Internal)
         | (Step::Verify | Step::Ready, Violation)
         | (Step::Push | Step::Lease, Internal)
+        | (Step::CancelRuns | Step::Redraft | Step::HandBackLease, _)
         | (_, Usage) => Progress::Stop,
     }
 }
@@ -3072,6 +5231,7 @@ pub enum Readied {
 /// clean is exactly how a retired or renamed gate goes silently dead.
 #[must_use]
 pub fn ready(
+    cache: &crate::config::ParseCache,
     root: &Path,
     gates: &[Vec<String>],
     body: &str,
@@ -3097,9 +5257,14 @@ pub fn ready(
         // stranded ones. CLOUD-748 fixed that for `claim-race-check` by
         // publishing the base into `verify`'s child; this is the same boundary
         // reaching the same reader through its other caller.
-        let Some((code, output)) =
-            crate::exec::piped_argv(root, argv, body, crate::exec::Diagnostics::Keep, published)
-        else {
+        let Some((code, output)) = crate::exec::piped_argv(
+            cache,
+            root,
+            argv,
+            body,
+            crate::exec::Diagnostics::Keep,
+            published,
+        ) else {
             return Readied::Unrunnable { gate };
         };
         if code != 0 {
@@ -3134,49 +5299,6 @@ pub struct Retired {
     pub receipts: usize,
 }
 
-/// The receipt families keyed by BRANCH NAME rather than by sha.
-///
-/// **A sha-keyed receipt dies with its sha and needs no sweep; these do not.**
-/// Each of these records something about a branch's whole filing history, so the
-/// next piece of work to reuse the name would be judged against rows that belong
-/// to the last one (CLOUD-774).
-///
-/// `filed-here-nudged` and `filed-set-nudged` are no longer written: the Stop
-/// ladder stopped withholding its pointers (CLOUD-2078). They stay listed so a
-/// clone that ran an older engine still has its leftovers swept when the branch
-/// lands, rather than keeping them forever.
-/// `unlanded-nudged` was missing once (CLOUD-1390). `unlanded_pointer` writes
-/// `unlanded-nudged.<slug>` under this same directory, keyed by the completion
-/// finding's own fingerprint, and `turn mint ahead` reads it as its
-/// `while_marker`: the claim was told.
-///
-/// **What a missed family costs is a marker that outlives the work it was
-/// about.** Left behind, the next piece of work to reuse the name inherits it,
-/// and is judged as though it had already been told what the last one was.
-///
-/// **`pub(crate)` because a `while_marker` row is validated against it**
-/// (CLOUD-1390). A marker that landing does not sweep is a refusal with no spend:
-/// the row fires, the work lands, the file survives, and the next branch to reuse
-/// the name is denied for a punt it did not commit. `Rule::validate_marker`
-/// refuses that row at load rather than letting the pair drift, which is the same
-/// discipline this list's own header records having needed twice already.
-pub(crate) const BRANCH_KEYED_RECEIPTS: &[&str] = &[
-    "board-writes",
-    "filed-here-nudged",
-    "filed-set-nudged",
-    "unlanded-nudged",
-    "unlanded-spoken",
-    // The Stop refusal's bound and its dispatch excuse (CLOUD-2441): left behind,
-    // a reused branch name would inherit a spent refusal or a free Stop.
-    "unlanded-refused",
-    "land-dispatched",
-    // `pr-open`, minted from `create_pull_request`'s own result: this branch has an
-    // unlanded pull request, so opening a second one is the bundle split
-    // AGENTS.md's "one PR all of it" refuses. Landing sweeps it here, which is what
-    // lets the NEXT branch open its one PR.
-    "pr-open",
-];
-
 /// Retire a branch whose pull request has merged.
 ///
 /// # This is only ever reached from the LANDED path, and that is the whole guard
@@ -3202,10 +5324,17 @@ pub(crate) const BRANCH_KEYED_RECEIPTS: &[&str] = &[
 /// commit the remote deleted. Deleting the remote branch without pruning the
 /// tracking ref manufactures exactly that state.
 #[must_use]
-pub fn retire_branch(root: &Path, remote: &str, branch: &str) -> Retired {
+pub fn retire_branch(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    remote: &str,
+    branch: &str,
+) -> Retired {
     let reference = format!("refs/heads/{branch}");
     let remote_gone = matches!(
-        crate::lease::delete_ref(remote, &reference),
+        crate::lease::delete_ref(fixture, remote, &reference),
         Ok(crate::lease::Outcome::Applied)
     );
     // `tracking_ref`, never a second spelling of it (review of #848). This file
@@ -3214,8 +5343,8 @@ pub fn retire_branch(root: &Path, remote: &str, branch: &str) -> Retired {
     // this site was left on the literal, so the retirement either deleted
     // nothing and reported `Retired.tracking` false, or deleted a ref under
     // another remote entirely.
-    let tracking = tracking_ref(&reference);
-    let tracking_gone = crate::gitwrite::delete_ref(root, &tracking).is_ok();
+    let tracking = crate::lease::tracking_ref(&cache.env(), &reference);
+    let tracking_gone = crate::gitwrite::delete_ref(&cache.env(), root, &tracking).is_ok();
 
     // THE SLUG IS THE STORE'S OWN SPELLING, not a second one. Every writer under
     // `.git/batten-receipts` keys a branch as `branch.replace('/', "-")`, so a
@@ -3235,35 +5364,33 @@ pub fn retire_branch(root: &Path, remote: &str, branch: &str) -> Retired {
     // not need to know which claim was live when each record was written, and
     // asking would be a second authority over a name `record_path` already owns.
     let slug = branch.replace('/', "-");
-    let store = crate::git::git_dir(root).map(|dir| dir.join("batten-receipts"));
+    let store =
+        crate::git::store_git_dir(&cache.env(), root).map(|dir| dir.join("batten-receipts"));
     let receipts = store.map_or(0, |dir| {
-        let Ok(listing) = std::fs::read_dir(&dir) else {
+        let Ok(listing) = files.list(&dir) else {
             return 0;
         };
         listing
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else {
-                    return false;
-                };
+            .into_iter()
+            .filter(|name| {
                 BRANCH_KEYED_RECEIPTS.iter().any(|family| {
                     // `{family}.{slug}` exactly, or `{family}.{slug}.{claim}` —
                     // never `{family}.{slug}-2`, which is a DIFFERENT branch.
                     let stem = format!("{family}.{slug}");
-                    name == stem
+                    *name == stem
                         || name
                             .strip_prefix(&stem)
                             .is_some_and(|rest| rest.starts_with('.'))
                 })
             })
-            .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+            .filter(|name| files.remove_file(&dir.join(name)).is_ok())
             .count()
     });
     // THE RED-HEAD RECORD IS KEYED ITS OWN WAY (`red_head_slug`, injective where
     // the shared slug is not), so it is cleared through its own spelling rather
     // than matched by the prefix sweep above.
-    let receipts = receipts + usize::from(clear_red_head(root, branch).unwrap_or(false));
+    let receipts =
+        receipts + usize::from(clear_red_head(&cache.env(), files, root, branch).unwrap_or(false));
 
     Retired {
         remote: remote_gone,
@@ -3333,8 +5460,18 @@ pub enum Admitted {
 /// **An UNDECLARED set is a pass**, on [`ready`]'s asymmetry: naming no entry
 /// gates is a legitimate configuration, and naming one that cannot run is a dead
 /// gate.
+///
+/// `published` reaches each gate's environment, as [`ready`]'s does: the lap's
+/// engine as `BATTEN_BIN` (CLOUD-2924), so a gate spelling batten through the
+/// consumer's runner does not rebuild-check it.
 #[must_use]
-pub fn admits_the_landing(root: &Path, gates: &[Vec<String>], pr: &str) -> Admitted {
+pub fn admits_the_landing(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    gates: &[Vec<String>],
+    pr: &str,
+    published: &[(String, Option<String>)],
+) -> Admitted {
     for argv in gates {
         let Some(first) = argv.first() else {
             continue;
@@ -3356,9 +5493,14 @@ pub fn admits_the_landing(root: &Path, gates: &[Vec<String>], pr: &str) -> Admit
         // run rather than as this engine's own spelling (review of #848).
         let gate = with_pr.join(" ");
         with_pr.push(pr.to_owned());
-        let Some((code, output)) =
-            crate::exec::piped_argv(root, &with_pr, "", crate::exec::Diagnostics::Keep, &[])
-        else {
+        let Some((code, output)) = crate::exec::piped_argv(
+            cache,
+            root,
+            &with_pr,
+            "",
+            crate::exec::Diagnostics::Keep,
+            published,
+        ) else {
             // AN ADVISORY GATE THAT WILL NOT RUN IS NOT A REFUSAL EITHER, which
             // is the same reading one line down rather than a separate decision:
             // `|| true` swallowed an unrunnable command exactly as it swallowed a
@@ -3377,54 +5519,6 @@ pub fn admits_the_landing(root: &Path, gates: &[Vec<String>], pr: &str) -> Admit
         }
     }
     Admitted::Clear
-}
-
-/// Which bound a charge ran into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bound {
-    /// Never won the lease. The fleet is saturated — and this is the ONE
-    /// exhaustion that has spent no CI at all, which is why a caller reports it
-    /// differently: a `land-lock-check` tells a saturated fleet apart from a
-    /// wedged lease, and they look identical from inside the loop.
-    LeaseWaits,
-    /// The fast-forward bot gave no readable answer. Nothing about the branch is
-    /// wrong and `main` has not moved under it.
-    Unknowns,
-    /// CI failed before reaching a verdict, repeatedly. Past this bound it is not
-    /// a flake any more: the provisioning path is broken, and re-running would
-    /// spend jobs to learn the same thing.
-    Transients,
-    /// The base kept moving out from under the gate. Like [`Bound::LeaseWaits`]
-    /// this has spent NO CI — the gate was reclaimed before it finished, so a
-    /// caller reports it as a trunk moving faster than a gate takes rather than
-    /// as anything wrong with the branch. The remedy is a shorter gate or a
-    /// quieter trunk, never a re-run.
-    GateReclaims,
-    /// The gate refused over a borrowed base, repeatedly (CLOUD-1306).
-    ///
-    /// Like [`Bound::GateReclaims`] this has spent NO CI — `verify` refuses
-    /// before the matrix — so a caller reports it as a speculation that did not
-    /// pay off rather than as a verdict on the branch. **And that is the whole
-    /// reason it is its own bound rather than a lap charge**: the refusals it
-    /// counts are the ones nothing has yet attributed to this tree, so spending
-    /// the general lap budget on them would let a neighbour's poisoned base
-    /// exhaust an innocent branch and then report the exhaustion against it.
-    ///
-    /// The bound is SMALL by design. One lap off the borrowed base is the
-    /// discrimination — the same gate re-runs on trunk and answers with
-    /// [`Basis::Own`] — so a second and third refusal buy progressively less. The
-    /// cost of too few is abandoning a branch whose base merely churned; the cost
-    /// of too many is re-proving somebody else's defect on this agent's clock.
-    SpeculativeRefusals,
-}
-
-/// What a charge decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Charge {
-    /// Inside the bound; the lap goes round again.
-    Lap,
-    /// The bound is spent.
-    Stop(Bound),
 }
 
 /// A lap's accounting.
@@ -3455,20 +5549,8 @@ pub enum Charge {
 /// `mem:workflow/landing-loop` records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Ledger {
-    /// Attempts. Bounded by the caller's lap maximum as a runaway backstop.
-    pub laps: u32,
     /// CI matrices actually bought.
     pub paid: u32,
-    /// Passes that never won the lease.
-    pub lease_waits: u32,
-    /// Passes that got no readable answer from the bot.
-    pub unknowns: u32,
-    /// Runs that failed before reaching a verdict.
-    pub transients: u32,
-    /// Passes whose gate was reclaimed because the base moved under it.
-    pub gate_reclaims: u32,
-    /// Passes whose gate refused over a base borrowed from a lease holder.
-    pub speculative_refusals: u32,
     /// Whether the ready this lap fired has not yet been waited on.
     ///
     /// Taken, not read, by [`Ledger::take_fresh_ready`], so it describes one
@@ -3476,29 +5558,7 @@ pub struct Ledger {
     pub fresh_ready: bool,
 }
 
-//MUTANT-SUITE crates/batten/tests/it/land.rs
-//MUTANT lease-loss-charges-a-lap|s@^        self.laps < budget$@        self.laps.saturating_add(self.lease_waits) < budget@|a_lap_lost_to_the_lease_leaves_the_lap_budget_unchanged
 impl Ledger {
-    /// Open a lap.
-    pub const fn attempt(&mut self) {
-        self.laps = self.laps.saturating_add(1);
-    }
-
-    /// Whether another lap may open under `budget`, counting only the laps that
-    /// were CHARGED (CLOUD-1700).
-    ///
-    /// **THE LOOP READS THIS, NOT ITS OWN INDEX.** The refunds above — a lost
-    /// lease, a reclaimed gate, a speculative refusal — decrement `laps` because
-    /// the pass bought nothing, and each is held to its own bound instead. A loop
-    /// bounded by `1..=budget` ignored every one of them, so two laps lost to
-    /// another branch holding the lease ended the landing having spent nothing,
-    /// and the agent was told to "run this again" — the shell predecessor's
-    /// `charge_wait` refund, retired into a counter nothing read.
-    #[must_use]
-    pub const fn may_open_a_lap(&self, budget: u32) -> bool {
-        self.laps < budget
-    }
-
     /// A matrix was bought. **The one site that increments this.**
     pub const fn bought_a_matrix(&mut self) {
         self.paid = self.paid.saturating_add(1);
@@ -3513,105 +5573,6 @@ impl Ledger {
         fresh
     }
 
-    /// A pass that never won the lease: refund the lap, charge the wait.
-    ///
-    /// The refund is what keeps a saturated fleet from exhausting a budget that
-    /// exists to catch "main moves faster than a lap takes" — and from reporting
-    /// THAT diagnosis, which CLOUD-413 measured being wrong twice over across 24
-    /// laps.
-    pub const fn waited(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.lease_waits = self.lease_waits.saturating_add(1);
-        if self.lease_waits > max {
-            Charge::Stop(Bound::LeaseWaits)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A pass the bot gave no readable answer to.
-    ///
-    /// The same shape as [`Ledger::waited`] for the same reason: the pass spent
-    /// nothing. An unknown re-ask laps, and on an unmoved `main` that lap is free
-    /// by construction — the receipt short-circuits on the unchanged HEAD, the
-    /// head already graded so neither re-fire can fire, and a force-push that
-    /// moves nothing emits no event and buys no run.
-    pub const fn unknown(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.unknowns = self.unknowns.saturating_add(1);
-        if self.unknowns > max {
-            Charge::Stop(Bound::Unknowns)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A pass whose gate was reclaimed because the base moved under it.
-    ///
-    /// **[`Ledger::waited`]'s shape, and now for the same reason it was written**
-    /// (CLOUD-1586). This module's own header named the gap: *"they still miss
-    /// the ordinary case: a lap where `main` moves while the gate runs aborts
-    /// before the ready, buys nothing, and is charged anyway."*
-    ///
-    /// It was survivable while nothing aborted the gate, because the condition
-    /// was discovered only after `verify` had finished and the lap was rare.
-    /// [`verify_raced`] makes it deliberate, and this repository measured the
-    /// condition holding on **~45% of laps** — so the runaway backstop, which
-    /// defaults to TWO, now exhausts on a busy trunk having bought nothing. The
-    /// diagnosis it printed would be "main moves faster than a lap takes", which
-    /// is true and useless: the lap was not the thing that was slow.
-    ///
-    /// **Generous for [`lease_wait_bound`]'s reason, stated in its own words:**
-    /// the pass spent nothing — no matrix, no gate to completion, no push — and
-    /// the thing being waited out is other branches landing. The cost of too many
-    /// is conditional requests against a ref; the cost of too few is giving up on
-    /// a trunk that was moving, which is the queue working.
-    pub const fn reclaimed(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.gate_reclaims = self.gate_reclaims.saturating_add(1);
-        if self.gate_reclaims > max {
-            Charge::Stop(Bound::GateReclaims)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A pass whose gate refused over a borrowed base (CLOUD-1306).
-    ///
-    /// [`Ledger::reclaimed`]'s shape, and the refund is honest for the identical
-    /// reason: `verify` refuses before the matrix, so the pass bought no CI. What
-    /// differs is what the count MEANS. A reclaimed gate is a fact about the
-    /// trunk's pace; this is a refusal nothing has yet attributed to anybody, and
-    /// the next lap — replayed onto trunk rather than onto the holder — is the
-    /// experiment that attributes it.
-    ///
-    /// **Refunding the lap is what stops a neighbour's defect exhausting this
-    /// branch.** Charged to `laps`, a poisoned base would spend an innocent
-    /// branch's runaway backstop and the exhaustion would then be reported
-    /// against the branch, which is the misattribution this whole cell exists to
-    /// end — one bound lower down instead of one cell higher up.
-    pub const fn speculative_refusal(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.speculative_refusals = self.speculative_refusals.saturating_add(1);
-        if self.speculative_refusals > max {
-            Charge::Stop(Bound::SpeculativeRefusals)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// A run that failed before reaching a verdict.
-    pub const fn transient(&mut self, max: u32) -> Charge {
-        self.laps = self.laps.saturating_sub(1);
-        self.transients = self.transients.saturating_add(1);
-        if self.transients > max {
-            Charge::Stop(Bound::Transients)
-        } else {
-            Charge::Lap
-        }
-    }
-
-    /// What a refusal may honestly say was spent.
     #[must_use]
     pub const fn spent(&self) -> u32 {
         self.paid
@@ -3734,12 +5695,13 @@ pub fn worthless(spending: &[Spending], fanin: &FanIn) -> (Vec<Spending>, u32) {
 /// the caller is on its way to reporting the real failure, and a cleanup step
 /// that could not reach the forge must not replace that message with its own.
 #[must_use]
-pub fn spending(repo: &str, sha: &str) -> Option<Vec<Spending>> {
+pub fn spending(fixture: &crate::rest::Fixture, repo: &str, sha: &str) -> Option<Vec<Spending>> {
     let answer = crate::rest::get(
+        fixture,
         &format!("repos/{repo}/actions/runs?head_sha={sha}&per_page=100"),
         None,
     )?;
-    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok()?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()?;
     let runs = document.get("workflow_runs")?.as_array()?;
     Some(
         runs.iter()
@@ -3759,9 +5721,9 @@ pub fn spending(repo: &str, sha: &str) -> Option<Vec<Spending>> {
 
 /// The forge as [`abandon_with`] reaches it: the runs still spending on a head,
 /// and one run's cancellation — both `(repo, sha-or-run)`.
-pub type Forge = (
-    fn(&str, &str) -> Option<Vec<Spending>>,
-    fn(&str, &str) -> crate::rest::Posted,
+pub type Forge<'a> = (
+    &'a dyn Fn(&str, &str) -> Option<Vec<Spending>>,
+    &'a dyn Fn(&str, &str) -> crate::rest::Posted,
 );
 
 /// Cancel every run a red verdict made worthless, sparing the fan-in's.
@@ -3774,8 +5736,15 @@ pub type Forge = (
 /// has, so the blast radius is one push's worth of runs by construction rather
 /// than by filtering — the same argument the lease guard's own cancel carries.
 #[must_use]
-pub fn abandon(repo: &str, sha: &str, fanin: &FanIn) -> Abandoned {
-    abandon_with(repo, sha, fanin, (spending, crate::lease::cancel_run))
+pub fn abandon(fixture: &crate::rest::Fixture, repo: &str, sha: &str, fanin: &FanIn) -> Abandoned {
+    abandon_with(
+        repo,
+        sha,
+        fanin,
+        (&|repo, sha| spending(fixture, repo, sha), &|repo, run| {
+            crate::lease::cancel_run(fixture, repo, run)
+        }),
+    )
 }
 
 /// [`abandon`] over a forge handed in, so the suite tests which runs are
@@ -3870,24 +5839,27 @@ pub fn closes_the_tap(state: &Tap) -> bool {
 /// **`Stale` is `None`, and that is the load-bearing arm.** The staleness arm
 /// won the race, so the green arm was voided UNREAD — no checks reading was
 /// taken, and [`closes_the_tap`] must not be handed a verdict nobody looked up.
-/// `Unanswered` is the opposite case and must not be collapsed into it: the
-/// green arm asked its full count and never saw a terminal answer, which IS a
-/// reading, and is precisely what `Pending` means.
+/// The pull request's own end — its head moved, or it closed — is `None` for
+/// the same reason: the checks were not read to an answer.
 ///
-/// Pure, and separate from [`wait`] for the reason [`worthless`] is separate
+/// Pure, and separate from [`wait_reading`] for the reason [`worthless`] is separate
 /// from [`abandon`]: the mapping is the decision, and a decision reachable only
 /// through a network call is a decision nothing tests.
-//MUTANT-SUITE crates/batten/tests/it/land_lap.rs
-//MUTANT unread-wait-reads-as-pending|s@        Waited::Unread => Some(TapVerdict::Unread),@        Waited::Unread => Some(TapVerdict::Pending),@|an_unread_wait_neither_re_drafts_nor_cancels
 #[must_use]
 pub const fn tap_verdict(waited: &Waited) -> Option<TapVerdict> {
     match waited {
         Waited::Green { .. } => Some(TapVerdict::Green),
         Waited::Red { .. } => Some(TapVerdict::Red),
-        Waited::Unanswered => Some(TapVerdict::Pending),
-        Waited::Unread => Some(TapVerdict::Unread),
+        // A FAULT IS UNREAD (CLOUD-2253 A2): a refused read and a forge that
+        // answered nothing both took no reading of the checks, so neither
+        // re-drafts the head nor cancels its runs.
+        Waited::Unread | Waited::Refused { .. } => Some(TapVerdict::Unread),
+        // THE PULL REQUEST ENDED THE WAIT, not the checks: no reading was taken
+        // to re-draft on. A moved head's runs on this sha are waste, which the
+        // undo's `None` already reads as abandon. A stale base likewise took no
+        // reading of this head's checks.
+        Waited::Moved { .. } | Waited::Closed | Waited::Stale { .. } => None,
         Waited::DeadEnd { .. } => Some(TapVerdict::DeadEnd),
-        Waited::Stale { .. } => None,
     }
 }
 
@@ -3931,6 +5903,34 @@ pub enum TapVerdict {
 }
 
 impl TapVerdict {
+    /// The lap record's token for this verdict (a carry line's column).
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Green => "green",
+            Self::Red => "red",
+            Self::Pending => "pending",
+            Self::DeadEnd => "dead-end",
+            Self::Unread => "unread",
+        }
+    }
+
+    /// The verdict a record token names.
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        [
+            Self::Green,
+            Self::Red,
+            Self::Pending,
+            Self::DeadEnd,
+            Self::Unread,
+        ]
+        .into_iter()
+        .find(|verdict| verdict.token() == token)
+    }
+}
+
+impl TapVerdict {
     /// Narrow a full verdict to the three the tap reads.
     #[must_use]
     pub fn of(verdict: &crate::checks_green::Verdict) -> Self {
@@ -3949,9 +5949,9 @@ impl TapVerdict {
 /// which state they described, and the node id is only ever wanted in order to
 /// change the state this same read reported.
 #[must_use]
-pub fn draft_state(repo: &str, pr: &str) -> Option<Readiness> {
-    let answer = crate::rest::get(&format!("repos/{repo}/pulls/{pr}"), None)?;
-    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok()?;
+pub fn draft_state(fixture: &crate::rest::Fixture, repo: &str, pr: &str) -> Option<Readiness> {
+    let answer = crate::rest::get(fixture, &format!("repos/{repo}/pulls/{pr}"), None)?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()?;
     let draft = document.get("draft")?.as_bool()?;
     let node = document.get("node_id")?.as_str()?.to_owned();
     // FROM THE SAME DOCUMENT, so it costs no round trip and cannot describe a
@@ -3997,8 +5997,9 @@ pub struct Readiness {
 /// on an exit path, and a tap that could not close must not replace the real
 /// diagnosis with its own.
 #[must_use]
-pub fn redraft(repo: &str, pr: &str, node: &str) -> bool {
+pub fn redraft(fixture: &crate::rest::Fixture, repo: &str, pr: &str, node: &str) -> bool {
     mutate(
+        fixture,
         repo,
         pr,
         node,
@@ -4008,8 +6009,9 @@ pub fn redraft(repo: &str, pr: &str, node: &str) -> bool {
 }
 
 #[must_use]
-pub fn mark_ready(repo: &str, pr: &str, node: &str) -> bool {
+pub fn mark_ready(fixture: &crate::rest::Fixture, repo: &str, pr: &str, node: &str) -> bool {
     mutate(
+        fixture,
         repo,
         pr,
         node,
@@ -4026,14 +6028,22 @@ pub fn mark_ready(repo: &str, pr: &str, node: &str) -> bool {
 /// `pulls/{n}/ccr/{route}` instead, so a lap there could never ready or
 /// re-draft. Off that proxy the route does not exist and answers non-2xx, so
 /// the fallback costs one refused call and changes no verdict.
-fn mutate(repo: &str, pr: &str, node: &str, query: &str, route: &str) -> bool {
-    let body = serde_json::json!({ "query": query, "variables": { "id": node } });
-    if graphql_took(crate::rest::post_json("graphql", &body).as_ref()) {
+fn mutate(
+    fixture: &crate::rest::Fixture,
+    repo: &str,
+    pr: &str,
+    node: &str,
+    query: &str,
+    route: &str,
+) -> bool {
+    let body = batten_facts::json::json!({ "query": query, "variables": { "id": node } });
+    if graphql_took(crate::rest::post_json(fixture, "graphql", &body).as_ref()) {
         return true;
     }
     crate::rest::post_json(
+        fixture,
         &format!("repos/{repo}/pulls/{pr}/ccr/{route}"),
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .is_some_and(|answer| (200..300).contains(&answer.status))
 }
@@ -4050,8 +6060,107 @@ fn graphql_took(answer: Option<&crate::rest::Answer>) -> bool {
     if !(200..300).contains(&answer.status) {
         return false;
     }
-    serde_json::from_str::<serde_json::Value>(&answer.body)
+    batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body)
         .is_ok_and(|document| document.get("errors").is_none())
+}
+
+/// What one lap's rows hand the rows after them, held by the run (CLOUD-2904
+/// AU30): never a process slot, so two runs in one process never read each
+/// other's fetch or reading.
+#[derive(Debug, Default)]
+pub struct LapMemo {
+    /// The tracking ref this lap's `BetSettled` precheck already advanced
+    /// (CLOUD-2253 A8): forgotten at the start of every such precheck and taken
+    /// by the Replay after it, so it never outlives the row that fetched it.
+    advanced: std::sync::Mutex<Option<String>>,
+    /// The check-runs reading Ready took, kept for the Wait over the same head
+    /// (CLOUD-2253 A7): `(repo, sha, reading)`. Cleared by every Ready and taken
+    /// by the Wait.
+    reading: std::sync::Mutex<Option<(String, String, crate::rest::Answer)>>,
+    /// The engine this lap runs, and the engine-source digest it was built
+    /// from: set when the lap starts, and replaced when a lap rebuilds the
+    /// engine after a replay moved it (CLOUD-2783).
+    engine: std::sync::Mutex<Option<(std::path::PathBuf, String)>>,
+    /// How this run answers whether a binary was built from a tree, where it
+    /// does not run the binary's `--version`: unset, the binary is asked.
+    attested: std::sync::OnceLock<fn(&std::path::Path, &str) -> bool>,
+}
+
+impl LapMemo {
+    /// A memo holding nothing.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            advanced: std::sync::Mutex::new(None),
+            reading: std::sync::Mutex::new(None),
+            engine: std::sync::Mutex::new(None),
+            attested: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The engine this lap runs and the digest it was built from.
+    #[must_use]
+    pub const fn engine(&self) -> &std::sync::Mutex<Option<(std::path::PathBuf, String)>> {
+        &self.engine
+    }
+
+    /// This run's answer to whether a binary attests a tree, if it was given
+    /// one instead of asking the binary.
+    #[must_use]
+    pub fn attested(&self) -> Option<fn(&std::path::Path, &str) -> bool> {
+        self.attested.get().copied()
+    }
+
+    /// Answer attestation with `answer` for this run, never by running the
+    /// binary: a case's stand-in, as a forge stand-in answers a fetch.
+    #[cfg(test)]
+    pub fn answer_attestation(&self, answer: fn(&std::path::Path, &str) -> bool) {
+        let _ = self.attested.set(answer);
+    }
+
+    /// Run `fetch`, which answers the tip or could-not-look, only when this
+    /// precheck has not already advanced `tracking`; record a fetch that answered.
+    pub fn advance_with(&self, tracking: &str, fetch: impl FnOnce() -> Option<String>) {
+        let Ok(mut advanced) = self.advanced.lock() else {
+            return;
+        };
+        if advanced.as_deref() == Some(tracking) {
+            return;
+        }
+        if fetch().is_some() {
+            *advanced = Some(tracking.to_owned());
+        }
+    }
+
+    /// Forget any advance an earlier precheck made: a new row reads a new trunk.
+    pub fn forget_advance(&self) {
+        if let Ok(mut advanced) = self.advanced.lock() {
+            *advanced = None;
+        }
+    }
+
+    /// Whether this precheck already advanced `tracking`, consuming the answer.
+    pub fn take_advanced(&self, tracking: &str) -> bool {
+        self.advanced
+            .lock()
+            .ok()
+            .and_then(|mut advanced| advanced.take())
+            .is_some_and(|advanced| advanced == tracking)
+    }
+
+    /// Keep `kept` for the next Wait, or clear the slot with `None`.
+    pub fn keep_reading(&self, kept: Option<(String, String, crate::rest::Answer)>) {
+        if let Ok(mut slot) = self.reading.lock() {
+            *slot = kept;
+        }
+    }
+
+    /// Take Ready's reading if it is of `sha` in `repo`. A reading of another
+    /// head — a push moved it since — is dropped, never handed over.
+    pub fn take_reading(&self, repo: &str, sha: &str) -> Option<crate::rest::Answer> {
+        let taken = self.reading.lock().ok()?.take()?;
+        (taken.0 == repo && taken.1 == sha).then_some(taken.2)
+    }
 }
 
 /// What readying this head would buy.
@@ -4166,14 +6275,26 @@ mod mutate_tests {
 mod forge_tests {
     use super::*;
 
+    /// A LAP ON AN UNPUSHED HEAD IS NOT MOVED BY ITS OWN TRACKING REF (9 Dec).
+    ///
+    /// Fails by: a tip the lap's commit contains read as a newer pushed head,
+    /// which restarted the lap forever; or a real newer tip missed.
+    #[test]
+    fn only_a_tip_the_lap_does_not_contain_moves_it() {
+        assert!(!moved_past("a", "a", true), "the same commit");
+        assert!(!moved_past("a", "b", true), "a tip behind an unpushed head");
+        assert!(moved_past("a", "b", false), "a newer pushed head");
+    }
+    #[cfg(test)]
     #[test]
     fn a_draft_state_mutation_takes_by_graphql_or_else_by_the_proxy_route() {
         let took =
             crate::rest::routed("land-mutate-graphql", &[("graphql", 200, r#"{"data":{}}"#)]);
-        crate::rest::with_fixture(&took, || {
-            assert!(redraft("o/r", "7", "N"));
-            assert!(mark_ready("o/r", "7", "N"));
-        });
+        {
+            let fixture = crate::rest::Fixture::at(&took);
+            assert!(redraft(&fixture, "o/r", "7", "N"));
+            assert!(mark_ready(&fixture, "o/r", "7", "N"));
+        };
         assert!(crate::rest::asked(&took).contains("graphql"));
         let routed = crate::rest::routed(
             "land-mutate-route",
@@ -4183,14 +6304,16 @@ mod forge_tests {
                 ("pulls/7/ccr/ready_for_review", 500, "{}"),
             ],
         );
-        crate::rest::with_fixture(&routed, || {
-            assert!(redraft("o/r", "7", "N"));
-            assert!(!mark_ready("o/r", "7", "N"));
-        });
+        {
+            let fixture = crate::rest::Fixture::at(&routed);
+            assert!(redraft(&fixture, "o/r", "7", "N"));
+            assert!(!mark_ready(&fixture, "o/r", "7", "N"));
+        };
         let refused = crate::rest::routed("land-mutate-refused", &[("graphql", 403, "{}")]);
-        crate::rest::with_fixture(&refused, || {
-            assert!(!redraft("o/r", "7", "N"));
-        });
+        {
+            let fixture = crate::rest::Fixture::at(&refused);
+            assert!(!redraft(&fixture, "o/r", "7", "N"));
+        };
     }
 
     #[test]
@@ -4206,17 +6329,18 @@ mod forge_tests {
                 ("pulls/8", 200, r#"{"draft":true}"#),
             ],
         );
-        crate::rest::with_fixture(&dir, || {
+        {
+            let fixture = crate::rest::Fixture::at(&dir);
             assert_eq!(
-                draft_state("o/r", "7"),
+                draft_state(&fixture, "o/r", "7"),
                 Some(Readiness {
                     draft: true,
                     node: String::from("N"),
                     head: String::from("h"),
                 })
             );
-            assert_eq!(draft_state("o/r", "8"), None);
-        });
+            assert_eq!(draft_state(&fixture, "o/r", "8"), None);
+        };
     }
 
     #[test]
@@ -4238,8 +6362,9 @@ mod forge_tests {
                 ("runs/12/cancel", 409, ""),
             ],
         );
-        crate::rest::with_fixture(&dir, || {
-            let running = spending("o/r", "s").expect("a listing");
+        {
+            let fixture = crate::rest::Fixture::at(&dir);
+            let running = spending(&fixture, "o/r", "s").expect("a listing");
             assert_eq!(
                 running
                     .iter()
@@ -4248,7 +6373,12 @@ mod forge_tests {
                 vec![("11", "ci.yml"), ("12", "lint.yml"), ("13", "final.yml")]
             );
             assert_eq!(
-                abandon("o/r", "s", &FanIn::from_workflow_path("final.yml")),
+                abandon(
+                    &fixture,
+                    "o/r",
+                    "s",
+                    &FanIn::from_workflow_path("final.yml")
+                ),
                 Abandoned {
                     cancelled: 1,
                     spared: 1,
@@ -4256,10 +6386,10 @@ mod forge_tests {
                 }
             );
             assert_eq!(
-                abandon("o/r", "s", &FanIn::from_workflow_path("")),
+                abandon(&fixture, "o/r", "s", &FanIn::from_workflow_path("")),
                 Abandoned::NONE
             );
-        });
+        };
         assert!(!crate::rest::asked(&dir).contains("runs/13/cancel"));
     }
 
@@ -4267,6 +6397,30 @@ mod forge_tests {
 
     fn reading(body: &str) -> crate::rest::Answer {
         super::mutate_tests::answer(200, body)
+    }
+
+    /// A forge read that never answers: parks its thread for good.
+    fn never_answers(
+        _: &crate::rest::Fixture,
+        _: &crate::main_watch::Config,
+        _: Option<&str>,
+    ) -> Option<crate::rest::Answer> {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// Fails by: `read_until_stopped` waiting on its read whatever the race
+    /// did, so a decided race joins on a forge that never answers and this
+    /// case never returns (the dirty-checkout lap's hang, 9 Dec).
+    #[test]
+    fn a_decided_race_abandons_a_trunk_read_in_flight() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let fixture = crate::rest::Fixture::live();
+        assert!(
+            super::read_until_stopped((&fixture, &trunk_at(1)), None, &stop, &never_answers)
+                .is_none()
+        );
     }
 
     /// The trunk `main` of `o/r`, replayed onto [`BASE`], polled every
@@ -4291,11 +6445,32 @@ mod forge_tests {
         )
     }
 
+    /// What a race reads besides the checks: Ready's reading, the pull
+    /// request's, and the head's check suites (CLOUD-2253 A2, A7).
+    #[derive(Default)]
+    struct Beside {
+        primed: Option<crate::rest::Answer>,
+        pull: Option<String>,
+        suites: Vec<String>,
+    }
+
     /// One race over `answers` (the checks arm's reads, the last repeating), a
     /// trunk that never moves, and a pause that only records: the verdict, the
-    /// red reading, and every pause asked for, the checks arm's at 7s and the
-    /// trunk arm's at 9s.
-    fn race(answers: &[String], asks: u32, fresh_ready: bool) -> (Waited, RedReading, Vec<f64>) {
+    /// red reading, and every pause the checks arm asked for (7s; the trunk
+    /// arm's 9s pauses race it and are not counted).
+    fn race(answers: &[String], fresh_ready: bool) -> (Waited, RedReading, Vec<f64>) {
+        let (waited, red, paused, _) = race_beside(answers, fresh_ready, Beside::default());
+        (waited, red, paused)
+    }
+
+    /// [`race`] with `beside` read too, and how many times the checks arm
+    /// actually read the forge. A single answer may carry a status of its own
+    /// as `"<status> <body>"`.
+    fn race_beside(
+        answers: &[String],
+        fresh_ready: bool,
+        beside: Beside,
+    ) -> (Waited, RedReading, Vec<f64>, usize) {
         let config = crate::pr_watch::Config {
             sha: String::from("s"),
             repo: String::from("o/r"),
@@ -4313,52 +6488,329 @@ mod forge_tests {
         let paused = std::sync::Mutex::new(Vec::new());
         let checks = |_: Option<&str>| {
             let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Some(reading(&answers[n.min(answers.len() - 1)]))
+            let answer = &answers[n.min(answers.len() - 1)];
+            Some(match answer.split_once(' ') {
+                Some((status, body)) if status.parse::<u16>().is_ok() => {
+                    super::mutate_tests::answer(status.parse().unwrap(), body)
+                }
+                _ => reading(answer),
+            })
         };
-        let trunk_read =
-            |_: Option<&str>| Some(reading(&format!(r#"{{"object":{{"sha":"{BASE}"}}}}"#)));
-        let pause = |seconds: f64, _: &std::sync::atomic::AtomicBool| {
-            paused.lock().unwrap().push(seconds);
+        // A RACE NO ARM ENDS FAILS RATHER THAN HANGS: with no ask count left in
+        // the wait, a regression would spin forever, so the trunk "moves" after
+        // far more asks than any case makes and the verdict assertion names it.
+        // Its asks are paced on the checks arm's (the pause below), so the count
+        // is the checks arm's too.
+        let trunk_asked = std::sync::atomic::AtomicUsize::new(0);
+        let trunk_read = |_: Option<&str>| {
+            let n = trunk_asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let sha = if n > 100_000 { "runaway" } else { BASE };
+            Some(reading(&format!(r#"{{"object":{{"sha":"{sha}"}}}}"#)))
+        };
+        // THE TRUNK ARM PACES ON THE CHECKS ARM, NOT ON A CLOCK (CLOUD-2253 A2):
+        // a no-op pause let it spin past the runaway guard while the checks arm
+        // was still on an honest ask (`Stale { base: "runaway" }` at 82e566618).
+        // It asks again only once the checks arm has, or once the race is
+        // decided, so it reaches the guard only behind a checks arm that ran away.
+        let pause = |seconds: f64, decided: &std::sync::atomic::AtomicBool| {
+            if (seconds - 7.0).abs() < f64::EPSILON {
+                paused.lock().unwrap().push(seconds);
+                return;
+            }
+            let seen = asked.load(std::sync::atomic::Ordering::Relaxed);
+            while asked.load(std::sync::atomic::Ordering::Relaxed) == seen
+                && !decided.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                std::thread::yield_now();
+            }
+        };
+        let Beside {
+            primed,
+            pull: pull_body,
+            suites: suite_bodies,
+        } = beside;
+        let pull = |_: Option<&str>| pull_body.as_deref().map(reading);
+        let suites_asked = std::sync::atomic::AtomicUsize::new(0);
+        let suites = |_: Option<&str>| {
+            let n = suites_asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            suite_bodies
+                .get(n.min(suite_bodies.len().saturating_sub(1)))
+                .map(|body| reading(body))
         };
         let (waited, red) = raced(
             (&config, &roster, &trunk),
-            (asks, fresh_ready),
+            fresh_ready,
             &|_| {},
             &mut Vec::new(),
             &Waiting {
                 checks: &checks,
                 trunk: &trunk_read,
                 pause: &pause,
+                primed,
+                pull: pull_body.is_some().then_some(&pull as Reader<'_>),
+                suites: (!suite_bodies.is_empty()).then_some(&suites as Reader<'_>),
             },
         )
         .unwrap();
-        let mut paused = paused.into_inner().unwrap();
-        paused.sort_by(f64::total_cmp);
-        (waited, red, paused)
+        let paused = paused.into_inner().unwrap();
+        (
+            waited,
+            red,
+            paused,
+            asked.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
+    /// READY'S READING ANSWERS THE WAIT'S FIRST ASK (CLOUD-2253 A7): a green
+    /// head Ready already read is green without reading the forge again, and a
+    /// pending one reads only from the second ask on.
+    ///
+    /// Fails by: the reading Ready took thrown away and the forge read twice
+    /// for one fact.
+    #[test]
+    fn ready_s_reading_answers_the_first_ask() {
+        let primed = |answer: &str| Beside {
+            primed: Some(reading(answer)),
+            ..Beside::default()
+        };
+        let (waited, _, _, asked) =
+            race_beside(&[check("", 1)], false, primed(&check("success", 1)));
+        assert!(matches!(waited, Waited::Green { .. }), "{waited:?}");
+        assert_eq!(asked, 0, "the forge was not read again");
+        let (_, _, _, asked) = race_beside(&[check("success", 1)], false, primed(&check("", 1)));
+        assert_eq!(asked, 1, "every ask after the first reads the forge");
+        let (_, _, _, asked) = race_beside(
+            &[check("", 1), check("success", 1)],
+            false,
+            Beside::default(),
+        );
+        assert_eq!(asked, 2, "unprimed, every ask reads");
+    }
+
+    /// The checks arm pauses between asks and never after the answer that
+    /// ends the wait.
     #[test]
     fn each_arm_pauses_between_its_asks_and_never_after_the_last() {
-        let (waited, _, paused) = race(&[check("", 1)], 3, false);
-        assert_eq!(waited, Waited::Unanswered);
-        assert_eq!(paused, vec![7.0, 7.0, 9.0, 9.0]);
+        let (waited, _, paused) = race(&[check("", 1), check("", 1), check("success", 1)], false);
+        assert!(matches!(waited, Waited::Green { .. }), "{waited:?}");
+        assert_eq!(paused, vec![7.0, 7.0]);
+    }
+
+    /// NO ASK COUNT ENDS THE WAIT (CLOUD-2253 A2): a matrix running for more
+    /// asks than the 3600 the wait once allowed is still waited on, and its
+    /// green answers. The end is the event, never a budget.
+    ///
+    /// Fails by: any count of asks ending a wait whose runs are still coming,
+    /// which abandoned every CI path longer than the budget.
+    #[test]
+    fn a_wait_outlasts_any_former_ask_budget() {
+        let mut answers = vec![check("", 1); 3_601];
+        answers.push(check("success", 1));
+        let (waited, _, _, asked) = race_beside(&answers, false, Beside::default());
+        assert!(matches!(waited, Waited::Green { .. }), "{waited:?}");
+        assert_eq!(asked, 3_602);
+    }
+
+    /// A REFUSED READ IS A FAULT, NAMED ON THE FIRST ASK (CLOUD-2253 A2): a
+    /// `401` is the credential, never a reading to wait out, and the fault
+    /// neither re-drafts the head nor cancels its runs.
+    ///
+    /// Fails by: a refused credential polled until something else ends the
+    /// wait, or read as a pending verdict.
+    #[test]
+    fn a_refused_read_is_a_named_fault_on_the_first_ask() {
+        let (waited, _, _, asked) =
+            race_beside(&[String::from("401 {}")], false, Beside::default());
+        assert_eq!(waited, Waited::Refused { status: 401 });
+        assert_eq!(asked, 1);
+        let seen = tap_verdict(&waited);
+        assert!(!abandons_the_runs(seen), "no run is cancelled");
+        let tap = Tap {
+            landed: false,
+            singleton_held: true,
+            is_draft: Some(false),
+            verdict: seen,
+        };
+        assert!(!closes_the_tap(&tap), "the head is not re-drafted");
+        let (waited, _, _, _) = race_beside(
+            &[String::from("500 {}"), check("success", 1)],
+            false,
+            Beside::default(),
+        );
+        assert!(
+            matches!(waited, Waited::Green { .. }),
+            "a server error is could-not-look, asked again: {waited:?}"
+        );
+    }
+
+    /// THE PULL REQUEST'S OWN END ENDS THE WAIT (CLOUD-2253 A2): its head moving
+    /// off the waited sha, or no open pull request for the branch.
+    ///
+    /// Fails by: a wait outliving the pull request it was about.
+    #[test]
+    fn the_pull_request_moving_or_closing_ends_the_wait() {
+        let pull = |body: &str| Beside {
+            pull: Some(body.to_owned()),
+            ..Beside::default()
+        };
+        let (waited, _, _, _) = race_beside(&[check("", 1)], false, pull("[]"));
+        assert_eq!(waited, Waited::Closed);
+        let (waited, _, _, _) = race_beside(
+            &[check("", 1)],
+            false,
+            pull(r#"[{"number":7,"head":{"sha":"t"}}]"#),
+        );
+        assert_eq!(
+            waited,
+            Waited::Moved {
+                head: String::from("t")
+            }
+        );
+        let (waited, _, _, _) = race_beside(
+            &[check("", 1), check("success", 1)],
+            false,
+            pull(r#"[{"number":7,"head":{"sha":"s"}}]"#),
+        );
+        assert!(
+            matches!(waited, Waited::Green { .. }),
+            "an open pull request still at the sha keeps the wait: {waited:?}"
+        );
+    }
+
+    /// A REQUIRED NAME NO WORKFLOW EMITS IS DECIDED ON REGISTRATION (CLOUD-2253
+    /// A2): every check suite on the head registered and concluded, the name
+    /// still without a run, is a dead end naming it — and a suite still running
+    /// keeps the wait.
+    ///
+    /// Fails by: a name no workflow emits waited on forever, or one refused
+    /// while a suite that may emit it is still running.
+    #[test]
+    fn a_required_name_no_workflow_emits_is_a_dead_end_once_the_suites_conclude() {
+        let other = r#"{"check_runs":[{"status":"completed","conclusion":"success","name":"other","id":1}]}"#;
+        let suite = |id: u64, status: &str| {
+            format!(r#"{{"check_suites":[{{"id":{id},"status":"{status}"}}]}}"#)
+        };
+        let (waited, _, _, asked) = race_beside(
+            &[other.to_owned()],
+            false,
+            Beside {
+                suites: vec![suite(1, "in_progress"), suite(1, "completed")],
+                ..Beside::default()
+            },
+        );
+        assert_eq!(asked, 2, "the running suite kept the wait one ask");
+        assert_eq!(
+            waited,
+            Waited::DeadEnd {
+                findings: vec![crate::checks_green::Finding {
+                    check: String::from("ci"),
+                    conclusion: String::from("never-emitted"),
+                }]
+            }
+        );
+        let mut before = None;
+        let closed = Some((std::collections::BTreeSet::from([1]), true));
+        assert!(
+            !never_emitted(closed.clone(), true, &mut before),
+            "after a fresh ready, the first reading is the draft-era suites"
+        );
+        assert!(
+            !never_emitted(closed, true, &mut before),
+            "no new suite yet"
+        );
+        let fresh = Some((std::collections::BTreeSet::from([1, 2]), true));
+        assert!(never_emitted(fresh, true, &mut before));
+        let mut unused = None;
+        assert!(
+            !never_emitted(
+                Some((std::collections::BTreeSet::new(), true)),
+                false,
+                &mut unused
+            ),
+            "no suite at all is no registration"
+        );
     }
 
     #[test]
     fn a_red_verdict_carries_the_failed_run_it_was_read_over() {
-        let (waited, red, _) = race(&[check("failure", 5)], 3, false);
+        let (waited, red, _) = race(&[check("failure", 5)], false);
         assert!(matches!(waited, Waited::Red { .. }), "{waited:?}");
         assert_eq!(red.failed, vec![(5, String::from("ci"))]);
     }
 
     #[test]
     fn a_dead_end_after_a_fresh_ready_waits_for_the_ready_s_own_run() {
-        let (waited, _, _) = race(&[check("skipped", 1)], 2, false);
+        let (waited, _, _) = race(&[check("skipped", 1)], false);
         assert!(matches!(waited, Waited::DeadEnd { .. }), "{waited:?}");
-        let (waited, _, _) = race(&[check("skipped", 1)], 2, true);
-        assert_eq!(waited, Waited::Unanswered);
-        let (waited, _, _) = race(&[check("skipped", 1), check("skipped", 2)], 3, true);
+        let (waited, _, _, asked) = race_beside(
+            &[
+                check("skipped", 1),
+                check("skipped", 1),
+                check("skipped", 2),
+            ],
+            true,
+            Beside::default(),
+        );
         assert!(matches!(waited, Waited::DeadEnd { .. }), "{waited:?}");
+        assert_eq!(
+            asked, 3,
+            "believed only once the ready's own run registered"
+        );
+    }
+
+    /// A GATE UNDER THE DISK FLOOR IS STOPPED WITH A VERDICT (CLOUD-3018): the
+    /// stall arm reads the volume with the red slot and cancels the gate below
+    /// the floor, naming both numbers; at or above it, it reads nothing.
+    ///
+    /// Fails by: no disk reading in the arm, so a lap writes on until the volume
+    /// is full and dies with no verdict.
+    #[test]
+    fn a_gate_under_the_disk_floor_is_stopped_naming_the_disk() {
+        let stall = Stall {
+            git_dir: crate::scratch::scratch("land-disk-floor"),
+            pid: 0,
+            beat: std::time::Duration::from_secs(30),
+            red_every: RED_EVERY,
+            beats: 0,
+            progress: |_, _| None,
+            red: |_, _| None,
+            disk: Some(DiskFloor {
+                floor_mb: 1000,
+                free_mb: |_, _| Some(500),
+                host_env: batten_ambient::host::HostEnv::default().sealed(),
+            }),
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (raced, won) = std::sync::mpsc::channel();
+        let (cancelled, _reclaimed) = std::sync::mpsc::channel();
+        let arms = Arms {
+            raced,
+            cancelled,
+            stop: &stop,
+            bell: &Bell::default(),
+        };
+        batten_ambient::runtime::shared()
+            .expect("a runtime")
+            .block_on(stall_arm(&stall.git_dir, &stall, None, &arms));
+        drop(arms);
+        let disk = won.try_iter().find_map(|answer| match answer {
+            Raced::Disk(free, floor) => Some((free, floor)),
+            _ => None,
+        });
+        assert_eq!(
+            disk,
+            Some((500, 1000)),
+            "the arm stops the gate under the floor"
+        );
+        assert_eq!(below_floor(Some(1000), 1000), None);
+        assert_eq!(below_floor(None, 1000), None);
+        let Refusal::Environment { remedy } = disk_refusal(500, 1000) else {
+            panic!("a full disk is the environment, never the tree");
+        };
+        assert!(
+            remedy.contains("500 MiB") && remedy.contains("1000 MiB"),
+            "{remedy}"
+        );
     }
 
     /// The watcher arm over `trunks` (the trunk ref's reads, the last
@@ -4368,20 +6820,76 @@ mod forge_tests {
     fn watching(case: &str, trunks: &[&str], watched: bool) -> (Option<String>, Vec<f64>) {
         let trunk = trunk_at(9);
         let asked = std::cell::Cell::new(0_usize);
-        let read = |_: &crate::main_watch::Config, _: Option<&str>| {
+        let read = |_: &crate::main_watch::Config, _: Option<&str>| -> Pending<'_, _> {
             let sha = trunks[asked.get().min(trunks.len() - 1)];
             asked.set(asked.get() + 1);
-            Some(reading(&format!(r#"{{"object":{{"sha":"{sha}"}}}}"#)))
+            Box::pin(std::future::ready(Some(reading(&format!(
+                r#"{{"object":{{"sha":"{sha}"}}}}"#
+            )))))
         };
         let clock = std::cell::Cell::new(0.0_f64);
         let elapsed = || std::time::Duration::from_secs_f64(clock.get());
         let paused = std::cell::RefCell::new(Vec::new());
-        let pause = |seconds: f64, stop: &std::sync::atomic::AtomicBool| {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let pause = |seconds: f64| -> Pending<'_, ()> {
             paused.borrow_mut().push(seconds);
             clock.set(clock.get() + seconds);
             if paused.borrow().len() >= 5 {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            Box::pin(std::future::ready(()))
+        };
+        let (raced, won) = std::sync::mpsc::channel();
+        let (cancelled, _reclaimed) = std::sync::mpsc::channel();
+        let arms = Arms {
+            raced,
+            cancelled,
+            stop: &stop,
+            bell: &Bell::default(),
+        };
+        let pair = (&trunk, String::from(BASE));
+        batten_ambient::runtime::shared()
+            .expect("a runtime")
+            .block_on(watch_arm(
+                &crate::scratch::scratch(case),
+                watched.then_some(&pair),
+                &Watcher {
+                    read: &read,
+                    elapsed: &elapsed,
+                    pause: &pause,
+                    branch_moved: &|| None,
+                    watch_branch: false,
+                },
+                &arms,
+            ));
+        drop(arms);
+        let moved = won.try_iter().find_map(|answer| match answer {
+            Raced::Moved(base) => Some(base),
+            Raced::Gate(_) | Raced::Stalled(_) | Raced::Red(_) | Raced::Disk(..) => None,
+        });
+        (moved, paused.into_inner())
+    }
+
+    /// A NEWER PUSHED HEAD ENDS THE LAP (plan G3): with no trunk watched, the
+    /// arm polls the branch tip on its own interval, and the first tip that
+    /// replaced the lap's start wins the race as `Moved`.
+    ///
+    /// Fails by: the tip never polled, or a lap left running on the old head.
+    #[test]
+    fn a_newer_pushed_head_ends_the_lap() {
+        let polls = std::cell::Cell::new(0_u32);
+        let branch_moved = || {
+            polls.set(polls.get() + 1);
+            (polls.get() >= 3).then(|| String::from("feedface"))
+        };
+        let read = |_: &crate::main_watch::Config, _: Option<&str>| -> Pending<'_, _> {
+            Box::pin(std::future::ready(None))
+        };
+        let elapsed = || std::time::Duration::ZERO;
+        let paused = std::cell::RefCell::new(Vec::new());
+        let pause = |seconds: f64| -> Pending<'_, ()> {
+            paused.borrow_mut().push(seconds);
+            Box::pin(std::future::ready(()))
         };
         let stop = std::sync::atomic::AtomicBool::new(false);
         let (raced, won) = std::sync::mpsc::channel();
@@ -4390,24 +6898,66 @@ mod forge_tests {
             raced,
             cancelled,
             stop: &stop,
+            bell: &Bell::default(),
         };
-        let pair = (&trunk, String::from(BASE));
-        watch_arm(
-            &crate::scratch::scratch(case),
-            watched.then_some(&pair),
-            &Watcher {
-                read: &read,
-                elapsed: &elapsed,
-                pause: &pause,
-            },
-            &arms,
-        );
+        batten_ambient::runtime::shared()
+            .expect("a runtime")
+            .block_on(watch_arm(
+                &crate::scratch::scratch("land-watch-branch"),
+                None,
+                &Watcher {
+                    read: &read,
+                    elapsed: &elapsed,
+                    pause: &pause,
+                    branch_moved: &branch_moved,
+                    watch_branch: true,
+                },
+                &arms,
+            ));
         drop(arms);
         let moved = won.try_iter().find_map(|answer| match answer {
-            Raced::Moved(base) => Some(base),
-            Raced::Gate(_) | Raced::Stalled(_) => None,
+            Raced::Moved(tip) => Some(tip),
+            Raced::Gate(_) | Raced::Stalled(_) | Raced::Red(_) | Raced::Disk(..) => None,
         });
-        (moved, paused.into_inner())
+        assert_eq!(moved.as_deref(), Some("feedface"));
+        assert_eq!(
+            paused.into_inner(),
+            vec![BRANCH_POLL_SECS, BRANCH_POLL_SECS]
+        );
+    }
+
+    /// A lap starts from the commit it verifies: with no tracking ref, and
+    /// with one a push already moved past it before the arm started.
+    ///
+    /// Fails by: `None` with no tracking ref, which disarms the watcher, or the
+    /// newer tracking tip, which leaves a lap on the older commit running.
+    #[test]
+    fn a_lap_starts_from_the_commit_it_verifies() {
+        // SCRIPTED FIXTURES (CLOUD-3135): real git builds each once, cached by
+        // gix-testtools, and the case spawns nothing.
+        let tracking = "refs/remotes/origin/b";
+        for (script, case) in [
+            ("lap_untracked.sh", "no tracking ref"),
+            (
+                "lap_pushed_past.sh",
+                "a push already past the lapped commit",
+            ),
+        ] {
+            let dir =
+                gix_testtools::scripted_fixture_read_only(script).expect("the fixture builds");
+            let lapped = batten_core::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/tags/lapped",
+            )
+            .unwrap()
+            .expect("the fixture tags it");
+            assert_eq!(
+                lap_start_tip(&crate::config::ParseCache::off(), &dir, &dir, tracking).as_deref(),
+                Some(lapped.as_str()),
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -4423,9 +6973,68 @@ mod forge_tests {
         );
     }
 
+    /// A FULL VOLUME IS WHAT THE WATCHER MEASURED, NOT WHAT THE LOG SAYS (#1276).
+    ///
+    /// Fails by: the measured arm removed (a full volume reads as the tree's), or
+    /// the comparison loosened (a volume with space read as full). The text that
+    /// misread lap 2 has no row to match any more (CLOUD-2781), so a gate whose
+    /// log says `No space left on device` over a volume with room is the tree's.
+    #[test]
+    fn a_full_volume_is_measured_and_never_read_from_the_log() {
+        let tree = |verified: Verified| {
+            matches!(
+                verified,
+                Verified::Refused {
+                    cause: Refusal::Tree,
+                    ..
+                }
+            )
+        };
+        let measured_full = |verified: Verified| {
+            matches!(
+                verified,
+                Verified::Refused { cause: Refusal::Environment { ref remedy }, .. }
+                    if remedy.contains("disk watcher measured")
+            )
+        };
+        // The volume filled, and the log never said so.
+        assert!(measured_full(gate_said(
+            String::from("h"),
+            (1, Vec::new()),
+            &[],
+            Some(0)
+        )));
+        // A megabyte left is not full.
+        assert!(tree(gate_said(
+            String::from("h"),
+            (1, Vec::new()),
+            &[],
+            Some(1)
+        )));
+        // The log says full, no row reads it, and the volume had room: the tree's.
+        assert!(tree(gate_said(
+            String::from("h"),
+            (1, Vec::new()),
+            &[],
+            Some(5_000)
+        )));
+        // Unwatched decides nothing about the volume.
+        assert!(tree(gate_said(
+            String::from("h"),
+            (1, Vec::new()),
+            &[],
+            None
+        )));
+        // A clean gate is clean on a full volume.
+        assert!(matches!(
+            gate_said(String::from("h"), (0, Vec::new()), &[], Some(0)),
+            Verified::Clean(_)
+        ));
+    }
+
     #[test]
     fn a_gate_that_could_not_judge_is_an_environment_refusal_and_not_the_tree_s() {
-        let said = |code: i32| gate_said(String::from("h"), (code, Vec::new()), &[]);
+        let said = |code: i32| gate_said(String::from("h"), (code, Vec::new()), &[], None);
         assert!(matches!(said(0), Verified::Clean(_)));
         assert!(matches!(
             said(2),
@@ -4461,11 +7070,35 @@ mod forge_tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         std::fs::write(dir.join("a"), "1").unwrap();
         crate::gitwrite::commit_paths(&dir, &[String::from("a")], "one").unwrap();
-        let head = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
-        crate::git::set_config_local(&dir, "user.name", "t").unwrap();
-        crate::git::set_config_local(&dir, "user.email", "t@example.com").unwrap();
+        let head = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "HEAD",
+        )
+        .unwrap()
+        .unwrap();
+        crate::git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "user.name",
+            "t",
+        )
+        .unwrap();
+        crate::git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "user.email",
+            "t@example.com",
+        )
+        .unwrap();
         for name in tracking {
-            crate::gitwrite::set_ref(&dir, &format!("refs/remotes/origin/{name}"), &head).unwrap();
+            crate::gitwrite::set_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                &format!("refs/remotes/origin/{name}"),
+                &head,
+            )
+            .unwrap();
         }
         (dir, head)
     }
@@ -4473,8 +7106,13 @@ mod forge_tests {
     #[test]
     fn a_prune_deletes_only_the_tracking_refs_the_remote_stopped_advertising() {
         let (dir, _) = tracked("land-prune", &["main", "gone"]);
-        prune(&dir, &[String::from("refs/heads/main")]);
-        let refs = crate::git::refs(&dir).unwrap();
+        prune(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &[String::from("refs/heads/main")],
+        );
+        let refs =
+            crate::git::refs(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         assert!(
             refs.iter().any(|name| name == "refs/remotes/origin/main"),
             "{refs:?}"
@@ -4504,7 +7142,17 @@ mod forge_tests {
             interval: 1,
         };
         let mut poll = crate::main_watch::Poll::default();
-        let found = crate::rest::with_fixture(&fixture, || stale(&dir, &mut poll, &trunk, "main"));
+        let found = {
+            let fixture = crate::rest::Fixture::at(&fixture);
+            stale(
+                &crate::config::ParseCache::off(),
+                &fixture,
+                &dir,
+                &mut poll,
+                &trunk,
+                "main",
+            )
+        };
         assert_eq!(found.as_deref(), Some(moved));
         let unmoved = crate::rest::routed(
             "land-stale-unmoved",
@@ -4516,7 +7164,14 @@ mod forge_tests {
         );
         let mut poll = crate::main_watch::Poll::default();
         assert_eq!(
-            crate::rest::with_fixture(&unmoved, || stale(&dir, &mut poll, &trunk, "main")),
+            stale(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::at(&unmoved),
+                &dir,
+                &mut poll,
+                &trunk,
+                "main"
+            ),
             None
         );
     }
@@ -4524,8 +7179,34 @@ mod forge_tests {
 
 #[cfg(test)]
 mod lap_tests {
-    use super::{Basis, Progress, Step, lap_progress, progress, progress_of, stalled, still};
+    use super::{Basis, Progress, lap_progress, progress, progress_of, stalled, still};
     use crate::exit::ExitCode::{Internal, Success, Usage, Violation};
+    use crate::pipeline::Step;
+
+    /// CLOUD-2707: only a committed, pushed head outside the lap is advised
+    /// toward `land`; the lap, a dirty tree, an unpushed head and an unreadable remote
+    /// each run the gate.
+    #[test]
+    fn only_a_clean_pushed_head_outside_the_lap_is_before_land() {
+        use super::{Placement, placement};
+        assert_eq!(placement(false, 0, Some(true)), Placement::BeforeLand);
+        assert_eq!(placement(true, 0, Some(true)), Placement::Lap, "the lap");
+        assert_eq!(
+            placement(false, 1, Some(true)),
+            Placement::Iterating,
+            "dirty"
+        );
+        assert_eq!(
+            placement(false, 0, Some(false)),
+            Placement::Iterating,
+            "unpushed"
+        );
+        assert_eq!(
+            placement(false, 0, None),
+            Placement::Iterating,
+            "unreadable"
+        );
+    }
 
     /// CLOUD-2371: only this branch's own superseded ready head is cancelled
     /// and re-drafted; every other state is left as it was.
@@ -4533,31 +7214,75 @@ mod lap_tests {
     fn entry_reconcile_cancels_only_a_superseded_ready_head() {
         use super::{Reconcile, entry_reconcile};
         assert_eq!(
-            entry_reconcile(None, "b", false),
+            entry_reconcile(None, "b", false, false),
             Reconcile::Leave,
             "no pull request"
         );
         assert_eq!(
-            entry_reconcile(Some((false, "a")), "b", true),
+            entry_reconcile(Some((false, "a")), "b", true, false),
             Reconcile::Leave,
             "a draft"
         );
         assert_eq!(
-            entry_reconcile(Some((true, "b")), "b", false),
+            entry_reconcile(Some((true, "b")), "b", false, false),
             Reconcile::Leave,
             "the head this run holds"
         );
         assert_eq!(
-            entry_reconcile(Some((true, "a")), "b", false),
+            entry_reconcile(Some((true, "a")), "b", false, false),
             Reconcile::Leave,
             "a head that is not an ancestor"
         );
         assert_eq!(
-            entry_reconcile(Some((true, "a")), "b", true),
+            entry_reconcile(Some((true, "a")), "b", true, false),
             Reconcile::AbandonAndRedraft {
                 stale: String::from("a")
             },
             "a strict ancestor"
+        );
+    }
+
+    /// CLOUD-2904 R7 (b): a start that finds the trunk at its own head records
+    /// the landing (and so hands the dead run's lease back); a trunk elsewhere,
+    /// or one nobody could read, laps as before.
+    ///
+    /// Fails by: answering a could-not-look as landed, which would retire a
+    /// branch whose landing nobody saw, or never answering, which holds the
+    /// lease to its TTL.
+    #[test]
+    fn a_start_with_the_trunk_at_its_head_records_the_landing() {
+        use super::landed_at_entry;
+        assert!(landed_at_entry(Some("b"), "b"), "the trunk holds the head");
+        assert!(!landed_at_entry(Some("a"), "b"), "the trunk elsewhere");
+        assert!(!landed_at_entry(None, "b"), "the trunk unreadable");
+    }
+
+    /// CLOUD-2904 R7 (a): a ready pull request on a head this clone's branch
+    /// held before a rebase replaced it is re-drafted at the next start, so
+    /// the only head left to ready is the one this run holds; a draft, or the
+    /// head this run holds, is still left as it is.
+    ///
+    /// Fails by: `replaced` dropped from the guard, which answers `Leave` and
+    /// leaves the replaced head's paid matrix running beside the new one.
+    #[test]
+    fn entry_reconcile_redrafts_a_ready_head_a_rebase_replaced() {
+        use super::{Reconcile, entry_reconcile};
+        assert_eq!(
+            entry_reconcile(Some((true, "a")), "b", false, true),
+            Reconcile::AbandonAndRedraft {
+                stale: String::from("a")
+            },
+            "a replaced head"
+        );
+        assert_eq!(
+            entry_reconcile(Some((false, "a")), "b", false, true),
+            Reconcile::Leave,
+            "a replaced head already a draft"
+        );
+        assert_eq!(
+            entry_reconcile(Some((true, "b")), "b", false, true),
+            Reconcile::Leave,
+            "the head this run holds"
         );
     }
 
@@ -4677,7 +7402,7 @@ mod lap_tests {
     }
 
     /// **A GATE'S `2` WITH NO BASE TO READ IS A REFUSAL OF THE TREE** (CLOUD-843),
-    /// and `#MUTANT unconfirmed-move-laps` reddens here.
+    /// and a mutant that laps on an unconfirmed move reddens here.
     ///
     /// The consumer's `verify` no longer re-numbers a policy verdict to `1`, so a
     /// `2` is not by itself evidence that trunk moved; reading it as that is
@@ -4689,7 +7414,7 @@ mod lap_tests {
             cause: super::Refusal::Moved,
         };
         assert_eq!(
-            super::confirmed(claimed, None),
+            super::confirmed(&crate::rest::Fixture::live(), claimed, None),
             super::Verified::Refused {
                 sha: String::from("abc"),
                 cause: super::Refusal::Tree,
@@ -4716,7 +7441,10 @@ mod lap_tests {
             },
         ];
         for verified in untouched {
-            assert_eq!(super::confirmed(verified.clone(), None), verified);
+            assert_eq!(
+                super::confirmed(&crate::rest::Fixture::live(), verified.clone(), None),
+                verified
+            );
         }
     }
 
@@ -4808,6 +7536,8 @@ mod lap_tests {
 
         assert_eq!(
             super::stale(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
                 &dir,
                 &mut crate::main_watch::Poll::default(),
                 &trunk,
@@ -4835,21 +7565,13 @@ mod lap_tests {
     /// would burn a lap per network hiccup.
     #[test]
     fn a_race_neither_arm_answers_returns_rather_than_waiting_on_a_sender() {
-        // THIS CASE DIALS, so it needs the credential a real run would have
-        // (CLOUD-1622). The engine used to name two variables itself, and this
-        // test inherited that for free; now a consumer declares them, and a
-        // process that declared none reads unauthenticated. MEASURED: without
-        // this line the case stops failing and starts HANGING — the unauthenticated
-        // request is swallowed rather than refused, so the arms never exhaust and
-        // the very hang this case exists to pin is what it produces. `declare`
-        // ignores a later call, so whichever test in this binary reaches it first
-        // sets the same names.
-        crate::rest::declare(crate::rest::Forge {
-            credential_names: vec![String::from("GH_TOKEN"), String::from("GITHUB_TOKEN")],
-            query: Vec::new(),
-            probe: Vec::new(),
-            nothing_graded: None,
-        });
+        // THE FORGE IS THE CASE'S, NOT THE NETWORK'S (CLOUD-2936). Dialled for
+        // real, whichever arm's first read came back first decided whether the
+        // trunk arm reached its pause: on two recordings of unchanged code it
+        // ran `pause_until`'s sleep on one and not the other. Through the
+        // race's own seam each read is an answer the case chose and the pause
+        // returns at once, so an arm that loses runs nothing the winner's
+        // order could add.
         let config = crate::pr_watch::Config {
             sha: String::from("0000000000000000000000000000000000000000"),
             repo: String::from("nobody/nothing"),
@@ -4868,15 +7590,38 @@ mod lap_tests {
             base: String::from("1111111111111111111111111111111111111111"),
             interval: 1,
         };
-
-        let mut out = Vec::new();
-        // `Ok(_)` matched rather than unwrapped: the only `Err` here is a stream
-        // that will not accept output, and a `Vec` always accepts, so a panic
-        // would be reporting the impossible case as the interesting one.
-        assert_eq!(
-            super::wait(&config, &roster, &trunk, 1, false, &|_| (), &mut out).ok(),
-            Some(super::Waited::Unanswered),
-            "an unreachable forge is a could-not-look, never a verdict about the work"
+        // NO ASK COUNT ENDS IT ANY MORE (CLOUD-2253 A2): a repository the forge
+        // will not serve is a refusal, named on the first ask, and a forge that
+        // answers nothing at all is the could-not-look fault. Neither is a
+        // verdict about the work.
+        let race = |checks: &(dyn Fn(Option<&str>) -> Option<crate::rest::Answer> + Sync)| {
+            let unread = |_: Option<&str>| -> Option<crate::rest::Answer> { None };
+            super::raced(
+                (&config, &roster, &trunk),
+                false,
+                &|_| (),
+                &mut Vec::new(),
+                &super::Waiting {
+                    checks,
+                    trunk: &unread,
+                    pause: &|_: f64, _: &std::sync::atomic::AtomicBool| (),
+                    primed: None,
+                    pull: None,
+                    suites: None,
+                },
+            )
+            .ok()
+            .map(|(waited, _)| waited)
+        };
+        let refused = race(&|_: Option<&str>| Some(super::mutate_tests::answer(404, "{}")));
+        assert!(
+            matches!(refused, Some(super::Waited::Refused { status: 404 })),
+            "a repository the forge will not serve is a refusal: {refused:?}"
+        );
+        let silent = race(&|_: Option<&str>| -> Option<crate::rest::Answer> { None });
+        assert!(
+            matches!(silent, Some(super::Waited::Unread)),
+            "a forge that answers nothing is could-not-look: {silent:?}"
         );
     }
 
@@ -4913,6 +7658,138 @@ mod lap_tests {
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// Fails by: lap mode read off the pid alone, so a suite case's fixture,
+    /// whose store is its own, never publishes its passes; or a lap's own
+    /// step, whose store is the lap's, leaving lap mode.
+    #[test]
+    fn only_a_process_over_the_laps_own_store_is_in_the_lap() {
+        let dir = crate::scratch::scratch("in-lap-for");
+        let lap = dir.join("lap.git");
+        let fixture = dir.join("fixture.git");
+        std::fs::create_dir_all(&lap).unwrap();
+        std::fs::create_dir_all(&fixture).unwrap();
+        assert!(
+            super::in_lap_for(true, Some(&lap), Some(&lap)),
+            "the lap's own step"
+        );
+        assert!(
+            !super::in_lap_for(true, Some(&lap), Some(&fixture)),
+            "a fixture under a lap"
+        );
+        assert!(
+            !super::in_lap_for(true, None, Some(&lap)),
+            "a pid with no store"
+        );
+        assert!(
+            !super::in_lap_for(false, Some(&lap), Some(&lap)),
+            "no lap at all"
+        );
+    }
+
+    /// A `Current` replay over an unmoved tip STOPS AT ONCE (CLOUD-1353): the
+    /// head already contains the remote the push lost to, so retrying spins.
+    ///
+    /// Fails by: `current-unmoved-retries`, which retries regardless.
+    #[test]
+    fn a_current_replay_over_an_unmoved_tip_stops_at_once() {
+        use super::{AfterRace, Replay, after_race};
+        assert_eq!(after_race(&Replay::Current, false), AfterRace::Stop);
+        assert_eq!(after_race(&Replay::Current, true), AfterRace::Retry);
+        let replayed = Replay::Replayed {
+            head: String::from("h"),
+            commits: 1,
+            from: String::from("f"),
+        };
+        assert_eq!(after_race(&replayed, false), AfterRace::Retry);
+    }
+
+    /// THE STALL'S PROGRESS IS READ ONCE A BEAT, NOT ONCE A RED READING: under a
+    /// four-second beat and the one-second red cadence, tick `0` comes round
+    /// every fourth tick and on no other, and a one-tick beat reads it every
+    /// tick (CLOUD-2253 C12).
+    ///
+    /// Fails by: the tick never advancing, so progress is read every red tick
+    /// and a gate stalls after `beats` seconds rather than `beats` beats
+    /// (CLOUD-2789).
+    #[test]
+    fn the_stalls_progress_is_read_once_a_beat() {
+        use super::{RED_EVERY, next_tick, ticks_per_beat};
+        let ticks = ticks_per_beat(std::time::Duration::from_secs(4), RED_EVERY);
+        assert_eq!(ticks, 4);
+        let read: Vec<u32> = std::iter::successors(Some(0), |&at| Some(next_tick(at, ticks)))
+            .take(9)
+            .collect();
+        assert_eq!(read, [0, 1, 2, 3, 0, 1, 2, 3, 0]);
+        assert_eq!(next_tick(0, 1), 0, "a one-tick beat reads every tick");
+    }
+
+    #[cfg(test)]
+    /// A HELD LAP ENDS ONLY ON A FINAL VERIFY (CLOUD-2783): green holds with
+    /// `0`, refused with `2`; a verify's `3` laps as it does unheld, and no
+    /// other step holds, so the replay still runs and nothing after the verify
+    /// is entered.
+    ///
+    /// Fails by: a hold on a could-not-look verify (it would report a lap that
+    /// decided nothing), or on any step but verify.
+    #[test]
+    fn held_after_ends_a_held_lap_only_on_a_final_verify() {
+        use super::held_after;
+        use crate::exit::ExitCode;
+        use crate::pipeline::Step;
+        assert_eq!(
+            held_after(Step::Verify, ExitCode::Success),
+            Some(ExitCode::Success)
+        );
+        assert_eq!(
+            held_after(Step::Verify, ExitCode::Violation),
+            Some(ExitCode::Violation)
+        );
+        assert_eq!(held_after(Step::Verify, ExitCode::Internal), None);
+        assert_eq!(held_after(Step::Verify, ExitCode::Usage), None);
+        for step in [
+            Step::Replay,
+            Step::Lease,
+            Step::Push,
+            Step::Ready,
+            Step::Wait,
+        ] {
+            assert_eq!(held_after(step, ExitCode::Success), None, "{step:?}");
+        }
+    }
+
+    /// Fails by: `Hold::after` answering `None` for a held landing, so a
+    /// final verify never ends a held lap; or answering for an unheld one
+    /// (CLOUD-2789).
+    #[test]
+    fn only_a_held_landing_ends_on_its_final_verify() {
+        use super::Hold;
+        use crate::exit::ExitCode;
+        use crate::pipeline::Step;
+        assert_eq!(
+            Hold::new(true).after(Step::Verify, ExitCode::Violation),
+            Some(ExitCode::Violation)
+        );
+        assert_eq!(
+            Hold::new(false).after(Step::Verify, ExitCode::Success),
+            None
+        );
+    }
+
+    /// The held line names the head, the entry, and each step in the order run.
+    #[test]
+    fn a_held_line_carries_every_phase_in_order() {
+        use super::held_line;
+        use crate::pipeline::Step;
+        assert_eq!(
+            held_line("abc", 12, &[(Step::Replay, 34), (Step::Verify, 56)]),
+            format!(
+                "held abc entry-ms=12 {}-ms=34 {}-ms=56",
+                Step::Replay.as_str(),
+                Step::Verify.as_str()
+            )
+        );
+    }
 
     /// EVERY STEP HAS A DISTINCT, STABLE PHASE TOKEN.
     ///
@@ -4952,6 +7829,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::exec::Boundary;
 
     /// The verify family writes the same four columns every other family does.
     ///
@@ -5003,7 +7881,20 @@ mod tests {
     /// because a lap would report a gate as clean having run something else.
     #[test]
     fn an_unconfigured_verify_command_refuses_rather_than_guessing() {
-        let Err(problem) = verify(Path::new("."), "work", &[], &[], &[]) else {
+        let Err(problem) = verify(
+            (&crate::config::ParseCache::off(), "work"),
+            (
+                &crate::mutate::schema::RunSuite::default(),
+                &crate::fixture_root::fixture_root(
+                    "an_unconfigured_verify_command_refuses_rather_than_guessing",
+                ),
+            ),
+            &[],
+            &[],
+            &[],
+            &Boundary::Group,
+            None,
+        ) else {
             panic!("an empty command must refuse rather than run something");
         };
         assert!(
@@ -5097,8 +7988,17 @@ mod tests {
 
     #[test]
     fn a_remote_reference_resolves_to_its_tracking_ref() {
-        assert_eq!(tracking_ref("refs/heads/main"), "refs/remotes/origin/main");
-        assert_eq!(tracking_ref("main"), "refs/remotes/origin/main");
+        assert_eq!(
+            crate::lease::tracking_ref(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                "refs/heads/main"
+            ),
+            "refs/remotes/origin/main"
+        );
+        assert_eq!(
+            crate::lease::tracking_ref(&batten_ambient::host::HostEnv::default().sealed(), "main"),
+            "refs/remotes/origin/main"
+        );
     }
 
     /// A wait line carries four columns led by its kind, like a replay line.
@@ -5206,13 +8106,25 @@ mod tests {
         )]];
 
         assert_eq!(
-            super::ready(&root, &gate, "   \n ", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "   \n ",
+                &[]
+            ),
             super::Readied::Clear,
             "a body the fetch never produced says nothing, so there is nothing to judge"
         );
 
         assert_eq!(
-            super::ready(&root, &gate, "Closes CLOUD-1", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "Closes CLOUD-1",
+                &[]
+            ),
             super::Readied::Unrunnable {
                 gate: String::from("batten-no-such-program-for-the-ready-phase"),
             },
@@ -5242,7 +8154,13 @@ mod tests {
         ]];
 
         assert_eq!(
-            super::ready(&root, &gate, "Closes CLOUD-1", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "Closes CLOUD-1",
+                &[]
+            ),
             super::Readied::Unrunnable {
                 gate: String::from(
                     "batten-no-such-runner-for-the-ready-phase run closing-key-check"
@@ -5284,7 +8202,13 @@ mod tests {
         let unpublished = vec![(String::from(crate::speculation::PUBLISHED_AS), None)];
 
         assert_eq!(
-            super::ready(&root, &gate, "Closes CLOUD-1", &published),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "Closes CLOUD-1",
+                &published
+            ),
             super::Readied::Clear,
             "a speculative lap must tell its body gates which base it borrowed"
         );
@@ -5300,7 +8224,13 @@ mod tests {
         // mechanism now matches the claim: publication is a function of the bet.
         assert!(
             matches!(
-                super::ready(&root, &gate, "Closes CLOUD-1", &unpublished),
+                super::ready(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &gate,
+                    "Closes CLOUD-1",
+                    &unpublished
+                ),
                 super::Readied::Refused { .. }
             ),
             "a lap carrying no bet must publish no base"
@@ -5348,43 +8278,522 @@ mod tests {
     fn a_range_with_no_merge_is_linear_and_an_older_head_is_behind() {
         let root = crate::scratch::scratch("land-linear");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let head = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let head = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         crate::gitwrite::commit_paths(&root, &[], "one").unwrap();
         let tip = head();
         crate::gitwrite::commit_paths(&root, &[], "two").unwrap();
         let work = head();
         for requires in [true, false] {
             assert_eq!(
-                super::linearity(&root, &tip, &work, requires),
+                super::linearity(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &tip,
+                    &work,
+                    requires
+                ),
                 super::Linearity::Linear
             );
             assert_eq!(
-                super::linearity(&root, &work, &tip, requires),
+                super::linearity(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &work,
+                    &tip,
+                    requires
+                ),
                 super::Linearity::Behind
             );
         }
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Fails by: a line handed to the record's public door never written, so
+    /// the branch's lap record reads back without it.
+    #[test]
+    fn a_recorded_line_reads_back_from_the_branchs_lap_record() {
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-record-line");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        assert!(
+            super::branch_lap_lines(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                "work"
+            )
+            .is_empty()
+        );
+        super::record_line(
+            &batten_ambient::host::current().unwrap_or_default(),
+            (&batten_facts::unit_store::OnDisk, &files),
+            &root,
+            "work",
+            "engine used x",
+        )
+        .unwrap();
+        assert_eq!(
+            super::branch_lap_lines(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                "work"
+            ),
+            [String::from("engine used x")]
+        );
+    }
+
+    /// Fails by: the lap record written past the run's filesystem, so the line
+    /// lands on the disk and the run's own store reads back without it.
+    #[test]
+    fn a_recorded_line_lands_only_in_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("land-record-line-held");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        let files = crate::fsio::files::Memory::default();
+        super::record_line(
+            &batten_ambient::host::current().unwrap_or_default(),
+            (&batten_facts::unit_store::OnDisk, &files),
+            &root,
+            "work",
+            "engine used x",
+        )
+        .unwrap();
+        let git_dir =
+            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
+        let record =
+            crate::recorder::record_path(&git_dir, crate::config_model::LAP_RECORD, "work", None);
+        assert_eq!(
+            files.source_text(&record).ok().as_deref(),
+            Some("engine used x\n"),
+            "the line is in the run's filesystem"
+        );
+        assert!(
+            super::branch_lap_lines(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &root,
+                "work"
+            )
+            .is_empty(),
+            "and nothing reached the disk"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// CLOUD-2970 parts 1 and 9: a wait's entry line reaches the lap record
+    /// of the branch `HEAD` names, and the five phases a kill can land in each
+    /// have a name while the rest have none.
+    ///
+    /// Fails by: an entry line written under another branch or not at all, or
+    /// a phase that records nothing as it is entered.
+    #[test]
+    fn a_waits_entry_line_reaches_the_branch_head_names() {
+        use crate::pipeline::Step;
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-wait-entry");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        crate::recorder::record_wait_entry(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            &root,
+            "ci abc",
+        );
+        // EVERY WAIT IS TIMED (`5ba3d6bdc`): an `at <ms>` line goes first, so
+        // the wait stays the record's last line.
+        let lines = super::branch_lap_lines(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &files,
+            &root,
+            "main",
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0]
+                .strip_prefix("at ")
+                .is_some_and(|ms| ms.parse::<u128>().is_ok()),
+            "{lines:?}"
+        );
+        assert_eq!(lines[1], "wait ci abc");
+        let named: Vec<_> = [
+            Step::Lease,
+            Step::Push,
+            Step::Ready,
+            Step::Wait,
+            Step::FastForward,
+        ]
+        .into_iter()
+        .map(super::phase_name)
+        .collect();
+        assert_eq!(
+            named,
+            [
+                Some("lease"),
+                Some("push"),
+                Some("ready"),
+                Some("wait"),
+                Some("fast-forward")
+            ]
+        );
+        assert_eq!(super::phase_name(Step::Verify), None);
+        assert_eq!(super::phase_name(Step::Replay), None);
+    }
+
+    /// CLOUD-2970 part 3: a lap killed mid-append leaves a torn tail with no
+    /// newline; the next record is written whole on its own line.
+    ///
+    /// Fails by: a plain append, which glues the next record to the fragment
+    /// so the record reads back as one line that is neither.
+    #[test]
+    fn a_torn_lap_record_tail_never_swallows_the_next_record() {
+        let root = crate::scratch::scratch("land-record-torn");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        super::record_line(
+            &batten_ambient::host::current().unwrap_or_default(),
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
+            &root,
+            "work",
+            "engine used x",
+        )
+        .unwrap();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
+        let claim = crate::claim::claimed_token(
+            &batten_facts::unit_store::OnDisk,
+            &crate::fsio::files::Disk,
+            &git_dir.join("batten-receipts"),
+            "work",
+        );
+        let path = crate::recorder::record_path(
+            &git_dir,
+            crate::config_model::LAP_RECORD,
+            "work",
+            claim.as_deref(),
+        );
+        let mut torn = crate::fsio::stream::source_text(&path).unwrap();
+        torn.push_str("engine us");
+        std::fs::write(&path, torn).unwrap();
+        super::record_line(
+            &batten_ambient::host::current().unwrap_or_default(),
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
+            &root,
+            "work",
+            "engine used y",
+        )
+        .unwrap();
+        assert_eq!(
+            super::branch_lap_lines(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &root,
+                "work"
+            ),
+            [String::from("engine used x"), String::from("engine used y")]
+        );
+    }
+
     /// A remote this clone never saw is refused; one it pushed, or one a
     /// recorded replay of this head rewrote, is admitted. Only a well-formed
     /// line of the right kind admits.
     #[test]
-    fn a_remote_is_admitted_only_by_this_clone_s_own_record_of_it() {
-        let root = crate::scratch::scratch("land-admit");
+    fn the_verified_head_is_the_latest_verdict_and_only_a_clean_one() {
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-verified");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        let head = tip();
+        let verified = |lines: &[String]| {
+            super::record_disk(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &root,
+                "work",
+                lines,
+            )
+            .unwrap();
+            super::last_verified(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                "work",
+            )
+        };
+        assert_eq!(
+            super::last_verified(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                "work"
+            ),
+            None,
+            "no run, no head"
+        );
+        assert_eq!(
+            verified(&[Verified::Clean(String::from("aaa")).line()]).as_deref(),
+            Some("aaa")
+        );
+        // A push line between does not hide the verdict before it.
+        assert_eq!(
+            verified(&[String::from("push landed bbb -")]).as_deref(),
+            Some("aaa")
+        );
+        assert_eq!(
+            verified(&[Verified::Clean(String::from("ccc")).line()]).as_deref(),
+            Some("ccc"),
+            "a later pass supersedes an earlier one"
+        );
+        assert_eq!(
+            verified(&[String::from("verify refused ddd -")]),
+            None,
+            "a refusal after a pass leaves nothing to publish"
+        );
+        assert!(
+            super::branch_lap_lines(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &root,
+                "work"
+            )
+            .is_empty(),
+            "the verdicts live only in the run's filesystem"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A draft pushed while the gate ran is never rewound by the lap's push of
+    /// the verified head (#1276): the swap is not admitted, so it races and the
+    /// lap verifies the newer head instead. The same head, pushed once verified,
+    /// is admitted.
+    #[test]
+    fn a_head_pushed_mid_gate_is_raced_never_rewound_by_the_verified_push() {
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-mid-gate");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let tip = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        std::fs::write(root.join("a.txt"), "verified\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "verified").unwrap();
+        let verified = tip();
+        super::record_disk(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            &root,
+            "work",
+            &[Verified::Clean(verified.clone()).line()],
+        )
+        .unwrap();
+        std::fs::write(root.join("b.txt"), "pushed mid-gate\n").unwrap();
+        crate::gitwrite::commit_paths(
+            &root,
+            &[String::from("a.txt"), String::from("b.txt")],
+            "mid-gate",
+        )
+        .unwrap();
+        let newer = tip();
+        assert_eq!(
+            super::last_verified(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                "work"
+            ),
+            Some(verified.clone())
+        );
+        assert!(
+            !super::head_admitted(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                "work",
+                &newer,
+                &verified
+            ),
+            "the verified push would rewind a head pushed while the gate ran"
+        );
+        super::record_disk(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            &root,
+            "work",
+            &[Verified::Clean(newer.clone()).line()],
+        )
+        .unwrap();
+        assert!(super::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &files,
+            &root,
+            "work",
+            &verified,
+            &newer
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Fails by: a frozen head behind the remote admitted by a record, so the
+    /// lap push moves the shared branch back and drops every commit past it
+    /// (CLOUD-2971: `force_push f78c9f264 -> 3f59075ae`).
+    #[test]
+    fn a_head_behind_the_remote_is_never_admitted() {
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-rewind");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let tip = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        let frozen = tip();
         std::fs::write(root.join("sibling.txt"), "theirs\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("sibling.txt")], "sibling").unwrap();
         let remote = tip();
+        for (n, lines) in [
+            vec![],
+            vec![format!("push landed {remote} -")],
+            vec![format!("rebase replayed {frozen} {remote}")],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let branch = format!("rewind-{n}");
+            super::record_disk(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &root,
+                &branch,
+                &lines,
+            )
+            .unwrap();
+            assert!(
+                !super::head_admitted(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &files,
+                    &root,
+                    &branch,
+                    &remote,
+                    &frozen
+                ),
+                "{lines:?}"
+            );
+        }
+        assert!(super::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &files,
+            &root,
+            "rewind-forward",
+            &frozen,
+            &remote
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A REPLAY'S PRE-IMAGE IS READ UNDER THE RUN'S CEILING (26 Dec, ring LA1,
+    /// CLOUD-2904): the branch head a replay records is resolved in the
+    /// repository the run's own environment finds, whatever the process's
+    /// environment holds.
+    ///
+    /// Fails by: `pre_replay_head` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and records
+    /// a head its run cannot see.
+    #[test]
+    fn a_replays_pre_image_is_read_under_the_runs_ceiling() {
+        let repo = crate::scratch::scratch("pre-replay-ceiling");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        std::fs::write(repo.join("a.txt"), "one").unwrap();
+        crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "seed").unwrap();
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        // Each run's cache is named `cache`, the parameter's own name, so the
+        // recipe that threaded it reads the call as already passing it.
+        let head_of =
+            |cache: &crate::config::ParseCache| super::pre_replay_head(cache, &nested, "main");
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        ));
+        assert_ne!(
+            head_of(&open),
+            "-",
+            "the premise: an unfenced run resolves the branch"
+        );
+        assert_eq!(
+            head_of(&fenced),
+            "-",
+            "the run's own ceiling fences the branch's repository"
+        );
+    }
+
+    #[test]
+    fn a_remote_is_admitted_only_by_this_clone_s_own_record_of_it() {
+        let env = batten_ambient::host::HostEnv::default();
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-admit");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let tip = || {
+            crate::git::resolve_ref(&env, &root, "HEAD")
+                .unwrap()
+                .unwrap()
+        };
+        crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
+        let base = tip();
+        std::fs::write(root.join("sibling.txt"), "theirs\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("sibling.txt")], "sibling").unwrap();
+        let remote = tip();
+        // DIVERGED, NOT BEHIND (CLOUD-2971): a record admits a remote this
+        // clone saw only when the head is not an ancestor of it; a rewind is
+        // refused by every record, which the case below pins.
+        crate::gitwrite::reset_hard(&env, &root, "refs/heads/main", &base).unwrap();
+        std::fs::write(root.join("ours.txt"), "ours\n").unwrap();
+        crate::gitwrite::commit_paths(&root, &[String::from("ours.txt")], "ours").unwrap();
+        let head = tip();
+        crate::gitwrite::reset_hard(&env, &root, "refs/heads/main", &remote).unwrap();
         let made = std::cell::Cell::new(0);
         let admitted = |lines: &[String]| {
             made.set(made.get() + 1);
             let branch = format!("work-{}", made.get());
-            super::record_disk(&root, &branch, lines).unwrap();
-            super::admitted(&root, &branch, &remote, &head)
+            super::record_disk(
+                &env,
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &root,
+                &branch,
+                lines,
+            )
+            .unwrap();
+            super::head_admitted(&env, &files, &root, &branch, &remote, &head)
         };
         assert!(!admitted(&[]), "a sibling's commit is refused");
         assert!(admitted(&[format!("push landed {remote} -")]));
@@ -5406,15 +8815,21 @@ mod tests {
         ] {
             assert!(!admitted(&refused), "{refused:?}");
         }
-        assert!(super::admitted(
+        assert!(super::head_admitted(
+            &env,
+            &files,
             &root,
             "work-none",
             crate::lease::ZERO,
             &head
         ));
-        assert_eq!(super::pre_replay_head(&root, "main"), remote);
-        assert_eq!(super::pre_replay_head(&root, "no-such-branch"), "-");
+        let cache = crate::config::ParseCache::off();
+        assert_eq!(super::pre_replay_head(&cache, &root, "main"), remote);
+        assert_eq!(super::pre_replay_head(&cache, &root, "no-such-branch"), "-");
         super::record_disk(
+            &env,
+            &batten_facts::unit_store::OnDisk,
+            &files,
             &root,
             "logs",
             &[
@@ -5424,8 +8839,11 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(super::verify_log(&root, "logs", "abc"), vec!["h1", "h2"]);
-        assert!(super::verify_log(&root, "logs", "fed").is_empty());
+        assert_eq!(
+            super::verify_log(&env, &files, &root, "logs", "abc"),
+            vec!["h1", "h2"]
+        );
+        assert!(super::verify_log(&env, &files, &root, "logs", "fed").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5506,23 +8924,124 @@ mod tests {
         assert!(!super::FanIn::from_workflow_path("").declared());
     }
 
+    /// A BRANCH'S LAP RECORD IS FOUND UNDER THE RUN'S CEILING (26 Dec,
+    /// CLOUD-2904): the record listed is the one in the repository the run's
+    /// own environment finds.
+    ///
+    /// Fails by: `branch_lap_lines` handing git the process slot instead of
+    /// the environment it is handed — the fenced run then reads a record its
+    /// run cannot see.
+    #[test]
+    fn a_branchs_lap_record_is_found_under_the_runs_ceiling() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-lap-lines-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let git_dir = crate::git::store_git_dir(&open, &root).unwrap();
+        let path = crate::recorder::record_path(&git_dir, super::LAP_RECORD, "work", None);
+        files.create_dir_all(path.parent().unwrap()).unwrap();
+        files.append_whole_lines(&path, "first\n").unwrap();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        let lines_under = |env: &batten_ambient::host::HostEnv| {
+            super::branch_lap_lines(env, &files, &nested, "work")
+        };
+        assert_eq!(
+            lines_under(&open),
+            ["first"],
+            "the premise: an unfenced run finds the branch's record"
+        );
+        assert!(
+            lines_under(&fenced).is_empty(),
+            "the run's own ceiling fences the record's repository"
+        );
+    }
+
+    /// A branch's lap record is every partition the branch wrote — the bare
+    /// name and each `name.<claim>` — read through the run's filesystem; a
+    /// sibling branch whose name merely starts the same is never folded in.
+    #[test]
+    fn a_branchs_lap_lines_are_listed_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31); the repository is real
+        // only so the record's path can be named under its git dir.
+        let files = crate::fsio::files::Memory::new();
+        let root = crate::scratch::scratch("land-lap-lines");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let git_dir =
+            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
+        let path = |branch: &str, claim: Option<&str>| {
+            crate::recorder::record_path(&git_dir, super::LAP_RECORD, branch, claim)
+        };
+        files
+            .create_dir_all(path("work", None).parent().unwrap())
+            .unwrap();
+        files
+            .append_whole_lines(&path("work", None), "first\n")
+            .unwrap();
+        files
+            .append_whole_lines(&path("work", Some("claim")), "second\n")
+            .unwrap();
+        files
+            .append_whole_lines(&path("work-2", None), "sibling\n")
+            .unwrap();
+
+        let mut lines = super::branch_lap_lines(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &files,
+            &root,
+            "work",
+        );
+        lines.sort();
+        assert_eq!(lines, vec!["first", "second"]);
+        assert!(
+            super::branch_lap_lines(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &root,
+                "work"
+            )
+            .is_empty(),
+            "the record was read from the run's filesystem, not the disk"
+        );
+    }
+
     /// The writer, the reader and the clear share one path per branch, and a
     /// read receipt pays its run.
     #[test]
     fn a_red_head_record_is_written_read_and_cleared_at_one_path() {
+        use crate::fsio::files::Files as _;
+        let env = batten_ambient::host::HostEnv::default();
+        // THE RECORD STORE IS THE CASE'S OWN, in memory (AU31); the repository
+        // is real only so the record's path can be named under its git dir.
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-red-head");
         crate::gitwrite::init_on_main(&root).unwrap();
         let branch = "work/red";
         assert!(matches!(
-            super::read_red_head(&root, branch),
+            super::read_red_head(&env, &files, &root, branch),
             crate::facts::Look::IsNot
         ));
         let reading = super::RedReading {
             failed: vec![(101, String::from("windows"))],
             running: vec![String::from("musl")],
         };
-        super::record_red_head(&root, branch, "abc", &reading).unwrap();
-        let crate::facts::Look::Is(record) = super::read_red_head(&root, branch) else {
+        super::record_red_head(&env, &files, &root, branch, "abc", &reading).unwrap();
+        assert!(
+            matches!(
+                super::read_red_head(&env, &crate::fsio::files::Disk, &root, branch),
+                crate::facts::Look::IsNot
+            ),
+            "the record was written to the run's filesystem, not the disk"
+        );
+        let crate::facts::Look::Is(record) = super::read_red_head(&env, &files, &root, branch)
+        else {
             panic!("the record reads back");
         };
         assert_eq!(record.head, "abc");
@@ -5533,29 +9052,36 @@ mod tests {
                 String::from("musl still running")
             ])
         );
-        let path = super::red_head_path(&root, branch).unwrap();
-        std::fs::write(
-            path.parent()
-                .unwrap()
-                .join(format!("{}.101", super::CHECK_LOG_READ)),
-            "read",
-        )
-        .unwrap();
-        let crate::facts::Look::Is(paid) = super::read_red_head(&root, branch) else {
+        let path = super::red_head_path(&env, &root, branch).unwrap();
+        files
+            .replace(
+                &path
+                    .parent()
+                    .unwrap()
+                    .join(format!("{}.101", super::CHECK_LOG_READ)),
+                b"read",
+            )
+            .unwrap();
+        let crate::facts::Look::Is(paid) = super::read_red_head(&env, &files, &root, branch) else {
             panic!("the record reads back");
         };
         assert_eq!(paid.owed(), None, "a read failure owes nothing");
-        assert!(super::clear_red_head(&root, branch).unwrap());
-        assert!(!super::clear_red_head(&root, branch).unwrap());
-        assert_eq!(super::red_head_owed(&root, branch), None);
+        assert!(super::clear_red_head(&env, &files, &root, branch).unwrap());
+        assert!(!super::clear_red_head(&env, &files, &root, branch).unwrap());
+        assert_eq!(
+            super::red_head_owed(&crate::config::ParseCache::off(), &root, branch),
+            None
+        );
         // A record that is there and will not read or remove is no absence.
         let blocked = "work/blocked";
-        std::fs::create_dir_all(super::red_head_path(&root, blocked).unwrap()).unwrap();
+        let blocked_path = super::red_head_path(&env, &root, blocked).unwrap();
+        files.create_dir_all(&blocked_path).unwrap();
+        files.replace(&blocked_path.join("inside"), b"x").unwrap();
         assert!(matches!(
-            super::read_red_head(&root, blocked),
+            super::read_red_head(&env, &files, &root, blocked),
             crate::facts::Look::CouldNotLook
         ));
-        assert!(super::clear_red_head(&root, blocked).is_err());
+        assert!(super::clear_red_head(&env, &files, &root, blocked).is_err());
     }
 
     /// A failing entry gate refuses unless it is advisory, and a passing one
@@ -5568,16 +9094,72 @@ mod tests {
         let root = std::env::current_dir().unwrap();
         let gate = |word: &str| vec![vec![String::from(word)]];
         assert!(matches!(
-            super::admits_the_landing(&root, &gate("false"), "7"),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate("false"),
+                "7",
+                &[]
+            ),
             super::Admitted::Refused { .. }
         ));
         assert!(matches!(
-            super::admits_the_landing(&root, &gate(&format!("{}false", super::ADVISORY)), "7"),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate(&format!("{}false", super::ADVISORY)),
+                "7",
+                &[]
+            ),
             super::Admitted::Clear
         ));
         assert!(matches!(
-            super::admits_the_landing(&root, &gate("true"), "7"),
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate("true"),
+                "7",
+                &[]
+            ),
             super::Admitted::Clear
+        ));
+    }
+
+    /// An entry gate reads what the lap publishes to it (CLOUD-2253 A5): the
+    /// lap's engine as `BATTEN_BIN`, which it never received before.
+    ///
+    /// Fails by: the publication dropped before the spawn, so the gate falls
+    /// back to building the engine itself.
+    #[test]
+    fn an_entry_gate_reads_what_the_lap_publishes() {
+        if !cfg!(unix) {
+            return;
+        }
+        let root = std::env::current_dir().unwrap();
+        let gate = vec![vec![
+            String::from("sh"),
+            String::from("-c"),
+            String::from("test \"$BATTEN_BIN\" = /lap/engine"),
+            String::from("sh"),
+        ]];
+        let published = [(
+            String::from("BATTEN_BIN"),
+            Some(String::from("/lap/engine")),
+        )];
+        assert!(matches!(
+            super::admits_the_landing(
+                &crate::config::ParseCache::off(),
+                &root,
+                &gate,
+                "7",
+                &published
+            ),
+            super::Admitted::Clear
+        ));
+        let other = [(String::from("BATTEN_BIN"), Some(String::from("/elsewhere")))];
+        assert!(matches!(
+            super::admits_the_landing(&crate::config::ParseCache::off(), &root, &gate, "7", &other),
+            super::Admitted::Refused { .. }
         ));
     }
 
@@ -5585,26 +9167,49 @@ mod tests {
     /// red head, never a branch whose name only extends it.
     #[test]
     fn retiring_a_branch_sweeps_its_records_and_red_head_only() {
+        use crate::fsio::files::Files as _;
+        // THE RECEIPT STORE IS THE CASE'S OWN, in memory (AU31); the repository
+        // is real only for the tracking ref and the store's git dir.
+        let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-retire");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let store = root.join(".git/batten-receipts");
-        std::fs::create_dir_all(&store).unwrap();
+        let store =
+            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap()
+                .join("batten-receipts");
+        files.create_dir_all(&store).unwrap();
         for name in [
             "board-writes.work-gone",
             "board-writes.work-gone.claim",
             "board-writes.work-gone-2",
         ] {
-            std::fs::write(store.join(name), "x").unwrap();
+            files.replace(&store.join(name), b"x").unwrap();
         }
         let reading = super::RedReading {
             failed: vec![(1, String::from("ci"))],
             running: Vec::new(),
         };
-        super::record_red_head(&root, "work/gone", "abc", &reading).unwrap();
-        let retired = super::retire_branch(&root, "", "work/gone");
+        super::record_red_head(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &files,
+            &root,
+            "work/gone",
+            "abc",
+            &reading,
+        )
+        .unwrap();
+        let retired = super::retire_branch(
+            &crate::config::ParseCache::off(),
+            &files,
+            &crate::rest::Fixture::live(),
+            &root,
+            "",
+            "work/gone",
+        );
         assert!(!retired.remote, "an unreachable remote deleted nothing");
         assert_eq!(retired.receipts, 3);
-        assert!(store.join("board-writes.work-gone-2").exists());
+        assert!(files.exists(&store.join("board-writes.work-gone-2")));
+        assert!(!files.exists(&store.join("board-writes.work-gone")));
     }
 
     #[test]
@@ -5620,7 +9225,8 @@ mod tests {
     #[test]
     fn a_red_head_record_parses_and_only_a_digit_id_can_be_read() {
         let record = super::RedHead::parse(
-            "head abc\nfailed 101 windows\nfailed x9 macos\nfailed 7\nrunning musl\nnoise\n",
+            "head abc\nfailed 101 windows\nfailed x9 macos\nfailed 7\nrunning musl\nnoise\n"
+                .lines(),
             |_| true,
         );
         assert_eq!(record.head, "abc");
@@ -5640,18 +9246,33 @@ mod tests {
                 String::from("musl still running")
             ])
         );
-        let read = super::RedHead::parse("head abc\nfailed 101 windows\nrunning musl\n", |_| true);
+        let read = super::RedHead::parse(
+            "head abc\nfailed 101 windows\nrunning musl\n".lines(),
+            |_| true,
+        );
         assert_eq!(read.owed(), None, "a running check alone owes nothing");
     }
 
     /// Only a claimed `false` relaxes the line; absence keeps it.
     #[test]
     fn only_a_claimed_false_relaxes_the_linear_history_rule() {
-        let root = crate::scratch::scratch("land-line");
-        assert!(super::requires_line(&root).unwrap(), "no batten.toml");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("land-line");
+        let cache =
+            || crate::config::ParseCache::off().with_files(std::sync::Arc::new(files.clone()));
+        assert!(
+            super::requires_line(&cache(), &root).unwrap(),
+            "no batten.toml"
+        );
         let config = |body: &str| {
-            std::fs::write(root.join("batten.toml"), format!("version = 1\n{body}")).unwrap();
-            super::requires_line(&root)
+            files
+                .replace(
+                    &root.join("batten.toml"),
+                    format!("version = 1\n{body}").as_bytes(),
+                )
+                .unwrap();
+            super::requires_line(&cache(), &root)
         };
         assert!(config("").unwrap(), "no [ci]");
         assert!(
@@ -5663,7 +9284,10 @@ mod tests {
                 .unwrap()
         );
         assert!(config("not = [toml").is_err());
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !root.exists(),
+            "the config lives only in the run's filesystem"
+        );
     }
 
     /// No declared gates is a clear ready, and the distinction from `Unrunnable`
@@ -5671,7 +9295,13 @@ mod tests {
     #[test]
     fn a_consumer_declaring_no_body_gates_is_clear_rather_than_unrunnable() {
         assert_eq!(
-            super::ready(&std::env::temp_dir(), &[], "Closes CLOUD-1", &[]),
+            super::ready(
+                &crate::config::ParseCache::off(),
+                &std::env::temp_dir(),
+                &[],
+                "Closes CLOUD-1",
+                &[]
+            ),
             super::Readied::Clear
         );
     }
@@ -5685,7 +9315,7 @@ mod tests {
     fn a_body_gate_refusal_stops_the_lap_rather_than_lapping_it() {
         use crate::exit::ExitCode::{Internal, Success, Violation};
         assert_eq!(
-            super::progress(super::Step::Ready, Violation),
+            super::progress(crate::pipeline::Step::Ready, Violation),
             super::Progress::Stop
         );
         // **AND `Internal` LAPS, which is the split this case used to assert
@@ -5696,17 +9326,17 @@ mod tests {
         // pull request — and no lap changes any of those. `Internal` is a forge
         // read that did not answer, and a lap is exactly how you re-ask.
         assert_eq!(
-            super::progress(super::Step::Ready, Internal),
+            super::progress(crate::pipeline::Step::Ready, Internal),
             super::Progress::Lap
         );
         assert_eq!(
-            super::progress(super::Step::Ready, Success),
+            super::progress(crate::pipeline::Step::Ready, Success),
             super::Progress::Proceed
         );
         // And the contrast that makes it a claim rather than a default: the push
         // laps on the same code, because a raced push IS cleared by a rebase.
         assert_eq!(
-            super::progress(super::Step::Push, Violation),
+            super::progress(crate::pipeline::Step::Push, Violation),
             super::Progress::Lap
         );
     }
@@ -5720,16 +9350,8 @@ mod tests {
     #[test]
     fn a_lap_that_bought_nothing_is_not_reported_as_a_spend() {
         let mut ledger = Ledger::default();
-        ledger.attempt();
-        ledger.attempt();
-        assert_eq!(ledger.laps, 2, "two attempts were made");
-        assert_eq!(
-            ledger.spent(),
-            0,
-            "and neither bought a matrix, so nothing was spent"
-        );
+        assert_eq!(ledger.spent(), 0, "no matrix bought, nothing spent");
 
-        ledger.attempt();
         ledger.bought_a_matrix();
         assert_eq!(ledger.spent(), 1, "the one site that buys one, counted");
     }
@@ -5748,141 +9370,6 @@ mod tests {
             !ledger.take_fresh_ready(),
             "and a later wait reads the forge as it stands"
         );
-    }
-
-    /// **A pass that spent nothing is refunded, and the refund is the point.**
-    ///
-    /// Without it a saturated fleet exhausts the lap budget — a budget that
-    /// exists to catch "main moves faster than a lap takes" — and then reports
-    /// THAT diagnosis, which CLOUD-413 measured being wrong twice over across 24
-    /// laps.
-    #[test]
-    fn a_pass_that_never_won_the_lease_refunds_its_lap() {
-        let mut ledger = Ledger::default();
-        ledger.attempt();
-        assert_eq!(ledger.waited(3), Charge::Lap);
-        assert_eq!(ledger.laps, 0, "the attempt was refunded");
-        assert_eq!(ledger.lease_waits, 1, "and charged to its own bound");
-    }
-
-    /// A speculative refusal is refunded and charged to its own bound
-    /// (CLOUD-1306).
-    ///
-    /// Fails by: charging `laps` instead, which is the misattribution this whole
-    /// cell exists to end, arriving one bound lower down — a neighbour's poisoned
-    /// base would spend an innocent branch's runaway backstop and the exhaustion
-    /// would then be reported against that branch.
-    #[test]
-    fn a_speculative_refusal_refunds_its_lap_and_charges_its_own_bound() {
-        let mut ledger = Ledger::default();
-        ledger.attempt();
-        assert_eq!(ledger.speculative_refusal(2), Charge::Lap);
-        assert_eq!(ledger.laps, 0, "the attempt was refunded");
-        assert_eq!(
-            ledger.speculative_refusals, 1,
-            "and charged to its own bound"
-        );
-        assert_eq!(
-            ledger.paid, 0,
-            "verify refuses before the matrix, which is what makes the refund honest"
-        );
-    }
-
-    /// The bound is real, so a base that keeps refusing cannot lap forever.
-    ///
-    /// The premise for lapping at all: without a bound, "do not blame the author"
-    /// becomes an unbounded token burn on somebody else's defect — which is the
-    /// cost CLOUD-1306 is about, reintroduced by the fix for it.
-    #[test]
-    fn enough_speculative_refusals_stop_under_their_own_bound() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.speculative_refusal(1), Charge::Lap);
-        assert_eq!(
-            ledger.speculative_refusal(1),
-            Charge::Stop(Bound::SpeculativeRefusals),
-            "past the bound the laps are re-proving a neighbour's defect"
-        );
-    }
-
-    /// **A RECLAIMED GATE IS THE SAME CLASS, AND THE RACE MADE IT COMMON**
-    /// (CLOUD-1586).
-    ///
-    /// This module's header named the gap before [`verify_raced`] existed: *"a
-    /// lap where `main` moves while the gate runs aborts before the ready, buys
-    /// nothing, and is charged anyway."* It was survivable while the condition
-    /// was only discovered AFTER the gate finished. Racing the gate makes the
-    /// abort deliberate, and this repository measured the condition holding on
-    /// ~45% of laps — so without the refund the runaway backstop, which defaults
-    /// to TWO, exhausts on a busy trunk having bought nothing.
-    ///
-    /// Fails by: dropping the `saturating_sub` in [`Ledger::reclaimed`], which
-    /// leaves the attempt charged and reproduces the exhaustion.
-    #[test]
-    fn a_reclaimed_gate_refunds_its_lap_and_charges_its_own_bound() {
-        let mut ledger = Ledger::default();
-        ledger.attempt();
-        assert_eq!(ledger.reclaimed(3), Charge::Lap);
-        assert_eq!(ledger.laps, 0, "the attempt was refunded");
-        assert_eq!(ledger.gate_reclaims, 1, "and charged to its own bound");
-        assert_eq!(
-            ledger.spent(),
-            0,
-            "a reclaimed gate buys no matrix, which is what makes the refund honest"
-        );
-    }
-
-    /// THE BOUND STILL STOPS, or the refund would be an unbounded loop wearing
-    /// an accounting change.
-    ///
-    /// The generous default is a separate decision from whether the bound binds
-    /// at all: past it, a trunk moving faster than this gate takes is a real
-    /// answer and re-lapping cannot change it.
-    #[test]
-    fn enough_reclaimed_gates_stop_the_lap_under_their_own_bound() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.reclaimed(1), Charge::Lap);
-        assert_eq!(
-            ledger.reclaimed(1),
-            Charge::Stop(Bound::GateReclaims),
-            "past the bound the lap stops, and says which bound it was"
-        );
-    }
-
-    /// The three bounds are separate, and exhausting one names it.
-    ///
-    /// Asserted as the whole set rather than one arm: a version with one shared
-    /// counter satisfies any single case here, and only the three together rule
-    /// it out. The bounds must stay distinct because the refusals differ — a
-    /// saturated fleet has spent no CI at all, which is the one exhaustion a
-    /// caller can honestly describe as costless.
-    #[test]
-    fn each_bound_is_charged_and_named_separately() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.waited(0), Charge::Stop(Bound::LeaseWaits));
-
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.unknown(0), Charge::Stop(Bound::Unknowns));
-
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.transient(0), Charge::Stop(Bound::Transients));
-
-        // And a bound not yet reached laps rather than stopping, on each.
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.waited(1), Charge::Lap);
-        assert_eq!(ledger.unknown(1), Charge::Lap);
-        assert_eq!(ledger.transient(1), Charge::Lap);
-    }
-
-    /// A refund cannot take the attempt counter below zero.
-    ///
-    /// Reachable rather than defensive: a bot-silence refund can fire on a pass
-    /// that never opened a lap, and an underflow there would panic in a loop
-    /// whose whole purpose is to keep running.
-    #[test]
-    fn a_refund_with_no_attempt_to_refund_does_not_underflow() {
-        let mut ledger = Ledger::default();
-        assert_eq!(ledger.unknown(5), Charge::Lap);
-        assert_eq!(ledger.laps, 0);
     }
 
     /// **THE FIXTURE NAMES ARE GENERIC, and that is rule 1 rather than taste.**
@@ -6004,7 +9491,7 @@ mod tests {
             |_, _| unreachable!("an undeclared fan-in cancels nothing");
         let declared = FanIn::from_workflow_path("the-fan-in.yml");
         assert_eq!(
-            abandon_with("o/r", "abc", &declared, (three, first_only)),
+            abandon_with("o/r", "abc", &declared, (&three, &first_only)),
             Abandoned {
                 cancelled: 1,
                 spared: 1,
@@ -6016,7 +9503,7 @@ mod tests {
                 "o/r",
                 "abc",
                 &FanIn::from_workflow_path(""),
-                (unread, uncancelled)
+                (&unread, &uncancelled)
             ),
             Abandoned::NONE,
             "an undeclared fan-in cancels nothing"
@@ -6212,12 +9699,65 @@ mod tests {
         }
     }
 
+    /// A FORGE FAULT STOPS THE LAP AT THE WAIT, AND NOWHERE ELSE (CLOUD-2253
+    /// A2): `(Wait, Internal, Unread)` is `Stop`, and an unread reading leaves
+    /// every other cell as the table reads it.
+    ///
+    /// Fails by: the fault lapping back into the same unanswering forge, or the
+    /// unread reading stopping a step whose own exit the table already reads.
+    #[test]
+    fn a_forge_fault_stops_at_the_wait_and_moves_no_other_cell() {
+        use crate::exit::ExitCode::{Internal, Success, Usage, Violation};
+
+        assert_eq!(
+            progress_of(Step::Wait, Internal, Some(TapVerdict::Unread), Basis::Own),
+            Progress::Stop,
+            "another lap re-asks the forge that answered nothing"
+        );
+        assert_eq!(
+            progress(Step::Wait, Internal),
+            Progress::Lap,
+            "the cell the reading moves laps on the bare code"
+        );
+        for step in [
+            Step::Replay,
+            Step::Verify,
+            Step::Ready,
+            Step::Push,
+            Step::Wait,
+            Step::FastForward,
+        ] {
+            for code in [Success, Usage, Violation, Internal] {
+                if step == Step::Wait && code == Internal {
+                    continue;
+                }
+                assert_eq!(
+                    progress_of(step, code, Some(TapVerdict::Unread), Basis::Own),
+                    progress(step, code),
+                    "{step:?}/{code:?} is not the wait's fault"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_wait_that_read_nothing_is_not_a_pending_reading() {
+        // NO WAIT ENDS PENDING ANY MORE (CLOUD-2253 A2): with no ask count, a
+        // wait that took no reading ended on a fault, and a fault is unread.
         assert_eq!(
-            tap_verdict(&Waited::Unanswered),
-            Some(TapVerdict::Pending),
-            "asking the full count and seeing nothing terminal IS a reading"
+            tap_verdict(&Waited::Unread),
+            Some(TapVerdict::Unread),
+            "a forge that answered nothing took no reading"
+        );
+        assert_eq!(
+            tap_verdict(&Waited::Refused { status: 403 }),
+            Some(TapVerdict::Unread),
+            "a refused read took no reading either"
+        );
+        assert_eq!(
+            tap_verdict(&Waited::Closed),
+            None,
+            "the checks were not read"
         );
         assert_eq!(
             tap_verdict(&Waited::Stale {
@@ -6288,13 +9828,13 @@ mod tests {
         let text = "head abc\nfailed 101 test (ubuntu)\nfailed 102 windows\n\
                     failed ../x macos\nrunning linux\n";
         let asked = std::cell::RefCell::new(Vec::new());
-        let record = RedHead::parse(text, |id| {
+        let record = RedHead::parse(text.lines(), |id| {
             asked.borrow_mut().push(id.to_owned());
             id == "101"
         });
         assert_eq!(
-            serde_json::to_value(&record).ok(),
-            Some(serde_json::json!({
+            batten_facts::json::to_value(&record).ok(),
+            Some(batten_facts::json::json!({
                 "head": "abc",
                 "failed": [
                     {"id": "101", "name": "test (ubuntu)", "read": true},
@@ -6315,12 +9855,17 @@ mod tests {
         );
     }
 
-    /// And the mapping reaches the decision: a lap that ran out of asks over a
-    /// pull request it owns closes the tap, and one whose base moved does not.
+    /// And the mapping reaches the decision: a dead end over a pull request the
+    /// lap owns closes the tap, and a fault or a moved base does not
+    /// (CLOUD-2253 A2: no wait runs out of asks any more).
     #[test]
-    fn an_unanswered_lap_closes_the_tap_and_a_stale_one_does_not() {
-        let unanswered = tap_verdict(&Waited::Unanswered);
-        assert!(closes_the_tap(&tap(false, true, Some(false), unanswered)));
+    fn a_dead_end_closes_the_tap_and_a_fault_or_a_stale_one_does_not() {
+        let dead = tap_verdict(&Waited::DeadEnd {
+            findings: Vec::new(),
+        });
+        assert!(closes_the_tap(&tap(false, true, Some(false), dead)));
+        let fault = tap_verdict(&Waited::Unread);
+        assert!(!closes_the_tap(&tap(false, true, Some(false), fault)));
 
         let stale = tap_verdict(&Waited::Stale {
             base: String::from("0000000"),
@@ -6522,6 +10067,341 @@ mod tests {
             stale_tracking(&local, &[], "refs/remotes/origin/").len(),
             1,
             "so a caller that could not read the remote must not call this"
+        );
+    }
+}
+
+/// The held landing's timings (CLOUD-2783).
+#[cfg(test)]
+mod hold_tests {
+    use super::Hold;
+    use crate::pipeline::Step;
+    #[cfg(test)]
+    /// Fails by: a lap that keeps the last lap's phases, or records no entry.
+    #[test]
+    fn a_lap_opens_with_its_entry_and_no_phases() {
+        let mut hold = Hold::new(true);
+        hold.time(Step::Verify, || ());
+        assert_eq!(hold.phases.len(), 1);
+        hold.lap();
+        assert!(hold.phases.is_empty(), "each lap's phases start afresh");
+        assert!(
+            hold.entry_ms.is_some(),
+            "the entry is the time to the first lap"
+        );
+    }
+
+    /// Fails by: the held lap's record line replaced, so the head, the entry
+    /// and each step's cost are not what the record carries.
+    #[test]
+    fn a_held_line_names_the_head_the_entry_and_each_step() {
+        let mut hold = Hold::new(true);
+        hold.entry_ms = Some(5);
+        hold.phases = vec![(Step::Verify, 7)];
+        assert_eq!(
+            hold.line("abc"),
+            format!("held abc entry-ms=5 {}-ms=7", Step::Verify.as_str())
+        );
+    }
+
+    /// Fails by: a hold's record line emptied, or not the held line of its own
+    /// entry and phases.
+    #[test]
+    fn a_holds_line_is_the_held_line_of_its_entry_and_phases() {
+        let mut hold = Hold::new(true);
+        hold.entry_ms = Some(7);
+        hold.phases = vec![(Step::Verify, 3)];
+        assert_eq!(
+            hold.line("abc"),
+            super::held_line("abc", 7, &[(Step::Verify, 3)])
+        );
+        assert!(hold.line("abc").starts_with("held abc entry-ms=7 "));
+    }
+
+    /// Fails by: `Hold::after` answering `None`, so a held lap never ends on
+    /// its final verify and runs on as if unheld.
+    #[test]
+    fn a_held_lap_ends_on_its_final_verify_and_an_unheld_one_does_not() {
+        use crate::exit::ExitCode;
+        assert_eq!(
+            Hold::new(true).after(Step::Verify, ExitCode::Success),
+            Some(ExitCode::Success)
+        );
+        assert_eq!(
+            Hold::new(true).after(Step::Verify, ExitCode::Violation),
+            Some(ExitCode::Violation)
+        );
+        assert_eq!(
+            Hold::new(false).after(Step::Verify, ExitCode::Success),
+            None
+        );
+    }
+
+    /// A beat holds as many ticks as divide it, never fewer than one
+    /// (CLOUD-2789).
+    ///
+    /// Fails by: one tick a beat whatever the cadence, or a remainder taken for
+    /// the quotient.
+    #[test]
+    fn a_beat_holds_as_many_ticks_as_divide_it() {
+        use super::ticks_per_beat;
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        assert_eq!(ticks_per_beat(s(10), s(1)), 10);
+        assert_eq!(ticks_per_beat(s(7), s(2)), 3);
+        assert_eq!(ticks_per_beat(s(1), s(2)), 1, "a tick longer than the beat");
+        assert_eq!(ticks_per_beat(s(10), Duration::ZERO), 1);
+    }
+}
+
+/// CLOUD-2982: a lap's scenario, and its verdict held to that scenario's ceiling.
+#[cfg(test)]
+mod lap_scenario_tests {
+    use super::{Breach, Refusal, Scenario, Verified, classify, held_to_ceiling};
+    use crate::config_model::LapCeiling;
+    use crate::lap_counts::Counts;
+
+    fn rs(before: &str, after: &str) -> super::ChangedText {
+        (
+            "src/lib.rs".to_owned(),
+            Some(before.to_owned()),
+            Some(after.to_owned()),
+        )
+    }
+
+    const SRC: &str = "fn f() -> u8 {\n    1\n}\n";
+
+    #[test]
+    fn no_baseline_and_no_pulled_receipt_is_cold_and_carries_no_ceiling() {
+        let scenario = classify(None, false, &[]);
+        assert_eq!(scenario, Scenario::Cold);
+        assert!(!scenario.ceilinged());
+    }
+
+    #[test]
+    fn no_baseline_with_a_pulled_receipt_is_b2() {
+        let scenario = classify(None, true, &[]);
+        assert_eq!(scenario, Scenario::B2);
+        assert!(!scenario.ceilinged());
+    }
+
+    #[test]
+    fn an_empty_diff_is_scenario_b() {
+        assert_eq!(classify(Some("base"), false, &[]), Scenario::B);
+        assert_eq!(classify(Some("base"), true, &[]), Scenario::B);
+        assert!(Scenario::B.ceilinged());
+    }
+
+    #[test]
+    fn a_diff_confined_to_the_engine_line_is_scenario_p() {
+        let before = "version = 1\nengine = \"v1\"\n";
+        let flipped = (
+            "batten.toml".to_owned(),
+            Some(before.to_owned()),
+            Some("version = 1\nengine = \"v2\"\n".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[flipped]), Scenario::P);
+        let other = (
+            "batten.toml".to_owned(),
+            Some(before.to_owned()),
+            Some("version = 2\nengine = \"v2\"\n".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[other]), Scenario::Other);
+        let elsewhere = (
+            "x.toml".to_owned(),
+            Some(before.to_owned()),
+            Some("version = 1\nengine = \"v2\"\n".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[elsewhere]), Scenario::Other);
+    }
+
+    #[test]
+    fn a_line_or_inner_doc_comment_edit_is_scenario_c_and_an_outer_doc_comment_edit_is_not() {
+        let line = rs(SRC, &format!("// a note\n{SRC}"));
+        assert_eq!(classify(Some("base"), false, &[line]), Scenario::C);
+        let inner = rs(SRC, &format!("//! a module note\n{SRC}"));
+        assert_eq!(classify(Some("base"), false, &[inner]), Scenario::C);
+        let outer = rs(SRC, &format!("/// a doc\n{SRC}"));
+        assert_eq!(classify(Some("base"), false, &[outer]), Scenario::Other);
+        let body = rs(SRC, "fn f() -> u8 {\n    2\n}\n");
+        assert_eq!(classify(Some("base"), false, &[body]), Scenario::Other);
+        let deleted = ("src/lib.rs".to_owned(), Some(SRC.to_owned()), None);
+        assert_eq!(classify(Some("base"), false, &[deleted]), Scenario::Other);
+        let not_rust = (
+            "README".to_owned(),
+            Some("a".to_owned()),
+            Some("// a".to_owned()),
+        );
+        assert_eq!(classify(Some("base"), false, &[not_rust]), Scenario::Other);
+    }
+
+    fn steps(n: u64) -> LapCeiling {
+        LapCeiling {
+            steps: Some(n),
+            cases: None,
+            mutants: None,
+        }
+    }
+
+    fn ran(steps: u64) -> Counts {
+        Counts {
+            steps,
+            ..Counts::default()
+        }
+    }
+
+    #[test]
+    fn a_clean_verdict_over_its_ceiling_is_refused() {
+        let held = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::C,
+            &steps(1),
+            Some(ran(2)),
+        );
+        assert_eq!(
+            held,
+            Verified::Refused {
+                sha: "h".into(),
+                cause: Refusal::Ceiling(Breach::Over {
+                    scenario: Scenario::C,
+                    unit: "step",
+                    ran: 2,
+                    ceiling: 1
+                }),
+            }
+        );
+        let Verified::Refused {
+            cause: Refusal::Ceiling(breach),
+            ..
+        } = held
+        else {
+            unreachable!()
+        };
+        assert_eq!(breach.line(), "lap ceiling c step 2 1");
+        assert_eq!(
+            breach.message(Some(7)),
+            "land: lap ceiling c exceeded: ran 2 step(s) against a ceiling of 1"
+        );
+        let cases = LapCeiling {
+            steps: None,
+            cases: Some(0),
+            mutants: Some(9),
+        };
+        let over = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::B,
+            &cases,
+            Some(Counts {
+                cases: 1,
+                ..Counts::default()
+            }),
+        );
+        assert!(matches!(
+            over,
+            Verified::Refused {
+                cause: Refusal::Ceiling(Breach::Over { unit: "case", .. }),
+                ..
+            }
+        ));
+        let mutants = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::P,
+            &cases,
+            Some(Counts {
+                mutants: 10,
+                ..Counts::default()
+            }),
+        );
+        assert!(matches!(
+            mutants,
+            Verified::Refused {
+                cause: Refusal::Ceiling(Breach::Over {
+                    unit: "mutant",
+                    ran: 10,
+                    ceiling: 9,
+                    ..
+                }),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clean_verdict_at_its_ceiling_stays_clean() {
+        let held = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::C,
+            &steps(2),
+            Some(ran(2)),
+        );
+        assert_eq!(held, Verified::Clean("h".into()));
+        let under = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::C,
+            &steps(2),
+            Some(ran(1)),
+        );
+        assert_eq!(under, Verified::Clean("h".into()));
+    }
+
+    #[test]
+    fn a_refused_verdict_over_its_ceiling_keeps_the_gates_refusal() {
+        let refused = Verified::Refused {
+            sha: "h".into(),
+            cause: Refusal::Tree,
+        };
+        let held = held_to_ceiling(refused.clone(), Scenario::C, &steps(0), Some(ran(9)));
+        assert_eq!(held, refused);
+        let stalled = Verified::Stalled {
+            sha: "h".into(),
+            beats: 3,
+        };
+        assert_eq!(
+            held_to_ceiling(stalled.clone(), Scenario::C, &steps(0), None),
+            stalled
+        );
+    }
+
+    #[test]
+    fn no_ceiling_is_never_a_breach() {
+        let held = held_to_ceiling(
+            Verified::Clean("h".into()),
+            Scenario::B,
+            &LapCeiling::default(),
+            Some(ran(1000)),
+        );
+        assert_eq!(held, Verified::Clean("h".into()));
+        for scenario in [Scenario::Cold, Scenario::B2, Scenario::Other] {
+            assert!(!scenario.ceilinged(), "{scenario:?} carries no ceiling");
+        }
+    }
+
+    #[test]
+    fn unread_counts_are_refused_never_clean() {
+        let held = held_to_ceiling(Verified::Clean("h".into()), Scenario::B, &steps(9), None);
+        assert_eq!(
+            held,
+            Verified::Refused {
+                sha: "h".into(),
+                cause: Refusal::Ceiling(Breach::Unread {
+                    scenario: Scenario::B
+                }),
+            }
+        );
+        // AN EMPTY GROUP AND AN UNPARSEABLE ENTRY each read as unread.
+        assert_eq!(Counts::sum([]), None);
+        assert_eq!(Counts::sum(["fmt - ran"]), None);
+        let Verified::Refused {
+            cause: Refusal::Ceiling(breach),
+            ..
+        } = held
+        else {
+            unreachable!()
+        };
+        assert_eq!(breach.line(), "lap ceiling b unread");
+        assert_eq!(
+            breach.message(Some(42)),
+            "land: lap ceiling b unread: the step counts under task 42 could not be read"
         );
     }
 }

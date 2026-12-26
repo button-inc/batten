@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "Every verb that loads the policy bundles hands the load the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "policy::load",
+    "crate::policy::load",
+    "hook::Policy::from_resolved",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

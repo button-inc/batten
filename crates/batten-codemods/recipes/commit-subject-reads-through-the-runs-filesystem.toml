@@ -1,0 +1,48 @@
+requires = "^1.16"
+summary = "A commit-message file's subject is read through the run's filesystem (AU31): the call's parse cache hands it down, never the disk behind the run's back"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "first_line",
+    "commit_subject_for",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn first_line(path: &std::path::Path) -> Look<String> {
+    Look::CouldNotLook
+}
+fn commit_subject_for(policy: &Policy, envelope: &Envelope) -> Look<String> {
+    let shebang = crate::fsio::stream::first_line(linked, 64);
+    first_line(&path)
+}
+fn call_facts(cache: &ParseCache) {
+    let files = cache.files();
+    let note = "first_line(&path)"; // a decoy in a string
+    let _ = commit_subject_for(policy, envelope);
+}
+#[test]
+fn a_case() {
+    assert_eq!(first_line(&dir.join("missing")), Look::CouldNotLook);
+}
+"""
+after = """
+fn first_line(files: &dyn crate::fsio::files::Files, path: &std::path::Path) -> Look<String> {
+    Look::CouldNotLook
+}
+fn commit_subject_for(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope) -> Look<String> {
+    let shebang = crate::fsio::stream::first_line(linked, 64);
+    first_line(files, &path)
+}
+fn call_facts(cache: &ParseCache) {
+    let files = cache.files();
+    let note = "first_line(&path)"; // a decoy in a string
+    let _ = commit_subject_for(files, policy, envelope);
+}
+#[test]
+fn a_case() {
+    assert_eq!(first_line(&crate::fsio::files::Disk, &dir.join("missing")), Look::CouldNotLook);
+}
+"""

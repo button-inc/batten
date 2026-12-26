@@ -49,7 +49,7 @@ pub struct Ran {
 /// A [`UsageError`] for an empty command, and an internal error (exit `3`,
 /// could-not-look) for a program that will not start or that ended without an
 /// exit code, since a signal is no reading of the probe.
-pub fn run(command: &[String]) -> Result<Ran> {
+pub fn run(cache: &crate::config::ParseCache, command: &[String]) -> Result<Ran> {
     let Some(program) = command.first() else {
         return Err(UsageError::raise(
             "record probe: the command to run follows `--`",
@@ -57,14 +57,10 @@ pub fn run(command: &[String]) -> Result<Ran> {
     };
     let root = std::env::current_dir()
         .map_err(|_| anyhow::anyhow!("record probe: the working directory is unreadable"))?;
-    let (status, log) = piped_argv(&root, command, "", Diagnostics::Keep, &[]).ok_or_else(|| {
+    let (status, log) = piped_argv(cache, &root, command, "", Diagnostics::Keep, &[]).ok_or_else(|| {
         anyhow::anyhow!(
             "record probe: `{program}` would not start or ended without an exit code, so there is no reading"
         )
     })?;
     Ok(Ran { status, log })
 }
-
-//MUTANT-SUITE crates/batten/tests/it/evaluator_io_probe.rs
-//MUTANT status-not-carried|s@^    Ok(Ran { status, log })$@    Ok(Ran { status: 0, log })@|the_probe_verb_derives_a_real_failure_into_the_pass
-//MUTANT stderr-not-read|s@Diagnostics::Keep, &\[\]@Diagnostics::Drop, \&[]@|the_probe_verb_reads_the_harness_line_on_either_stream

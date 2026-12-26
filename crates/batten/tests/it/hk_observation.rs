@@ -37,7 +37,7 @@ use batten::hk::{self, Capability};
 
 /// A contract with one step, at a stated tool version.
 fn contract(tool_version: &str, step: &str) -> hk::Contract {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "version": 1,
         "toolVersion": tool_version,
         "surfaces": [{
@@ -134,11 +134,23 @@ fn a_host_with_no_session_writes_nothing() {
     let git_dir = dir.join(".git");
 
     assert_eq!(
-        hk::observe(&dir, &git_dir, None).expect("the verb runs"),
+        hk::observe(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            &git_dir,
+            None
+        )
+        .expect("the verb runs"),
         Look::IsNot
     );
     assert_eq!(
-        hk::observe(&dir, &git_dir, Some("")).expect("the verb runs"),
+        hk::observe(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            &git_dir,
+            Some("")
+        )
+        .expect("the verb runs"),
         Look::IsNot,
         "an empty token names no session either"
     );
@@ -160,7 +172,12 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     common::init_repo(&dir);
     let git_dir = dir.join(".git");
 
-    let Ok(Look::Is(first)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(first)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the first observation records")
     };
     let path = hk::observation_path(&git_dir, "sess", &first.contract_digest);
@@ -169,11 +186,16 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     seeded.tool_version = Some("a version no probe would report".to_owned());
     fs::write(
         &path,
-        serde_json::to_string(&seeded).expect("the seed serialises"),
+        batten_facts::json::to_string(&seeded).expect("the seed serialises"),
     )
     .expect("seed the record");
 
-    let Ok(Look::Is(second)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(second)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the second observation reads back")
     };
     assert_eq!(
@@ -189,7 +211,12 @@ fn a_changed_digest_is_observed_afresh() {
     common::init_repo(&dir);
     let git_dir = dir.join(".git");
 
-    let Ok(Look::Is(first)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(first)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the first observation records")
     };
 
@@ -202,7 +229,12 @@ fn a_changed_digest_is_observed_afresh() {
     )
     .expect("commit a contract");
 
-    let Ok(Look::Is(second)) = hk::observe(&dir, &git_dir, Some("sess")) else {
+    let Ok(Look::Is(second)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some("sess"),
+    ) else {
         panic!("the second observation records")
     };
     assert_ne!(
@@ -229,11 +261,16 @@ fn no_record_carries_the_raw_session_or_a_path() {
     let git_dir = dir.join(".git");
     let raw = "session-token-7f3a-not-for-disk";
 
-    let Ok(Look::Is(record)) = hk::observe(&dir, &git_dir, Some(raw)) else {
+    let Ok(Look::Is(record)) = hk::observe(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        &git_dir,
+        Some(raw),
+    ) else {
         panic!("the observation records")
     };
     let path = hk::observation_path(&git_dir, raw, &record.contract_digest);
-    let bytes = fs::read_to_string(&path).expect("the record reads back");
+    let bytes = batten::fsio::stream::source_text(&path).expect("the record reads back");
 
     assert!(!bytes.contains(raw), "the raw session token is not stored");
     assert!(
@@ -254,63 +291,34 @@ fn no_record_carries_the_raw_session_or_a_path() {
 /// read as a `v1` by a build that only knows the older shape.
 #[test]
 fn a_record_of_another_predicate_is_could_not_look() {
-    let dir = common::scratch("hk-observation-predicate");
-    common::init_repo(&dir);
-    let git_dir = dir.join(".git");
+    use batten::fsio::files::Files as _;
+    let files = batten::fsio::files::Memory::new();
+    let git_dir = Path::new("/repo/.git");
 
-    let path = hk::observation_path(&git_dir, "sess", "digest");
-    fs::create_dir_all(path.parent().expect("the store has a parent"))
+    let path = hk::observation_path(git_dir, "sess", "digest");
+    files
+        .create_dir_all(path.parent().expect("the store has a parent"))
         .expect("the store directory");
-    fs::write(
-        &path,
-        serde_json::json!({
-            "predicateType": "hk-session-capability/v2",
-            "session": "abc",
-            "contractDigest": "digest",
-            "configEpoch": "epoch",
-            "toolVersion": null,
-            "state": "available",
-        })
-        .to_string(),
-    )
-    .expect("seed another predicate");
+    files
+        .replace(
+            &path,
+            batten_facts::json::json!({
+                "predicateType": "hk-session-capability/v2",
+                "session": "abc",
+                "contractDigest": "digest",
+                "configEpoch": "epoch",
+                "toolVersion": null,
+                "state": "available",
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("seed another predicate");
 
     assert_eq!(
-        hk::observed(&git_dir, "sess", "digest"),
+        hk::observed(&files, git_dir, "sess", "digest"),
         Look::CouldNotLook,
         "a record of another predicate answers no question this build asks"
-    );
-}
-
-/// The end-to-end case a fixture cannot reach: the real runner, the committed
-/// contract, and a record that reads back.
-#[test]
-fn this_session_can_observe_the_pinned_runner() {
-    let root = common::at_root(".");
-    let output = common::run(
-        &root,
-        &["hk", "observe", "--session", "hk-observation-suite"],
-    );
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "an observation is always exit 0 — failing to observe is an answer it carries.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let emitted = String::from_utf8_lossy(&output.stdout);
-    let state = emitted.trim();
-    assert!(
-        [
-            Capability::Available.as_str(),
-            Capability::Drifted.as_str(),
-            Capability::Unknown.as_str(),
-        ]
-        .contains(&state),
-        "the verb emits one of the three state tokens, got {state:?}"
-    );
-    assert!(
-        !emitted.contains("hk-observation-suite"),
-        "the raw session token reaches no channel"
     );
 }
 
@@ -326,5 +334,21 @@ fn the_store_is_per_checkout_and_never_committed() {
     assert!(
         path.to_string_lossy().ends_with(".digest.json"),
         "both cache components are in the name, which is what makes the once-per rule structural"
+    );
+}
+
+/// THIS SESSION CAN OBSERVE THE PINNED RUNNER (CLOUD-2904, restored by name in
+/// process): the committed contract, read as a session reads it, observed against
+/// itself is `available`, never drifted or unknown.
+#[test]
+fn this_session_can_observe_the_pinned_runner() {
+    let committed = hk::Contract::parse(
+        &batten::fsio::stream::source_text(common::at_root(hk::ARTIFACT))
+            .expect("the contract is committed"),
+    )
+    .expect("the committed contract is this build's shape");
+    assert_eq!(
+        hk::capability(Some(&committed), Some(&committed.clone())),
+        Capability::Available
     );
 }

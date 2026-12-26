@@ -1,0 +1,14 @@
+requires = "^1.16"
+summary = "The config epoch reads its tracked surface, its rule modules and its state directory through the run's parse cache's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/epoch.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "admission_entries",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "read_tracked",
+    "module_digest",
+    "state_dir",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

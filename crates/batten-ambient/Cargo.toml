@@ -1,0 +1,40 @@
+[package]
+name = "batten-ambient"
+description = "The one crate that may name ambient authority: a child process, the host environment, an OS thread."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+# THE ONE OWNER (CLOUD-3135). Every crate denies `disallowed_types` and
+# `disallowed_methods`, and the gate test
+# `ambient_authority_is_waived_nowhere_but_its_one_owner` fails any `#[expect]`
+# or `#[allow]` of either outside this crate, so a spawn, an env read or a
+# thread written anywhere else has no way past clippy. (`forbid` was tried and
+# collides with derives that allow `clippy::style`, E0453.) Here each line that
+# names one carries its reason.
+
+[dependencies]
+compio.workspace = true
+see = { version = "0.1.2", default-features = false }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+# `lock_wait`'s hang-up polls stdin on every unix; the eventfd and inotify
+# waits are Linux's.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
+# The kqueue exit watch (`exit`): nix's `Kqueue::kevent` is safe, rustix's is
+# not, and this crate forbids `unsafe`.
+[target.'cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+nix = { workspace = true, features = ["event"] }
+# The Windows exit watch of a pid this process did not spawn (`exit::of`):
+# sysinfo's `Process::wait` is safe; every raw handle wait is `unsafe`.
+[target.'cfg(windows)'.dependencies]
+sysinfo = { workspace = true }
+
+[lints]
+workspace = true

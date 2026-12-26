@@ -65,6 +65,19 @@ use std::path::Path;
 
 use anyhow::Result;
 
+#[cfg(test)]
+use crate::config_check::forge_query::MAX_PER_PAGE;
+use crate::config_check::forge_query::Piece;
+use crate::config_check::forge_query::RESERVED;
+#[cfg(test)]
+use crate::config_check::forge_query::is_name;
+use crate::config_check::forge_query::pieces;
+use crate::config_check::forge_query::placeholders;
+use crate::config_check::forge_query::segments;
+#[cfg(test)]
+use crate::config_check::forge_query::validate;
+#[cfg(test)]
+use crate::config_check::forge_query::validate_endpoint;
 use crate::error::UsageError;
 use crate::exit::ExitCode;
 use crate::forge::{self, Shape, Transport, Window};
@@ -74,316 +87,11 @@ use crate::rest::Query;
 // the mutation has to survive the whole path a consumer depends on: the row
 // loads, the walk runs against the fixture forge, the record lands, and a module
 // decides over it. Each row restores one failure the header names.
-//MUTANT-SUITE crates/batten/tests/it/forge_query.rs
-//MUTANT stale-record-survives-could-not-look|s@^            crate::record::clear_named(VERB, .query.id)?;$@@|a_refusing_forge_is_could_not_look_and_removes_the_stale_record
-//MUTANT since-window-keeps-everything|s@^            if at < cutoff {$@            if false {@|the_since_window_keeps_recent_rows_and_drops_old_ones
-//MUTANT truncation-recorded-as-whole|s@^            "truncated",$@            "whole",@|a_truncated_window_reaches_the_module_as_truncated
-//MUTANT unprojected-family-loads|s@^        if !families.iter().any(.family. family.record == id) {$@        if false {@|a_query_whose_family_no_record_row_declares_is_refused_at_load
-//MUTANT reduction-keeps-the-whole-row|s@^        body.push_str(.reduced(query, row, now, tag).to_string());$@        body.push_str(row.to_string().as_str());@|a_declared_query_is_walked_reduced_and_decided_over
-//MUTANT unread-input-ignored|s@^        if !named.contains(key.as_str()) {$@        if false {@|an_input_the_query_does_not_read_is_a_usage_error
 
 /// The leaf this module answers for, as a refusal names it.
 const VERB: &str = "record query";
 
-/// The forge's own ceiling on a page, which it CLAMPS to silently.
-///
-/// A declared `per_page` above it would make every full page look short, and a
-/// short page is the walk's end-of-collection signal where no count is stated —
-/// so the walk would stop after one page and call the prefix whole.
-pub const MAX_PER_PAGE: u32 = 100;
-
-/// The placeholders the engine binds itself, which `--input` may not supply.
-///
-/// `owner` and `repo` come from the checkout's forge remote and `since` from the
-/// producer's clock. Letting a caller bind them would let a record claim a
-/// repository or a window nobody resolved.
-const RESERVED: [&str; 3] = ["owner", "repo", "since"];
-
 // --- the row grammar ------------------------------------------------------------
-
-/// One piece of a template: literal text, or a `{name}` to bind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Piece<'a> {
-    Literal(&'a str),
-    Name(&'a str),
-}
-
-/// A placeholder name: ASCII letters, digits, `_` and `-`.
-fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
-/// Split a template into literal text and placeholders.
-///
-/// # Errors
-///
-/// A message naming the fault — an unclosed `{`, a stray `}`, or a malformed
-/// name — never the template's surrounding text beyond the name itself.
-fn pieces(template: &str) -> std::result::Result<Vec<Piece<'_>>, String> {
-    let mut found = Vec::new();
-    let mut rest = template;
-    while !rest.is_empty() {
-        let Some(open) = rest.find('{') else {
-            if rest.contains('}') {
-                return Err(String::from("carries a `}` that closes no placeholder"));
-            }
-            found.push(Piece::Literal(rest));
-            break;
-        };
-        let (literal, tail) = rest.split_at(open);
-        if literal.contains('}') {
-            return Err(String::from("carries a `}` that closes no placeholder"));
-        }
-        if !literal.is_empty() {
-            found.push(Piece::Literal(literal));
-        }
-        let tail = &tail[1..];
-        let Some(close) = tail.find('}') else {
-            return Err(String::from("opens a placeholder it never closes"));
-        };
-        let name = &tail[..close];
-        if !is_name(name) {
-            return Err(format!(
-                "names a placeholder `{{{name}}}` that is not letters, digits, `_` or `-`"
-            ));
-        }
-        found.push(Piece::Name(name));
-        rest = &tail[close + 1..];
-    }
-    Ok(found)
-}
-
-/// The placeholders a row's templates name, endpoint and parameter values both.
-///
-/// Callable only on a row that already validated; an unparseable template
-/// contributes nothing rather than failing twice.
-fn placeholders(query: &Query) -> std::collections::BTreeSet<&str> {
-    std::iter::once(query.endpoint.as_str())
-        .chain(query.params.values().map(String::as_str))
-        .filter_map(|template| pieces(template).ok())
-        .flatten()
-        .filter_map(|piece| match piece {
-            Piece::Name(name) => Some(name),
-            Piece::Literal(_) => None,
-        })
-        .collect()
-}
-
-/// A dot-separated field path's segments, or `None` where one is empty.
-fn segments(path: &str) -> Option<Vec<&str>> {
-    let parts: Vec<&str> = path.split('.').collect();
-    (!path.is_empty() && parts.iter().all(|part| !part.is_empty())).then_some(parts)
-}
-
-/// Prove every `[[forge.query]]` row well formed, and that a `[[record]]` row
-/// declares the family each one writes (CLOUD-253's obligation).
-///
-/// # Errors
-///
-/// A [`UsageError`] (→ exit `1`) for the first row that could never run as
-/// written, naming the row and the key. Each refusal is a row that would load
-/// clean and then fail — or worse, succeed — at fetch time: an id that escapes
-/// the store, a placeholder nothing can bind, a page size the forge clamps, a
-/// reduction that keeps nothing, or a family no module can read.
-pub fn validate(queries: &[Query], families: &[crate::record::Declared]) -> Result<()> {
-    let mut seen = std::collections::BTreeSet::new();
-    for query in queries {
-        let id = query.id.as_str();
-        crate::record::safe_component("`[[forge.query]]` id", id)?;
-        let refuse = |why: String| UsageError::raise(format!("forge query `{id}`: {why}"));
-        if !seen.insert(id) {
-            return Err(refuse(String::from(
-                "is declared twice; one query writes one family",
-            )));
-        }
-        validate_endpoint(&query.endpoint).map_err(|why| refuse(format!("`endpoint` {why}")))?;
-        for (name, template) in &query.params {
-            if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_graphic()) {
-                return Err(refuse(String::from(
-                    "a `params` key is empty or not printable",
-                )));
-            }
-            if name == "page" || name == "per_page" {
-                return Err(refuse(format!(
-                    "`params.{name}` is the walk's own; set `per_page`/`max_pages` instead"
-                )));
-            }
-            pieces(template).map_err(|why| refuse(format!("`params.{name}` {why}")))?;
-        }
-        if query.rows.as_deref().is_some_and(str::is_empty) {
-            return Err(refuse(String::from(
-                "`rows` is empty; omit it for a bare array, or name the key the rows are under",
-            )));
-        }
-        if !(1..=MAX_PER_PAGE).contains(&query.per_page) {
-            return Err(refuse(format!(
-                "`per_page` must be 1..={MAX_PER_PAGE}; the forge clamps above that, and a clamped \
-                 page reads as the last one"
-            )));
-        }
-        if query.max_pages == 0 {
-            return Err(refuse(String::from(
-                "`max_pages` is 0, so the walk could read nothing",
-            )));
-        }
-        validate_select(&query.select).map_err(refuse)?;
-        let named = placeholders(query);
-        match &query.since {
-            Some(since) => {
-                if segments(&since.field).is_none() {
-                    return Err(refuse(String::from(
-                        "`since.field` is not a dot-separated field path",
-                    )));
-                }
-                if since.seconds == 0 {
-                    return Err(refuse(String::from(
-                        "`since.seconds` is 0, so the window holds nothing",
-                    )));
-                }
-            }
-            None if named.contains("since") => {
-                return Err(refuse(String::from(
-                    "a template names `{since}` but the row declares no `since` window to bind it",
-                )));
-            }
-            None => {}
-        }
-        if !families.iter().any(|family| family.record == id) {
-            return Err(refuse(format!(
-                "writes the record family `{id}`, which no `[[record]]` row declares, so no module \
-                 could read it"
-            )));
-        }
-        validate_derived(query, queries, &named).map_err(refuse)?;
-    }
-    Ok(())
-}
-
-/// A row's fan-out and spans: every name they add to a recorded row is one no
-/// other key of that row already holds, and every path they read is well formed.
-fn validate_derived(
-    query: &Query,
-    queries: &[Query],
-    named: &std::collections::BTreeSet<&str>,
-) -> std::result::Result<(), String> {
-    let mut keys: std::collections::BTreeSet<&str> =
-        query.select.iter().map(String::as_str).collect();
-    if let Some(each) = &query.each {
-        if each.query == query.id {
-            return Err(String::from(
-                "`each.query` names this row itself, whose record the walk is about to replace",
-            ));
-        }
-        let Some(source) = queries.iter().find(|other| other.id == each.query) else {
-            return Err(format!(
-                "`each.query` names `{}`, which no `[[forge.query]]` row declares",
-                each.query
-            ));
-        };
-        // THE MEMBER IS READ OFF THE RECORDED ROW, which carries the source's
-        // `select` paths as its keys, spelled as declared — so a field the source
-        // never selected is a member no walk could ever find, refused here rather
-        // than read at run time as could-not-look.
-        if !source.select.iter().any(|path| path == &each.field) {
-            return Err(format!(
-                "`each.field` `{}` is not one of `{}`'s `select` paths, which are the only keys its recorded rows carry",
-                each.field, each.query
-            ));
-        }
-        if !is_name(&each.input) || RESERVED.contains(&each.input.as_str()) {
-            return Err(String::from(
-                "`each.input` must be a placeholder name the engine does not bind itself",
-            ));
-        }
-        if !named.contains(each.input.as_str()) {
-            return Err(format!(
-                "`each.input` binds `{{{}}}`, which no template of this row names",
-                each.input
-            ));
-        }
-        if !keys.insert(each.input.as_str()) {
-            return Err(String::from(
-                "`each.input` is also a `select` path, so a recorded row would carry one key twice",
-            ));
-        }
-    }
-    for span in &query.span {
-        if !is_name(&span.name) {
-            return Err(String::from(
-                "a `span.name` is not letters, digits, `_` or `-`",
-            ));
-        }
-        if !keys.insert(span.name.as_str()) {
-            return Err(format!(
-                "`span.name` `{}` is already a key of the recorded row",
-                span.name
-            ));
-        }
-        let unreadable = |path: &str| segments(path).is_none();
-        if unreadable(&span.from) || span.to.as_deref().is_some_and(unreadable) {
-            return Err(format!(
-                "span `{}` reads an instant at a path that is not dot-separated",
-                span.name
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// An endpoint template's own rules, beyond the placeholder grammar.
-///
-/// API-relative and path-only, for [`crate::rest::get`]'s contract: a leading
-/// slash doubles and 404s, and a query string belongs in `params`, where it is
-/// encoded. The literal text is held to a path's safe characters so nothing the
-/// transport would have to escape can hide in it.
-fn validate_endpoint(endpoint: &str) -> std::result::Result<(), String> {
-    if endpoint.is_empty() {
-        return Err(String::from("is empty"));
-    }
-    if endpoint.starts_with('/') {
-        return Err(String::from(
-            "starts with `/`; it is API-relative, and a rooted path doubles the slash and 404s",
-        ));
-    }
-    for piece in pieces(endpoint)? {
-        if let Piece::Literal(text) = piece
-            && !text
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"/_.~-".contains(&byte))
-        {
-            return Err(String::from(
-                "carries a character outside a path's letters, digits and `/_.~-`; a query \
-                 string belongs in `params`",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The reduction's own rules: non-empty, every path well formed, none twice.
-fn validate_select(select: &[String]) -> std::result::Result<(), String> {
-    if select.is_empty() {
-        return Err(String::from(
-            "`select` keeps no field; the whole row is never recorded (rule 4), so the \
-             reduction must say what it keeps",
-        ));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for path in select {
-        if segments(path).is_none() {
-            return Err(String::from(
-                "a `select` entry is not a dot-separated field path",
-            ));
-        }
-        if !seen.insert(path.as_str()) {
-            return Err(String::from("a `select` entry is listed twice"));
-        }
-    }
-    Ok(())
-}
 
 // --- binding --------------------------------------------------------------------
 
@@ -424,13 +132,6 @@ enum Encoding {
 // The unit tier's own row: a parameter's LITERAL text left unencoded is the
 // defect this split was written to close, and only a template carrying an
 // operator can see it.
-//MUTANT-SUITE crates/batten/src/forge_query.rs
-//MUTANT since-null-not-skipped|s@^            if field.row, &since.field..is_some_and.serde_json::Value::is_null. {$@            if false {@|a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look
-//MUTANT param-literal-unencoded|s@^        Encoding::Whole => encode(.out),$@        Encoding::Whole => out,@|binding_resolves_the_slug_the_inputs_and_encodes_every_value
-//MUTANT fan-out-member-untagged|s@^            map.insert(key.to_owned(), value.clone());$@@|a_fan_out_walks_each_recorded_member_and_tags_its_rows
-//MUTANT span-never-measured|s@^            map.insert(span.name.clone(), measured(row, span, now));$@@|a_fan_out_walks_each_recorded_member_and_tags_its_rows
-//MUTANT members-repeat|s@^        if seen.insert(value.to_string()) {$@        if true {@|a_torn_or_memberless_source_is_could_not_look_and_members_are_distinct
-//MUTANT member-field-unselected|s@^        if !source.select.iter().any(.path. path == .each.field) {$@        if false {@|a_fan_out_or_span_that_could_never_run_is_refused_at_load
 /// Render one template with its placeholders bound, encoded as `encoding` says.
 fn render(
     template: &str,
@@ -548,12 +249,15 @@ fn bind(
 /// One field path's value in a row, or `None` where the path leads nowhere.
 ///
 /// A numeric segment indexes an array; any other segment reads an object key.
-fn field<'a>(row: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+fn field<'a>(
+    row: &'a batten_facts::json::Value,
+    path: &str,
+) -> Option<&'a batten_facts::json::Value> {
     let mut at = row;
     for segment in segments(path)? {
         at = match at {
-            serde_json::Value::Object(map) => map.get(segment)?,
-            serde_json::Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            batten_facts::json::Value::Object(map) => map.get(segment)?,
+            batten_facts::json::Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
             _ => return None,
         };
     }
@@ -562,21 +266,23 @@ fn field<'a>(row: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::V
 
 /// A row reduced to the declared fields, each path a key, `null` where it led
 /// nowhere — so every recorded row has every key.
-fn reduce(row: &serde_json::Value, select: &[String]) -> serde_json::Value {
-    let mut kept = serde_json::Map::new();
+fn reduce(row: &batten_facts::json::Value, select: &[String]) -> batten_facts::json::Value {
+    let mut kept = batten_facts::json::Map::new();
     for path in select {
         kept.insert(
             path.clone(),
-            field(row, path).cloned().unwrap_or(serde_json::Value::Null),
+            field(row, path)
+                .cloned()
+                .unwrap_or(batten_facts::json::Value::Null),
         );
     }
-    serde_json::Value::Object(kept)
+    batten_facts::json::Value::Object(kept)
 }
 
 /// The instant a row carries in its declared `since` field, in epoch seconds.
-fn dated(row: &serde_json::Value, path: &str) -> Option<i64> {
+fn dated(row: &batten_facts::json::Value, path: &str) -> Option<i64> {
     field(row, path)
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .and_then(crate::landed::second_of)
 }
 
@@ -589,34 +295,38 @@ const DAY: i64 = 86_400;
 /// `since` field decides which rows are KEPT, so an undated row there would be
 /// silently dropped, while a span is a recorded value a module reads and can see
 /// is missing.
-fn measured(row: &serde_json::Value, span: &crate::rest::Span, now: i64) -> serde_json::Value {
+fn measured(
+    row: &batten_facts::json::Value,
+    span: &crate::rest::Span,
+    now: i64,
+) -> batten_facts::json::Value {
     let Some(from) = dated(row, &span.from) else {
-        return serde_json::Value::Null;
+        return batten_facts::json::Value::Null;
     };
     let to = match &span.to {
         Some(path) => dated(row, path),
         None => Some(now),
     };
     let Some(to) = to else {
-        return serde_json::Value::Null;
+        return batten_facts::json::Value::Null;
     };
     let value = match span.unit {
         crate::rest::SpanUnit::Seconds => to.saturating_sub(from),
         crate::rest::SpanUnit::Days => to.div_euclid(DAY) - from.div_euclid(DAY),
     };
-    serde_json::Value::from(value)
+    batten_facts::json::Value::from(value)
 }
 
 /// A row reduced to what its query declares: the selected fields, each span,
 /// and — for a fan-out member — the value the member was bound to.
 fn reduced(
     query: &Query,
-    row: &serde_json::Value,
+    row: &batten_facts::json::Value,
     now: i64,
-    tag: Option<(&str, &serde_json::Value)>,
-) -> serde_json::Value {
+    tag: Option<(&str, &batten_facts::json::Value)>,
+) -> batten_facts::json::Value {
     let mut kept = reduce(row, &query.select);
-    if let serde_json::Value::Object(map) = &mut kept {
+    if let batten_facts::json::Value::Object(map) = &mut kept {
         for span in &query.span {
             map.insert(span.name.clone(), measured(row, span, now));
         }
@@ -657,7 +367,7 @@ fn compose(
     window: Window,
     cutoff: Option<(i64, &str)>,
     now: i64,
-    tag: Option<(&str, &serde_json::Value)>,
+    tag: Option<(&str, &batten_facts::json::Value)>,
 ) -> std::result::Result<Composed, Refusal> {
     let (state, rows, tail) = match window {
         Window::Whole(rows) => ("whole", rows, String::new()),
@@ -693,7 +403,7 @@ fn compose(
             // reading. Unconditional rather than a `since` key, because the
             // pinned engine must still load this config, and an absent field
             // keeps CLOUD-251's refusal.
-            if field(row, &since.field).is_some_and(serde_json::Value::is_null) {
+            if field(row, &since.field).is_some_and(batten_facts::json::Value::is_null) {
                 continue;
             }
             let Some(at) = dated(row, &since.field) else {
@@ -734,9 +444,9 @@ fn walk(
     inputs: &BTreeMap<String, String>,
     slug: Option<&str>,
     now: u64,
-    git_dir: &Path,
+    (files, git_dir): (&dyn crate::fsio::files::Files, &Path),
     fetch: Transport<'_>,
-    tag: Option<(&str, &serde_json::Value)>,
+    tag: Option<(&str, &batten_facts::json::Value)>,
 ) -> Result<Walked> {
     let refused = |refusal: Refusal| -> Result<Walked> {
         match refusal {
@@ -763,7 +473,7 @@ fn walk(
         Some(since) => {
             let back = i64::try_from(since.seconds).unwrap_or(i64::MAX);
             let cutoff = i64::try_from(now).unwrap_or(i64::MAX).saturating_sub(back);
-            let text = crate::receipt::rfc3339_utc(u64::try_from(cutoff).unwrap_or(0));
+            let text = crate::clock::rfc3339_utc(u64::try_from(cutoff).unwrap_or(0));
             Some((cutoff, text))
         }
     };
@@ -792,11 +502,11 @@ fn walk(
         (Some(since), Some((cutoff, _))) if since.stop => Some((since.field.as_str(), *cutoff)),
         _ => None,
     };
-    let stop = move |row: &serde_json::Value| {
+    let stop = move |row: &batten_facts::json::Value| {
         stop_at.is_some_and(|(path, cutoff)| dated(row, path).is_some_and(|at| at < cutoff))
     };
     let window = forge::window_until(
-        git_dir,
+        (files, git_dir),
         &request.path,
         &params,
         shape,
@@ -829,6 +539,7 @@ fn walk(
 /// A [`UsageError`] when the invocation cannot run as written: an input the row
 /// names no placeholder for, a reserved one, or a placeholder nothing bound.
 pub fn produce(
+    files: &dyn crate::fsio::files::Files,
     query: &Query,
     inputs: &BTreeMap<String, String>,
     slug: Option<&str>,
@@ -837,7 +548,7 @@ pub fn produce(
     fetch: Transport<'_>,
 ) -> Result<Produced> {
     Ok(
-        match walk(query, inputs, slug, now, git_dir, fetch, None)? {
+        match walk(query, inputs, slug, now, (files, git_dir), fetch, None)? {
             Ok((composed, since)) => Produced::Recorded(closed(&composed, since.as_deref())),
             Err(why) => Produced::CouldNotLook(why),
         },
@@ -846,9 +557,9 @@ pub fn produce(
 
 /// A member's value as a placeholder binds it: a string as written, anything
 /// else as its JSON text (an id is a number on the wire).
-fn bound_text(value: &serde_json::Value) -> String {
+fn bound_text(value: &batten_facts::json::Value) -> String {
     match value {
-        serde_json::Value::String(text) => text.clone(),
+        batten_facts::json::Value::String(text) => text.clone(),
         other => other.to_string(),
     }
 }
@@ -874,16 +585,16 @@ fn bound_text(value: &serde_json::Value) -> String {
 /// As [`produce`], and a [`UsageError`] when an `--input` names the placeholder
 /// the fan-out binds per member.
 pub fn produce_each(
-    query: &Query,
+    (files, query): (&dyn crate::fsio::files::Files, &Query),
     inputs: &BTreeMap<String, String>,
-    members: &[serde_json::Value],
+    members: &[batten_facts::json::Value],
     slug: Option<&str>,
     now: u64,
     git_dir: &Path,
     fetch: Transport<'_>,
 ) -> Result<Produced> {
     let Some(each) = &query.each else {
-        return produce(query, inputs, slug, now, git_dir, fetch);
+        return produce(files, query, inputs, slug, now, git_dir, fetch);
     };
     if inputs.contains_key(&each.input) {
         return Err(UsageError::raise(format!(
@@ -898,7 +609,7 @@ pub fn produce_each(
         let mut bound = inputs.clone();
         bound.insert(each.input.clone(), bound_text(member));
         let tag = Some((each.input.as_str(), member));
-        match walk(query, &bound, slug, now, git_dir, fetch, tag)? {
+        match walk(query, &bound, slug, now, (files, git_dir), fetch, tag)? {
             Ok((composed, cutoff)) => {
                 lines.push_str(&composed.lines);
                 read += composed.read;
@@ -940,7 +651,10 @@ pub fn produce_each(
 /// line — or a row is unparseable or carries nothing at `field_path`. A member
 /// that silently dropped out would shrink the fan-out without the record saying
 /// so.
-fn members_of(body: &str, field_path: &str) -> std::result::Result<Vec<serde_json::Value>, String> {
+fn members_of(
+    body: &str,
+    field_path: &str,
+) -> std::result::Result<Vec<batten_facts::json::Value>, String> {
     let closes = body
         .lines()
         .filter(|line| line.starts_with("window\t"))
@@ -956,7 +670,7 @@ fn members_of(body: &str, field_path: &str) -> std::result::Result<Vec<serde_jso
         let Some(json) = line.strip_prefix("row\t") else {
             continue;
         };
-        let Some(value) = serde_json::from_str::<serde_json::Value>(json)
+        let Some(value) = batten_facts::json::from_str::<batten_facts::json::Value>(json)
             .ok()
             .and_then(|row| row.get(field_path).cloned())
             .filter(|value| value.is_string() || value.is_number())
@@ -983,14 +697,16 @@ fn members_of(body: &str, field_path: &str) -> std::result::Result<Vec<serde_jso
 /// an error: it removes any stale record, names what could not be asked on
 /// `err`, and answers [`ExitCode::Internal`].
 pub fn run(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
     id: &str,
     inputs: &[String],
     overrides: &crate::resolve::Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = crate::resolve::committed(Path::new("."), overrides)?;
+    let config = crate::resolve::committed(cache, Path::new("."), overrides)?;
     let Some(query) = config
-        .forge
+        .forge()
         .as_ref()
         .and_then(|forge| forge.query.iter().find(|query| query.id == id))
     else {
@@ -1000,47 +716,71 @@ pub fn run(
     };
     let inputs = crate::record::inputs_of(VERB, inputs)?;
     let root = Path::new(".");
-    let git_dir = crate::git::git_dir(root)?;
-    let slug = crate::repo_slug(root);
-    let transport = |path: &str, etag: Option<&str>| crate::rest::get(path, etag);
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)?;
+    let files = cache.files();
+    let slug = crate::race::repo_slug(cache, root);
+    let transport = |path: &str, etag: Option<&str>| crate::rest::get(fixture, path, etag);
     let produced = match &query.each {
         None => produce(
+            files,
             query,
             &inputs,
             slug.as_deref(),
-            crate::now_unix(),
+            crate::clock::now_unix(),
             &git_dir,
             &transport,
         )?,
         // THE SOURCE IS READ FROM THE STORE, never re-walked: the members are
         // what the source family RECORDED, which is also what a module joining
         // the two reads, so the fan-out and the join cannot disagree.
-        Some(each) => match crate::record::load_named(VERB, &each.query)? {
-            None => Produced::CouldNotLook(format!(
-                "the source family `{}` is not recorded; run `record query {}` first",
-                each.query, each.query
-            )),
-            Some(body) => match members_of(&body, &each.field) {
-                Err(why) => Produced::CouldNotLook(why),
-                Ok(members) => produce_each(
-                    query,
-                    &inputs,
-                    &members,
-                    slug.as_deref(),
-                    crate::now_unix(),
-                    &git_dir,
-                    &transport,
-                )?,
-            },
-        },
+        Some(each) => {
+            match crate::record::load_named(
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                &each.query,
+            )? {
+                None => Produced::CouldNotLook(format!(
+                    "the source family `{}` is not recorded; run `record query {}` first",
+                    each.query, each.query
+                )),
+                Some(body) => match members_of(&body, &each.field) {
+                    Err(why) => Produced::CouldNotLook(why),
+                    Ok(members) => produce_each(
+                        (files, query),
+                        &inputs,
+                        &members,
+                        slug.as_deref(),
+                        crate::clock::now_unix(),
+                        &git_dir,
+                        &transport,
+                    )?,
+                },
+            }
+        }
     };
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(VERB, &query.id, &body)?;
+            crate::record::store_named(
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                &query.id,
+                &body,
+            )?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(VERB, &query.id)?;
+            crate::record::clear_named(
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                &query.id,
+            )?;
             writeln!(err, "batten: {VERB} {}: could not look: {why}", query.id)?;
             Ok(ExitCode::Internal)
         }
@@ -1051,6 +791,7 @@ pub fn run(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::rest::{Answer, Since};
 
     fn query(endpoint: &str) -> Query {
@@ -1094,16 +835,17 @@ mod tests {
     // the span it declared, and the closing line counts the members.
     #[test]
     fn a_fan_out_walks_each_recorded_member_and_tags_its_rows() {
-        let git = scratch("each");
+        let files = crate::fsio::files::Memory::new();
+        let git = files.scratch("each");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 1, "jobs": [{"name": "build", "started_at": "2026-08-29T10:00:00Z", "completed_at": "2026-08-29T10:02:00Z"}]}"#,
             r#"{"total_count": 1, "jobs": [{"name": "dist (x86)", "started_at": "2026-08-29T10:00:00Z"}]}"#,
         ];
-        let members = [serde_json::json!(7), serde_json::json!(9)];
+        let members = [batten_facts::json::json!(7), batten_facts::json::json!(9)];
         let body = recorded(
             produce_each(
-                &jobs(),
+                (&files, &jobs()),
                 &BTreeMap::new(),
                 &members,
                 Some("o/r"),
@@ -1130,7 +872,7 @@ mod tests {
         let supplied = BTreeMap::from([(String::from("run"), String::from("1"))]);
         assert!(
             produce_each(
-                &jobs(),
+                (&files, &jobs()),
                 &supplied,
                 &members,
                 Some("o/r"),
@@ -1152,12 +894,15 @@ mod tests {
             to: None,
             unit: crate::rest::SpanUnit::Days,
         };
-        let row = serde_json::json!({"at": "2026-08-27T23:59:00Z"});
-        assert_eq!(measured(&row, &span, 1_788_000_000), serde_json::json!(2));
-        let undated = serde_json::json!({"at": "yesterday"});
+        let row = batten_facts::json::json!({"at": "2026-08-27T23:59:00Z"});
+        assert_eq!(
+            measured(&row, &span, 1_788_000_000),
+            batten_facts::json::json!(2)
+        );
+        let undated = batten_facts::json::json!({"at": "yesterday"});
         assert_eq!(
             measured(&undated, &span, 1_788_000_000),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -1174,7 +919,7 @@ mod tests {
                 "id"
             )
             .unwrap(),
-            vec![serde_json::json!(1), serde_json::json!(2)]
+            vec![batten_facts::json::json!(1), batten_facts::json::json!(2)]
         );
     }
 
@@ -1219,8 +964,8 @@ mod tests {
         refused(row);
     }
 
-    fn family(name: &str) -> crate::record::Declared {
-        crate::record::Declared {
+    fn family(name: &str) -> crate::config_model::RecordDeclared {
+        crate::config_model::RecordDeclared {
             record: name.to_owned(),
             writer: format!("batten record query {name}"),
         }
@@ -1235,13 +980,6 @@ mod tests {
             body: body.to_owned(),
             headers: BTreeMap::new(),
         }
-    }
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-forge-query-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     /// Serve `pages` in order, recording each request path.
@@ -1424,7 +1162,8 @@ mod tests {
 
     #[test]
     fn a_whole_walk_records_every_row_reduced_and_closes_the_window() {
-        let git = scratch("whole");
+        let files = crate::fsio::files::Memory::new();
+        let git = files.scratch("whole");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 3, "workflow_runs": [{"id": 1, "conclusion": "success", "title": "secret"}, {"id": 2, "conclusion": null}]}"#,
@@ -1432,6 +1171,7 @@ mod tests {
         ];
         let body = recorded(
             produce(
+                &files,
                 &query("repos/{owner}/{repo}/actions/runs"),
                 &BTreeMap::new(),
                 Some("o/r"),
@@ -1460,14 +1200,16 @@ mod tests {
 
     #[test]
     fn a_truncated_walk_records_its_prefix_and_says_it_is_one() {
+        let files = crate::fsio::files::Memory::new();
         // THE DISCRIMINATING CASE: the prefix is kept AND labelled. A producer
         // that dropped it would leave a module nothing to decide over; one that
         // recorded it as `whole` would report a window as a population.
-        let git = scratch("truncated");
+        let git = files.scratch("truncated");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [r#"{"total_count": 9, "workflow_runs": [{"id": 1}, {"id": 2}]}"#];
         let body = recorded(
             produce(
+                &files,
                 &Query {
                     max_pages: 1,
                     ..query("repos/x/runs")
@@ -1492,11 +1234,12 @@ mod tests {
 
     #[test]
     fn the_since_window_keeps_the_recent_rows_and_the_stop_spares_the_next_page() {
+        let files = crate::fsio::files::Memory::new();
         // `total_count` says 40 and the budget is ten pages, so without the stop
         // the walk would read on. The first page already holds a row older than
         // the cut-off, and the collection is declared newest-first, so the
         // window is whole after ONE request.
-        let git = scratch("since");
+        let git = files.scratch("since");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 40, "workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}, {"id": 2, "created_at": "2026-08-29T10:30:00Z"}]}"#,
@@ -1513,6 +1256,7 @@ mod tests {
         };
         let body = recorded(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
@@ -1543,11 +1287,12 @@ mod tests {
         };
         let body = recorded(
             produce(
+                &files,
                 &unordered,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("since-unordered"),
+                &files.scratch("since-unordered"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1558,6 +1303,7 @@ mod tests {
 
     #[test]
     fn a_row_exactly_at_the_cut_off_is_kept_and_one_second_older_is_not() {
+        let files = crate::fsio::files::Memory::new();
         // THE BOUNDARY, PINNED: the window is `[cut-off, now]`, closed at the
         // cut-off. A consumer reading `kept == 0` as "older than the window"
         // (`release grade early`) is therefore due only once the newest row is
@@ -1578,11 +1324,12 @@ mod tests {
         };
         let body = recorded(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("since-boundary"),
+                &files.scratch("since-boundary"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1596,6 +1343,7 @@ mod tests {
 
     #[test]
     fn a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look() {
+        let files = crate::fsio::files::Memory::new();
         // CLOUD-2565: the release debounce read `/releases`, whose newest row was
         // the cut's own DRAFT with `published_at: null`, and deadlocked on it.
         let row = Query {
@@ -1613,11 +1361,12 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let body = recorded(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("since-null-skipped"),
+                &files.scratch("since-null-skipped"),
                 &served(&draft_first, &asked),
             )
             .unwrap(),
@@ -1631,11 +1380,12 @@ mod tests {
         let missing = [r#"{"workflow_runs": [{"id": 1, "created": "2026-08-29T10:39:30Z"}]}"#];
         let asked = std::cell::RefCell::new(Vec::new());
         let absent = produce(
+            &files,
             &row,
             &BTreeMap::new(),
             None,
             1_788_000_000,
-            &scratch("since-null-absent"),
+            &files.scratch("since-null-absent"),
             &served(&missing, &asked),
         )
         .unwrap();
@@ -1644,6 +1394,7 @@ mod tests {
 
     #[test]
     fn an_undated_row_is_could_not_look_rather_than_outside_the_window() {
+        let files = crate::fsio::files::Memory::new();
         // A misspelled `since.field` would otherwise drop every row and record an
         // empty window over a full collection.
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1657,11 +1408,12 @@ mod tests {
             ..query("repos/x/runs")
         };
         let produced = produce(
+            &files,
             &row,
             &BTreeMap::new(),
             None,
             1_788_000_000,
-            &scratch("undated"),
+            &files.scratch("undated"),
             &served(&pages, &asked),
         )
         .unwrap();
@@ -1674,11 +1426,12 @@ mod tests {
         let dated = [r#"{"workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}]}"#];
         assert!(matches!(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 0,
-                &scratch("undated-clock"),
+                &files.scratch("undated-clock"),
                 &served(&dated, &std::cell::RefCell::new(Vec::new())),
             )
             .unwrap(),
@@ -1690,6 +1443,7 @@ mod tests {
     /// cut-off: one exactly at it, or newer, walks on.
     #[test]
     fn the_stop_waits_for_a_row_strictly_older_than_the_cut_off() {
+        let files = crate::fsio::files::Memory::new();
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 3, "workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}, {"id": 2, "created_at": "2026-08-29T10:39:00Z"}]}"#,
@@ -1706,11 +1460,12 @@ mod tests {
         };
         recorded(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("stop-boundary"),
+                &files.scratch("stop-boundary"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1720,6 +1475,7 @@ mod tests {
 
     #[test]
     fn a_fan_out_counts_the_members_whose_walk_ran_out_of_budget() {
+        let files = crate::fsio::files::Memory::new();
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 9, "jobs": [{"name": "a", "started_at": "2026-08-29T10:00:00Z"}, {"name": "b", "started_at": "2026-08-29T10:00:00Z"}]}"#,
@@ -1730,12 +1486,12 @@ mod tests {
         };
         let body = recorded(
             produce_each(
-                &row,
+                (&files, &row),
                 &BTreeMap::new(),
-                &[serde_json::json!(7)],
+                &[batten_facts::json::json!(7)],
                 Some("o/r"),
                 1_788_000_000,
-                &scratch("each-truncated"),
+                &files.scratch("each-truncated"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1769,6 +1525,7 @@ mod tests {
     /// A span measured to now needs the clock, and only that span does.
     #[test]
     fn an_age_needs_a_clock_and_a_clock_is_all_it_needs() {
+        let files = crate::fsio::files::Memory::new();
         let pages = [r#"{"workflow_runs": [{"id": 1, "created_at": "2026-08-27T23:59:00Z"}]}"#];
         let row = Query {
             span: vec![crate::rest::Span {
@@ -1782,11 +1539,12 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let body = recorded(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 1_788_000_000,
-                &scratch("age"),
+                &files.scratch("age"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1795,11 +1553,12 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         assert!(matches!(
             produce(
+                &files,
                 &row,
                 &BTreeMap::new(),
                 None,
                 0,
-                &scratch("age-clock"),
+                &files.scratch("age-clock"),
                 &served(&pages, &asked),
             )
             .unwrap(),
@@ -1813,6 +1572,7 @@ mod tests {
 
     #[test]
     fn a_refusing_forge_is_could_not_look_and_names_no_body() {
+        let files = crate::fsio::files::Memory::new();
         let refusing = |_: &str, _: Option<&str>| {
             Some(Answer {
                 status: 403,
@@ -1820,11 +1580,12 @@ mod tests {
             })
         };
         let produced = produce(
+            &files,
             &query("repos/x/runs"),
             &BTreeMap::new(),
             None,
             1_788_000_000,
-            &scratch("refused"),
+            &files.scratch("refused"),
             &refusing,
         )
         .unwrap();
@@ -1839,7 +1600,7 @@ mod tests {
 
     #[test]
     fn a_field_path_reads_through_objects_and_arrays_and_null_marks_nowhere() {
-        let row = serde_json::json!({"a": {"b": [{"c": 7}]}, "d": "x"});
+        let row = batten_facts::json::json!({"a": {"b": [{"c": 7}]}, "d": "x"});
         let reduced = reduce(
             &row,
             &[
@@ -1851,7 +1612,7 @@ mod tests {
         );
         assert_eq!(
             reduced,
-            serde_json::json!({"a.b.0.c": 7, "d": "x", "a.b.9.c": null, "d.e": null})
+            batten_facts::json::json!({"a.b.0.c": 7, "d": "x", "a.b.9.c": null, "d.e": null})
         );
     }
 }

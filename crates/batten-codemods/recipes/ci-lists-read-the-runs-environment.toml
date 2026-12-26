@@ -1,0 +1,42 @@
+requires = "^1.19"
+summary = "A CI list a flag does not give (`CI_REQUIRED_CHECKS`, `CI_VERDICT_STEPS`, `CI_FANIN_CHECK`) is read from the run's environment (CLOUD-2904 AU30): `ci_signal::listed` takes it, `run_nonverdict` handing `&cache.env()`"
+edition = "2024"
+roots = ["crates/batten/src/ci_signal.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "listed",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "listed",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn listed(flags: &[String], variable: &str) -> Vec<String> {
+    let note = "batten_ambient::host::var(variable)";
+    batten_ambient::host::var(variable).into_iter().collect()
+}
+
+pub fn run_nonverdict(cache: &crate::config::ParseCache, required: &[String]) -> Vec<String> {
+    let roster = listed(required, "CI_REQUIRED_CHECKS");
+    let other = shape::listed(required, "CI_REQUIRED_CHECKS");
+    let kept = batten_ambient::host::var("HOME");
+    roster
+}
+"""
+after = """
+fn listed(env: &batten_ambient::host::HostEnv, flags: &[String], variable: &str) -> Vec<String> {
+    let note = "batten_ambient::host::var(variable)";
+    env.var(variable).into_iter().collect()
+}
+
+pub fn run_nonverdict(cache: &crate::config::ParseCache, required: &[String]) -> Vec<String> {
+    let roster = listed(&cache.env(), required, "CI_REQUIRED_CHECKS");
+    let other = shape::listed(required, "CI_REQUIRED_CHECKS");
+    let kept = batten_ambient::host::var("HOME");
+    roster
+}
+"""

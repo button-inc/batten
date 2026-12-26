@@ -33,8 +33,12 @@ fn main() -> anyhow::Result<()> {
     // THE COMMITTED AUTHORITY, not a fixture: a bench that vendored its own
     // registry would price a class nobody is ever refused under, and the report's
     // baseline is the crate version plus these declared class ids.
-    let config = batten::config::load(Path::new("batten.toml"))?;
-    let registry = batten::policy::registry_for(&config.verdicts)?;
+    // The bench is its own process, so the process's parse cache is its run's.
+    let config = batten::loader::config::load(
+        batten::loader::config::ParseCache::process(),
+        Path::new("batten.toml"),
+    )?;
+    let registry = batten::policy::registry_for(config.verdicts())?;
     // No ceiling travels: no renderer takes one (CLOUD-2075), so the shipped
     // rendering is the whole arm.
     let records = refusal_render(&registry)?;
@@ -46,12 +50,11 @@ fn main() -> anyhow::Result<()> {
     // The binary boundary is the one sanctioned place to write, and an example
     // IS that boundary — but the workspace lint is crate-wide, so the exemption
     // is stated here rather than assumed.
-    #[expect(
-        clippy::print_stdout,
-        reason = "an example target is a binary boundary; this line is the bench's only output"
-    )]
     {
-        println!("refusal-render-bench: bench/refusal-render/RESULTS.md written");
+        _ = writeln!(
+            batten::exec::stdout(),
+            "refusal-render-bench: bench/refusal-render/RESULTS.md written"
+        );
     }
     Ok(())
 }

@@ -35,9 +35,9 @@
 use std::fs;
 use std::path::Path;
 
+use batten::config_model::Rule;
 use batten::facts::Look;
 use batten::policy::{self, Suite};
-use batten::rules::Rule;
 
 use crate::common;
 
@@ -59,7 +59,7 @@ use common::{Fixture, run, stdout};
 /// alternative is naming a `Vec` at every load site. A test binary is a
 /// short-lived process and the table is tens of entries.
 fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
-    let table: &'static [batten::verdict::DeclaredVerdict] =
+    let table: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
     batten::policy::Vocabulary {
         patterns: &[],
@@ -73,7 +73,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn row(id: &str, module: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -103,10 +103,18 @@ fn suite_with_scope(source: &str, mediated: bool) -> Suite {
     let bundle = policy::compile(
         "fixture",
         &[("fixture.rego".to_owned(), source.to_owned())],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("the fixture compiles");
-    match policy::test(&bundle, "{}", mediated).expect("the suite runs") {
+    match policy::test(
+        &batten_facts::unit_store::OnDisk,
+        &bundle,
+        "{}",
+        mediated,
+        None,
+    )
+    .expect("the suite runs")
+    {
         Look::Is(suite) => suite,
         Look::IsNot | Look::CouldNotLook => panic!("the suite did not run"),
     }
@@ -590,6 +598,37 @@ documents = ["present.json"]
 }
 
 #[test]
+fn a_policy_only_config_still_walks_the_tree_its_sources_select() {
+    // The walk is skipped only when NO row is a policy row. A config whose every
+    // row is one must still walk: a `sources` glob selects over the walked list,
+    // so an unwalked tree hands the suite no documents. The module's own test
+    // reads the input this verb built rather than one it supplies.
+    let dir = Fixture::new("policy-test-walks-for-sources")
+        .config(
+            r#"version = 1
+
+[[rule]]
+id = "probe"
+kind = "policy"
+scope = "tree"
+module = "probe.rego"
+severity = "deny"
+sources = ["*.json"]
+"#,
+        )
+        .file("present.json", r#"{"ok": true}"#)
+        .file(
+            "probe.rego",
+            &format!(
+                "{CORRECT_TREE}\ntest_the_walk_selected_the_document if {{\n\tinput.tree.documents[\"present.json\"]\n}}\n"
+            ),
+        )
+        .build();
+    let output = run(&dir, &["policy", "test"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+}
+
+#[test]
 fn the_json_document_is_byte_stable_and_carries_no_policy_body() {
     let dir = fixture("policy-test-json", CORRECT, CALL, "");
     let first = run(&dir, &["policy", "test", "-J"]);
@@ -625,8 +664,8 @@ fn every_key_is_present_even_when_the_suite_did_not_run() {
         "documents = [\"absent.json\"]",
     );
     let output = run(&dir, &["policy", "test", "-J"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&output)).expect("the document parses");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("the document parses");
     let report = parsed.get(0).expect("one report");
     for key in [
         "bundle",
@@ -639,7 +678,10 @@ fn every_key_is_present_even_when_the_suite_did_not_run() {
     ] {
         assert!(report.get(key).is_some(), "missing key {key}");
     }
-    assert_eq!(report.get("looked"), Some(&serde_json::Value::Bool(false)));
+    assert_eq!(
+        report.get("looked"),
+        Some(&batten_facts::json::Value::Bool(false))
+    );
 }
 
 // ─── the loader still sees these rows the way it always did ──────────────────
@@ -653,6 +695,11 @@ fn a_registered_module_with_tests_still_loads_and_denies() {
     let dir = Fixture::new("policy-test-still-denies").build();
     fs::write(dir.join("probe.rego"), CORRECT).expect("write module");
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         Path::new(&dir),
         &[row("probe", "probe.rego")],
         fixtures(&dir),

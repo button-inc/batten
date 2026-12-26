@@ -22,7 +22,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// A bundle that decides over a declared document, so a row actually evaluates.
 const READS_A_KEY: &str = r#"
@@ -52,7 +53,7 @@ violation contains {"rule": "no-stray-key", "verdict": "stray key probe"} if {
 /// alternative is naming a `Vec` at every load site. A test binary is a
 /// short-lived process and the table is tens of entries.
 fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
-    let table: &'static [batten::verdict::DeclaredVerdict] =
+    let table: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
     batten::policy::Vocabulary {
         patterns: &[],
@@ -66,7 +67,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn row(id: &str, documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -93,7 +94,8 @@ fn write_bundles(root: &Path, ids: &[&str]) {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-reads-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-reads-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     dir
@@ -101,6 +103,7 @@ fn scratch(name: &str) -> PathBuf {
 
 #[test]
 fn rows_declaring_one_path_read_it_once() {
+    let cache = batten::loader::config::ParseCache::off();
     // THE DEFECT THIS ASSERTS AWAY. `run`'s `for rule in rules` wrapped
     // `tree_document`'s `for path in documents` with no dedup and no cache, so
     // two rows declaring one path read and parsed it twice — 79 rules x N
@@ -113,8 +116,9 @@ fn rows_declaring_one_path_read_it_once() {
     fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["first", "second", "third"]);
 
-    let before = rules::documents_acquired();
+    let before = cache.rule_census().documents_acquired();
     let scan = rules::run_static(
+        &cache,
         &[
             row("first", &["config.toml"]),
             row("second", &["config.toml"]),
@@ -125,7 +129,7 @@ fn rows_declaring_one_path_read_it_once() {
         &root,
     )
     .expect("the read surface runs the rows");
-    let delta = rules::documents_acquired() - before;
+    let delta = cache.rule_census().documents_acquired() - before;
 
     assert_eq!(
         delta, 1,
@@ -141,17 +145,18 @@ fn rows_declaring_one_path_read_it_once() {
 
     // ANTI-VACUITY, in the same function: a counter that never moves would make
     // the assertion above pass however the cache behaved.
-    let before = rules::documents_acquired();
+    let before = cache.rule_census().documents_acquired();
     fs::write(root.join("other.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["fourth"]);
     let _ = rules::run_static(
+        &cache,
         &[row("fourth", &["other.toml"])],
         &[],
         fixtures(&root),
         &root,
     );
     assert!(
-        rules::documents_acquired() > before,
+        cache.rule_census().documents_acquired() > before,
         "the counter moves for a path not already cached, so the delta above \
          asserts something"
     );
@@ -198,6 +203,7 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
     // Small enough to stay a unit test, large enough that an off-by-one is
     // unambiguous rather than arguable.
     const N: usize = 8;
+    let cache = batten::loader::config::ParseCache::off();
 
     let root = scratch("scaling");
     let paths: Vec<String> = (0..N).map(|i| format!("config{i}.toml")).collect();
@@ -212,10 +218,16 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
     }
     write_bundles(&root, &["sweep"]);
 
-    let before = rules::documents_acquired();
-    let scan = rules::run_static(&[row("sweep", &path_refs)], &[], fixtures(&root), &root)
-        .expect("the read surface runs the row");
-    let delta = rules::documents_acquired() - before;
+    let before = cache.rule_census().documents_acquired();
+    let scan = rules::run_static(
+        &cache,
+        &[row("sweep", &path_refs)],
+        &[],
+        fixtures(&root),
+        &root,
+    )
+    .expect("the read surface runs the row");
+    let delta = cache.rule_census().documents_acquired() - before;
 
     assert_eq!(
         delta, N,
@@ -243,7 +255,7 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
     fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["globbed"]);
 
-    let globbed: Rule = serde_json::from_value(serde_json::json!({
+    let globbed: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "globbed",
         "kind": "policy",
         "scope": "tree",
@@ -253,8 +265,14 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
     }))
     .expect("a row declaring a selector");
 
-    let scan =
-        rules::run_static(&[globbed], &[], fixtures(&root), &root).expect("the selector resolves");
+    let scan = rules::run_static(
+        &batten::loader::config::ParseCache::off(),
+        &[globbed],
+        &[],
+        fixtures(&root),
+        &root,
+    )
+    .expect("the selector resolves");
     assert_eq!(
         scan.findings.len(),
         1,

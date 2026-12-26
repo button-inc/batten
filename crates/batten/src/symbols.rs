@@ -78,6 +78,7 @@
 //! never stored, which is `secrets.rs`'s discipline of wrapping a span at the
 //! pipe rather than trusting every later caller not to print it.
 
+use crate::capture::Streamed as _;
 use std::path::Path;
 
 use crate::facts::Look;
@@ -96,8 +97,6 @@ pub const ANALYSER: &str = "cargo";
 /// the stream being parsed. `--force-warn` follows `--` so it reaches the lint
 /// driver rather than cargo, and it is what surfaces the `#[expect]`ed sites —
 /// see the module doc.
-//MUTANT-SUITE crates/batten/tests/it/symbols.rs
-//MUTANT force-warn-retargeted|s@^    "--force-warn",$@    "--warn",@|the_resolved_set_excludes_what_only_name_resolution_can_exclude
 pub const ANALYSER_FLAGS: &[&str] = &[
     "clippy",
     "--quiet",
@@ -236,17 +235,17 @@ pub struct Resolved {
 /// because the stream carries no version at all — and inferring one from the
 /// diagnostics would be exactly the unrecorded dependency this guards against.
 fn version(root: &Path, launcher: &Launcher) -> Look<String> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this fact IS Cost::Effect — resolving it runs a program, which is the classification, not an accident of it. The version is provenance and a fact without it is not canonical (CLOUD-760)"
-    )]
-    let spawned = std::process::Command::new(&launcher.program)
+    let spawned = batten_ambient::process::declared(&launcher.program)
         .args(launcher.argv(&["clippy", "--version"]))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output();
+        .streamed_output_keeping(crate::capture::Keep {
+            stdin: false,
+            stdout: true,
+            stderr: true,
+        });
     let Ok(output) = spawned else {
         return Look::CouldNotLook;
     };
@@ -287,11 +286,7 @@ pub fn resolve(root: &Path, launcher: &Launcher) -> Look<Resolved> {
         return Look::CouldNotLook;
     };
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this fact IS Cost::Effect — resolving it runs the delegated analyser, which is the classification. Adopting clippy rather than computing name resolution is CLOUD-756's decision"
-    )]
-    let spawned = std::process::Command::new(&launcher.program)
+    let spawned = batten_ambient::process::declared(&launcher.program)
         .args(launcher.argv(ANALYSER_FLAGS))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)
@@ -300,7 +295,11 @@ pub fn resolve(root: &Path, launcher: &Launcher) -> Look<Resolved> {
         // stream would put output Batten never shaped onto Batten's own.
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .output();
+        .streamed_output_keeping(crate::capture::Keep {
+            stdin: false,
+            stdout: true,
+            stderr: true,
+        });
     let Ok(output) = spawned else {
         return Look::CouldNotLook;
     };
@@ -355,11 +354,15 @@ pub fn sites_in(stream: &str, root: &Path) -> Look<Vec<Site>> {
         if emitted.is_empty() {
             continue;
         }
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(emitted) else {
+        let Ok(record) = batten_facts::json::from_str::<batten_facts::json::Value>(emitted) else {
             // Not JSON: cargo's own chatter, not a diagnostic.
             continue;
         };
-        if record.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-message") {
+        if record
+            .get("reason")
+            .and_then(batten_facts::json::Value::as_str)
+            != Some("compiler-message")
+        {
             continue;
         }
         let Some(message) = record.get("message") else {
@@ -368,22 +371,31 @@ pub fn sites_in(stream: &str, root: &Path) -> Look<Vec<Site>> {
         let Some(lint) = message
             .get("code")
             .and_then(|code| code.get("code"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
         else {
             // A compiler message with no lint code is a plain error or warning
             // and names no census.
             continue;
         };
-        let Some(spans) = message.get("spans").and_then(serde_json::Value::as_array) else {
+        let Some(spans) = message
+            .get("spans")
+            .and_then(batten_facts::json::Value::as_array)
+        else {
             return Look::CouldNotLook;
         };
         for span in spans {
-            if span.get("is_primary").and_then(serde_json::Value::as_bool) != Some(true) {
+            if span
+                .get("is_primary")
+                .and_then(batten_facts::json::Value::as_bool)
+                != Some(true)
+            {
                 continue;
             }
             let (Some(file), Some(line_start)) = (
-                span.get("file_name").and_then(serde_json::Value::as_str),
-                span.get("line_start").and_then(serde_json::Value::as_u64),
+                span.get("file_name")
+                    .and_then(batten_facts::json::Value::as_str),
+                span.get("line_start")
+                    .and_then(batten_facts::json::Value::as_u64),
             ) else {
                 return Look::CouldNotLook;
             };

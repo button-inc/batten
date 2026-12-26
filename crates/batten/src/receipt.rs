@@ -82,13 +82,18 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use crate::config_check::receipt::safe_subject;
+use crate::config_check::receipt::validate_check_name;
+#[cfg(test)]
+use crate::config_check::receipt::validate_verified_by;
+use crate::config_model::ReceiptKey;
+use crate::digest::sha256_hex as hex_sha256;
 use crate::error::UsageError;
 use crate::exit::ExitCode;
-use crate::output::{Mode, Verbosity};
-use crate::rules::ReceiptKey;
-use crate::{config, git, identity, output, state};
+use crate::output::Mode;
+use crate::surface_table::Verbosity;
+use crate::{git, identity, output, state};
 
 /// The in-toto Statement v1 type identifier (CLOUD-132: adopt the format).
 ///
@@ -392,6 +397,63 @@ pub fn validity(
     current_main: &str,
     git_dir: &str,
 ) -> Validity {
+    judged(receipt, expected, head, current_main, Some(git_dir), None)
+}
+
+/// What a statement binds besides its subject: the policy and the governing
+/// surface at the subject commit (CLOUD-1544).
+///
+/// The two facts a PUBLISHED receipt is judged on in place of the checkout that
+/// minted it. Resolved by the caller from the commit, exactly as
+/// [`run_record`] resolves them when it mints, so the two cannot come to
+/// disagree about what a commit binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    /// Lowercase hex SHA-256 of `batten.toml` at the subject commit.
+    pub policy_digest: String,
+    /// [`crate::epoch::compute`] at the subject commit.
+    pub config_epoch: String,
+}
+
+/// The validity of a PUBLISHED receipt (CLOUD-1544): one pulled from the state
+/// repository rather than minted in this checkout.
+///
+/// **The git-dir conjunct is dropped, and only for this class.** A published
+/// receipt was minted in another container by construction, so [`validity`]'s
+/// "taken here" arm would refuse every one of them and the transport would be an
+/// archive, not a cache. In its place the receipt is held to what its statement
+/// already binds: the subject commit (as [`validity`] does), the trunk it was
+/// current against (as [`validity`] does), and — the two comparisons [`validity`]
+/// never makes — the policy digest and config epoch, against `bound` as resolved
+/// for HEAD here. A receipt minted under another policy or another governing
+/// surface is `Missing`: it attests a different question, and "run it" is the
+/// remedy.
+///
+/// A locally minted receipt never reaches this arm: it lives in the canonical
+/// store, and [`run_status`] reads the published store only where that one
+/// answered `Missing`.
+#[must_use]
+pub fn published_validity(
+    receipt: Option<&Statement>,
+    expected: &str,
+    head: &str,
+    current_main: &str,
+    bound: &Bound,
+) -> Validity {
+    judged(receipt, expected, head, current_main, None, Some(bound))
+}
+
+/// The one predicate both arms share: `git_dir` is the local arm's conjunct and
+/// `bound` the published arm's, so neither can drift from the other on the
+/// subject, the trunk, the check name or the conclusion.
+fn judged(
+    receipt: Option<&Statement>,
+    expected: &str,
+    head: &str,
+    current_main: &str,
+    git_dir: Option<&str>,
+    bound: Option<&Bound>,
+) -> Validity {
     let Some(receipt) = receipt else {
         return Validity::Missing;
     };
@@ -414,7 +476,15 @@ pub fn validity(
     if receipt.predicate.check != expected || receipt.predicate.conclusion != CONCLUSION_PASS {
         return Validity::Refuted;
     }
-    if receipt.predicate.recorded_git_dir != git_dir {
+    if let Some(git_dir) = git_dir
+        && receipt.predicate.recorded_git_dir != git_dir
+    {
+        return Validity::Missing;
+    }
+    if let Some(bound) = bound
+        && (receipt.predicate.policy_digest.sha256 != bound.policy_digest
+            || receipt.predicate.config_epoch != bound.config_epoch)
+    {
         return Validity::Missing;
     }
     if subject.digest.git_commit != head {
@@ -441,8 +511,8 @@ struct RepoFacts {
     repo_root: String,
 }
 
-fn repo_facts() -> Result<RepoFacts> {
-    let git_dir = git::git_dir(Path::new("."))
+fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFacts> {
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)
         .map_err(|_| {
             UsageError::raise("not a git repository, so there is no HEAD to key a receipt to")
         })?
@@ -453,11 +523,11 @@ fn repo_facts() -> Result<RepoFacts> {
     // query: a toplevel answers with the *worktree's* own root, so a receipt
     // written from a linked worktree would key itself to a different state
     // directory than the same repository's main checkout.
-    let repo_root = git::repo_root(Path::new("."))?
+    let repo_root = git::repo_root(root)?
         .to_str()
         .ok_or_else(|| UsageError::raise("the repository root is not valid UTF-8"))?
         .to_owned();
-    let head = git::head_commit(Path::new(".")).map_err(|_| {
+    let head = git::head_commit(&cache.env(), root).map_err(|_| {
         UsageError::raise("HEAD does not resolve, so there is no commit to key a receipt to")
     })?;
     // THE DECLARED TRUNK, NEVER `origin/main` BY NAME (CLOUD-2188, CLOUD-1795):
@@ -465,8 +535,8 @@ fn repo_facts() -> Result<RepoFacts> {
     // the WORKING TREE's committed authority, for the reason `run_verified`
     // records at length — config is the working tree's, state the repository's.
     let authority =
-        git::worktree_root(Path::new(".")).unwrap_or_else(|_| std::path::PathBuf::from(&repo_root));
-    let trunk = crate::worktree::declared_trunk(&authority)?.ok_or_else(|| {
+        git::worktree_root(root).unwrap_or_else(|_| std::path::PathBuf::from(&repo_root));
+    let trunk = crate::worktree::declared_trunk(cache, &authority)?.ok_or_else(|| {
         UsageError::raise(format!(
             "{}, so currency cannot be judged. This is a checkout problem, not a verification failure",
             crate::worktree::NO_TRUNK
@@ -475,7 +545,7 @@ fn repo_facts() -> Result<RepoFacts> {
     // `resolve_ref` answers `None` for a ref that is simply not there, and this
     // caller owes that case its own reading (CLOUD-51): a missing trunk is a
     // checkout that cannot be judged, never a checkout that is current.
-    let main = git::resolve_ref(Path::new("."), &trunk.tracking)?.ok_or_else(|| {
+    let main = git::resolve_ref(&cache.env(), root, &trunk.tracking)?.ok_or_else(|| {
         UsageError::raise(format!(
             "{} does not resolve, so currency cannot be judged. This is a checkout problem, not a verification failure",
             trunk.tracking
@@ -489,54 +559,218 @@ fn repo_facts() -> Result<RepoFacts> {
     })
 }
 
-/// Validate a check name for use as an identity field and a filename
-/// component: ASCII alphanumeric first, then alphanumeric plus `.`, `_`, `-`.
-fn validate_check_name(check: &str) -> Result<()> {
-    let mut chars = check.chars();
-    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
-    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if first_ok && rest_ok {
-        Ok(())
-    } else {
-        Err(UsageError::raise(format!(
-            "check name {check:?} is not a valid identifier (ASCII alphanumeric, then alphanumeric or `.`, `_`, `-`)"
-        )))
-    }
-}
-
-/// Refuse a `[receipt] verified_by` naming a check no receipt can ever be
-/// written for.
-///
-/// # AT LOAD, BECAUSE THE ALTERNATIVE IS A CONFIG THAT IS PERMANENTLY UNUSABLE
-///
-/// `receipt record` and `receipt status` already refuse these names, and nothing
-/// held the config table to the same rule (review of #848). So
-/// `verified_by = ["fmt check"]` loaded clean, `receipt record "fmt check"`
-/// exited `1` with *"not a valid identifier"*, no receipt could ever exist, and
-/// [`run_verified`] — which validates nothing and hashes the name straight into
-/// a path — reported `NOT verified: <head> fmt check missing` forever. The
-/// refusal pointed at a missing receipt rather than at the unwritable name that
-/// made it missing, which is the inert-typo class every other declared table in
-/// `config::validate_tables` is refused at load for.
-///
-/// Fail-closed either way; what changes is that the diagnosis names the cause.
-///
-/// # Errors
-///
-/// [`crate::UsageError`] naming the first offending check.
-pub fn validate_verified_by(checks: &[String]) -> Result<()> {
-    for check in checks {
-        validate_check_name(check)?;
-    }
-    Ok(())
-}
-
 /// The canonical receipt path for a check: `<state>/receipts/<fingerprint>.json`.
-fn receipt_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
+fn receipt_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &str,
+    check: &str,
+) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(state::repo_state_dir(Path::new(repo_root))?
-        .join("receipts")
-        .join(format!("{}.json", fingerprint.to_hex())))
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), Path::new(repo_root)),
+    )?
+    .join("receipts")
+    .join(format!("{}.json", fingerprint.to_hex())))
+}
+
+/// One (head, base) slot's row key in the `check_slot` table (CLOUD-2979):
+/// the check's fingerprint, then `<head>.<base>`. A sibling of the canonical
+/// receipt store, never inside it: that store is one file per check.
+fn slot_key(check: &str, head: &str, base: &str) -> Vec<u8> {
+    let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
+    let mut key = fingerprint.to_hex().as_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(format!("{head}.{base}").as_bytes());
+    key
+}
+
+/// The statement filed under one (head, base) slot of `check`, or `None`.
+fn load_slot(
+    stores: &dyn batten_facts::unit_store::Stores,
+    repo_root: &str,
+    check: &str,
+    head: &str,
+    base: &str,
+) -> Option<Statement> {
+    let units = crate::record::open_units(stores, Path::new(repo_root))?;
+    let bytes = units
+        .get(
+            batten_facts::unit_store::CHECK_SLOT,
+            &slot_key(check, head, base),
+        )
+        .ok()??;
+    let statement: Statement = batten_facts::json::from_slice(&bytes).ok()?;
+    (statement.statement_type == STATEMENT_TYPE && statement.predicate_type == PREDICATE_TYPE)
+        .then_some(statement)
+}
+
+/// The base the gate this receipt records actually judged (CLOUD-2253 A3):
+/// the speculation's base when a lap published one (`BATTEN_SPEC_BASE`), else
+/// the tracking ref. A published base that will not resolve is not a base, so
+/// the tracking ref answers.
+fn judged_base(cache: &crate::config::ParseCache, root: &Path, facts: &RepoFacts) -> String {
+    cache
+        .env()
+        .var(crate::speculation::PUBLISHED_AS)
+        .filter(|base| !base.trim().is_empty())
+        .and_then(|base| {
+            git::resolve_ref(&cache.env(), root, base.trim())
+                .ok()
+                .flatten()
+        })
+        .unwrap_or_else(|| facts.main.clone())
+}
+
+/// The directory, under the canonical receipt store, that receipts pulled from
+/// the state repository are materialised into (CLOUD-1544).
+///
+/// **The stamp is the location.** A pulled statement is byte-identical to the
+/// one its producer minted, so nothing inside it can say "published" without
+/// changing every reader's bytes; where it lives says it instead. A subdirectory,
+/// as `overrides/` is, so every reader that lists the store's top-level files
+/// reads exactly what it read before.
+pub const PUBLISHED_DIR: &str = "published";
+
+/// Where a published receipt for `check` is materialised.
+fn published_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &str,
+    check: &str,
+) -> Result<std::path::PathBuf> {
+    let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), Path::new(repo_root)),
+    )?
+    .join("receipts")
+    .join(PUBLISHED_DIR)
+    .join(format!("{}.json", fingerprint.to_hex())))
+}
+
+/// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
+fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
+    let policy = git::show(&cache.env(), root, "HEAD", crate::config_model::CONFIG_FILE)
+        .map_err(|_| {
+            UsageError::raise(
+                "batten.toml is not committed at HEAD, so there is no policy to digest",
+            )
+        })?
+        .into_bytes();
+    Ok(Bound {
+        policy_digest: hex_sha256(&policy),
+        config_epoch: crate::epoch::compute(cache, root, Some("HEAD"))?,
+    })
+}
+
+/// A head-keyed check's verdict over THIS checkout's stores: the canonical
+/// receipt, else the slot filed for this (head, trunk) pair (CLOUD-2253 A3).
+///
+/// THE SLOT ANSWERS ONLY A YES. The canonical receipt is the most recent and
+/// says why a miss is a miss — another head, another trunk — so a missing or
+/// stale slot leaves its verdict standing.
+///
+/// The mediated path reads this half only: it computes no config epoch, so the
+/// published fallback below stays off the hot path.
+fn local_head_validity(
+    cache: &crate::config::ParseCache,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    facts: &RepoFacts,
+    check: &str,
+) -> Validity {
+    let canonical = receipt_path(cache, &facts.repo_root, check)
+        .ok()
+        .and_then(|path| load_statement(files, &path));
+    let verdict = validity(
+        canonical.as_ref(),
+        check,
+        &facts.head,
+        &facts.main,
+        &facts.git_dir,
+    );
+    if verdict == Validity::Valid {
+        return verdict;
+    }
+    let slot = load_slot(stores, &facts.repo_root, check, &facts.head, &facts.main);
+    match validity(
+        slot.as_ref(),
+        check,
+        &facts.head,
+        &facts.main,
+        &facts.git_dir,
+    ) {
+        Validity::Valid => Validity::Valid,
+        _ => verdict,
+    }
+}
+
+/// `head`-keyed validity: this checkout's stores first, the published one where
+/// they answered `Missing` (CLOUD-1544).
+///
+/// Only `Missing` falls through. Every other local verdict is a statement about a
+/// receipt THIS checkout minted, and a published one must not paper over a
+/// stale or refuted local reading.
+fn head_validity(
+    cache: &crate::config::ParseCache,
+    facts: &RepoFacts,
+    check: &str,
+) -> Result<Validity> {
+    let files = cache.files();
+    let local = local_head_validity(cache, cache.stores(), files, facts, check);
+    if local != Validity::Missing {
+        return Ok(local);
+    }
+    // THE PULLED SLOT ROW FIRST (CLOUD-1544): a verify receipt minted in
+    // another container crosses as a `CHECK_SLOT` row, which the local arm
+    // never accepts (its `recorded_git_dir` is that container's), so it is
+    // judged here, under the bound, as the branch ref's statement file was.
+    let Some(published) = load_slot(
+        cache.stores(),
+        &facts.repo_root,
+        check,
+        &facts.head,
+        &facts.main,
+    )
+    .or_else(|| {
+        published_path(cache, &facts.repo_root, check)
+            .ok()
+            .and_then(|path| load_statement(files, &path))
+    }) else {
+        return Ok(local);
+    };
+    Ok(published_validity(
+        Some(&published),
+        check,
+        &facts.head,
+        &facts.main,
+        &head_bound(cache, Path::new("."))?,
+    ))
+}
+
+/// File `statement` under its (head, base) slot: one row, filed at the head it
+/// judged, so the landed prune retires it and no count ever evicts one.
+fn file_slot(
+    stores: &dyn batten_facts::unit_store::Stores,
+    repo_root: &str,
+    check: &str,
+    statement: &Statement,
+) -> Result<()> {
+    let head = statement
+        .subject
+        .first()
+        .map_or_default(|subject| subject.digest.git_commit.as_str());
+    let units = crate::record::open_units(stores, Path::new(repo_root))
+        .ok_or_else(|| anyhow::anyhow!("receipt slot: the unit store will not open"))?;
+    let json = batten_facts::json::to_string_pretty(statement)?;
+    units
+        .put(
+            batten_facts::unit_store::CHECK_SLOT,
+            &slot_key(check, head, &statement.predicate.recorded_main),
+            format!("{json}\n").as_bytes(),
+            head,
+        )
+        .map_err(|error| anyhow::anyhow!("receipt slot: {error}"))
 }
 
 /// Resolve the verdict for each named check, for a caller that must not do I/O.
@@ -588,8 +822,12 @@ impl SourcedStore {
     /// absent here, and lands on that same arm — which is the whole of
     /// CLOUD-859's fix, since the existing three-valued contract already carries
     /// it and no new verdict was needed.
-    pub(crate) fn record(&self, check: &str) -> Option<crate::facts::Sourced> {
-        crate::facts::Sourced::parse(&std::fs::read_to_string(self.path(check)?).ok()?)
+    pub(crate) fn record(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        check: &str,
+    ) -> Option<crate::facts::Sourced> {
+        crate::facts::Sourced::parse(&files.source_text(&self.path(check)?).ok()?)
     }
 
     /// Whether `check`'s record is older than the declaring row's bound
@@ -601,9 +839,15 @@ impl SourcedStore {
     /// than the record's own `seen_at`, because [`older_than`] is already the
     /// one spelling of *how old is a receipt* and a second one is a second thing
     /// to drift.
-    pub(crate) fn expired(&self, check: &str, max_age: u64, now: std::time::SystemTime) -> bool {
+    pub(crate) fn expired(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        check: &str,
+        max_age: u64,
+        now: std::time::SystemTime,
+    ) -> bool {
         self.path(check)
-            .is_some_and(|path| older_than(&path, max_age, now))
+            .is_some_and(|path| older_than(files, &path, max_age, now))
     }
 }
 
@@ -615,16 +859,19 @@ impl SourcedStore {
 /// An empty `checks` answers an empty store having done no git work at all,
 /// which is the narrowing every other fact on this path applies.
 pub(crate) fn sourced_store(
+    cache: &crate::config::ParseCache,
+    root: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
 ) -> Option<SourcedStore> {
-    sourced_store_in(Path::new("."), checks, named)
+    sourced_store_in(cache, root, checks, named)
 }
 
 /// [`sourced_store`] read from the checkout at `here`, so a case can hand it a
 /// branch or a detached HEAD rather than whichever the suite's own checkout
 /// happens to be (CLOUD-2475).
 fn sourced_store_in(
+    cache: &crate::config::ParseCache,
     here: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
@@ -635,23 +882,23 @@ fn sourced_store_in(
             subjects: BTreeMap::new(),
         });
     }
-    let git_dir = git::git_dir(here).ok()?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), here).ok()?;
     // Resolved once, and only where a row asked — a head-keyed caller must not
     // pay a branch lookup for a question it never asks. `current_branch` rather
     // than `branch_facts`: that one also counts this branch's own commits, which
     // `branch_validity` needs and a record filed by name does not.
     let head = if checks.iter().any(|(_, key)| **key == ReceiptKey::Head) {
-        Some(git::head_commit(here).ok()?)
+        Some(git::head_commit(&cache.env(), here).ok()?)
     } else {
         None
     };
     let branch = if checks.iter().any(|(_, key)| **key == ReceiptKey::Branch) {
-        Some(git::current_branch(here).ok()??)
+        Some(git::current_branch(&cache.env(), here).ok()??)
     } else {
         None
     };
     // `named` over an agent-sourced check is REFUSED AT LOAD
-    // (`facts::validate_keying`), so this is reachable only from a policy
+    // (`rules::validate_keying`), so this is reachable only from a policy
     // assembled in-process. Resolved anyway rather than left to a wildcard arm
     // below: `_ =>` would silently absorb a fourth keying, which is the shape
     // `facts.rs`'s own no-wildcard scan exists to refuse.
@@ -667,7 +914,7 @@ fn sourced_store_in(
             ReceiptKey::Branch => branch.clone()?,
             ReceiptKey::Named => named.clone()?,
             // `delta` over an agent-sourced check is REFUSED AT LOAD
-            // (`facts::validate_keying`) for the reason `named` is, one step
+            // (`rules::validate_keying`) for the reason `named` is, one step
             // further along: the identity needs the row's `key_base`, and a
             // `[[fact]]` row has no such column to read one from. So this is
             // reachable only from a policy assembled in-process, and it answers
@@ -687,13 +934,18 @@ fn sourced_store_in(
 /// sides ask on different calls: the read resolves subjects for the checks a
 /// mediated call requires, and the write resolves one for the fact whose command
 /// just ran. That difference is exactly why
-/// [`crate::facts::validate_keying`] refuses `named` for an agent-sourced
+/// [`crate::config_check::rules::validate_keying`] refuses `named` for an agent-sourced
 /// check — this envelope carries no subject to project — so the third arm is
 /// unreachable through a loaded config and is written out rather than wildcarded.
-fn sourced_subject(key: ReceiptKey, named: Option<&str>) -> Option<String> {
+fn sourced_subject(
+    cache: &crate::config::ParseCache,
+    here: &Path,
+    key: ReceiptKey,
+    named: Option<&str>,
+) -> Option<String> {
     match key {
-        ReceiptKey::Head => git::head_commit(Path::new(".")).ok(),
-        ReceiptKey::Branch => git::current_branch(Path::new(".")).ok()?,
+        ReceiptKey::Head => git::head_commit(&cache.env(), here).ok(),
+        ReceiptKey::Branch => git::current_branch(&cache.env(), here).ok()?,
         ReceiptKey::Named => named
             .filter(|value| safe_subject(value))
             .map(ToOwned::to_owned),
@@ -725,55 +977,44 @@ fn sourced_subject(key: ReceiptKey, named: Option<&str>) -> Option<String> {
 /// record* and allows — a hook that cannot write a fact must not become the
 /// reason work stops.
 pub fn record_sourced(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
     name: &str,
     key: ReceiptKey,
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    let git_dir = git::git_dir(Path::new(".")).map_err(|_| {
+    record_sourced_in(cache, files, root, name, key, named, record)
+}
+
+/// [`record_sourced`] filed in the checkout at `here`, so a case writes into its
+/// own fixture repository and never into the suite's checkout (CLOUD-2904).
+fn record_sourced_in(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    here: &Path,
+    name: &str,
+    key: ReceiptKey,
+    named: Option<&str>,
+    record: &crate::facts::Sourced,
+) -> Result<()> {
+    let git_dir = crate::git::store_git_dir(&cache.env(), here).map_err(|_| {
         UsageError::raise(
             "not a git repository, so there is nowhere an agent-sourced fact could be recorded",
         )
     })?;
-    let subject = sourced_subject(key, named).ok_or_else(|| {
+    let subject = sourced_subject(cache, here, key, named).ok_or_else(|| {
         UsageError::raise(
             "the declared key's subject does not resolve in this checkout, so there is no subject to file an agent-sourced record under",
         )
     })?;
     let path = crate::facts::sourced_path(&git_dir, name, &subject);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
-    crate::durable::replace(path, record.render())?;
+    files.replace(&path, record.render().as_bytes())?;
     Ok(())
-}
-
-/// Whether `subject` is safe to use as one path component under the receipt
-/// store (CLOUD-987).
-///
-/// **Refused, never rewritten.** The subject of a [`ReceiptKey::Named`] receipt
-/// comes out of the mediated call's own arguments, so it is the least trusted
-/// string in the envelope that this engine turns into a filename. Rewriting a bad
-/// one — stripping separators, replacing `..` — would file two different subjects
-/// under one receipt and let a fresh read of A authorise a stale write to B,
-/// which is precisely the confusion `ReceiptKey::Named` exists to prevent. So a
-/// value that is not already a single safe component is not a subject at all.
-///
-/// The bound is structural rather than a format: what a tracker's identifiers
-/// look like is a consumer fact (non-negotiable rule 1), and a row that wants to
-/// insist on a shape has `when_present` and its own selection for that. What the
-/// core knows is that a path component may not be empty, may not be `.` or `..`,
-/// may not contain a separator or a NUL, and may not be unboundedly long.
-///
-/// `pub(crate)` since CLOUD-1024: the mint that WRITES a named receipt has to
-/// refuse exactly the subjects the reader refuses, or the two halves disagree
-/// about which filenames exist.
-pub(crate) fn safe_subject(subject: &str) -> bool {
-    !subject.is_empty()
-        && subject != "."
-        && subject != ".."
-        && subject.len() <= 128
-        && !subject.contains(|ch: char| ch == '/' || ch == '\\' || ch == '\0' || ch.is_control())
 }
 
 /// The subject a [`ReceiptKey::Delta`] receipt is filed under (CLOUD-1547).
@@ -809,8 +1050,8 @@ pub(crate) fn safe_subject(subject: &str) -> bool {
 /// fixture that happens to run at the root. Every other arm here already reads
 /// [`RepoFacts`]; this one now does too, so a single reading of "where is the
 /// repository" serves them all.
-fn delta_subject(repo_root: &str, base: &str) -> Option<String> {
-    git::branch_patch_id(Path::new(repo_root), base)
+fn delta_subject(cache: &crate::config::ParseCache, repo_root: &str, base: &str) -> Option<String> {
+    git::branch_patch_id(&cache.env(), Path::new(repo_root), base)
         .ok()
         .flatten()
         .filter(|identity| safe_subject(identity))
@@ -826,6 +1067,7 @@ fn delta_subject(repo_root: &str, base: &str) -> Option<String> {
 /// would resolve itself (CLOUD-1547): the caller has it, and re-deriving it here
 /// would be a second reading of the one identity the mint filed under.
 fn receipt_file(
+    cache: &crate::config::ParseCache,
     facts: &RepoFacts,
     check: &str,
     key: ReceiptKey,
@@ -835,7 +1077,7 @@ fn receipt_file(
 ) -> Option<std::path::PathBuf> {
     let store = Path::new(&facts.git_dir).join("batten-receipts");
     match key {
-        ReceiptKey::Head => receipt_path(&facts.repo_root, check).ok(),
+        ReceiptKey::Head => receipt_path(cache, &facts.repo_root, check).ok(),
         ReceiptKey::Branch => branch.map(|branch| store.join(branch_receipt_name(check, branch))),
         // One filename shape for both, deliberately: a `delta` subject is a
         // patch identity and a `named` subject is a value the call supplied, and
@@ -854,8 +1096,13 @@ fn receipt_file(
 /// exactly as the validity functions decided it. An age nobody could measure must
 /// not become a refusal — that would make a guard fail on a property of the
 /// environment rather than of the work.
-fn older_than(path: &Path, max_age: u64, now: std::time::SystemTime) -> bool {
-    let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
+fn older_than(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    max_age: u64,
+    now: std::time::SystemTime,
+) -> bool {
+    let Some(modified) = files.modified(path) else {
         return false;
     };
     now.duration_since(modified)
@@ -869,14 +1116,16 @@ fn older_than(path: &Path, max_age: u64, now: std::time::SystemTime) -> bool {
 /// precedent, so the decision this feeds stays a pure function of facts somebody
 /// else resolved.
 pub(crate) fn verdicts(
+    cache: &crate::config::ParseCache,
     checks: &BTreeMap<String, ReceiptKey>,
     subject: Option<&str>,
     key_bases: &BTreeMap<String, String>,
     max_ages: &BTreeMap<String, u64>,
-    field_bounds: &BTreeMap<String, crate::rules::FieldBound>,
+    field_bounds: &BTreeMap<String, crate::config_model::FieldBound>,
     now: std::time::SystemTime,
 ) -> Option<BTreeMap<String, Validity>> {
-    let facts = repo_facts().ok()?;
+    let files = cache.files();
+    let facts = repo_facts(cache, Path::new(".")).ok()?;
     // Resolved once, and only when a branch-keyed row asked for it: a head-keyed
     // caller must not pay two extra git invocations for a question it never
     // asks. `None` here is "could not look" rather than a missing receipt — see
@@ -891,7 +1140,7 @@ pub(crate) fn verdicts(
     let branch = checks
         .values()
         .any(|key| *key == ReceiptKey::Branch)
-        .then(|| branch_facts(&facts.main))
+        .then(|| branch_facts(cache, Path::new(&facts.repo_root), &facts.main))
         .flatten();
     // The same shape one line up, and the same reason (CLOUD-987): resolved only
     // when a `named`-keyed row asked, and `None` is could-not-look for the
@@ -937,31 +1186,30 @@ pub(crate) fn verdicts(
                 let delta_identity = if *key == ReceiptKey::Delta {
                     key_bases
                         .get(check)
-                        .and_then(|base| delta_subject(&facts.repo_root, base))
+                        .and_then(|base| delta_subject(cache, &facts.repo_root, base))
                 } else {
                     None
                 };
                 let verdict = match key {
                     ReceiptKey::Head => {
-                        let statement = receipt_path(&facts.repo_root, check)
-                            .ok()
-                            .and_then(|path| load_statement(&path));
-                        validity(
-                            statement.as_ref(),
-                            check,
-                            &facts.head,
-                            &facts.main,
-                            &facts.git_dir,
-                        )
+                        local_head_validity(cache, cache.stores(), files, &facts, check)
                     }
                     // `None` above is could-not-look for this check: allow it.
                     ReceiptKey::Branch => {
                         branch.as_ref().map_or(Validity::Valid, |(branch, own)| {
-                            branch_validity(&facts.git_dir, check, branch, &facts.head, *own)
+                            branch_validity(
+                                (cache, files),
+                                Path::new(&facts.repo_root),
+                                &facts.git_dir,
+                                check,
+                                branch,
+                                &facts.head,
+                                *own,
+                            )
                         })
                     }
                     ReceiptKey::Named => named.as_ref().map_or(Validity::Valid, |value| {
-                        named_validity(&facts.git_dir, check, value)
+                        named_validity(files, &facts.git_dir, check, value)
                     }),
                     // Resolved once per CHECK rather than once per call, which is
                     // the distinction `branch` and `named` do not have to make:
@@ -982,7 +1230,7 @@ pub(crate) fn verdicts(
                     ReceiptKey::Delta => delta_identity
                         .as_ref()
                         .map_or(Validity::Missing, |identity| {
-                            named_validity(&facts.git_dir, check, identity)
+                            named_validity(files, &facts.git_dir, check, identity)
                         }),
                 };
                 // THE AGE IS READ LAST, AND ONLY OVER A RECEIPT THAT WAS
@@ -993,6 +1241,7 @@ pub(crate) fn verdicts(
                 // — CLOUD-460's cheap-when-irrelevant, applied to the column.
                 let verdict = match (verdict, max_ages.get(check)) {
                     (Validity::Valid, Some(&max_age)) => receipt_file(
+                        cache,
                         &facts,
                         check,
                         *key,
@@ -1000,7 +1249,7 @@ pub(crate) fn verdicts(
                         named.as_deref(),
                         delta_identity.as_deref(),
                     )
-                    .filter(|path| older_than(path, max_age, now))
+                    .filter(|path| older_than(files, path, max_age, now))
                     .map_or(Validity::Valid, |_| Validity::Expired),
                     (verdict, _) => verdict,
                 };
@@ -1013,6 +1262,7 @@ pub(crate) fn verdicts(
                 // no bound opens no receipt at all.
                 let verdict = match (verdict, field_bounds.get(check)) {
                     (Validity::Valid, Some(bound)) => receipt_file(
+                        cache,
                         &facts,
                         check,
                         *key,
@@ -1021,7 +1271,7 @@ pub(crate) fn verdicts(
                         delta_identity.as_deref(),
                     )
                     .map_or(Validity::Valid, |path| {
-                        if field_refutes(&path, bound) {
+                        if field_refutes(files, &path, bound) {
                             Validity::Refuted
                         } else {
                             Validity::Valid
@@ -1049,9 +1299,13 @@ pub(crate) fn verdicts(
 /// rule is pinned to `RuleScope::MediatedCall`, so `verify` had re-implemented
 /// the branch-keyed question in shell as a presence test — strictly weaker than
 /// this, and green on the exact restart CLOUD-516 was filed for.
-fn branch_facts(main: &str) -> Option<(String, usize)> {
-    let branch = crate::git::current_branch(Path::new(".")).ok()??;
-    let own = own_commit_count(main)?;
+fn branch_facts(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    main: &str,
+) -> Option<(String, usize)> {
+    let branch = crate::git::current_branch(&cache.env(), root).ok()??;
+    let own = own_commit_count(cache, root, main)?;
     Some((branch, own))
 }
 
@@ -1068,8 +1322,8 @@ fn branch_facts(main: &str) -> Option<(String, usize)> {
 /// legal precisely because selecting which commits to count is a different act
 /// from concluding one commit contains another. This counts; it concludes
 /// nothing about whether the branch landed.
-fn own_commit_count(main: &str) -> Option<usize> {
-    git::commit_count(Path::new("."), &format!("{main}..HEAD")).ok()
+fn own_commit_count(cache: &crate::config::ParseCache, root: &Path, main: &str) -> Option<usize> {
+    git::commit_count(&cache.env(), root, &format!("{main}..HEAD")).ok()
 }
 
 /// The filename a branch-keyed receipt takes: `<check>.<branch>`, with every
@@ -1115,11 +1369,16 @@ fn branch_receipt_name(check: &str, branch: &str) -> String {
 /// legitimately contains separators and is rewritten, where a subject that
 /// contains one is refused by `safe_subject` before it reaches here. Rewriting
 /// would let two subjects collide onto one receipt.
-fn named_validity(git_dir: &str, check: &str, subject: &str) -> Validity {
+fn named_validity(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &str,
+    check: &str,
+    subject: &str,
+) -> Validity {
     let path = Path::new(git_dir)
         .join("batten-receipts")
         .join(format!("{check}.{subject}"));
-    if std::fs::read_to_string(&path).is_ok() {
+    if files.source_text(&path).is_ok() {
         Validity::Valid
     } else {
         Validity::Missing
@@ -1186,10 +1445,36 @@ fn named_validity(git_dir: &str, check: &str, subject: &str) -> Validity {
 /// A receipt carrying no `base` line is void rather than valid, so receipts
 /// predating this change do not grandfather themselves in.
 ///
-/// Read from `--git-dir`, so it resolves per worktree and one worktree's claim
-/// cannot vouch for another's.
-fn branch_validity(git_dir: &str, check: &str, branch: &str, head: &str, own: usize) -> Validity {
-    branch_validity_with(git_dir, check, branch, head, own, moved_forward)
+/// Read from `--git-dir` first, so a worktree's own claim answers for it; on a
+/// miss, from the common git dir, where the checkout holding the branch minted
+/// it (CLOUD-3013).
+fn branch_validity(
+    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
+    root: &Path,
+    git_dir: &str,
+    check: &str,
+    branch: &str,
+    head: &str,
+    own: usize,
+) -> Validity {
+    let judged = branch_validity_with(files, git_dir, check, branch, head, own, |base, head| {
+        moved_forward(cache, root, base, head)
+    });
+    // A BRANCH IS THE REPOSITORY'S, NOT THE WORKTREE'S (CLOUD-3013): a claim
+    // minted in the checkout that holds the branch lives in the common git dir,
+    // and a lap worktree's own git dir never carries it. Asked only on a miss,
+    // so a worktree's own claim still answers first.
+    if judged != Validity::Missing {
+        return judged;
+    }
+    match crate::git::common_dir(&cache.env(), root) {
+        Ok(common) if common != git_dir => {
+            branch_validity_with(files, &common, check, branch, head, own, |base, head| {
+                moved_forward(cache, root, base, head)
+            })
+        }
+        _ => judged,
+    }
 }
 
 /// How many commits `head` carries that `base` does not, or `None` for "could
@@ -1200,13 +1485,19 @@ fn branch_validity(git_dir: &str, check: &str, branch: &str, head: &str, own: us
 /// range forms alone because selecting which commits to count is a different act
 /// from drawing that conclusion. This counts; it concludes nothing about
 /// landing.
-fn moved_forward(base: &str, head: &str) -> Option<usize> {
-    git::commit_count(Path::new("."), &format!("{base}..{head}")).ok()
+fn moved_forward(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> Option<usize> {
+    git::commit_count(&cache.env(), root, &format!("{base}..{head}")).ok()
 }
 
 /// [`branch_validity`] with the range reader injected, so the direction below is
 /// testable without a repository per case.
 fn branch_validity_with(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &str,
     check: &str,
     branch: &str,
@@ -1217,7 +1508,7 @@ fn branch_validity_with(
     let path = Path::new(git_dir)
         .join("batten-receipts")
         .join(branch_receipt_name(check, branch));
-    let Ok(body) = std::fs::read_to_string(&path) else {
+    let Ok(body) = files.source_text(&path) else {
         return Validity::Missing;
     };
     let recorded = recorded_base(&body);
@@ -1333,8 +1624,16 @@ fn lexically_normal(path: &Path) -> std::path::PathBuf {
 /// not valid UTF-8 after canonicalisation, a repository root that does not
 /// resolve, a git that will not answer — each resolves to "not judgeable", the
 /// fail-open posture CLOUD-312 §5 preserves end to end.
-pub(crate) fn judgeable(path: &str) -> bool {
-    let Ok(root) = crate::git::repo_root(Path::new(".")) else {
+pub(crate) fn judgeable(root: &Path, path: &str) -> bool {
+    judgeable_in(root, path)
+}
+
+/// [`judgeable`], for `path` read relative to `dir` rather than to this
+/// process's working directory — the one a case drives against a fixture
+/// repository, so its answer is about that fixture and never about whichever
+/// checkout the suite happens to run in (CLOUD-2904).
+fn judgeable_in(dir: &Path, path: &str) -> bool {
+    let Ok(root) = crate::git::repo_root(dir) else {
         return false;
     };
     // `absolute` rather than `canonicalize`: the file need not exist yet, which
@@ -1356,7 +1655,7 @@ pub(crate) fn judgeable(path: &str) -> bool {
     // over-denying claim gate is the false-positive rate that gets a guard
     // switched off.
     let Ok(absolute) =
-        std::path::absolute(Path::new(path)).map(|absolute| lexically_normal(&absolute))
+        std::path::absolute(dir.join(path)).map(|absolute| lexically_normal(&absolute))
     else {
         return false;
     };
@@ -1372,7 +1671,7 @@ pub(crate) fn judgeable(path: &str) -> bool {
     let Some(target) = absolute.to_str() else {
         return false;
     };
-    !crate::git::check_ignore(Path::new("."), target).unwrap_or(true)
+    !crate::git::check_ignore(dir, target).unwrap_or(true)
 }
 
 /// Load a statement, failing closed: an unreadable, unparseable, or
@@ -1389,78 +1688,29 @@ pub(crate) fn judgeable(path: &str) -> bool {
 /// statement — is `false`, which runs the gate. That is the only safe direction
 /// for a reader whose `true` SKIPS work.
 #[must_use]
-pub fn head_receipt_valid(check: &str) -> bool {
+pub fn head_receipt_valid(cache: &crate::config::ParseCache, check: &str) -> bool {
     if validate_check_name(check).is_err() {
         return false;
     }
-    let Ok(facts) = repo_facts() else {
+    let Ok(facts) = repo_facts(cache, Path::new(".")) else {
         return false;
     };
-    let Ok(path) = receipt_path(&facts.repo_root, check) else {
-        return false;
-    };
-    validity(
-        load_statement(&path).as_ref(),
-        check,
-        &facts.head,
-        &facts.main,
-        &facts.git_dir,
-    ) == Validity::Valid
+    // Through the published fallback (CLOUD-1544): a lifecycle reader, never
+    // the mediated path, so the epoch it may compute is off the hot path.
+    head_validity(cache, &facts, check).is_ok_and(|verdict| verdict == Validity::Valid)
 }
 
-fn load_statement(path: &Path) -> Option<Statement> {
-    let bytes = std::fs::read(path).ok()?;
-    let statement: Statement = serde_json::from_slice(&bytes).ok()?;
+fn load_statement(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Statement> {
+    let bytes = crate::fsio::stream::whole_bytes_of(files.open(path).ok()?).ok()?;
+    let statement: Statement = batten_facts::json::from_slice(&bytes).ok()?;
     (statement.statement_type == STATEMENT_TYPE && statement.predicate_type == PREDICATE_TYPE)
         .then_some(statement)
 }
 
-/// Lowercase hex SHA-256 over `bytes` — the value an in-toto digest set's
-/// `sha256` key carries.
-///
-/// Public because the envelope's digest vocabulary is shared: [`crate::design`]
-/// binds a capture with the same digest-set spelling, and a second hash of the
-/// same bytes written in a second module is how two "sha256" fields come to
-/// disagree. A *plain* digest, deliberately not [`crate::identity`]'s
-/// domain-tagged construction: this value is produced by whatever attestation
-/// tool wrote the record, so it must be the ordinary one anybody can reproduce.
-#[must_use]
-pub fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        // Infallible nibble pushes, the same shape as `Fingerprint::to_hex`.
-        hex.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
-        hex.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
-    }
-    hex
-}
-
-/// Format seconds since the Unix epoch as RFC 3339 UTC (`1970-01-01T00:00:00Z`).
-///
-/// The date half comes from [`crate::waiver::Date::from_unix_seconds`] — one
-/// hand-written civil-from-days conversion in the tree rather than two, so a date
-/// still costs no dependency and cannot be right in one module and wrong in the
-/// other. Only the time-of-day arithmetic is here.
-///
-/// **The receipt's validity never reads this timestamp — expiry is a git fact,
-/// never a clock.** That is right *here* and does not generalise: a receipt's
-/// claim is about a specific SHA, so a SHA comparison is the invalidator. A
-/// waiver's claim is a human judgement whose warrant decays in calendar time and
-/// leaves no git trace, which is why [`crate::waiver`] does evaluate a clock — at
-/// its boundary, with the date threaded in as data. Different claims, different
-/// invalidators (CLOUD-208).
-#[must_use]
-pub fn rfc3339_utc(unix_seconds: u64) -> String {
-    let date = crate::waiver::Date::from_unix_seconds(unix_seconds);
-    let second_of_day = unix_seconds % 86_400;
-    let (hour, minute, second) = (
-        second_of_day / 3_600,
-        (second_of_day % 3_600) / 60,
-        second_of_day % 60,
-    );
-    format!("{}T{hour:02}:{minute:02}:{second:02}Z", date.text())
-}
+/// Format seconds since the Unix epoch as RFC 3339 UTC (`1970-01-01T00:00:00Z`):
+/// the one formatter, kept in the `clock` leaf beside the civil-date arithmetic
+/// it reads (CLOUD-2789).
+use crate::clock::rfc3339_utc;
 
 /// How many paths differ from HEAD, or [`None`] when the tree matches it.
 ///
@@ -1476,8 +1726,8 @@ pub fn rfc3339_utc(unix_seconds: u64) -> String {
 /// # Errors
 ///
 /// As [`crate::git::uncommitted`]: when this is not inside a repository.
-fn tree_state() -> Result<Option<usize>> {
-    let dirty = crate::git::uncommitted(Path::new("."))?;
+fn tree_state(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Option<usize>> {
+    let dirty = crate::git::uncommitted(env, root)?;
     Ok((dirty > 0).then_some(dirty))
 }
 
@@ -1495,8 +1745,13 @@ fn tree_state() -> Result<Option<usize>> {
 /// directly, could-not-look is an answer worth reporting rather than one to
 /// degrade past — which is where this differs from [`tree_is_head`], whose caller
 /// must not fail a lap over its own bookkeeping.
-pub fn run_clean(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Ok(state) = tree_state() else {
+pub fn run_clean(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Ok(state) = tree_state(env, root) else {
         writeln!(
             err,
             "::error:: receipt clean: the working tree state cannot be read, so whether a receipt \
@@ -1510,7 +1765,7 @@ pub fn run_clean(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // the tree to HEAD and nothing else, so requiring a remote would make it
     // refuse in a fresh clone that has none — a could-not-look manufactured out
     // of a fact the question does not use.
-    let Ok(Some(head)) = crate::git::resolve_ref(Path::new("."), "HEAD") else {
+    let Ok(Some(head)) = crate::git::resolve_ref(env, root, "HEAD") else {
         writeln!(
             err,
             "::error:: receipt clean: HEAD does not resolve, so there is no commit for a receipt \
@@ -1585,14 +1840,21 @@ pub fn run_clean(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
 ///
 /// A [`UsageError`] (exit `1`) when the tree differs from HEAD — a statement
 /// about this invocation, never a policy verdict, so never exit `2`.
-fn tree_is_head(facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
+fn tree_is_head(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    facts: &RepoFacts,
+    err: &mut dyn Write,
+) -> Result<()> {
     // Could-not-look degrades to permitting the write rather than refusing it.
     // `repo_facts` has already resolved the repository, so a failure here is the
     // status read alone — and a receipt verb that refused because it could not
     // run `status` would fail the lap for its own bookkeeping. `receipt clean`
     // takes the opposite arm on the same fact, and the difference is the caller:
     // asked directly, could-not-look is an answer worth reporting.
-    let Ok(Some(dirty)) = tree_state() else {
+    // THE TREE BEING RECORDED, never the process's directory: a record at a
+    // root other than `.` judged whichever checkout the process stood in.
+    let Ok(Some(dirty)) = tree_state(env, root) else {
         return Ok(());
     };
     // A COUNT AND THE HEAD, never a path list and never a diff (rule 4). The
@@ -1627,11 +1889,17 @@ fn tree_is_head(facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
 ///
 /// A transcript this verb cannot read is NOT among them (CLOUD-819): see
 /// [`record_agent_context`].
-pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_record(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    check: &str,
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     validate_check_name(check)?;
-    let facts = repo_facts()?;
-    tree_is_head(&facts, err)?;
-    let policy = git::show(Path::new("."), "HEAD", config::CONFIG_FILE)
+    let facts = repo_facts(cache, root)?;
+    tree_is_head(&cache.env(), root, &facts, err)?;
+    let policy = git::show(&cache.env(), root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
                 "batten.toml is not committed at HEAD, so there is no policy to digest",
@@ -1644,7 +1912,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
     // bytes from the ref, so an uncommitted edit to a governing file — a pin
     // bump included — does not move this value, and the next `record` after it
     // lands does.
-    let config_epoch = crate::epoch::compute(Path::new("."), Some("HEAD"))?;
+    let config_epoch = crate::epoch::compute(cache, root, Some("HEAD"))?;
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1660,7 +1928,11 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
         predicate_type: PREDICATE_TYPE.to_owned(),
         predicate: Predicate {
             check: check.to_owned(),
-            recorded_main: facts.main.clone(),
+            // THE BASE THE GATE JUDGED, NOT THE ONE THE REF HAPPENS TO READ
+            // (CLOUD-2253 A3). Under a speculation the gate ran over the
+            // holder's head; recording the tracking ref made a won bet read
+            // StaleMain and re-run a gate over byte-identical inputs.
+            recorded_main: judged_base(cache, root, &facts),
             recorded_git_dir: facts.git_dir.clone(),
             policy_digest: PolicyDigest {
                 sha256: hex_sha256(&policy),
@@ -1675,27 +1947,47 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
         },
     };
 
-    let canonical = receipt_path(&facts.repo_root, check)?;
-    let receipts_dir = canonical
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    std::fs::create_dir_all(&receipts_dir)
+    let canonical = receipt_path(cache, &facts.repo_root, check)?;
+    let receipts_dir = canonical.parent().map_or_default(Path::to_path_buf);
+    let files = cache.files();
+    files
+        .create_dir_all(&receipts_dir)
         .with_context(|| format!("create the receipt store {}", receipts_dir.display()))?;
-    let json = serde_json::to_string_pretty(&statement)?;
-    crate::durable::replace(&canonical, format!("{json}\n"))
+    let json = batten_facts::json::to_string_pretty(&statement)?;
+    files
+        .replace(&canonical, format!("{json}\n").as_bytes())
         .with_context(|| format!("write the receipt {}", canonical.display()))?;
+    // AND ITS (HEAD, BASE) SLOT, so a return to a pair already judged is a hit
+    // however many receipts were written since (CLOUD-2253 A3). A speculative
+    // gate files the tracking ref's slot too: the bet is still pending while
+    // the trunk stands, and the receipt it replaces answered that pair.
+    file_slot(cache.stores(), &facts.repo_root, check, &statement)?;
+    if statement.predicate.recorded_main != facts.main {
+        let mut pending = statement.clone();
+        pending.predicate.recorded_main.clone_from(&facts.main);
+        file_slot(cache.stores(), &facts.repo_root, check, &pending)?;
+    }
 
     let compat_dir = Path::new(&facts.git_dir).join("batten-receipts");
-    std::fs::create_dir_all(&compat_dir)
+    files
+        .create_dir_all(&compat_dir)
         .with_context(|| format!("create the compatibility store {}", compat_dir.display()))?;
     let compat = compat_dir.join(format!("{check}.{}", facts.head));
     // The recorded main, no trailing newline — the exact bytes ready-guard
     // compares against `git rev-parse origin/main`.
-    crate::durable::replace(&compat, &facts.main)
+    files
+        .replace(&compat, facts.main.as_bytes())
         .with_context(|| format!("write the compatibility receipt {}", compat.display()))?;
 
-    record_agent_context(check, &facts, &statement.subject, now, mode, err)?;
+    record_agent_context(
+        (cache, root),
+        check,
+        &facts,
+        &statement.subject,
+        now,
+        mode,
+        err,
+    )?;
 
     Ok(ExitCode::Success)
 }
@@ -1736,6 +2028,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
 /// transcript as a clean one is the false green this whole module exists to
 /// avoid. The narrowing is to this verb, whose subject is a receipt.
 fn record_agent_context(
+    (cache, root): (&crate::config::ParseCache, &Path),
     check: &str,
     facts: &RepoFacts,
     subject: &[Subject],
@@ -1743,16 +2036,20 @@ fn record_agent_context(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let config = crate::config::load(Path::new(crate::config::CONFIG_FILE))?;
+    // THE AUTHORITY FOR `root`, never `./batten.toml`: a record at another root
+    // read the config of whichever checkout the process stood in.
+    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let config = crate::config::load(cache, &authority.join(crate::config_model::CONFIG_FILE))?;
     let declared = config
-        .transcript
+        .transcript()
         .as_ref()
         .and_then(|declared| declared.path.as_deref());
     let agent = match crate::transcript::resolve(
-        Path::new("."),
+        cache.files(),
+        root,
         declared,
         config
-            .transcript
+            .transcript()
             .as_ref()
             .and_then(|declared| declared.harness),
     ) {
@@ -1808,7 +2105,7 @@ fn record_agent_context(
             )?;
             return Ok(());
         }
-        crate::transcript::Capability::Present(stream) => stream,
+        crate::transcript::Capability::Present(stream) => *stream,
     };
 
     let statement = AgentStatement {
@@ -1818,7 +2115,7 @@ fn record_agent_context(
         predicate: AgentPredicate {
             check: check.to_owned(),
             session: agent.session.clone(),
-            config_epoch: crate::epoch::compute(Path::new("."), Some("HEAD"))?,
+            config_epoch: crate::epoch::compute(cache, root, Some("HEAD"))?,
             models: agent.agent.models.iter().cloned().collect(),
             harness_versions: agent.agent.harness_versions.iter().cloned().collect(),
             entrypoints: agent.agent.entrypoints.iter().cloned().collect(),
@@ -1834,8 +2131,8 @@ fn record_agent_context(
     // without its bound is one a reader can already act on.
     validate_agent(&statement)?;
 
-    let path = agent_path(&facts.repo_root, check)?;
-    let json = serde_json::to_string_pretty(&statement)?;
+    let path = agent_path(cache, &facts.repo_root, check)?;
+    let json = batten_facts::json::to_string_pretty(&statement)?;
     crate::durable::replace(&path, format!("{json}\n"))
         .with_context(|| format!("write the agent-context statement {}", path.display()))?;
     Ok(())
@@ -1843,11 +2140,18 @@ fn record_agent_context(
 
 /// The agent-context statement's path: the receipt's own, with a second
 /// extension, so the pair sits together and neither can overwrite the other.
-fn agent_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
+fn agent_path(
+    cache: &crate::config::ParseCache,
+    repo_root: &str,
+    check: &str,
+) -> Result<std::path::PathBuf> {
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    Ok(state::repo_state_dir(Path::new(repo_root))?
-        .join("receipts")
-        .join(format!("{}.agent-context.json", fingerprint.to_hex())))
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), Path::new(repo_root)),
+    )?
+    .join("receipts")
+    .join(format!("{}.agent-context.json", fingerprint.to_hex())))
 }
 
 /// The `receipt status -J` document: the pointer line's tokens, named.
@@ -1900,9 +2204,8 @@ struct StatusReport<'a> {
 /// A **detached HEAD under `--key branch`** is an internal error rather than a
 /// verdict, for [`branch_facts`]'s reason: a rebase detaches, and answering
 /// "not valid" there would make every rebase look like an unclaimed branch.
-//MUTANT delta-base-unchecked|s@^            if git::resolve_ref(Path::new(&facts.repo_root), base)?.is_none() {$@            if false {@|an_unresolvable_base_is_refused_rather_than_read_missing
-//MUTANT delta-status-unread|s@^                    let verdict = named_validity(&facts.git_dir, check, &identity);$@                    let verdict = Validity::Valid;@|a_dispatched_review_answers_only_once_it_completes
 pub fn run_status(
+    cache: &crate::config::ParseCache,
     check: &str,
     key: ReceiptKey,
     base: Option<&str>,
@@ -1917,7 +2220,8 @@ pub fn run_status(
             "receipt status --base: a base is what a `delta` receipt's change identity is taken against, and no other keying reads one",
         ));
     }
-    let facts = repo_facts()?;
+    let files = cache.files();
+    let facts = repo_facts(cache, Path::new("."))?;
     let (subject, verdict) = match key {
         // REFUSED FROM THIS VERB, and stated rather than left inert (CLOUD-987).
         //
@@ -1953,39 +2257,36 @@ pub fn run_status(
             // whose remedy (review again) can never clear it.
             // A repository that cannot be read stays an error of its own: only
             // a ref that resolves to nothing is the caller's to fix.
-            if git::resolve_ref(Path::new(&facts.repo_root), base)?.is_none() {
+            if git::resolve_ref(&cache.env(), Path::new(&facts.repo_root), base)?.is_none() {
                 return Err(UsageError::raise(format!(
                     "receipt status --base {base}: the ref does not resolve in this checkout, so there is no change to judge; fetch it or name the declaring row's `key_base`"
                 )));
             }
-            match delta_subject(&facts.repo_root, base) {
+            match delta_subject(cache, &facts.repo_root, base) {
                 Some(identity) => {
-                    let verdict = named_validity(&facts.git_dir, check, &identity);
+                    let verdict = named_validity(files, &facts.git_dir, check, &identity);
                     (identity, verdict)
                 }
                 None => ("-".to_owned(), Validity::Missing),
             }
         }
-        ReceiptKey::Head => {
-            let statement = load_statement(&receipt_path(&facts.repo_root, check)?);
-            (
-                facts.head.clone(),
-                validity(
-                    statement.as_ref(),
-                    check,
-                    &facts.head,
-                    &facts.main,
-                    &facts.git_dir,
-                ),
-            )
-        }
+        ReceiptKey::Head => (facts.head.clone(), head_validity(cache, &facts, check)?),
         ReceiptKey::Branch => {
-            let Some((branch, own)) = branch_facts(&facts.main) else {
+            let Some((branch, own)) = branch_facts(cache, Path::new(&facts.repo_root), &facts.main)
+            else {
                 return Err(anyhow::anyhow!(
                     "receipt status --key branch: HEAD is detached, so there is no branch to key a receipt on. This is not a verdict about the receipt — a rebase detaches, and reporting one here would read as an unclaimed branch."
                 ));
             };
-            let verdict = branch_validity(&facts.git_dir, check, &branch, &facts.head, own);
+            let verdict = branch_validity(
+                (cache, files),
+                Path::new(&facts.repo_root),
+                &facts.git_dir,
+                check,
+                &branch,
+                &facts.head,
+                own,
+            );
             (branch, verdict)
         }
     };
@@ -2000,7 +2301,7 @@ pub fn run_status(
             subject: &subject,
             verdict: verdict.as_str(),
         };
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         writeln!(out, "{check} {subject} {}", verdict.as_str())?;
     }
@@ -2038,9 +2339,8 @@ pub fn run_status(
 /// verdict about any receipt. And a [`UsageError`] for `--json` beside more than
 /// one check: the verb's document is ONE verdict, and several documents on one
 /// stream are not one document.
-//MUTANT-SUITE crates/batten/src/receipt.rs
-//MUTANT receipt-any-stops-at-the-first|s@        if verdict == ExitCode::Success {@        if verdict != ExitCode::Success {@|any_one_valid_receipt_satisfies_the_walk
 pub fn run_status_any(
+    cache: &crate::config::ParseCache,
     checks: &[String],
     key: ReceiptKey,
     base: Option<&str>,
@@ -2052,7 +2352,9 @@ pub fn run_status_any(
             "receipt status: --json reports one receipt's verdict and --or asks about several; drop one of them",
         ));
     }
-    any_valid(checks, &mut |check| run_status(check, key, base, json, out))
+    any_valid(checks, &mut |check| {
+        run_status(cache, check, key, base, json, out)
+    })
 }
 
 /// The walk [`run_status_any`] takes, over a judge the caller supplies, so the
@@ -2122,12 +2424,17 @@ pub(crate) const VERIFIED_BY: [&str; 2] = ["verify", "linear-check"];
 /// # Errors
 ///
 /// Propagates [`crate::config::load_site`] where the file is there and unreadable.
-fn verified_by(root: &Path) -> Result<Vec<String>> {
+fn verified_by(cache: &crate::config::ParseCache, root: &Path) -> Result<Vec<String>> {
     let site = crate::config::authority_site(root, None);
-    let declared = if site.path.is_file() {
-        crate::config::load_site(&site)?
+    let declared = if cache
+        .files()
+        .meta(&site.path)
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+    {
+        crate::config::load_site(cache, &site)?
             .0
-            .receipt
+            .receipt()
+            .clone()
             .map(|receipt| receipt.verified_by)
     } else {
         None
@@ -2170,8 +2477,12 @@ fn verified_by(root: &Path) -> Result<Vec<String>> {
 ///
 /// As [`run_status`]: a checkout that cannot be judged is a [`UsageError`], and
 /// an unwritable stream is an internal error.
-pub fn run_verified(out: &mut dyn Write) -> Result<ExitCode> {
-    let facts = repo_facts()?;
+pub fn run_verified(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let facts = repo_facts(cache, root)?;
     // `[receipt] verified_by`, or this repository's own pair where a consumer
     // declares none — see `verified_by`, which records why the undeclared case
     // takes a default rather than the refusal it was first written as. Never
@@ -2218,19 +2529,14 @@ pub fn run_verified(out: &mut dyn Write) -> Result<ExitCode> {
     // finds THAT worktree's root from any depth. The fallback stays
     // `facts.repo_root` — the previous behaviour — because a root that will not
     // resolve must not turn a judgement into a second failure.
-    let authority = crate::git::worktree_root(Path::new("."))
+    let authority = crate::git::worktree_root(root)
         .unwrap_or_else(|_| std::path::PathBuf::from(&facts.repo_root));
-    let required = verified_by(&authority)?;
+    let required = verified_by(cache, &authority)?;
     let mut unverified = Vec::new();
     for check in &required {
-        let statement = load_statement(&receipt_path(&facts.repo_root, check)?);
-        let verdict = validity(
-            statement.as_ref(),
-            check,
-            &facts.head,
-            &facts.main,
-            &facts.git_dir,
-        );
+        // The published fallback too (CLOUD-1544), so a head a sibling container
+        // verified and published reads verified here.
+        let verdict = head_validity(cache, &facts, check)?;
         if verdict != Validity::Valid {
             unverified.push((check.clone(), verdict));
         }
@@ -2275,11 +2581,16 @@ pub fn run_verified(out: &mut dyn Write) -> Result<ExitCode> {
 /// of its lines carries the verdict is a different question with a different
 /// answer; a `mode = "replace"` receipt has exactly one line, which is the family
 /// this column is for.
-fn field_refutes(path: &Path, bound: &crate::rules::FieldBound) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
+fn field_refutes(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    bound: &crate::config_model::FieldBound,
+) -> bool {
+    let Ok(reader) = files.open(path) else {
         return false;
     };
-    let Some(line) = text.lines().next() else {
+    let text = crate::fsio::stream::lines_of(reader);
+    let Some(line) = text.map_while(Result::ok).next() else {
         return false;
     };
     // `at` is 1-indexed, as every prose reader of these receipts already counts.
@@ -2317,6 +2628,7 @@ const fn key_token(key: ReceiptKey) -> &'static str {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
 
+    #[cfg(test)]
     /// The three-valued read, and the two arms that must ALLOW.
     ///
     /// `Refuted` is the only verdict in this module that is a statement about
@@ -2326,16 +2638,22 @@ mod tests {
     /// left to the integration tier, because the direction is the whole design.
     #[test]
     fn a_field_bound_refutes_only_a_field_that_says_something_else() {
-        let dir = std::env::temp_dir().join(format!("batten-field-bound-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("the scratch directory is creatable");
-        let bound = crate::rules::FieldBound {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::PathBuf::from("/field-bound");
+        files
+            .create_dir_all(&dir)
+            .expect("the store's directory is creatable");
+        let bound = crate::config_model::FieldBound {
             at: 6,
             is: "ready".to_owned(),
         };
         let case = |body: &str| {
             let path = dir.join("receipt");
-            std::fs::write(&path, body).expect("the receipt is writable");
-            field_refutes(&path, &bound)
+            files
+                .replace(&path, body.as_bytes())
+                .expect("the receipt is writable");
+            field_refutes(&files, &path, &bound)
         };
 
         assert!(
@@ -2359,7 +2677,7 @@ mod tests {
             "an empty receipt is could-not-look, never a refusal"
         );
         assert!(
-            !field_refutes(&dir.join("nothing-here"), &bound),
+            !field_refutes(&files, &dir.join("nothing-here"), &bound),
             "and so is a receipt that cannot be read at all"
         );
 
@@ -2371,10 +2689,9 @@ mod tests {
             !case("CLOUD-1 t 1 - todo ready\nCLOUD-1 t 2 - todo unready\n"),
             "the first line decides, so a later one cannot outrank it"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
     fn statement(head: &str, main: &str, git_dir: &str) -> Statement {
         Statement {
@@ -2426,7 +2743,12 @@ mod tests {
 
     #[test]
     fn a_receipt_path_is_the_check_s_fingerprint_under_the_receipt_store() {
-        let path = receipt_path("/home/user/repo", "verify").unwrap();
+        let path = receipt_path(
+            &crate::config::ParseCache::off(),
+            "/home/user/repo",
+            "verify",
+        )
+        .unwrap();
         let fingerprint = identity::scope_fingerprint("verify", RECEIPT_SCOPE_KEY).to_hex();
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
@@ -2466,7 +2788,9 @@ mod tests {
 
     #[test]
     fn a_store_finds_each_check_s_record_under_its_subject() {
-        let git_dir = crate::scratch::scratch("sourced");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/repo/.git");
         let store = SourcedStore {
             git_dir: git_dir.clone(),
             subjects: BTreeMap::from([(String::from("open"), String::from("CLOUD-1"))]),
@@ -2475,48 +2799,115 @@ mod tests {
         assert_eq!(store.path("open"), Some(path.clone()));
         assert_eq!(store.path("other"), None);
         assert!(
-            store.record("open").is_none(),
+            store.record(&files, "open").is_none(),
             "no record is could-not-look"
         );
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, sourced(3).render()).unwrap();
-        assert_eq!(store.record("open").map(|record| record.rows), Some(3));
-        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        files.create_dir_all(path.parent().unwrap()).unwrap();
+        files
+            .replace(&path, sourced(3).render().as_bytes())
+            .unwrap();
+        assert_eq!(
+            store.record(&files, "open").map(|record| record.rows),
+            Some(3)
+        );
+        let written = files.modified(&path).unwrap();
         let later = written + std::time::Duration::from_secs(60);
-        assert!(store.expired("open", 30, later));
-        assert!(!store.expired("open", 120, later));
+        assert!(store.expired(&files, "open", 30, later));
+        assert!(!store.expired(&files, "open", 120, later));
         assert!(
-            !store.expired("other", 0, later),
+            !store.expired(&files, "other", 0, later),
             "no record is never expired"
         );
-        let _ = std::fs::remove_dir_all(&git_dir);
     }
 
     /// The store and the writer resolve a subject the same way, from this
     /// checkout: the head commit, or a named subject that is one safe component.
     #[test]
     fn the_agent_sourced_subject_is_resolved_from_the_checkout() {
-        let head = git::head_commit(Path::new(".")).unwrap();
-        assert_eq!(sourced_subject(ReceiptKey::Head, None), Some(head.clone()));
+        let root = crate::fixture_root::fixture_root(
+            "the_agent_sourced_subject_is_resolved_from_the_checkout",
+        );
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
+        let head =
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
         assert_eq!(
-            sourced_subject(ReceiptKey::Named, Some("CLOUD-1")).as_deref(),
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Head,
+                None
+            ),
+            Some(head.clone())
+        );
+        assert_eq!(
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Named,
+                Some("CLOUD-1")
+            )
+            .as_deref(),
             Some("CLOUD-1")
         );
-        assert_eq!(sourced_subject(ReceiptKey::Named, Some("a/b")), None);
-        assert_eq!(sourced_subject(ReceiptKey::Delta, None), None);
+        assert_eq!(
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Named,
+                Some("a/b")
+            ),
+            None
+        );
+        assert_eq!(
+            sourced_subject(
+                &crate::config::ParseCache::off(),
+                &root,
+                ReceiptKey::Delta,
+                None
+            ),
+            None
+        );
 
         let (open, closed) = (String::from("open"), String::from("closed"));
-        let empty = sourced_store(&[], None).unwrap();
+        let empty = sourced_store_in(&crate::config::ParseCache::off(), &root, &[], None).unwrap();
         assert!(empty.subjects.is_empty());
-        let by_head = sourced_store(&[(&open, &ReceiptKey::Head)], None).unwrap();
+        let by_head = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &root,
+            &[(&open, &ReceiptKey::Head)],
+            None,
+        )
+        .unwrap();
         assert_eq!(by_head.subjects.get("open"), Some(&head));
-        let by_name = sourced_store(&[(&closed, &ReceiptKey::Named)], Some("CLOUD-1")).unwrap();
+        let by_name = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &root,
+            &[(&closed, &ReceiptKey::Named)],
+            Some("CLOUD-1"),
+        )
+        .unwrap();
         assert_eq!(
             by_name.subjects.get("closed").map(String::as_str),
             Some("CLOUD-1")
         );
-        assert!(sourced_store(&[(&closed, &ReceiptKey::Named)], Some("../x")).is_none());
-        assert!(sourced_store(&[(&closed, &ReceiptKey::Delta)], None).is_none());
+        assert!(
+            sourced_store_in(
+                &crate::config::ParseCache::off(),
+                &root,
+                &[(&closed, &ReceiptKey::Named)],
+                Some("../x")
+            )
+            .is_none()
+        );
+        assert!(
+            sourced_store_in(
+                &crate::config::ParseCache::off(),
+                &root,
+                &[(&closed, &ReceiptKey::Delta)],
+                None
+            )
+            .is_none()
+        );
     }
 
     /// A branch-keyed record files under the checkout's branch, and a detached
@@ -2529,18 +2920,31 @@ mod tests {
         crate::gitwrite::commit_paths(&dir, &[String::from("a")], "one").unwrap();
         let (open, closed) = (String::from("open"), String::from("closed"));
         let checks = [(&open, &ReceiptKey::Branch), (&closed, &ReceiptKey::Head)];
-        let store = sourced_store_in(&dir, &checks, None).unwrap();
-        let head = git::head_commit(&dir).unwrap();
+        let store =
+            sourced_store_in(&crate::config::ParseCache::off(), &dir, &checks, None).unwrap();
+        let head =
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         assert_eq!(store.subjects.get("open").map(String::as_str), Some("main"));
         assert_eq!(store.subjects.get("closed"), Some(&head));
         assert_eq!(store.subjects.len(), 2);
-        let by_head = sourced_store_in(&dir, &[(&closed, &ReceiptKey::Head)], None).unwrap();
+        let by_head = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &dir,
+            &[(&closed, &ReceiptKey::Head)],
+            None,
+        )
+        .unwrap();
         assert_eq!(by_head.subjects.get("closed"), Some(&head));
         std::fs::write(dir.join(".git/HEAD"), format!("{head}\n")).unwrap();
-        assert!(sourced_store_in(&dir, &checks, None).is_none());
+        assert!(sourced_store_in(&crate::config::ParseCache::off(), &dir, &checks, None).is_none());
         assert_eq!(
-            sourced_store_in(&dir, &[(&closed, &ReceiptKey::Head)], None)
-                .and_then(|store| store.subjects.get("closed").cloned()),
+            sourced_store_in(
+                &crate::config::ParseCache::off(),
+                &dir,
+                &[(&closed, &ReceiptKey::Head)],
+                None
+            )
+            .and_then(|store| store.subjects.get("closed").cloned()),
             Some(head)
         );
     }
@@ -2548,23 +2952,106 @@ mod tests {
     /// The write files the record exactly where the store reads it.
     #[test]
     fn an_agent_sourced_record_is_written_where_the_store_reads_it() {
-        /// Removes the record this case writes into the checkout's own store,
-        /// whether or not an assertion below fails first. The store reads the
-        /// checkout it runs in, having no root to take (CLOUD-2475).
-        struct Removed(std::path::PathBuf);
-        impl Drop for Removed {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
+        let root = crate::fixture_root::fixture_root(
+            "an_agent_sourced_record_is_written_where_the_store_reads_it",
+        );
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
         // UNIQUE TO THIS RUN, so no record an earlier run left behind can
         // answer the read-back for this one.
-        let name = format!("batten-unit-{}-{}", std::process::id(), crate::now_unix());
-        let store = sourced_store(&[(&name, &ReceiptKey::Named)], Some("CLOUD-1")).unwrap();
-        let _written = Removed(store.path(&name).unwrap());
-        record_sourced(&name, ReceiptKey::Named, Some("CLOUD-1"), &sourced(5)).unwrap();
-        assert_eq!(store.record(&name).map(|record| record.rows), Some(5));
-        assert!(record_sourced(&name, ReceiptKey::Named, Some("a/b"), &sourced(5)).is_err());
+        let name = format!(
+            "batten-unit-{}-{}",
+            std::process::id(),
+            crate::clock::now_unix()
+        );
+        let store = sourced_store_in(
+            &crate::config::ParseCache::off(),
+            &root,
+            &[(&name, &ReceiptKey::Named)],
+            Some("CLOUD-1"),
+        )
+        .unwrap();
+        // THE RECORD IS WRITTEN AND READ THROUGH THE RUN'S FILESYSTEM: an
+        // in-memory store the disk does not hold, so only the seam can carry
+        // the write to the read.
+        let files = crate::fsio::files::Memory::new();
+        record_sourced_in(
+            &crate::config::ParseCache::off(),
+            &files,
+            &root,
+            &name,
+            ReceiptKey::Named,
+            Some("CLOUD-1"),
+            &sourced(5),
+        )
+        .unwrap();
+        assert_eq!(
+            store.record(&files, &name).map(|record| record.rows),
+            Some(5)
+        );
+        assert!(
+            !store.path(&name).unwrap().exists(),
+            "nothing reached the disk"
+        );
+        assert!(
+            record_sourced_in(
+                &crate::config::ParseCache::off(),
+                &files,
+                &root,
+                &name,
+                ReceiptKey::Named,
+                Some("a/b"),
+                &sourced(5)
+            )
+            .is_err()
+        );
+    }
+
+    /// A PULLED RECEIPT ANSWERS A SECOND CONTAINER (CLOUD-1544, N1; moved here
+    /// from `lap_scenarios` by CLOUD-2904): minted under another git dir, it is
+    /// valid for the head and trunk it names under the policy and epoch bound
+    /// here, and nothing published is `Missing`. Fails by: the local arm's
+    /// "taken here" conjunct applied (every pulled receipt refused), or the
+    /// head, trunk, policy or epoch left unread.
+    #[test]
+    fn a_published_receipt_answers_another_checkout_under_its_bound() {
+        let minted = statement("head1", "main1", "/first-container/.git");
+        let bound = Bound {
+            policy_digest: "00".to_owned(),
+            config_epoch: "epoch1".to_owned(),
+        };
+        let judge = |receipt, head, main, bound: &Bound| {
+            published_validity(receipt, "verify", head, main, bound)
+        };
+        assert_eq!(judge(None, "head1", "main1", &bound), Validity::Missing);
+        assert_eq!(
+            judge(Some(&minted), "head1", "main1", &bound),
+            Validity::Valid,
+            "another container's receipt answers this head"
+        );
+        assert_eq!(
+            judge(Some(&minted), "head2", "main1", &bound),
+            Validity::StaleHead
+        );
+        assert_eq!(
+            judge(Some(&minted), "head1", "main2", &bound),
+            Validity::StaleMain
+        );
+        for other in [
+            Bound {
+                policy_digest: "11".to_owned(),
+                ..bound.clone()
+            },
+            Bound {
+                config_epoch: "epoch2".to_owned(),
+                ..bound.clone()
+            },
+        ] {
+            assert_eq!(
+                judge(Some(&minted), "head1", "main1", &other),
+                Validity::Missing,
+                "another policy or epoch is another question: {other:?}"
+            );
+        }
     }
 
     // -- The predicate: all four verdicts, in the bash readers' order. --
@@ -2654,26 +3141,45 @@ mod tests {
     // -- Fail closed: junk bytes and foreign statement types are no receipt. --
     #[test]
     fn loading_rejects_junk_and_foreign_types() {
-        let dir = std::env::temp_dir().join("batten-receipt-unit");
-        std::fs::create_dir_all(&dir).unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::Path::new("/receipt-statements");
+        files.create_dir_all(dir).unwrap();
         let junk = dir.join("junk.json");
-        std::fs::write(&junk, "not json").unwrap();
-        assert!(load_statement(&junk).is_none());
+        files.replace(&junk, b"not json").unwrap();
+        assert!(load_statement(&files, &junk).is_none());
 
         let foreign = dir.join("foreign.json");
         let mut wrong = statement("h", "m", "/g");
         wrong.predicate_type = "https://example.com/other/v1".to_owned();
-        std::fs::write(&foreign, serde_json::to_string(&wrong).unwrap()).unwrap();
-        assert!(load_statement(&foreign).is_none());
+        files
+            .replace(
+                &foreign,
+                batten_facts::json::to_string(&wrong).unwrap().as_bytes(),
+            )
+            .unwrap();
+        assert!(load_statement(&files, &foreign).is_none());
 
-        assert!(load_statement(&dir.join("absent.json")).is_none());
+        assert!(load_statement(&files, &dir.join("absent.json")).is_none());
+
+        // AND A RECEIPT THE RUN'S FILESYSTEM HOLDS IS READ FROM IT: the same
+        // store answers a well-formed statement the disk never saw.
+        let held = dir.join("held.json");
+        let receipt = statement("h", "m", "/g");
+        files
+            .replace(
+                &held,
+                batten_facts::json::to_string(&receipt).unwrap().as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(load_statement(&files, &held), Some(receipt));
     }
 
     #[test]
     fn statements_round_trip_through_json() {
         let receipt = statement("head1", "main1", "/repo/.git");
-        let json = serde_json::to_string_pretty(&receipt).unwrap();
-        let parsed: Statement = serde_json::from_str(&json).unwrap();
+        let json = batten_facts::json::to_string_pretty(&receipt).unwrap();
+        let parsed: Statement = batten_facts::json::from_str(&json).unwrap();
         assert_eq!(parsed, receipt);
         // The wire names are the in-toto ones, not the Rust ones.
         assert!(json.contains("\"_type\""));
@@ -2748,12 +3254,11 @@ mod tests {
     /// receipt already gets.
     #[test]
     fn a_receipt_predating_the_epoch_field_is_missing() {
-        let dir = std::env::temp_dir().join("batten-receipt-pre-epoch");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("legacy.json");
+        let files = crate::fsio::files::Memory::new();
+        let path = files.scratch("receipt-pre-epoch").join("legacy.json");
 
         // The exact shape `run_record` wrote before this field landed.
-        let legacy = serde_json::json!({
+        let legacy = batten_facts::json::json!({
             "_type": STATEMENT_TYPE,
             "subject": [{ "name": "repo", "digest": { "gitCommit": "head1" } }],
             "predicateType": PREDICATE_TYPE,
@@ -2767,9 +3272,14 @@ mod tests {
                 "identity": { "fingerprint": "00", "version": "1" },
             },
         });
-        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        crate::fsio::files::FilesAt::replace_at(
+            &files,
+            &path,
+            batten_facts::json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
 
-        let loaded = load_statement(&path);
+        let loaded = load_statement(&files, &path);
         assert!(
             loaded.is_none(),
             "a predicate missing configEpoch is unusable"
@@ -2779,10 +3289,9 @@ mod tests {
             Validity::Missing,
             "and the verdict denies rather than passing over an unrecorded surface"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
-    /// `#MUTANT receipt-any-stops-at-the-first` reddens here. The disjunction
+    /// A mutant stopping at the first kind reddens here. The disjunction
     /// `verify`'s claim step asks (CLOUD-843): the second kind answering is
     /// enough, and the third is never read.
     #[test]
@@ -2861,6 +3370,7 @@ mod tests {
 
     #[test]
     fn the_branch_receipt_filename_matches_the_minter() {
+        let files = crate::fsio::files::Memory::new();
         // The reader↔writer contract (CLOUD-444). The writer creates this file and
         // this module reads it; if the two spellings drift, the gate reports a
         // missing receipt for one that exists — a deny on a claim that was
@@ -2879,12 +3389,12 @@ mod tests {
             id: "CLOUD-1".to_owned(),
             status: "Todo".to_owned(),
             assigned: false,
-            live_pr: None,
+            live_prs: Vec::new(),
             description: None,
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            &receipts,
+            (&batten_facts::unit_store::OnDisk, &files, &receipts),
             "user/cloud-444-slug",
             &issues,
             &crate::claim::Verdict::default(),
@@ -2935,12 +3445,19 @@ mod tests {
         own: usize,
         ahead: Option<usize>,
     ) -> Validity {
-        let dir = tempdir(case);
+        use crate::fsio::files::Files as _;
+        // THE CLAIM IS HELD ONLY BY THE RUN'S FILESYSTEM: a fresh in-memory
+        // store per case, so only the seam can hand the claim to the judge.
+        let files = crate::fsio::files::Memory::new();
+        let dir = std::path::Path::new("/receipt-branch").join(case);
         let receipts = dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).expect("create the store");
-        std::fs::write(receipts.join("claim.branch"), body).expect("mint");
+        files.create_dir_all(&receipts).expect("create the store");
+        files
+            .replace(&receipts.join("claim.branch"), body.as_bytes())
+            .expect("mint");
         branch_validity_with(
-            dir.to_str().expect("utf-8 scratch path"),
+            &files,
+            dir.to_str().expect("utf-8 path"),
             "claim",
             "branch",
             head,
@@ -2949,12 +3466,57 @@ mod tests {
         )
     }
 
+    /// Fails by: a lap worktree reading a branch claim from its own git dir,
+    /// which never holds it, so verify stops at `missing` (CLOUD-3013).
+    #[test]
+    fn a_linked_worktree_reads_the_branch_claim_from_the_common_dir() {
+        let top = crate::scratch::scratch("receipt-common-claim");
+        crate::gitwrite::init_on_main(&top).expect("init");
+        std::fs::write(top.join("plain"), "one\n").expect("write");
+        crate::gitwrite::commit_paths(&top, &["plain".to_owned()], "seed").expect("commit");
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .expect("head");
+        let common =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .expect("git dir");
+        let lap = top.with_extension("lap");
+        crate::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &lap,
+            &head,
+            "batten-lap-0",
+        )
+        .expect("link");
+        let receipts = common.join("batten-receipts");
+        std::fs::create_dir_all(&receipts).expect("create the store");
+        std::fs::write(receipts.join("claim.branch"), minted(Some(&head))).expect("mint");
+        let own = crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &lap)
+            .expect("own git dir");
+        assert_ne!(own, common);
+        assert_eq!(
+            branch_validity(
+                (&crate::config::ParseCache::off(), &crate::fsio::files::Disk),
+                &lap,
+                own.to_str().expect("utf-8"),
+                "claim",
+                "branch",
+                &head,
+                0
+            ),
+            Validity::Valid
+        );
+    }
+
     fn judge(case: &str, body: &str, head: &str, own: usize) -> Validity {
         let dir = tempdir(case);
         let receipts = dir.join("batten-receipts");
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), body).expect("mint");
         branch_validity(
+            (&crate::config::ParseCache::off(), &crate::fsio::files::Disk),
+            &crate::fixture_root::fixture_root("receipt-branch-validity"),
             dir.to_str().expect("utf-8 scratch path"),
             "claim",
             "branch",
@@ -3071,11 +3633,14 @@ mod tests {
 
     #[test]
     fn an_absent_receipt_is_missing_not_void() {
+        let files = crate::fsio::files::Memory::new();
         // The two verdicts carry different remedies — mint one, versus mint one
         // again — so collapsing them would cost the reader the distinction.
         let dir = tempdir("absent");
         assert_eq!(
             branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 dir.to_str().expect("utf-8 scratch path"),
                 "claim",
                 "branch",
@@ -3128,6 +3693,7 @@ mod tests {
 
     #[test]
     fn a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting() {
+        let files = crate::fsio::files::Memory::new();
         // CLOUD-1057's Acceptance, at the verdict rather than at the parse: the loop
         // this closes was a merged branch (`own == 0`) told its receipt was stale,
         // running the step the refusal named, and being told the same thing again
@@ -3135,17 +3701,28 @@ mod tests {
         let dir = tempdir("re-minted");
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         let receipts = dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).expect("create the store");
+        files
+            .create_dir_all_at(&receipts)
+            .expect("create the store");
 
         // The state a merged branch is in after one re-mint: a stale base from
         // before the merge, then the base the fresh search recorded.
-        std::fs::write(
-            receipts.join("issue-search.feature"),
-            "CLOUD-1\nbase stale\nCLOUD-1\nbase head\n",
-        )
-        .expect("mint twice");
+        files
+            .replace_at(
+                receipts.join("issue-search.feature"),
+                "CLOUD-1\nbase stale\nCLOUD-1\nbase head\n",
+            )
+            .expect("mint twice");
         assert_eq!(
-            branch_validity(git_dir, "issue-search", "feature", "head", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "issue-search",
+                "feature",
+                "head",
+                0
+            ),
             Validity::Valid,
             "re-running the prescribed step must clear the refusal that prescribed it"
         );
@@ -3153,13 +3730,22 @@ mod tests {
         // And the case the `own == 0` arm exists for still voids: a branch restarted
         // after a merge carries a receipt whose NEWEST base predates the restart, so
         // there is nothing recent to vouch for it.
-        std::fs::write(
-            receipts.join("issue-search.restarted"),
-            "CLOUD-1\nbase older\nCLOUD-1\nbase stale\n",
-        )
-        .expect("mint twice, both before the restart");
+        files
+            .replace_at(
+                receipts.join("issue-search.restarted"),
+                "CLOUD-1\nbase older\nCLOUD-1\nbase stale\n",
+            )
+            .expect("mint twice, both before the restart");
         assert_eq!(
-            branch_validity(git_dir, "issue-search", "restarted", "head", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "issue-search",
+                "restarted",
+                "head",
+                0
+            ),
             Validity::StaleMain,
             "reading the newest base must not grandfather in a pre-restart receipt"
         );
@@ -3180,18 +3766,18 @@ mod tests {
         // over the BYTES it actually produces instead of over the source that
         // produces them, which is strictly stronger: a rename of the key inside
         // `mint` would pass a grep for the old literal and fail here.
-        let dir = tempdir("base-contract");
-        let receipts = dir.join("batten-receipts");
+        let files = crate::fsio::files::Memory::new();
+        let receipts = files.scratch("base-contract").join("batten-receipts");
         let issues = [crate::claim::Issue {
             id: "CLOUD-1".to_owned(),
             status: "Todo".to_owned(),
             assigned: false,
-            live_pr: None,
+            live_prs: Vec::new(),
             description: None,
             created_at: None,
         }];
         let minted = crate::claim::mint(
-            &receipts,
+            (&batten_facts::unit_store::OnDisk, &files, &receipts),
             "feature",
             &issues,
             &crate::claim::Verdict::default(),
@@ -3200,7 +3786,12 @@ mod tests {
             "2026-01-01T00:00:00Z",
         )
         .expect("mint a receipt");
-        let text = std::fs::read_to_string(&minted).expect("read the minted receipt");
+        assert!(
+            !minted.exists(),
+            "the receipt lives only in the run's filesystem"
+        );
+        let text = crate::fsio::files::Files::source_text(&files, &minted)
+            .expect("read the minted receipt");
         assert_eq!(
             recorded_base(&text),
             Some("deadbeef".to_owned()),
@@ -3237,6 +3828,7 @@ mod tests {
 
     #[test]
     fn a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only() {
+        let files = crate::fsio::files::Memory::new();
         // WAS `a_branch_keyed_verdict_is_existence_and_nothing_else`, and the old
         // name was the defect stated as a contract: it wrote a receipt with no
         // base and asserted Valid, which is exactly the state CLOUD-516 measured
@@ -3245,38 +3837,92 @@ mod tests {
         let dir = tempdir("addressing");
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         assert_eq!(
-            branch_validity(git_dir, "claim", "feature", "aaa", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "claim",
+                "feature",
+                "aaa",
+                0
+            ),
             Validity::Missing
         );
         let receipts = dir.join("batten-receipts");
-        std::fs::create_dir_all(&receipts).expect("create the store");
-        std::fs::write(receipts.join("claim.feature"), "CLOUD-444\nbase aaa\n").expect("mint");
+        files
+            .create_dir_all_at(&receipts)
+            .expect("create the store");
+        files
+            .replace_at(receipts.join("claim.feature"), "CLOUD-444\nbase aaa\n")
+            .expect("mint");
         assert_eq!(
-            branch_validity(git_dir, "claim", "feature", "aaa", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "claim",
+                "feature",
+                "aaa",
+                0
+            ),
             Validity::Valid
         );
         // A new commit still cannot invalidate it — the asymmetry the second
         // keying exists for, and the one thing CLOUD-516 did not change.
         assert_eq!(
-            branch_validity(git_dir, "claim", "feature", "aaa", 12),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "claim",
+                "feature",
+                "aaa",
+                12
+            ),
             Validity::Valid
         );
         // A receipt for another branch does not vouch for this one.
         assert_eq!(
-            branch_validity(git_dir, "claim", "other", "aaa", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "claim",
+                "other",
+                "aaa",
+                0
+            ),
             Validity::Missing
         );
         // Nor does another check's receipt on the same branch.
         assert_eq!(
-            branch_validity(git_dir, "verify", "feature", "aaa", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "verify",
+                "feature",
+                "aaa",
+                0
+            ),
             Validity::Missing
         );
         // A directory at the path is not a receipt: reading it fails, which is
         // what makes the store's own parent unable to answer for a check called
         // nothing.
-        std::fs::create_dir_all(receipts.join("claim.dir")).expect("create a directory");
+        files
+            .create_dir_all_at(receipts.join("claim.dir"))
+            .expect("create a directory");
         assert_eq!(
-            branch_validity(git_dir, "claim", "dir", "aaa", 0),
+            branch_validity(
+                (&crate::config::ParseCache::off(), &files),
+                &crate::fixture_root::fixture_root("receipt-branch-validity"),
+                git_dir,
+                "claim",
+                "dir",
+                "aaa",
+                0
+            ),
             Validity::Missing
         );
     }
@@ -3323,46 +3969,51 @@ mod tests {
     /// evidence reported verified.
     #[test]
     fn an_unreadable_config_is_could_not_look_and_an_absent_one_takes_the_default() {
-        let dir = std::env::temp_dir().join(format!("batten-verified-by-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        use crate::fsio::files::Files as _;
+        // THE CONFIG IS HELD ONLY BY THE RUN'S FILESYSTEM: a fresh in-memory
+        // store the cache reads through, on no disk.
+        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let dir = std::path::PathBuf::from("/verified-by");
+        files.create_dir_all(&dir).expect("the store's directory");
 
         // ABSENT: the fixture repository with no `batten.toml` at all, which is
         // the case the default exists for.
         assert_eq!(
-            verified_by(&dir).expect("an absent config is not a failure"),
+            verified_by(&cache, &dir).expect("an absent config is not a failure"),
             VERIFIED_BY.map(str::to_owned).to_vec()
         );
 
         // PRESENT AND UNREADABLE: could-not-look, reported rather than defaulted.
-        std::fs::write(dir.join("batten.toml"), "this is not toml [[[").expect("write");
+        files
+            .replace(&dir.join("batten.toml"), b"this is not toml [[[")
+            .expect("write");
         assert!(
-            verified_by(&dir).is_err(),
+            verified_by(&cache, &dir).is_err(),
             "a config that will not load must not be answered with the compiled default"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Older is strictly older: a receipt exactly at its bound is still fresh,
     /// and an age nobody could measure is never a refusal.
     #[test]
     fn a_receipt_is_older_than_its_bound_only_strictly_past_it() {
-        let dir = crate::scratch::scratch("older");
-        let path = dir.join("receipt");
-        std::fs::write(&path, "x").unwrap();
-        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let path = Path::new("/receipt");
+        files.replace(path, b"x").unwrap();
+        let written = files.modified(path).unwrap();
         let at = |seconds: u64| written + std::time::Duration::from_secs(seconds);
-        assert!(older_than(&path, 30, at(60)));
-        assert!(!older_than(&path, 60, at(60)));
-        assert!(!older_than(&path, 90, at(60)));
+        assert!(older_than(&files, path, 30, at(60)));
+        assert!(!older_than(&files, path, 60, at(60)));
+        assert!(!older_than(&files, path, 90, at(60)));
         assert!(!older_than(
-            &path,
+            &files,
+            path,
             0,
             written - std::time::Duration::from_secs(5)
         ));
-        assert!(!older_than(&dir.join("absent"), 0, at(60)));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!older_than(&files, Path::new("/absent"), 0, at(60)));
     }
 
     #[test]
@@ -3375,15 +4026,32 @@ mod tests {
         };
         let store = Path::new("/repo/.git/batten-receipts");
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Head, None, None, None),
-            receipt_path("/repo", "fmt").ok()
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Head,
+                None,
+                None,
+                None
+            ),
+            receipt_path(&crate::config::ParseCache::off(), "/repo", "fmt").ok()
         );
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Branch, Some("a/b"), None, None),
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Branch,
+                Some("a/b"),
+                None,
+                None
+            ),
             Some(store.join("fmt.a-b"))
         );
         assert_eq!(
             receipt_file(
+                &crate::config::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Named,
@@ -3394,11 +4062,27 @@ mod tests {
             Some(store.join("fmt.CLOUD-1"))
         );
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Delta, None, None, Some("abc")),
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Delta,
+                None,
+                None,
+                Some("abc")
+            ),
             Some(store.join("fmt.abc"))
         );
         assert_eq!(
-            receipt_file(&facts, "fmt", ReceiptKey::Named, None, None, None),
+            receipt_file(
+                &crate::config::ParseCache::off(),
+                &facts,
+                "fmt",
+                ReceiptKey::Named,
+                None,
+                None,
+                None
+            ),
             None
         );
     }
@@ -3407,24 +4091,73 @@ mod tests {
     /// or ignored. The case runs in the crate directory, inside this checkout.
     #[test]
     fn only_a_path_of_the_work_in_this_tree_is_judgeable() {
-        assert!(judgeable("Cargo.toml"));
+        // A FIXTURE REPOSITORY, never the checkout the suite runs in (CLOUD-2904):
+        // read from a linked worktree, the checkout's root is the MAIN one, so
+        // the same assertions failed there and passed in the main checkout.
+        let repo = crate::scratch::scratch("receipt-judgeable");
+        crate::gitwrite::init_on_main(&repo).expect("init");
+        std::fs::write(repo.join(".gitignore"), "/target\n").expect("ignore");
+        std::fs::create_dir_all(repo.join("crate")).expect("crate");
+        std::fs::write(repo.join("crate/Cargo.toml"), "").expect("manifest");
+        let at = repo.join("crate");
+        assert!(judgeable_in(&at, "Cargo.toml"));
         assert!(
-            judgeable("src/no-such-new-file.rs"),
+            judgeable_in(&at, "src/no-such-new-file.rs"),
             "a new file is the work"
         );
-        assert!(!judgeable("../../.git/HEAD"));
-        assert!(!judgeable("../../../outside-the-repository.md"));
-        assert!(!judgeable("../../target/debug/anything"), "ignored");
+        assert!(!judgeable_in(&at, "../.git/HEAD"));
+        assert!(!judgeable_in(&at, "../../outside-the-repository.md"));
+        assert!(!judgeable_in(&at, "../target/debug/anything"), "ignored");
+    }
+
+    /// A BRANCH'S OWN COMMITS ARE COUNTED UNDER THE RUN'S CEILING (26 Dec, ring
+    /// RC1, CLOUD-2904): the repository a receipt's branch facts are read from
+    /// is found by the run's own environment, whatever the process's holds.
+    ///
+    /// Fails by: `own_commit_count` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and counts a
+    /// branch its run cannot see.
+    #[test]
+    fn a_branchs_own_commits_are_counted_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("receipt-count-ceiling");
+        crate::gitwrite::init_on_main(&root).expect("a repository");
+        crate::gitwrite::commit_paths(&root, &[], "fixture").expect("a commit");
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let env = batten_ambient::host::HostEnv::default().sealed();
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        ));
+        assert_eq!(
+            own_commit_count(&open, &nested, "HEAD"),
+            Some(0),
+            "the premise: an unfenced run counts the branch"
+        );
+        assert_eq!(
+            own_commit_count(&fenced, &nested, "HEAD"),
+            None,
+            "the run's own ceiling fences the repository"
+        );
     }
 
     /// A range from HEAD to itself is empty, whatever the checkout.
     #[test]
     fn a_range_from_head_to_itself_counts_nothing() {
-        assert_eq!(own_commit_count("HEAD"), Some(0));
-        assert_eq!(moved_forward("HEAD", "HEAD"), Some(0));
+        let root = crate::fixture_root::fixture_root("a_range_from_head_to_itself_counts_nothing");
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
         assert_eq!(
-            branch_facts("HEAD"),
-            git::current_branch(Path::new("."))
+            own_commit_count(&crate::config::ParseCache::off(), &root, "HEAD"),
+            Some(0)
+        );
+        assert_eq!(
+            moved_forward(&crate::config::ParseCache::off(), &root, "HEAD", "HEAD"),
+            Some(0)
+        );
+        assert_eq!(
+            branch_facts(&crate::config::ParseCache::off(), &root, "HEAD"),
+            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap()
                 .map(|branch| (branch, 0))
         );
@@ -3432,8 +4165,14 @@ mod tests {
 
     #[test]
     fn a_check_with_no_receipt_is_never_a_valid_head() {
-        assert!(!head_receipt_valid("batten-unit-never-minted"));
-        assert!(!head_receipt_valid("not a check name"));
+        assert!(!head_receipt_valid(
+            &crate::config::ParseCache::off(),
+            "batten-unit-never-minted"
+        ));
+        assert!(!head_receipt_valid(
+            &crate::config::ParseCache::off(),
+            "not a check name"
+        ));
     }
 
     /// The delta subject is the branch's patch identity, and an empty change
@@ -3442,17 +4181,35 @@ mod tests {
     fn a_delta_subject_is_the_branch_patch_identity() {
         let root = crate::scratch::scratch("delta");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let head = || git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let head = || {
+            git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let base = head();
         let text = root.to_str().unwrap();
-        assert_eq!(delta_subject(text, &base), None, "nothing changed");
+        assert_eq!(
+            delta_subject(&crate::config::ParseCache::off(), text, &base),
+            None,
+            "nothing changed"
+        );
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "change").unwrap();
-        let identity = delta_subject(text, &base).expect("a change has an identity");
+        let identity = delta_subject(&crate::config::ParseCache::off(), text, &base)
+            .expect("a change has an identity");
         assert_eq!(
             Some(identity),
-            git::branch_patch_id(&root, &base).unwrap(),
+            git::branch_patch_id(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                &base
+            )
+            .unwrap(),
             "the mint's own identity"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -3461,7 +4218,3 @@ mod tests {
 
 // The receipt verbs and the hook's receipt verdicts read the checkout they run
 // in, so the compiled-binary tier is what judges them.
-//MUTANT-SUITE crates/batten/tests/it/receipt_verified.rs
-//MUTANT-SUITE crates/batten/tests/it/receipt_clean.rs
-//MUTANT-SUITE crates/batten/tests/it/review_receipt_delta.rs
-//MUTANT-SUITE crates/batten/tests/it/call_arguments.rs

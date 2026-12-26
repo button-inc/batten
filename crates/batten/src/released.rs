@@ -34,8 +34,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::board::Board;
 use crate::error::UsageError;
@@ -44,11 +44,6 @@ use crate::ready::Grammar;
 
 /// The record family this module writes, and the key the module reads.
 pub const FAMILY: &str = "released";
-
-//MUTANT-SUITE crates/batten/tests/it/released.rs
-//MUTANT attachments-absence-is-silent|s@^    ("attachments", .*$@@|an_in_review_payload_with_no_attachments_key_is_could_not_look
-//MUTANT description-absence-is-silent|s@^    ("description", .*$@@|an_in_review_payload_with_no_description_is_refused_and_named
-//MUTANT relations-absence-is-silent|s@^    ("relations", .*$@@|an_in_review_payload_with_no_relations_is_refused_and_named
 
 /// The keys a review-column payload must CARRY for the board gate to answer
 /// about it, each with the re-fetch that supplies it (CLOUD-783).
@@ -63,6 +58,15 @@ const REVIEW_KEYS: &[(&str, &str)] = &[
 ];
 
 /// A could-not-look refusal, worded once.
+/// The release glob a tag implies when the caller declares none: the tag's
+/// literal prefix (everything before its first ASCII digit), then `*`. So `v1.2.0`
+/// implies `v*` and `release-1.2.0` implies `release-*`; the version after the
+/// prefix is still parsed, never matched by shape.
+fn glob_of(tag: &str) -> String {
+    let end = tag.find(|c: char| c.is_ascii_digit()).unwrap_or(tag.len());
+    format!("{}*", &tag[..end])
+}
+
 fn refuse(why: &str) -> anyhow::Error {
     UsageError::raise(format!("record derive {FAMILY}: {why}. Nothing recorded."))
 }
@@ -78,7 +82,7 @@ fn could_not_run(why: &anyhow::Error) -> anyhow::Error {
 fn only(inputs: &BTreeMap<String, String>) -> Result<()> {
     match inputs
         .keys()
-        .find(|key| !["tag", "hold"].contains(&key.as_str()))
+        .find(|key| !["tag", "hold", "released"].contains(&key.as_str()))
     {
         Some(key) => Err(refuse(&format!("reads no input `{key}`"))),
         None => Ok(()),
@@ -141,10 +145,8 @@ fn rule_for(line: &str, id: &str) -> Option<String> {
 /// # Errors
 ///
 /// A [`UsageError`] for each could-not-look this module's header names.
-//MUTANT earlier-tag-reshipped|s@^    let hidden: Vec<String> = previous.iter().cloned().collect();$@    let hidden: Vec<String> = Vec::new();@|a_commit_an_earlier_tag_shipped_is_not_new
-//MUTANT unrun-gate-passes|s@^        Err(why) => return Err(could_not_run(&why)),$@        Err(_) => Vec::new(),@|a_board_check_that_did_not_run_is_could_not_look
-//MUTANT commit-path-dropped|s@^            by_commit.insert(id);$@            let _ = id;@|a_commit_the_tag_contains_is_a_second_way_in
 pub fn reading(
+    cache: &crate::config::ParseCache,
     inputs: &BTreeMap<String, String>,
     board: Option<&Board>,
     patterns: &[NamedPattern],
@@ -157,24 +159,106 @@ pub fn reading(
         .map(String::as_str)
         .filter(|tag| !tag.is_empty())
         .ok_or_else(|| refuse("needs `--input tag=<release tag>`"))?;
+    // THE CONSUMER'S RELEASE GLOB (CLOUD-2906): the predecessor is the nearest
+    // RELEASE under it, and a tag that is not one records no release. OPTIONAL,
+    // so a caller written before the glob existed (`tag` and `hold` only) keeps
+    // its call shape: absent, the glob is the tag's own literal prefix, which
+    // names the consumer's vocabulary without the core naming any.
+    let derived = glob_of(tag);
+    let glob = inputs
+        .get("released")
+        .map(String::as_str)
+        .filter(|glob| !glob.is_empty())
+        .unwrap_or(&derived);
+    if !crate::version::is_release_under(tag, glob) {
+        return Err(refuse(&format!(
+            "{tag} is not a release under `{glob}`: a pre-release or a tag that is not semver \
+             ships nothing"
+        )));
+    }
     let hold = held_by(patterns, inputs)?;
     let tip = format!("refs/tags/{tag}");
-    if crate::git::resolve_ref(root, &tip)?.is_none() {
+    if crate::git::resolve_ref(&cache.env(), root, &tip)?.is_none() {
         return Err(refuse(&format!(
             "no such tag: {tag}. A tag that does not exist is a caller error, not an empty release"
         )));
     }
     let grammar = Grammar::resolve(patterns)?;
-    let previous = crate::git::previous_tag(root, tag)?;
+    let previous = crate::git::previous_tag(&cache.env(), root, tag, glob)?;
     let range = previous
         .as_deref()
         .map_or_else(|| tag.to_owned(), |prev| format!("{prev}..{tag}"));
     let hidden: Vec<String> = previous.iter().cloned().collect();
     let tips = [tip];
-    let messages = crate::git::messages_reachable(root, &tips, &hidden)?;
-    let commits = crate::git::commits_reachable(root, &tips, &hidden)?;
+    let messages = crate::git::messages_reachable(&cache.env(), root, &tips, &hidden)?;
+    let commits = crate::git::commits_reachable(&cache.env(), root, &tips, &hidden)?;
+    let resolve = |sha: &str| {
+        crate::git::resolve_ref(&cache.env(), root, &format!("{sha}^{{commit}}"))
+            .ok()
+            .flatten()
+    };
+    let release = Release {
+        range: &range,
+        messages: &messages,
+        commits: &commits,
+        resolve: &resolve,
+    };
+    judge(
+        &release,
+        &hold,
+        (cache, &grammar),
+        board,
+        patterns,
+        root,
+        stdin,
+    )
+}
+
+/// What one tag shipped, already read from history: the range it names, the
+/// commit messages and full shas it adds, and how a payload's `commit` resolves.
+///
+/// The git half of [`reading`] fills it; [`judge`] decides over it, so the
+/// decision is callable in process without a tagged repository (CLOUD-2904).
+pub struct Release<'a> {
+    /// `<previous>..<tag>`, or the tag alone when it is the first release.
+    pub range: &'a str,
+    /// Every commit message the range adds, concatenated.
+    pub messages: &'a str,
+    /// Every full sha the range adds.
+    pub commits: &'a BTreeSet<String>,
+    /// A payload `commit` to its full sha, `None` when it names no commit.
+    pub resolve: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl std::fmt::Debug for Release<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Release")
+            .field("range", &self.range)
+            .field("commits", &self.commits.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `released` record over an already-read [`Release`]: the decision half of
+/// [`reading`], with no git read of its own.
+///
+/// # Errors
+///
+/// A [`UsageError`] for an unreadable stdin, an undeclared review column, or a
+/// review-column payload missing a key the board gate reads.
+pub fn judge(
+    release: &Release<'_>,
+    hold: &Regex,
+    (cache, grammar): (&crate::config::ParseCache, &Grammar),
+    board: Option<&Board>,
+    patterns: &[NamedPattern],
+    root: &Path,
+    stdin: &str,
+) -> Result<String> {
+    let range = release.range;
+    let messages = release.messages;
     let mut shipped: BTreeSet<(u64, String)> = grammar
-        .keys_in(&messages)
+        .keys_in(messages)
         .into_iter()
         .map(|key| key.to_string())
         .map(|key| (ordinal(&key), key))
@@ -201,7 +285,8 @@ pub fn reading(
     let declared = crate::board_check::Declared {
         board,
         patterns,
-        grammar: &grammar,
+        grammar,
+        cache,
         root,
     };
     let findings = match crate::board_check::graph_findings(&set, &declared) {
@@ -209,7 +294,7 @@ pub fn reading(
         Err(why) => return Err(could_not_run(&why)),
     };
 
-    let by_commit = shipped_by_commit(&set, root, &commits);
+    let by_commit = shipped_by_commit(&set, release);
     shipped.extend(by_commit.into_iter().map(|id| (ordinal(&id), id)));
 
     let mut judged = 0usize;
@@ -221,7 +306,7 @@ pub fn reading(
             continue;
         };
         let column = if in_review(&issue) { "review" } else { "other" };
-        let body = issue.get("description").map(text_of).unwrap_or_default();
+        let body = issue.get("description").map_or_default(text_of);
         let marked = if hold.is_match(&body) { "held" } else { "free" };
         writeln!(rows, "issue\t{id}\t{column}\t{marked}")?;
         judged += 1;
@@ -232,6 +317,16 @@ pub fn reading(
     record.push_str(&rows);
     writeln!(record, "census\tissues={judged}")?;
     Ok(record)
+}
+
+/// What the `tracker-hygiene` preset decides over one `released` record, in
+/// process: [`crate::board_check::record_refusals`] for this family.
+///
+/// # Errors
+///
+/// As [`crate::board_check::record_refusals`].
+pub fn refusals(record: &str) -> Result<Vec<crate::policy::Violation>> {
+    crate::board_check::record_refusals(FAMILY, record)
 }
 
 /// The piped `get_issue` payloads, each carrying an `id` and a `status`, or
@@ -273,7 +368,7 @@ fn require_review_keys(set: &[Value], in_review: &dyn Fn(&&Value) -> bool) -> Re
 }
 
 /// The ids whose payload `commit` the range contains.
-fn shipped_by_commit(set: &[Value], root: &Path, commits: &BTreeSet<String>) -> BTreeSet<String> {
+fn shipped_by_commit(set: &[Value], release: &Release<'_>) -> BTreeSet<String> {
     // THE SECOND WAY IN (CLOUD-260): a payload's `commit`, for work that landed
     // before every change carried its key. A sha that does not resolve is
     // supplementary evidence ignored, never fatal.
@@ -285,10 +380,7 @@ fn shipped_by_commit(set: &[Value], root: &Path, commits: &BTreeSet<String>) -> 
         if sha.is_empty() || sha == "null" {
             continue;
         }
-        let resolved = crate::git::resolve_ref(root, &format!("{sha}^{{commit}}"))
-            .ok()
-            .flatten();
-        if resolved.is_some_and(|full| commits.contains(&full)) {
+        if (release.resolve)(&sha).is_some_and(|full| release.commits.contains(&full)) {
             by_commit.insert(id);
         }
     }
@@ -296,7 +388,12 @@ fn shipped_by_commit(set: &[Value], root: &Path, commits: &BTreeSet<String>) -> 
 }
 
 /// The hold marker's declared row, compiled.
-fn held_by(patterns: &[NamedPattern], inputs: &BTreeMap<String, String>) -> Result<Regex> {
+///
+/// # Errors
+///
+/// A [`UsageError`] when `hold` is not an input, no row declares it, or the
+/// row will not compile.
+pub fn held_by(patterns: &[NamedPattern], inputs: &BTreeMap<String, String>) -> Result<Regex> {
     let id = inputs
         .get("hold")
         .ok_or_else(|| refuse("needs `--input hold=<[[pattern]] row>`"))?;
@@ -310,8 +407,80 @@ fn held_by(patterns: &[NamedPattern], inputs: &BTreeMap<String, String>) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{only, ordinal, payloads, rule_for};
+    use super::{Release, judge, only, ordinal, payloads, rule_for, shipped_by_commit};
 
+    /// A release over `messages` and `commits`, each payload `commit` resolving
+    /// to itself when it is one of `known`.
+    fn release_of<'a>(
+        messages: &'a str,
+        commits: &'a std::collections::BTreeSet<String>,
+        resolve: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Release<'a> {
+        Release {
+            range: "v0.0.1..v0.0.2",
+            messages,
+            commits,
+            resolve,
+        }
+    }
+
+    /// WITH NO STDIN THE RECORD IS WHAT THE TAG SHIPPED, by key, once each, in
+    /// key order; a tag whose messages name no key ships nothing (CLOUD-2904,
+    /// the `released::with_no_stdin…`, `…double_match…` and `…chore_only…`
+    /// cases' reading, in process).
+    ///
+    /// Fails by: a key named twice reported twice, keys out of order, the
+    /// range dropped, or a keyless tag reporting a shipment.
+    #[test]
+    fn with_no_stdin_the_record_is_what_the_tag_shipped_once_each() -> anyhow::Result<()> {
+        let grammar = crate::ready::Grammar::resolve(&crate::ready::committed_patterns())?;
+        let cache = crate::config::ParseCache::off();
+        let hold = regex::Regex::new("^never$")?;
+        let commits = std::collections::BTreeSet::new();
+        let none = |_: &str| None;
+        let root = crate::fixture_root::fixture_root("released-judge");
+        let record = |messages: &str| {
+            judge(
+                &release_of(messages, &commits, &none),
+                &hold,
+                (&cache, &grammar),
+                None,
+                &[],
+                &root,
+                "",
+            )
+        };
+        assert_eq!(
+            record("feat: b (CLOUD-3)\nfix: a (CLOUD-2)\nfix: again (CLOUD-2)\n")?,
+            "range\tv0.0.1..v0.0.2\nshipped\tCLOUD-2\nshipped\tCLOUD-3\ncensus\tissues=0\n"
+        );
+        assert_eq!(
+            record("chore: tidy\n")?,
+            "range\tv0.0.1..v0.0.2\ncensus\tissues=0\n"
+        );
+        Ok(())
+    }
+
+    /// A PAYLOAD'S COMMIT IS A SECOND WAY IN (CLOUD-260): an id ships when its
+    /// `commit` resolves to a sha the range adds; one the range does not add,
+    /// or that resolves to nothing, is ignored, never fatal.
+    ///
+    /// Fails by: an unresolved or out-of-range commit shipping its issue, or an
+    /// in-range one not shipping it.
+    #[test]
+    fn a_payload_commit_the_range_adds_ships_its_issue() -> anyhow::Result<()> {
+        let commits: std::collections::BTreeSet<String> = ["aaaa".to_owned()].into_iter().collect();
+        let resolve = |sha: &str| ["aaaa", "bbbb"].contains(&sha).then(|| sha.to_owned());
+        let release = release_of("", &commits, &resolve);
+        let set: Vec<batten_facts::json::Value> = batten_facts::json::from_str(
+            r#"[{"id":"CLOUD-1","commit":"aaaa"},{"id":"CLOUD-2","commit":"bbbb"},
+                {"id":"CLOUD-3","commit":"zzzz"},{"id":"CLOUD-4","commit":""},{"id":"CLOUD-5"}]"#,
+        )?;
+        let shipped: Vec<String> = shipped_by_commit(&set, &release).into_iter().collect();
+        assert_eq!(shipped, ["CLOUD-1"]);
+        Ok(())
+    }
+    #[cfg(test)]
     #[test]
     fn a_payload_set_needs_an_id_and_a_status_on_every_issue() {
         assert_eq!(
@@ -346,6 +515,7 @@ mod tests {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         assert!(only(&inputs(&["tag", "hold"])).is_ok());
+        assert!(only(&inputs(&["tag", "hold", "released"])).is_ok());
         assert!(only(&inputs(&["tag", "since"])).is_err());
     }
 
@@ -361,6 +531,23 @@ mod tests {
             rule_for("A-2 excluded (unjudgeable-blocker A-9)", "A-2").as_deref(),
             Some("excluded")
         );
+    }
+
+    /// An undeclared glob is the tag's own prefix, so a pre-`released` caller
+    /// keeps its call shape and a pre-release is still no release under it.
+    #[test]
+    fn a_tag_with_no_declared_glob_implies_its_own_prefix() {
+        assert_eq!(super::glob_of("v1.2.0"), "v*");
+        assert_eq!(super::glob_of("release-1.2.0"), "release-*");
+        assert_eq!(super::glob_of("1.2.0"), "*");
+        assert!(crate::version::is_release_under(
+            "v1.2.0",
+            &super::glob_of("v1.2.0")
+        ));
+        assert!(!crate::version::is_release_under(
+            "v1.2.0-rc.1",
+            &super::glob_of("v1.2.0-rc.1")
+        ));
     }
 
     #[test]

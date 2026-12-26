@@ -1,0 +1,51 @@
+requires = "^1.22"
+summary = "A release backfill's plan reads its tags under an environment handed in; `run_backfill` hands the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/release.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "plan",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::tag_facts",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "plan",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "plan",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_backfill",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn plan(root: &Path) -> Option<String> {
+    let note = "crate::git::tag_facts(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::tag_facts(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn run_backfill(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    plan(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    plan(root)
+}
+"""
+after = """
+fn plan(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::tag_facts(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::tag_facts(env, root).ok()
+}
+fn run_backfill(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    plan(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    plan(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

@@ -1,0 +1,40 @@
+requires = "^1.16"
+summary = "Each drain case that keeps a store owns a parse cache over a fresh in-memory filesystem (AU31): bound at entry, handed to every store call and to its own file helpers, its disk clean-up dropped"
+edition = "2024"
+roots = ["crates/batten/src/drain.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_suppression_already_recorded_is_not_journalled_again",
+    "each_withholding_is_journalled_under_its_own_reason",
+    "record_emissions_journals_exactly_the_emitted_identities",
+    "wake_state_round_trips_and_a_foreign_schema_reads_as_fresh",
+  ], statement = "let cache = held_cache();" },
+  { primitive = "redirect-calls", from = ["std::fs::write"], to = "write_in" },
+  { primitive = "redirect-calls", from = ["crate::fsio::stream::source_text"], to = "text_in" },
+  { primitive = "redirect-calls", from = ["std::fs::create_dir_all"], to = "dir_in" },
+  { primitive = "add-leading-argument", functions = [
+    "write_in",
+    "text_in",
+    "dir_in",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "respell-leading-argument", functions = [
+    "journal::all",
+    "journal::merge",
+    "journal_suppressions",
+    "load_wake",
+    "record_emissions",
+    "record_suppressions",
+    "save_wake",
+  ], from = ["&crate::config::ParseCache::off()"], to = "&cache", within = [
+    "a_suppression_already_recorded_is_not_journalled_again",
+    "each_withholding_is_journalled_under_its_own_reason",
+    "record_emissions_journals_exactly_the_emitted_identities",
+    "wake_state_round_trips_and_a_foreign_schema_reads_as_fresh",
+  ] },
+  { primitive = "drop-call-statements", functions = ["std::fs::remove_dir_all"], within = [
+    "a_suppression_already_recorded_is_not_journalled_again",
+    "each_withholding_is_journalled_under_its_own_reason",
+    "record_emissions_journals_exactly_the_emitted_identities",
+    "wake_state_round_trips_and_a_foreign_schema_reads_as_fresh",
+  ] },
+]

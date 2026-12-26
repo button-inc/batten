@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "The engine's record store is read and written through the run's filesystem (AU31): `sink::store`, `sink::perform` and its one writer take it, and the store's cases own an in-memory store"
+edition = "2024"
+roots = ["crates/batten-core/src/sink.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "store",
+    "perform",
+    "write_record",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]

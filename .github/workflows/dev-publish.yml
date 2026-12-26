@@ -1,0 +1,134 @@
+name: dev-publish
+#MUTANT-SUITE crates/batten/tests/it/dist.rs
+#MUTANT dev-prerelease-unnamespaced|s@^          tag="dev/v.*$@          tag="v${version}"@|a_dev_prerelease_is_published_under_the_dev_namespace
+#MUTANT dev-prerelease-draft-unchecked|s@^              if \[ "$have" != "$want" \]; then$@              if false; then@|a_cancelled_runs_draft_is_published_not_stranded
+#MUTANT dev-prerelease-flagged|s@--draft=false --prerelease=false --latest=false$@--draft=false --prerelease --latest=false@|a_dev_publish_never_carries_the_flag_the_freeze_reads
+#MUTANT dev-prerelease-unflag-widened|s@startswith("dev/")@startswith("")@|a_dev_release_already_flagged_is_unflagged_before_the_publish
+
+# workflow-shell: CLOUD-2903 publishing the dev archives `dist.yml` named by the
+# build's own identity is a body no verb owns yet; moved here verbatim from
+# `dev-prerelease.yml` (CLOUD-2907) so its two callers share one definition.
+#
+# THE PUBLISH HALF OF A DEV PRE-RELEASE (CLOUD-2903), ONE DEFINITION, TWO
+# CALLERS (CLOUD-2907). `rust.yml` calls it after every ready pull request's
+# `dist` matrix, so the true production build is kept as that head's pre-release
+# instead of discarded; `dev-prerelease.yml` calls it after a dispatched build.
+# Both pass the head they built, and the `dev-*` artifacts are that run's.
+#
+# THE `dev/` TAG NAMESPACE: the tag is `dev/v<identity less its build
+# metadata>` (`engine::forge_tag`), outside `v*`, so no release reader ever
+# reads one as a release. The release is created as a DRAFT and published as a
+# non-latest PRE-RELEASE, the shape `release ship other` holds every publish to.
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: "The head every leg built, which the release targets"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 2 # budget: p95=21s x3 measured=2026-11-24
+    permissions:
+      contents: write
+    steps:
+      # EVERY PULL-REQUEST JOB STARTS WITH THE LEASE (CLOUD-420), as each of
+      # `dist.yml`'s legs does: a run the landing lease does not authorise stops
+      # here. `|| exit 0` on every line, for `dist.yml`'s reasons.
+      - name: Landing lease precondition
+        # A pull request's run only, named by what the guard needs: its head ref.
+        if: ${{ github.head_ref != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LEASE_HEAD_REF: ${{ github.head_ref }}
+          LEASE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LEASE_RUN_ID: ${{ github.run_id }}
+        run: |
+          installer=$(gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GH_REPO/contents/install.sh?ref=main") || exit 0
+          printf '%s\n' "$installer" | \
+            BATTEN_VERSION_FROM_REF=main BATTEN_INSTALL_DIR="$RUNNER_TEMP/batten-bin" \
+            BATTEN_ALLOW_OFF_PATH=1 BATTEN_REQUIRE="lease guard" sh || exit 0
+          mkdir -p "$RUNNER_TEMP/batten-config" || exit 0
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$GH_REPO/contents/batten.toml?ref=main" \
+            >"$RUNNER_TEMP/batten-config/batten.toml" || exit 0
+          "$RUNNER_TEMP/batten-bin/batten" --config-in "$RUNNER_TEMP/batten-config" \
+            lease guard \
+            "$LEASE_HEAD_SHA" "$LEASE_HEAD_REF" "$LEASE_RUN_ID" || exit 0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dev-*
+          path: dev
+          merge-multiple: true
+      # A PUBLISHED DEV RELEASE IS NEVER FLAGGED A PRE-RELEASE (CLOUD-2954): the
+      # released engine's freeze (`release_state::read_flight`) reads a flagged,
+      # non-latest release ahead of `main` as one whose land is owed, and a dev
+      # release has no land, so it freezes every fast-forward. Unflagging is the
+      # one edit an immutable release still takes; nothing is deleted, no tag
+      # moves, no asset is touched. Idempotent: none flagged, it does nothing.
+      - name: Unflag every published dev pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release list --exclude-drafts --limit 1000 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease) | select(.tagName | startswith("dev/")) | .tagName' |
+            while IFS= read -r tag; do
+              gh release edit "$tag" --prerelease=false --latest=false
+            done
+      - name: Publish the dev pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          cd dev
+          # Every leg built the same commit under the same ref, so they agree;
+          # a disagreement is two engines under one tag, and nothing ships.
+          identity=$(sort -u identity-* | tr -d '\n')
+          [ "$(sort -u identity-* | wc -l)" -eq 1 ]
+          version=${identity%%+*}
+          tag="dev/v${version}"
+          sha256sum batten-v* >SHA256SUMS
+          # One identity is one commit, so a release already under this tag is
+          # this head's. PUBLISHED, it is done. A DRAFT is an earlier run that
+          # `cancel-in-progress` stopped between create and publish: `gh release
+          # create` uploads every asset before it returns, so a draft carrying
+          # this run's asset names is complete and is published here, and a
+          # cancelled run never strands the tag as a draft
+          # `releases/download/dev/…` 404s on. One missing an asset is refused
+          # by name, never overwritten (`release ship other`: no clobbering
+          # upload outside the release guard).
+          state=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || echo absent)
+          case "$state" in
+            false)
+              exit 0
+              ;;
+            true)
+              have=$(gh release view "$tag" --json assets --jq '[.assets[].name] | sort | join(" ")')
+              want=$(printf '%s\n' batten-v* SHA256SUMS | sort | paste -sd ' ')
+              if [ "$have" != "$want" ]; then
+                echo "::error:: the draft $tag is incomplete ($have); discard it with \`batten release discard --tag $tag\` and re-run" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              gh release create "$tag" --draft --prerelease --target "$SHA" \
+                --title "batten v${identity} (dev)" \
+                --notes "Pin: engine = { release = \"v${identity}\" }" \
+                batten-v* SHA256SUMS
+              ;;
+          esac
+          gh release edit "$tag" --draft=false --prerelease=false --latest=false

@@ -1,0 +1,24 @@
+requires = "^1.21"
+summary = "The mutation verbs hand the run's environment to the sweep's source digest (CLOUD-2904 AU30): `run_reach_seed` and `run_mutate_cargo` pass `&cache.env()` to `cover::source_digest`"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::mutate::cover::source_digest",
+    "mutate::cover::source_digest",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn run_reach_seed(cache: &ParseCache, root: &Path) -> Result<String> {
+    let note = "mutate::cover::source_digest(root)";
+    mutate::cover::source_digest(root)
+}
+"""
+after = """
+fn run_reach_seed(cache: &ParseCache, root: &Path) -> Result<String> {
+    let note = "mutate::cover::source_digest(root)";
+    mutate::cover::source_digest(&cache.env(), root)
+}
+"""

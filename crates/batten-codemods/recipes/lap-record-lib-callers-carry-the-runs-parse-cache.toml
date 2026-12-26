@@ -1,0 +1,24 @@
+requires = "^1.16"
+summary = "The verbs reaching the lap record through the receipt store, the decide hold and the stop's carries take and pass the run's parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "carries_to_run",
+    "honour_the_notice",
+    "land::receipts::publish",
+    "land::receipts::publish_mutate",
+    "land::receipts::publish_reach_in_flight",
+    "land::receipts::pull",
+    "land::receipts::pull_at_start",
+    "land::receipts::pull_mutate",
+    "land::receipts::pull_rows",
+    "land::receipts::retain_shared",
+    "record::hold_decide",
+    "retain_shared_at_entry",
+    "retire_the_lap",
+    "run_on_stop",
+    "run_record_decide",
+    "settle_the_bet",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

@@ -1,0 +1,104 @@
+requires = "^1.16"
+summary = "Every key-store case owns a fresh in-memory store (AU31): the disk it was handed becomes its own store, and its direct key-file writes, reads and removals go through that store"
+edition = "2024"
+roots = ["crates/batten/src/secrets.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_mint_is_owner_only_and_a_second_load_reuses_it",
+    "a_malformed_key_is_refused_rather_than_re_minted",
+    "losing_the_create_race_reads_the_winners_key",
+    "an_unreadable_key_file_is_refused_rather_than_read_as_absent",
+    "a_retired_key_with_an_empty_id_is_refused",
+    "an_absent_ledger_is_an_empty_history",
+    "a_repositorys_ledger_records_its_mint_and_names_a_lost_generation",
+    "the_key_bytes_reach_no_rendering",
+    "a_rotation_holds_both_generations_with_the_current_one_first",
+    "the_retired_generation_is_the_key_that_was_current",
+    "rotation_refuses_every_case_that_would_lose_a_generation",
+    "retiring_closes_the_window_and_is_a_no_op_without_one",
+    "a_rewritten_key_file_is_still_owner_only",
+    "a_half_present_retired_generation_is_refused",
+    "two_generations_under_one_id_are_refused_on_read",
+    "the_ledger_records_every_generation_that_ever_minted",
+    "no_ledger_event_can_carry_a_key_byte",
+    "a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not",
+    "a_same_day_re_mint_is_still_a_lost_generation",
+    "an_open_rotation_window_is_not_a_loss",
+    "a_join_names_the_same_identity_the_store_holds",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "a_mint_is_owner_only_and_a_second_load_reuses_it",
+    "a_malformed_key_is_refused_rather_than_re_minted",
+    "losing_the_create_race_reads_the_winners_key",
+    "an_unreadable_key_file_is_refused_rather_than_read_as_absent",
+    "a_retired_key_with_an_empty_id_is_refused",
+    "an_absent_ledger_is_an_empty_history",
+    "a_repositorys_ledger_records_its_mint_and_names_a_lost_generation",
+    "the_key_bytes_reach_no_rendering",
+    "a_rotation_holds_both_generations_with_the_current_one_first",
+    "the_retired_generation_is_the_key_that_was_current",
+    "rotation_refuses_every_case_that_would_lose_a_generation",
+    "retiring_closes_the_window_and_is_a_no_op_without_one",
+    "a_rewritten_key_file_is_still_owner_only",
+    "a_half_present_retired_generation_is_refused",
+    "two_generations_under_one_id_are_refused_on_read",
+    "the_ledger_records_every_generation_that_ever_minted",
+    "no_ledger_event_can_carry_a_key_byte",
+    "a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not",
+    "a_same_day_re_mint_is_still_a_lost_generation",
+    "an_open_rotation_window_is_not_a_loss",
+    "a_join_names_the_same_identity_the_store_holds",
+    "lost_ids",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::write",
+  ], to = "files.replace_at", within = [
+    "a_malformed_key_is_refused_rather_than_re_minted",
+    "a_half_present_retired_generation_is_refused",
+    "two_generations_under_one_id_are_refused_on_read",
+    "a_retired_key_with_an_empty_id_is_refused",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "a_malformed_key_is_refused_rather_than_re_minted",
+    "losing_the_create_race_reads_the_winners_key",
+    "a_half_present_retired_generation_is_refused",
+    "two_generations_under_one_id_are_refused_on_read",
+    "a_retired_key_with_an_empty_id_is_refused",
+    "no_ledger_event_can_carry_a_key_byte",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "a_repositorys_ledger_records_its_mint_and_names_a_lost_generation",
+    "a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not",
+    "a_same_day_re_mint_is_still_a_lost_generation",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "an_unreadable_key_file_is_refused_rather_than_read_as_absent",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not() {
+    let note = "fs::remove_file(&path)"; // a decoy in a string
+    let path = scratch("deleted");
+    load_or_mint_at(&crate::fsio::files::Disk, &path, date()).unwrap();
+    fs::remove_file(&path).unwrap();
+    other::fs::remove_file(&path);
+}
+"""
+after = """
+fn a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not() {
+    let files = crate::fsio::files::Memory::new();
+    let note = "fs::remove_file(&path)"; // a decoy in a string
+    let path = scratch("deleted");
+    load_or_mint_at(&files, &path, date()).unwrap();
+    files.remove_file_at(&path).unwrap();
+    other::fs::remove_file(&path);
+}
+"""

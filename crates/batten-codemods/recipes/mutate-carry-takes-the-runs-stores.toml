@@ -1,0 +1,73 @@
+requires = "^1.18"
+summary = "The mutation carry's reach-record readers (`tarred`, `sealed_archive`, `partial_archive`, `journal_rows`, `mutate_additions`, `in_flight_additions`) and the pull's journal write open the reach store through where the run keeps its unit stores (AU31), never the process-wide `open_shared`; the publish and pull entries bind the stores from the parse cache they hold"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "tarred",
+    "sealed_archive",
+    "partial_archive",
+    "super::partial_archive",
+    "journal_rows",
+    "mutate_additions",
+    "in_flight_additions",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "bind-at-entry", within = [
+    "publish_mutate",
+    "publish_reach_in_flight",
+    "pull_mutate",
+  ], statement = "let stores = cache.stores();" },
+  { primitive = "method-to-call", methods = [
+    "is_file",
+  ], to = "stores.", within = [
+    "journal_rows",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_facts::unit_store::open_shared",
+  ], to = "stores.open", within = [
+    "tarred",
+    "journal_rows",
+    "pull_mutate",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn journal_rows(mutate: &Path) -> String {
+    let store = mutate.join(REACH_FILE);
+    if !store.is_file() {
+        return String::new();
+    }
+    let note = "journal_rows(mutate) and open_shared(&store)"; // a decoy in a string
+    batten_facts::unit_store::open_shared(&store).ok().map(rows).unwrap_or_default()
+}
+pub fn pull_mutate(cache: &ParseCache, mutate: &Path) -> Result<Moved> {
+    let local = journal_rows(mutate);
+    let units = batten_facts::unit_store::open_shared(&mutate.join(REACH_FILE))?;
+    Ok(Moved::of(local, units))
+}
+fn other(mutate: &Path) -> bool {
+    // journal_rows(mutate) in a comment
+    mutate.is_file() && x::batten_facts::unit_store::open_shared(mutate).is_ok()
+}
+"""
+after = """
+fn journal_rows(stores: &dyn batten_facts::unit_store::Stores, mutate: &Path) -> String {
+    let store = mutate.join(REACH_FILE);
+    if !stores.is_file(&store) {
+        return String::new();
+    }
+    let note = "journal_rows(mutate) and open_shared(&store)"; // a decoy in a string
+    stores.open(&store).ok().map(rows).unwrap_or_default()
+}
+pub fn pull_mutate(cache: &ParseCache, mutate: &Path) -> Result<Moved> {
+    let stores = cache.stores();
+    let local = journal_rows(stores, mutate);
+    let units = stores.open(&mutate.join(REACH_FILE))?;
+    Ok(Moved::of(local, units))
+}
+fn other(mutate: &Path) -> bool {
+    // journal_rows(mutate) in a comment
+    mutate.is_file() && x::batten_facts::unit_store::open_shared(mutate).is_ok()
+}
+"""

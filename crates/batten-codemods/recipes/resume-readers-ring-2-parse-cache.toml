@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "The journal's selection and key readers take the run's parse cache (AU26, AU31): the callers of the journal-environment reader take the cache and hand it down; their cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/mutate/resume.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "archived_inputs",
+    "build_inputs",
+    "journaled",
+    "run_variables",
+    "select",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

@@ -1,0 +1,98 @@
+requires = "^1.22"
+summary = "Every caller of a `record` store reader hands it an environment (CLOUD-2904 AU30): the run's `&cache.env()` where it holds the cache, the slot spelled at the call elsewhere until its own ring"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record::named_path",
+    "crate::record::named_path",
+    "batten::record::named_path",
+    "record::store_derived",
+    "crate::record::store_derived",
+    "batten::record::store_derived",
+    "record::stored_derived",
+    "crate::record::stored_derived",
+    "batten::record::stored_derived",
+    "record::clear_kind",
+    "crate::record::clear_kind",
+    "batten::record::clear_kind",
+    "record::clear_named",
+    "crate::record::clear_named",
+    "batten::record::clear_named",
+    "record::load_named",
+    "crate::record::load_named",
+    "batten::record::load_named",
+    "record::store_named",
+    "crate::record::store_named",
+    "batten::record::store_named",
+    "record::restore_derived",
+    "crate::record::restore_derived",
+    "batten::record::restore_derived",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "record::named_path",
+    "crate::record::named_path",
+    "batten::record::named_path",
+    "record::store_derived",
+    "crate::record::store_derived",
+    "batten::record::store_derived",
+    "record::stored_derived",
+    "crate::record::stored_derived",
+    "batten::record::stored_derived",
+    "record::clear_kind",
+    "crate::record::clear_kind",
+    "batten::record::clear_kind",
+    "record::clear_named",
+    "crate::record::clear_named",
+    "batten::record::clear_named",
+    "record::load_named",
+    "crate::record::load_named",
+    "batten::record::load_named",
+    "record::store_named",
+    "crate::record::store_named",
+    "batten::record::store_named",
+    "record::restore_derived",
+    "crate::record::restore_derived",
+    "batten::record::restore_derived",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "engine_update",
+    "run",
+    "run_divergence",
+    "run_record_decide",
+    "run_record",
+    "derive_binary",
+    "record_conformance",
+    "run_pr_unsubscribed",
+    "answer_hit",
+    "record_as",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn store_named(x: u8) -> u8 {
+    x
+}
+fn run(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "crate::record::store_named(root)";
+    crate::record::store_named(root) && store_named(1) == 1
+}
+fn settle(root: &Path) -> bool {
+    record::store_named(root)
+}
+"""
+after = """
+fn store_named(x: u8) -> u8 {
+    x
+}
+fn run(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "crate::record::store_named(root)";
+    crate::record::store_named(&cache.env(), root) && store_named(1) == 1
+}
+fn settle(root: &Path) -> bool {
+    record::store_named(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

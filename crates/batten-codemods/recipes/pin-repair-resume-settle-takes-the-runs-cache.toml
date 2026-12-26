@@ -1,0 +1,37 @@
+requires = "^1.18"
+summary = "The eighth ring of the toolchain pin's repair (AU30) for resume's settle, whose reach seed spawns through the pinned toolchain: it takes the run's parse cache and step hands on its own"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "settle",
+    "crate::mutate::resume::settle",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn settle(step: &str, root: &Path) -> Option<u8> {
+    let note = "settle(step, root)"; // a decoy in a string
+    // settle(step, root) in a comment
+    adoption.settle(Adopted::Abandoned);
+    seed(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = crate::mutate::resume::settle("suite", root);
+}
+"""
+after = """
+pub fn settle(cache: &crate::config::ParseCache, step: &str, root: &Path) -> Option<u8> {
+    let note = "settle(step, root)"; // a decoy in a string
+    // settle(step, root) in a comment
+    adoption.settle(Adopted::Abandoned);
+    seed(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = crate::mutate::resume::settle(cache, "suite", root);
+}
+"""

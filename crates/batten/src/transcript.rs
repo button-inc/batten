@@ -13,8 +13,9 @@
 //! a tool call's `name` and `input`, a result's `is_error` boolean, and a hook
 //! decision's `exitCode`. That last one matters most: a host records its hook
 //! runs structurally, so "was this call denied" is `exit_code == 2` against the
-//! one §7 table — not a substring match on an error message. A predicate built
-//! on prose would be a classifier wearing a gate's clothes.
+//! one §7 table — not a substring match on an error message. This module
+//! reduces events; text read anywhere in the engine leaves it only as a typed
+//! fact, never as a span (`rules/policy-modules.md`).
 //!
 //! The free-text payload is **never interpreted and never emitted**. A
 //! transcript is the single richest source of secrets the engine can be pointed
@@ -77,15 +78,20 @@
 //! The three precedents above are about a gate that *skipped and reported success*;
 //! this reports, every time, and hands the rules keyed on the transcript nothing.
 
+use crate::hook::HarnessExt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
+#[cfg(test)]
+use crate::config_check::transcript::validate;
+use crate::config_model::Harness;
+use crate::config_model::TranscriptConfig;
 use crate::error::UsageError;
-use crate::hook::{Harness, RecordShape, TranscriptShape};
+use crate::hook::{RecordShape, TranscriptShape};
 
 /// What the human channel says when a configured transcript is not there.
 ///
@@ -113,6 +119,12 @@ pub const ABSENT_NOTICE: &str =
 /// transcript is the richest secret surface this engine can be pointed at.
 pub const UNREADABLE_NOTICE: &str =
     "transcript: configured but could not be decoded, so the rules that read it did not run";
+
+/// What a verb says when the host tore lines of the transcript: the stream was
+/// read past each one, and the record each cut short is lost. Followed by the
+/// torn line numbers, never their bytes (rule 4).
+pub const TORN_NOTICE: &str =
+    "transcript: the host tore lines, so the record each cut short was not read";
 
 /// What a verb says when `[transcript]` names a path and no harness
 /// (CLOUD-1624).
@@ -503,6 +515,16 @@ pub struct Stream {
     /// never fingerprinted. [`parse`] is unkeyed and says so here;
     /// [`parse_keyed`] is the entry that mints.
     pub keyed: bool,
+    /// Lines the host tore: a record cut short with the next one written onto
+    /// the same line. The tail record is read; the cut one is lost, and its line
+    /// number is here so the run can say so (pointer-only, rule 4).
+    ///
+    /// Measured on this repository's own session: line 34197 of a Claude Code
+    /// transcript held a `compact_boundary` record cut mid-array with a
+    /// `hook_success` record appended, and aborting the whole parse on it turned
+    /// every transcript rule off for the rest of the session. A line that does
+    /// not decode at all is still [`Capability::Unreadable`] (CLOUD-819).
+    pub torn: Vec<usize>,
 }
 
 /// The agent's own composition, as far as a transcript states it.
@@ -633,6 +655,11 @@ pub struct Repeats {
     /// speaking, which is the case this member was measured on: a session that
     /// answered four mid-turn messages with tool calls only.
     pub unanswered_human_calls: usize,
+    /// The 1-based transcript line of the operator message
+    /// `unanswered_human_calls` counts from, when the last marker was the
+    /// operator's (CLOUD-2861). A pointer, never the message: the Stop refusal
+    /// names the line and reads nothing on it.
+    pub operator_line: Option<usize>,
     /// The TRAILING run of assistant turns carrying no tool call — the monologue
     /// shape, and deliberately the member that needs no hashing at all.
     ///
@@ -692,7 +719,18 @@ pub struct Tally {
     /// (`false`); `None` before either.
     operator_marker: Option<bool>,
     calls_since_marker: usize,
+    /// The file line of the last authored operator turn (CLOUD-2861).
+    operator_line: Option<usize>,
+    /// Complete lines folded so far, so a tail parsed on its own numbers its
+    /// records from where the file is, not from 1.
+    lines: usize,
     plan_exits: usize,
+    /// An authored operator turn after the last `end_turn` (CLOUD-3031).
+    #[serde(default)]
+    spoke_this_turn: bool,
+    /// How many turns the model ended of its own accord (CLOUD-3031).
+    #[serde(default)]
+    turns_ended: usize,
 }
 
 /// The transcript at `path`, tallied by reading only what was appended since the
@@ -711,38 +749,52 @@ pub struct Tally {
 /// first line (an inode reused for a new session), or any unreadable state is a
 /// full re-read from byte zero.
 #[must_use]
-pub fn tally_appended(path: &Path, shape: RecordShape) -> Option<Tally> {
+pub fn tally_appended(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    shape: RecordShape,
+) -> Option<(Tally, ReadSessions)> {
     let cache = crate::state::state_root()
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
-    tally_under(path, shape, cache.as_deref())
+    tally_under(stores, files, path, shape, cache.as_deref())
 }
 
 /// [`tally_appended`] with its entry under the cache partition `cache`. No
 /// partition is a whole read, never could-not-look: a cache that cannot be
 /// kept must not cost a readable transcript its answer.
-//MUTANT tally-entry-trusted-after-replace|s@^        .filter(\x7csaved\x7c saved.head == head \&\& saved.offset <= len);$@        .filter(\x7c_\x7c true);@|the_incremental_reader_answers_as_a_whole_parse
-fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<Tally> {
-    use std::io::{Read as _, Seek as _};
-    let canonical = std::fs::canonicalize(path).ok()?;
+fn tally_under(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    shape: RecordShape,
+    cache: Option<&Path>,
+) -> Option<(Tally, ReadSessions)> {
+    use std::io::Read as _;
+    let canonical = files.canonicalize(path).ok()?;
     let label = canonical.to_string_lossy().into_owned();
-    let meta = std::fs::metadata(&canonical).ok()?;
+    let len = usize::try_from(files.meta(&canonical).ok()?.len).ok()?;
+    // WHICH FILE, NOT ITS PATH: a replaced file at the same path is another
+    // key, while an append keeps this one, so the entry resumes. Never the
+    // change identity, which every append changes.
+    let identity = files.file_id(&canonical).unwrap_or_default();
     let entry = cache.map(|root| {
         let at = root
             .join("transcript")
             .join(blake3::hash(label.as_bytes()).to_hex().as_str());
-        let key = crate::cache::key(
-            TALLY_FORMAT,
-            &[label.as_bytes(), file_identity(&meta).as_bytes()],
-        );
+        let key = crate::cache::key(TALLY_FORMAT, &[label.as_bytes(), identity.as_bytes()]);
         (at, key)
     });
-    let mut file = std::fs::File::open(&canonical).ok()?;
-    let len = usize::try_from(meta.len()).ok()?;
     // THE HEAD LINE AND THE TAIL, NEVER THE WHOLE FILE: reading 8.7 MB to skip
     // parsing it would keep most of the cost this exists to remove.
     let mut first = Vec::new();
-    (&mut file).take(HEAD_PROBE).read_to_end(&mut first).ok()?;
+    files
+        .open(&canonical)
+        .ok()?
+        .take(HEAD_PROBE)
+        .read_to_end(&mut first)
+        .ok()?;
     let head = blake3::hash(
         first
             .split(|byte| *byte == b'\n')
@@ -753,15 +805,19 @@ fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<
     .to_string();
     let saved = entry
         .as_ref()
-        .and_then(|(at, key)| crate::cache::read(at, key))
-        .and_then(|body| serde_json::from_slice::<Tallied>(&body).ok())
+        .and_then(|(at, key)| crate::cache::read(stores, at, key))
+        .and_then(|body| batten_facts::json::from_slice::<Tallied>(&body).ok())
         .filter(|saved| saved.head == head && saved.offset <= len);
-    let (mut tally, offset) =
-        saved.map_or((Tally::default(), 0), |saved| (saved.tally, saved.offset));
-    file.seek(std::io::SeekFrom::Start(u64::try_from(offset).ok()?))
-        .ok()?;
+    let (mut tally, mut read_sessions, offset) = saved.map_or_else(
+        || (Tally::default(), ReadSessions::new(), 0),
+        |saved| (saved.tally, saved.read_sessions, saved.offset),
+    );
     let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
+    files
+        .open_from(&canonical, u64::try_from(offset).ok()?)
+        .ok()?
+        .read_to_end(&mut tail)
+        .ok()?;
     // The partial line is what follows the last newline, measured as a piece
     // rather than found as an index: the newline then stays with the complete
     // half without a `+ 1` nothing could tell from `* 1`.
@@ -771,33 +827,48 @@ fn tally_under(path: &Path, shape: RecordShape, cache: Option<&Path>) -> Option<
         .map_or(0, <[u8]>::len);
     let whole = tail.len() - unfinished;
     let (complete, partial) = tail.as_slice().split_at(whole);
-    parse(std::str::from_utf8(complete).ok()?, &label, shape)
-        .ok()?
-        .fold_into(&mut tally);
+    let complete = std::str::from_utf8(complete).ok()?;
+    let parsed = parse(complete, &label, shape).ok()?;
+    parsed.fold_into(&mut tally);
+    parsed.fold_reads_into(&mut read_sessions);
+    // `complete` ends at a newline, so its lines are exactly the ones consumed.
+    tally.lines += complete.lines().count();
     let advanced = Tallied {
         offset: offset + whole,
         head,
         tally,
+        read_sessions,
     };
     if whole > 0
         && let Some((at, key)) = &entry
-        && let Ok(body) = serde_json::to_vec(&advanced)
+        && let Ok(body) = batten_facts::json::to_vec(&advanced)
     {
-        crate::cache::write(at, key, &body);
+        crate::cache::write(stores, at, key, &body);
     }
+    let mut read_sessions = advanced.read_sessions;
     if !partial.iter().all(u8::is_ascii_whitespace) {
-        parse(std::str::from_utf8(partial).ok()?, &label, shape)
-            .ok()?
-            .fold_into(&mut tally);
+        let parsed = parse(std::str::from_utf8(partial).ok()?, &label, shape).ok()?;
+        parsed.fold_into(&mut tally);
+        parsed.fold_reads_into(&mut read_sessions);
     }
-    Some(tally)
+    Some((tally, read_sessions))
+}
+
+/// The sessions a turn read since the operator last spoke (CLOUD-2967): the
+/// `session_id` of each `list_events` or `get_session` call. Beside [`Tally`],
+/// never in it, so the tally stays `Copy`.
+pub type ReadSessions = std::collections::BTreeSet<String>;
+
+/// Whether `name` is a tool that reads another session's state.
+fn reads_a_session(name: &str) -> bool {
+    name.ends_with("__list_events") || name.ends_with("__get_session")
 }
 
 /// How much of the file's start is read to find its first line.
 const HEAD_PROBE: u64 = 64 * 1024;
 
 /// Bump on any change to [`Tally`] or [`Tallied`]; every older entry misses.
-const TALLY_FORMAT: &str = "batten-transcript-tally-3";
+const TALLY_FORMAT: &str = "batten-transcript-tally-5";
 
 /// What [`tally_appended`] persists between calls.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -808,20 +879,8 @@ struct Tallied {
     /// the session that was tallied.
     head: String,
     tally: Tally,
-}
-
-/// Device and inode, so a replaced file at the same path is another key.
-fn file_identity(meta: &std::fs::Metadata) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        format!("{}:{}", meta.dev(), meta.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        String::new()
-    }
+    /// The sessions read since the last authored operator turn (CLOUD-2967).
+    read_sessions: ReadSessions,
 }
 
 /// What an extraction reads off a session, whether parsed whole ([`Stream`]) or
@@ -860,9 +919,66 @@ impl Summary for Tally {
     }
 }
 
-//MUTANT tally-text-not-a-marker|s@^                self.operator_marker = Some(false);$@                {}@|a_split_fold_answers_as_the_whole_parse
+// `Extraction::of` lives here rather than in `facts` (CLOUD-2789): the
+// decision reads this module's `Summary`, and `Extraction` is `batten-facts`'
+// now, so the method rides an extension trait. A caller names the trait once
+// (`use crate::transcript::ExtractionOf as _`) and the call stays `.of(..)`.
+/// [`crate::facts::Extraction`]'s answer over a parsed stream.
+pub trait ExtractionOf {
+    /// See the implementation on [`crate::facts::Extraction`].
+    #[must_use]
+    fn of(self, stream: &impl Summary) -> Option<usize>;
+}
+
+impl ExtractionOf for crate::facts::Extraction {
+    /// This extraction's answer over a parsed stream, or `None` where this host
+    /// records none of the events it reduces.
+    ///
+    /// **`None` is COULD-NOT-LOOK and it is decided here** (CLOUD-1344). Zero is
+    /// a real answer meaning the extractor ran, so an extraction whose underlying
+    /// event kind never appears must not report one: "zero repeats" over a
+    /// two-hundred-call session is a false green over a session nobody measured.
+    /// Deciding it in the engine rather than as a per-module conjunct is what
+    /// keeps it from being a dead gate on every harness but the one its author
+    /// tested.
+    ///
+    /// Takes the whole `Stream` rather than `Counts` because the members divide:
+    /// the totals come from [`Stream::counts`] and the runs from
+    /// [`Stream::repeats`], and `Counts` is the `-J` capability report's own
+    /// shape rather than this family's.
+    ///
+    /// Exhaustive with no wildcard arm, like every other axis match in this
+    /// module: a member added later decides here or fails to compile, rather than
+    /// defaulting to a count of something else.
+    ///
+    /// Generic over [`Summary`] so the hook's incremental
+    /// [`Tally`] is read by this same decision (CLOUD-2315).
+    fn of(self, stream: &impl Summary) -> Option<usize> {
+        let records = stream.records();
+        let recorded = |kind: Kind| records.contains(&kind);
+        match self {
+            Self::Turns => recorded(Kind::Turns).then(|| stream.counts().turns),
+            Self::ToolCalls => recorded(Kind::ToolCalls).then(|| stream.counts().tool_calls),
+            Self::ToolErrors => recorded(Kind::ToolResults).then(|| stream.counts().tool_errors),
+            Self::HookDecisions => {
+                recorded(Kind::HookDecisions).then(|| stream.counts().hook_decisions)
+            }
+            Self::HookDenials => {
+                recorded(Kind::HookDecisions).then(|| stream.counts().hook_denials)
+            }
+            Self::AgentTurnRun => recorded(Kind::Turns).then(|| stream.repeats().agent_turn_run),
+            Self::UnansweredHumanCalls => {
+                recorded(Kind::Turns).then(|| stream.repeats().unanswered_human_calls)
+            }
+            // Gated on the kind it counts, as `ToolCalls` is: a host recording no
+            // tool calls cannot say a plan was never presented.
+            Self::PlanExits => recorded(Kind::ToolCalls).then(|| stream.repeats().plan_exits),
+        }
+    }
+}
+
 impl Tally {
-    fn fold(&mut self, event: &Event) {
+    fn fold(&mut self, line: usize, event: &Event) {
         match event {
             Event::Turn(role, origin) => {
                 self.turns += 1;
@@ -874,11 +990,19 @@ impl Tally {
                         if *origin == Origin::Authored {
                             self.operator_marker = Some(true);
                             self.calls_since_marker = 0;
+                            self.operator_line = Some(line);
+                            self.spoke_this_turn = true;
                         }
                     }
                 }
             }
-            Event::TurnEnd(_) => self.seen |= Kind::Turns.bit(),
+            Event::TurnEnd(reason) => {
+                self.seen |= Kind::Turns.bit();
+                if *reason == StopReason::EndTurn {
+                    self.spoke_this_turn = false;
+                    self.turns_ended += 1;
+                }
+            }
             Event::ToolCall { .. } => {
                 self.tool_calls += 1;
                 self.seen |= Kind::ToolCalls.bit();
@@ -945,9 +1069,26 @@ impl Tally {
             } else {
                 0
             },
+            operator_line: if self.operator_marker == Some(true) {
+                self.operator_line
+            } else {
+                None
+            },
             agent_turn_run: self.agent_turn_run,
             plan_exits: self.plan_exits,
         }
+    }
+
+    /// As [`Stream::operator_spoke_this_turn`].
+    #[must_use]
+    pub fn operator_spoke_this_turn(&self) -> bool {
+        self.spoke_this_turn
+    }
+
+    /// As [`Stream::turns_ended`].
+    #[must_use]
+    pub fn turns_ended(&self) -> usize {
+        self.turns_ended
     }
 }
 
@@ -993,7 +1134,7 @@ pub enum Capability {
     /// variant exists to prevent.
     Unsurveyed(&'static str),
     /// Configured and parsed.
-    Present(Stream),
+    Present(Box<Stream>),
 }
 
 impl Capability {
@@ -1111,20 +1252,21 @@ impl Stream {
         // answers the operator and zeroes it, an operator message ends the scan
         // and keeps the count, and reaching the start means nobody spoke.
         let mut calls = 0;
-        let mut spoke = false;
+        let mut spoke = None;
         for record in self.records.iter().rev() {
             match &record.event {
                 Event::AssistantText => break,
                 Event::ToolCall { .. } => calls += 1,
                 Event::Turn(Role::User, Origin::Authored) => {
-                    spoke = true;
+                    spoke = Some(record.line);
                     break;
                 }
                 _ => {}
             }
         }
-        if spoke {
+        if spoke.is_some() {
             repeats.unanswered_human_calls = calls;
+            repeats.operator_line = spoke;
         }
         // A TOTAL, not a run, so it reads the whole stream rather than a tail.
         repeats.plan_exits = self
@@ -1135,10 +1277,57 @@ impl Stream {
         repeats
     }
 
+    /// Whether the operator spoke in the turn now ending: an authored operator
+    /// turn appears after the last turn the model ended of its own accord
+    /// (`end_turn`). Read backwards, as [`Self::repeats`] is. A turn opened by
+    /// a task notification or a hook carries no authored turn, so it reads
+    /// `false`: a self-driven turn.
+    #[must_use]
+    pub fn operator_spoke_this_turn(&self) -> bool {
+        for record in self.records.iter().rev() {
+            match &record.event {
+                Event::Turn(Role::User, Origin::Authored) => return true,
+                Event::TurnEnd(StopReason::EndTurn) => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// How many turns the model ended of its own accord (`end_turn`) in this
+    /// stream: a turn's ordinal while it runs, so a receipt keyed on it is
+    /// one per turn.
+    #[must_use]
+    pub fn turns_ended(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|record| matches!(record.event, Event::TurnEnd(StopReason::EndTurn)))
+            .count()
+    }
+
+    /// Fold every record, in file order, into `reads` (CLOUD-2967): an
+    /// authored operator turn clears it, the marker
+    /// `unanswered_human_calls` counts from, and a session-reading call adds
+    /// its `session_id`.
+    pub fn fold_reads_into(&self, reads: &mut ReadSessions) {
+        for record in &self.records {
+            match &record.event {
+                Event::Turn(Role::User, Origin::Authored) => reads.clear(),
+                Event::ToolCall { name, input, .. } if reads_a_session(name) => {
+                    if let Some(id) = input.get("session_id").and_then(Value::as_str) {
+                        reads.insert(id.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Fold every record, in file order, into `tally` (CLOUD-2315).
     pub fn fold_into(&self, tally: &mut Tally) {
+        let base = tally.lines;
         for record in &self.records {
-            tally.fold(&record.event);
+            tally.fold(base + record.line, &record.event);
         }
     }
 
@@ -1204,7 +1393,12 @@ impl Stream {
 /// [`parse`] is unchanged and still refuses a stream containing a line that does
 /// not decode: nothing here hands anyone a partial transcript.
 #[must_use]
-pub fn resolve(root: &Path, configured: Option<&str>, harness: Option<Harness>) -> Capability {
+pub fn resolve(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    configured: Option<&str>,
+    harness: Option<Harness>,
+) -> Capability {
     let Some(relative) = configured else {
         return Capability::Unconfigured;
     };
@@ -1221,7 +1415,7 @@ pub fn resolve(root: &Path, configured: Option<&str>, harness: Option<Harness>) 
         TranscriptShape::Unsurveyed(owes) => return Capability::Unsurveyed(owes),
     };
     let path = root.join(relative);
-    let Ok(body) = std::fs::read_to_string(&path) else {
+    let Ok(body) = files.source_text(&path) else {
         // Unopenable and absent are one answer on purpose: both mean the file
         // yielded nothing, and distinguishing a missing file from a permission
         // failure would report an access problem as a parse failure. A file that
@@ -1230,7 +1424,7 @@ pub fn resolve(root: &Path, configured: Option<&str>, harness: Option<Harness>) 
         return Capability::Absent;
     };
     match parse(&body, relative, shape) {
-        Ok(stream) => Capability::Present(stream),
+        Ok(stream) => Capability::Present(Box::new(stream)),
         Err(error) => Capability::Unreadable(error.to_string()),
     }
 }
@@ -1283,29 +1477,37 @@ pub fn parse_keyed(
     let mut session = None;
     let mut records = Vec::new();
     let mut agent = AgentContext::default();
+    let mut torn = Vec::new();
     for (index, text) in body.lines().enumerate() {
         let line = index + 1;
         if text.trim().is_empty() {
             continue;
         }
-        let parsed: Line = serde_json::from_str(text).map_err(|_| {
-            UsageError::raise(format!(
-                // THE FACT, AND ONLY THE FACT. The consequence — "so the rules
-                // that read it did not run" — belongs to [`UNREADABLE_NOTICE`],
-                // which is what a caller renders this pointer INSIDE. Saying it
-                // here too produced the clause twice in one line, measured live:
-                //
-                //   transcript: configured but could not be decoded, so the rules
-                //   that read it did not run (.claude/.transcript.jsonl:5204:
-                //   transcript line did not decode; the rules that read it did
-                //   not run)
-                //
-                // A parse error is a statement about one line; what follows from
-                // it is a statement about the run, and only the caller knows
-                // which rules those were.
-                "{label}:{line}: transcript line did not decode"
-            ))
-        })?;
+        let whole: Option<Line> = batten_facts::json::from_str(text).ok();
+        let parsed: Line = whole
+            .or_else(|| {
+                let tail = torn_tail(text)?;
+                torn.push(line);
+                Some(tail)
+            })
+            .ok_or_else(|| {
+                UsageError::raise(format!(
+                    // THE FACT, AND ONLY THE FACT. The consequence — "so the rules
+                    // that read it did not run" — belongs to [`UNREADABLE_NOTICE`],
+                    // which is what a caller renders this pointer INSIDE. Saying it
+                    // here too produced the clause twice in one line, measured live:
+                    //
+                    //   transcript: configured but could not be decoded, so the rules
+                    //   that read it did not run (.claude/.transcript.jsonl:5204:
+                    //   transcript line did not decode; the rules that read it did
+                    //   not run)
+                    //
+                    // A parse error is a statement about one line; what follows from
+                    // it is a statement about the run, and only the caller knows
+                    // which rules those were.
+                    "{label}:{line}: transcript line did not decode"
+                ))
+            })?;
         if session.is_none() {
             // Borrowed, not moved: `collect` reads the same value below, and an
             // empty id is normalized to absent here so `Some("")` never reaches a
@@ -1325,7 +1527,21 @@ pub fn parse_keyed(
         agent,
         bytes: body.len(),
         keyed: key.is_some(),
+        torn,
     })
+}
+
+/// The complete record a torn line ends with, if it ends with one.
+///
+/// A host that cuts a write short and appends the next record leaves one line
+/// holding a truncated object followed by a whole one. The leftmost `{"` after
+/// the start from which the rest of the line decodes as a whole record is that
+/// record; anything else is not this shape and stays undecodable.
+fn torn_tail(text: &str) -> Option<Line> {
+    text.match_indices("{\"")
+        .map(|(at, _)| at)
+        .filter(|at| *at > 0)
+        .find_map(|at| batten_facts::json::from_str::<Line>(&text[at..]).ok())
 }
 
 /// Accumulate one line's agent-context facts.
@@ -1430,7 +1646,7 @@ fn collect_attachment(attachment: &Attachment, line: usize, records: &mut Vec<Re
                     // on one event are two producers and grouping them would
                     // hide exactly the repeat this measures.
                     hook: attachment.producer(),
-                    tokens: crate::budget::estimate_tokens(&text),
+                    tokens: crate::token_estimate::estimate_tokens(&text),
                     // The bytes die here. `context_fingerprint` is the right
                     // one of identity's family: its own doc says the digest
                     // "exists so a consumer can reference context it was not
@@ -1513,7 +1729,7 @@ fn collect(
         return Ok(());
     };
     for block in blocks {
-        let Ok(block) = serde_json::from_value::<Block>(block.clone()) else {
+        let Ok(block) = batten_facts::json::from_value::<Block>(block.clone()) else {
             continue;
         };
         match block.kind.as_str() {
@@ -1606,8 +1822,6 @@ fn collect(
 /// [`crate::refusal::parse_finding`] — the same grammar parse
 /// [`Event::HookOutput`]'s findings take, never a reading of prose. A deny no
 /// line of which parses is still one refusal, with no findings.
-//MUTANT-SUITE crates/batten/src/transcript.rs
-//MUTANT refused-prefix-unstripped|s@^    let (_, emitted) = text.split_once(HOOK_ERROR_SEPARATOR)?;$@    let emitted = text.contains(HOOK_ERROR_SEPARATOR).then_some(text)?;@|a_failed_tool_result_carrying_the_hook_separator_is_a_refusal
 fn refusal_of(call: &str, text: &str) -> Option<Event> {
     let (_, emitted) = text.split_once(HOOK_ERROR_SEPARATOR)?;
     let parsed: Vec<crate::refusal::Parsed> = emitted
@@ -1624,7 +1838,7 @@ fn refusal_of(call: &str, text: &str) -> Option<Event> {
         .collect();
     Some(Event::Refused {
         call: call.to_owned(),
-        tokens: crate::budget::estimate_tokens(text),
+        tokens: crate::token_estimate::estimate_tokens(text),
         findings,
         routes,
     })
@@ -1676,7 +1890,7 @@ fn result_text(content: &Value) -> String {
 /// this module's own forward-compatibility law, applied from the other side.
 #[must_use]
 pub fn authored_session_id(line: &str) -> Option<String> {
-    let parsed: Line = serde_json::from_str(line).ok()?;
+    let parsed: Line = batten_facts::json::from_str(line).ok()?;
     if parsed.is_sidechain == Some(true) {
         return None;
     }
@@ -1716,11 +1930,15 @@ fn authored_content(content: &Value) -> bool {
 /// repository can be pointed at, and no path, session id or byte of one leaves
 /// this function.
 #[must_use]
-pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
+pub fn census(
+    files: &dyn crate::fsio::files::Files,
+    root: &std::path::Path,
+    exclude: Option<&str>,
+) -> usize {
     let mut seen = std::collections::BTreeSet::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(next) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&next) else {
+        let Ok(entries) = files.list(&next) else {
             // One unreadable directory is not a failed census of the rest.
             continue;
         };
@@ -1732,10 +1950,13 @@ pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
         // a symlinked directory cycle under the root never terminated. The
         // retired program's `find` never descended through a link either (`-P`).
         let mut names: Vec<_> = entries
-            .flatten()
-            .map(|entry| {
-                let real_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                (entry.path(), real_dir)
+            .into_iter()
+            .map(|name| {
+                let path = next.join(name);
+                let real_dir = files
+                    .symlink_meta(&path)
+                    .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir);
+                (path, real_dir)
             })
             .collect();
         names.sort();
@@ -1747,12 +1968,14 @@ pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
             if path.extension().is_none_or(|ext| ext != "jsonl") {
                 continue;
             }
-            let Ok(body) = std::fs::read_to_string(&path) else {
+            let Ok(body) = files.open(&path).map(crate::fsio::stream::lines_of) else {
                 continue;
             };
             // THE FIRST AUTHORED ID IN THE FILE IDENTIFIES IT; a file with none
             // at all is a subagent stream or a transcript nobody was in.
-            if let Some(found) = body.lines().find_map(authored_session_id)
+            if let Some(found) = body
+                .map_while(Result::ok)
+                .find_map(|line| authored_session_id(&line))
                 && Some(found.as_str()) != exclude
             {
                 seen.insert(found);
@@ -1977,7 +2200,7 @@ impl Attachment {
         if let Some(document) = self
             .stdout
             .as_deref()
-            .and_then(|stdout| serde_json::from_str::<Value>(stdout).ok())
+            .and_then(|stdout| batten_facts::json::from_str::<Value>(stdout).ok())
         {
             let specific = &document["hookSpecificOutput"];
             for key in ["permissionDecisionReason", "additionalContext"] {
@@ -2070,72 +2293,6 @@ struct Block {
     text: Option<String>,
 }
 
-/// The configured transcript, as `batten.toml` declares it: where it is, and
-/// whose dialect it is in.
-///
-/// **It used to say "a path, not a format selector", and that was the bug**
-/// (CLOUD-1624). Which host wrote the file was left to the fixtures, so the
-/// engine read every transcript through one host's grammar and reported the zero
-/// events that produces on any other as a clean session. The dialect is a fact
-/// about this consumer's setup, and non-negotiable rule 1 puts a consumer fact
-/// in the consumer's own `batten.toml` rather than in the core.
-///
-/// Host-specific, never consumer-specific, so rule 1 holds in the other
-/// direction too — no consumer's directory layout appears in the engine.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema, Default)]
-#[serde(deny_unknown_fields)]
-pub struct TranscriptConfig {
-    /// Repo-relative path to the completed session transcript.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Which host wrote it, selecting the record grammar to read it with
-    /// (CLOUD-1624).
-    ///
-    /// **Omitted is could-not-look, never a default.** `cli.rs`'s attribution
-    /// host is the precedent and states it: an unnamed host "declares nothing
-    /// rather than borrowing a default's declarations". Defaulting here would
-    /// read an unnamed host's transcript through one host's grammar and report
-    /// the zero events that yields as a clean session — the exact false green
-    /// this key exists to close. A consumer that declares a `path` and no
-    /// `harness` gets [`Capability::Unnamed`] and every gate over the transcript
-    /// abstains.
-    ///
-    /// The fourth fact about one host on this table, joining `path`,
-    /// `memory_root` and the task store for the reason those three already give:
-    /// splitting facts about a single host across tables is the widening rule 6
-    /// forbids.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<Harness>,
-    /// The host's memory-root prefix, for CLOUD-267's self-persistence match.
-    ///
-    /// Host-adapter data on the same table rather than a second authority: the
-    /// transcript's format and the host's memory layout are two facts about one
-    /// host, and splitting them across tables would be the widening rule 6
-    /// forbids. Omitted, [`crate::selfwrite::DEFAULT_MEMORY_ROOT`] applies.
-    ///
-    /// A **prefix matched against targets the transcript recorded** — never a
-    /// path this engine opens, stats, or globs, which is what keeps the rule
-    /// inside the repo root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_root: Option<String>,
-    /// Where this host keeps the session's own task store, with `{session}`
-    /// standing in for the id the envelope carries (CLOUD-1376).
-    ///
-    /// ON THIS TABLE RATHER THAN A `[session]` ONE, and the reason is this
-    /// table's own: the transcript's format and the host's memory layout are
-    /// already "two facts about one host", and splitting them across tables
-    /// would be the widening rule 6 forbids. A third fact about the same host
-    /// joins them rather than opening a second authority over the same subject.
-    ///
-    /// A TEMPLATE, because the engine may not derive it. The store lives outside
-    /// the repository root and its layout is the HOST's — deriving it from the
-    /// transcript path would put a directory layout in the engine, which rule 1
-    /// refuses. The consumer names the shape; the engine substitutes one field it
-    /// was handed and opens what the substitution names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<String>,
-}
-
 /// Where the engine parks a pointer at the live session's task store.
 ///
 /// DERIVED FROM `path` RATHER THAN DECLARED, on the same reasoning that put
@@ -2193,31 +2350,6 @@ pub fn tasks_dir(template: &str, session: &str, home: Option<&std::ffi::OsStr>) 
     }
 }
 
-/// Validate the table at load, the way every other config table is.
-///
-/// Takes an `Option` to match [`crate::budget::validate`]'s signature: `[budget]`
-/// and `[transcript]` are both tables rather than lists, so neither is reached by
-/// the `Vec<T>` census in `config.rs`, and both are called explicitly from
-/// `parse_ungated` for that reason.
-///
-/// # Errors
-///
-/// [`UsageError`] when a declared path is empty — a key present and blank is a
-/// different claim from a key absent, and the blank one is a mistake rather than
-/// a repository opting out. Left unchecked it would join to the repository root
-/// and be read as a directory, which surfaces as "undecodable transcript".
-pub fn validate(config: Option<&TranscriptConfig>) -> Result<()> {
-    let Some(config) = config else {
-        return Ok(());
-    };
-    if config.path.as_deref().is_some_and(str::is_empty) {
-        return Err(UsageError::raise(
-            "transcript.path: declared but empty; omit the key to opt out".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 /// The path a run should read, if any.
 #[must_use]
 pub fn configured_path(config: Option<&TranscriptConfig>) -> Option<PathBuf> {
@@ -2231,7 +2363,7 @@ pub fn configured_path(config: Option<&TranscriptConfig>) -> Option<PathBuf> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    use crate::fsio::files::{Files as _, FilesAt as _};
     // --- the independent-session census (CLOUD-1717) -----------------------
 
     /// One authored user turn, in the host's real shape.
@@ -2241,12 +2373,23 @@ mod tests {
         )
     }
 
-    fn census_root(name: &str, files: &[(&str, String)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-transcript-census-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch root");
+    /// A root only the case's in-memory store holds: no disk read can find a
+    /// stale copy there, so a read that bypasses the store goes red.
+    fn memory_root() -> std::path::PathBuf {
+        std::path::PathBuf::from("/memory")
+    }
+
+    fn census_root(
+        store: &dyn crate::fsio::files::Files,
+        name: &str,
+        files: &[(&str, String)],
+    ) -> std::path::PathBuf {
+        let dir = memory_root().join(format!("batten-transcript-census-{name}"));
+        store.create_dir_all_at(&dir).expect("scratch root");
         for (leaf, body) in files {
-            std::fs::write(dir.join(leaf), body).expect("write transcript");
+            store
+                .write_at(dir.join(leaf), body)
+                .expect("write transcript");
         }
         dir
     }
@@ -2307,16 +2450,20 @@ mod tests {
 
     #[test]
     fn two_files_carrying_one_session_are_one_session() {
+        let store = crate::fsio::files::Memory::new();
         let root = census_root(
+            &store,
             "one-session",
             &[("a.jsonl", authored("zeta")), ("b.jsonl", authored("zeta"))],
         );
-        assert_eq!(census(&root, None), 1);
+        assert_eq!(census(&store, &root, None), 1);
     }
 
     #[test]
     fn three_distinct_sessions_are_three() {
+        let store = crate::fsio::files::Memory::new();
         let root = census_root(
+            &store,
             "three",
             &[
                 ("a.jsonl", authored("one")),
@@ -2324,7 +2471,7 @@ mod tests {
                 ("c.jsonl", authored("three")),
             ],
         );
-        assert_eq!(census(&root, None), 3);
+        assert_eq!(census(&store, &root, None), 3);
     }
 
     /// COUNTING YOURSELF IS WORSE THAN COUNTING NOTHING: a literal fitted to the
@@ -2332,9 +2479,10 @@ mod tests {
     /// method exists to prevent.
     #[test]
     fn excluding_the_asking_session_turns_its_own_transcript_into_zero() {
-        let root = census_root("exclude", &[("a.jsonl", authored("self"))]);
-        assert_eq!(census(&root, Some("self")), 0);
-        assert_eq!(census(&root, None), 1);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(&store, "exclude", &[("a.jsonl", authored("self"))]);
+        assert_eq!(census(&store, &root, Some("self")), 0);
+        assert_eq!(census(&store, &root, None), 1);
     }
 
     /// ABSENT AND PRESENT-BUT-EMPTY ARE DIFFERENT CLAIMS, which is why the
@@ -2342,30 +2490,43 @@ mod tests {
     /// session is ever named by the empty string, so it can never match.
     #[test]
     fn an_explicitly_empty_exclusion_excludes_nothing() {
-        let root = census_root("empty-exclusion", &[("a.jsonl", authored("eta"))]);
-        assert_eq!(census(&root, Some("")), 1);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(&store, "empty-exclusion", &[("a.jsonl", authored("eta"))]);
+        assert_eq!(census(&store, &root, Some("")), 1);
     }
 
     #[test]
     fn an_empty_root_is_zero_independent_sessions_which_is_an_answer() {
-        let root = census_root("empty", &[("keep.txt", "not a transcript".to_owned())]);
-        assert_eq!(census(&root, None), 0);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(
+            &store,
+            "empty",
+            &[("keep.txt", "not a transcript".to_owned())],
+        );
+        assert_eq!(census(&store, &root, None), 0);
     }
 
     /// One unreadable or absent directory is not a failed census of the rest.
     #[test]
     fn an_absent_root_counts_nothing_rather_than_panicking() {
-        assert_eq!(census(std::path::Path::new("/nowhere/at/all"), None), 0);
+        let store = crate::fsio::files::Memory::new();
+        assert_eq!(
+            census(&store, std::path::Path::new("/nowhere/at/all"), None),
+            0
+        );
     }
 
     /// Nested directories are walked: a host shards transcripts by project.
     #[test]
     fn transcripts_in_subdirectories_are_counted() {
-        let root = census_root("nested", &[("a.jsonl", authored("outer"))]);
+        let store = crate::fsio::files::Memory::new();
+        let root = census_root(&store, "nested", &[("a.jsonl", authored("outer"))]);
         let inner = root.join("project");
-        std::fs::create_dir_all(&inner).expect("nested dir");
-        std::fs::write(inner.join("b.jsonl"), authored("inner")).expect("nested transcript");
-        assert_eq!(census(&root, None), 2);
+        store.create_dir_all_at(&inner).expect("nested dir");
+        store
+            .write_at(inner.join("b.jsonl"), authored("inner"))
+            .expect("nested transcript");
+        assert_eq!(census(&store, &root, None), 2);
     }
 
     /// POINTER-ONLY (rule 4), and here it is a security property: a transcript
@@ -2373,13 +2534,14 @@ mod tests {
     /// what comes back is a number.
     #[test]
     fn the_census_carries_no_byte_of_any_transcript() {
+        let store = crate::fsio::files::Memory::new();
         let secret = format!(
             "{}\n{}",
             r#"{"type":"user","sessionId":"theta","message":{"role":"user","content":"SUPERSECRETSTRING"}}"#,
             authored("theta")
         );
-        let root = census_root("secret", &[("a.jsonl", secret)]);
-        let counted = census(&root, None);
+        let root = census_root(&store, "secret", &[("a.jsonl", secret)]);
+        let counted = census(&store, &root, None);
         assert_eq!(counted, 1);
         assert!(!format!("{counted}").contains("SUPERSECRET"));
     }
@@ -2394,6 +2556,17 @@ mod tests {
 
     fn sample() -> Stream {
         parse(SAMPLE, "t.jsonl", RecordShape::Jsonl).expect("parses")
+    }
+
+    /// A case's scratch directory, made on the disk (where the state root and
+    /// the tally's cache partition live) and in the case's own store (where
+    /// its transcript lives).
+    fn scratch_in(files: &dyn crate::fsio::files::Files, name: &str) -> std::path::PathBuf {
+        let dir = crate::scratch::scratch(name);
+        files
+            .create_dir_all(&dir)
+            .expect("the transcript's directory");
+        dir
     }
 
     /// One record of every shape the backward scans tell apart: an assistant
@@ -2417,7 +2590,8 @@ mod tests {
     /// over — never trusting its entry — when the file shrank or was replaced.
     #[test]
     fn the_incremental_reader_answers_as_a_whole_parse() {
-        let dir = crate::scratch::scratch("transcript-tally");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-tally");
         crate::testing::contain_state(&dir.join("state"));
         let path = dir.join("session.jsonl");
         let whole = |text: &str| parse(text, "t", RecordShape::Jsonl).expect("parses");
@@ -2425,32 +2599,123 @@ mod tests {
         for line in POOL.iter().chain(POOL.iter().rev()) {
             written.push_str(line);
             written.push('\n');
-            std::fs::write(&path, &written).expect("append");
-            let tally = tally_appended(&path, RecordShape::Jsonl).expect("tallies");
+            files.write_at(&path, &written).expect("append");
+            let (tally, _) = tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+            )
+            .expect("tallies");
             let expected = whole(&written);
             assert_eq!(tally.counts(), expected.counts());
             assert_eq!(tally.repeats(), expected.repeats());
             assert_eq!(tally.records(), expected.records());
         }
-        std::fs::write(&path, format!("{written}{{\"type\":\"assi")).expect("half a line");
+        files
+            .write_at(&path, format!("{written}{{\"type\":\"assi"))
+            .expect("half a line");
         assert!(
-            tally_appended(&path, RecordShape::Jsonl).is_none(),
+            tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl
+            )
+            .is_none(),
             "a half-written final line is could-not-look, as a whole parse says"
         );
         let shorter = format!("{}\n", POOL[5]);
-        std::fs::write(&path, &shorter).expect("truncate");
+        files.write_at(&path, &shorter).expect("truncate");
         assert_eq!(
-            tally_appended(&path, RecordShape::Jsonl).map(|tally| tally.counts()),
+            tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl
+            )
+            .map(|(tally, _)| tally.counts()),
             Some(whole(&shorter).counts()),
             "a file shorter than the tallied offset is read from the start"
         );
         let replaced = format!("{}\n{}\n", POOL[6], POOL[0]);
-        std::fs::write(&path, &replaced).expect("replace");
+        files.write_at(&path, &replaced).expect("replace");
         assert_eq!(
-            tally_appended(&path, RecordShape::Jsonl).map(|tally| tally.counts()),
+            tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl
+            )
+            .map(|(tally, _)| tally.counts()),
             Some(whole(&replaced).counts()),
             "another first line is another session, read from the start"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An operator prompt, then a read of `a`, then one of `b` (CLOUD-2967).
+    const READS: [&str; 3] = [
+        r#"{"type":"user","sessionId":"s-1","message":{"role":"user","content":"status?"}}"#,
+        r#"{"type":"assistant","sessionId":"s-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"r1","name":"mcp__remote__list_events","input":{"session_id":"session_a"}}]}}"#,
+        r#"{"type":"assistant","sessionId":"s-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"r2","name":"mcp__remote__get_session","input":{"session_id":"session_b"}},{"type":"tool_use","id":"r3","name":"Bash","input":{"session_id":"session_c"}}]}}"#,
+    ];
+
+    fn reads_of(text: &str) -> ReadSessions {
+        let mut reads = ReadSessions::new();
+        parse(text, "t", RecordShape::Jsonl)
+            .expect("parses")
+            .fold_reads_into(&mut reads);
+        reads
+    }
+
+    fn set(ids: &[&str]) -> ReadSessions {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_read_set_holds_each_session_a_turn_read() {
+        assert_eq!(
+            reads_of(&READS.join("\n")),
+            set(&["session_a", "session_b"]),
+            "a session-reading call adds its id; any other tool does not"
+        );
+    }
+
+    #[test]
+    fn the_read_set_resets_at_an_authored_turn() {
+        let text = format!("{}\n{}", READS.join("\n"), READS[0]);
+        assert_eq!(
+            reads_of(&text),
+            set(&[]),
+            "the operator spoke after the reads"
+        );
+    }
+
+    #[test]
+    fn the_read_set_folds_forward_over_an_appended_tail() {
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-reads");
+        crate::testing::contain_state(&dir.join("state"));
+        let path = dir.join("session.jsonl");
+        let mut written = String::new();
+        for line in READS {
+            written.push_str(line);
+            written.push('\n');
+            files.write_at(&path, &written).expect("append");
+            let (_, reads) = tally_appended(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+            )
+            .expect("tallies");
+            assert_eq!(
+                reads,
+                reads_of(&written),
+                "the fold answers as a whole parse"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2499,7 +2764,8 @@ mod tests {
     /// served for a different file at the same path.
     #[test]
     fn the_tally_entry_follows_the_file_it_covers() {
-        let dir = crate::scratch::scratch("transcript-entry");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-entry");
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
         let whole = |text: &str| {
@@ -2507,32 +2773,49 @@ mod tests {
                 .expect("parses")
                 .counts()
         };
-        let counted = || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|t| t.counts());
-        std::fs::write(&path, POOL[0]).expect("an unterminated line");
+        let counted = || {
+            tally_under(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+                Some(&cache),
+            )
+            .map(|(t, _)| t.counts())
+        };
+        files
+            .write_at(&path, POOL[0])
+            .expect("an unterminated line");
         assert_eq!(counted(), Some(whole(POOL[0])));
-        let label = std::fs::canonicalize(&path).expect("canonical");
+        let label = files.canonicalize(&path).expect("canonical");
         let entry = cache.join("transcript").join(
             blake3::hash(label.to_string_lossy().as_bytes())
                 .to_hex()
                 .as_str(),
         );
-        assert!(!entry.exists(), "no whole line, no entry");
+        assert!(
+            !crate::cache::held(&batten_facts::unit_store::OnDisk, &entry),
+            "no whole line, no entry"
+        );
         let long = format!("{}\n{}\n{}\n", POOL[0], POOL[3], POOL[4]);
-        std::fs::write(&path, &long).expect("append");
+        files.write_at(&path, &long).expect("append");
         assert_eq!(counted(), Some(whole(&long)));
-        assert!(entry.is_file(), "a whole line folded is recorded");
+        assert!(
+            crate::cache::held(&batten_facts::unit_store::OnDisk, &entry),
+            "a whole line folded is recorded"
+        );
         let short = format!("{}\n", POOL[0]);
-        std::fs::write(&path, &short).expect("truncate in place");
+        files.write_at(&path, &short).expect("truncate in place");
         assert_eq!(counted(), Some(whole(&short)), "shorter, same first line");
-        std::fs::write(&path, &long).expect("regrow");
+        files.write_at(&path, &long).expect("regrow");
         assert_eq!(counted(), Some(whole(&long)));
         // Only a unix stat names the inode; elsewhere a same-head replacement
         // is indistinguishable by design.
         if cfg!(unix) {
             let other = dir.join("other.jsonl");
             let replaced = format!("{}\n{}\n{}\n{}\n", POOL[0], POOL[5], POOL[6], POOL[7]);
-            std::fs::write(&other, &replaced).expect("another file");
-            std::fs::rename(&other, &path).expect("replace it at the path");
+            files.write_at(&other, &replaced).expect("another file");
+            files.rename(&other, &path).expect("replace it at the path");
             assert_eq!(
                 counted(),
                 Some(whole(&replaced)),
@@ -2547,17 +2830,29 @@ mod tests {
     /// one entry.
     #[test]
     fn a_first_line_is_compared_past_its_first_kilobyte() {
-        let dir = crate::scratch::scratch("transcript-head-probe");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-head-probe");
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
         let padded = |line: &str| format!("{{\"pad\":\"{}\",{}", "a".repeat(2000), &line[1..]);
-        let counted = || tally_under(&path, RecordShape::Jsonl, Some(&cache)).map(|t| t.counts());
-        std::fs::write(&path, format!("{}\n", padded(POOL[0]))).expect("a session");
+        let counted = || {
+            tally_under(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+                Some(&cache),
+            )
+            .map(|(t, _)| t.counts())
+        };
+        files
+            .write_at(&path, format!("{}\n", padded(POOL[0])))
+            .expect("a session");
         assert!(counted().is_some());
         // Rewritten IN PLACE, so the inode in the entry's key is unchanged and
         // only the first line can tell the two sessions apart.
         let replaced = format!("{}\n{}\n{}\n", padded(POOL[5]), POOL[6], POOL[6]);
-        std::fs::write(&path, &replaced).expect("another session");
+        files.write_at(&path, &replaced).expect("another session");
         assert_eq!(
             counted(),
             Some(
@@ -2570,7 +2865,7 @@ mod tests {
     }
 
     fn attachment(json: &str) -> Attachment {
-        serde_json::from_str(json).expect("an attachment")
+        batten_facts::json::from_str(json).expect("an attachment")
     }
 
     /// Fails by: an empty stream joined in, a separator before the first part,
@@ -2673,7 +2968,7 @@ mod tests {
     #[test]
     fn a_turn_end_alone_records_turns() {
         let mut tally = Tally::default();
-        tally.fold(&Event::TurnEnd(StopReason::EndTurn));
+        tally.fold(1, &Event::TurnEnd(StopReason::EndTurn));
         assert_eq!(
             tally.records(),
             std::collections::BTreeSet::from([Kind::Turns])
@@ -2770,7 +3065,9 @@ mod tests {
         );
         assert_eq!(blocks, digest(r#""a\n{\"type\":\"image\"}""#));
         assert_eq!(
-            result_text(&serde_json::json!([{"type": "text", "text": "a"}, {"type": "image"}])),
+            result_text(
+                &batten_facts::json::json!([{"type": "text", "text": "a"}, {"type": "image"}])
+            ),
             "a\n{\"type\":\"image\"}"
         );
     }
@@ -2779,7 +3076,8 @@ mod tests {
     /// link put anywhere but beside the transcript's.
     #[test]
     fn a_declared_path_is_read_and_its_task_link_sits_beside_it() {
-        let config = |json: &str| serde_json::from_str::<TranscriptConfig>(json).expect("config");
+        let config =
+            |json: &str| batten_facts::json::from_str::<TranscriptConfig>(json).expect("config");
         assert_eq!(
             configured_path(Some(&config(r#"{"path": "t/session.jsonl"}"#))),
             Some(PathBuf::from("t/session.jsonl"))
@@ -2795,13 +3093,21 @@ mod tests {
     /// CLOUD-2315).
     #[test]
     fn a_transcript_is_tallied_where_no_cache_can_be_kept() {
-        let dir = crate::scratch::scratch("transcript-no-cache");
-        std::fs::create_dir_all(&dir).expect("scratch");
+        let files = crate::fsio::files::Memory::new();
+        let dir = scratch_in(&files, "transcript-no-cache");
+        files.create_dir_all_at(&dir).expect("scratch");
         let path = dir.join("session.jsonl");
         let text = format!("{}\n{}\n", POOL[0], POOL[1]);
-        std::fs::write(&path, &text).expect("transcript");
+        files.write_at(&path, &text).expect("transcript");
         assert_eq!(
-            tally_under(&path, RecordShape::Jsonl, None).map(|tally| tally.counts()),
+            tally_under(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &path,
+                RecordShape::Jsonl,
+                None
+            )
+            .map(|(tally, _)| tally.counts()),
             Some(
                 parse(&text, "t", RecordShape::Jsonl)
                     .expect("parses")
@@ -2835,6 +3141,9 @@ mod tests {
                     parse(&part.join("\n"), "t.jsonl", RecordShape::Jsonl)
                         .expect("parses")
                         .fold_into(&mut tally);
+                    // As `tally_under` advances past each complete chunk, so
+                    // the operator line is the file's, not the chunk's.
+                    tally.lines += part.len();
                 }
                 assert_eq!(
                     tally.counts(),
@@ -3033,7 +3342,7 @@ mod tests {
 
     /// The refusals one tool-result record yields, as `(call, finding count)`.
     fn refusals_in(content: &str, is_error: bool) -> Vec<(String, usize)> {
-        let record = serde_json::json!({
+        let record = batten_facts::json::json!({
             "type": "user",
             "sessionId": "s",
             "message": {"role": "user", "content": [{
@@ -3103,20 +3412,22 @@ mod tests {
     fn counting_is_byte_stable_across_two_parses() {
         assert_eq!(sample().counts(), sample().counts());
         assert_eq!(
-            serde_json::to_string(&sample().counts()).unwrap(),
-            serde_json::to_string(&sample().counts()).unwrap()
+            batten_facts::json::to_string(&sample().counts()).unwrap(),
+            batten_facts::json::to_string(&sample().counts()).unwrap()
         );
     }
 
     #[test]
     fn an_absent_or_unconfigured_path_are_different_answers() {
-        let dir = std::env::temp_dir();
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root();
         assert_eq!(
-            resolve(&dir, None, Some(Harness::ClaudeCode)),
+            resolve(&store, &dir, None, Some(Harness::ClaudeCode)),
             Capability::Unconfigured
         );
         assert_eq!(
             resolve(
+                &store,
                 &dir,
                 Some("no-such-transcript-here.jsonl"),
                 Some(Harness::ClaudeCode)
@@ -3136,11 +3447,14 @@ mod tests {
     /// parsed the bytes with the wrong grammar.
     #[test]
     fn an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse() {
-        let dir = std::env::temp_dir().join("batten-transcript-unsurveyed");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), SAMPLE).expect("fixture transcript");
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-unsurveyed");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), SAMPLE)
+            .expect("fixture transcript");
 
-        let resolved = resolve(&dir, Some("s.jsonl"), Some(Harness::Cursor));
+        let resolved = resolve(&store, &dir, Some("s.jsonl"), Some(Harness::Cursor));
         let Capability::Unsurveyed(owes) = resolved else {
             panic!(
                 "an unsurveyed host must not resolve to {}",
@@ -3159,11 +3473,15 @@ mod tests {
     /// host still parse to the same stream they always did.
     #[test]
     fn a_surveyed_harness_still_parses_the_same_bytes() {
-        let dir = std::env::temp_dir().join("batten-transcript-surveyed");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), SAMPLE).expect("fixture transcript");
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-surveyed");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), SAMPLE)
+            .expect("fixture transcript");
 
-        let Capability::Present(stream) = resolve(&dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
+        let Capability::Present(stream) =
+            resolve(&store, &dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
         else {
             panic!("a surveyed host parses its own shape");
         };
@@ -3176,11 +3494,17 @@ mod tests {
     /// and report the zero events that yields as a clean session.
     #[test]
     fn an_unnamed_harness_chooses_no_grammar_at_all() {
-        let dir = std::env::temp_dir().join("batten-transcript-unnamed");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), SAMPLE).expect("fixture transcript");
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-unnamed");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), SAMPLE)
+            .expect("fixture transcript");
 
-        assert_eq!(resolve(&dir, Some("s.jsonl"), None), Capability::Unnamed);
+        assert_eq!(
+            resolve(&store, &dir, Some("s.jsonl"), None),
+            Capability::Unnamed
+        );
         assert_eq!(Capability::Unnamed.as_str(), "unnamed");
     }
 
@@ -3190,9 +3514,11 @@ mod tests {
     /// one that is merely true would send a reader to the wrong one.
     #[test]
     fn an_unsurveyed_harness_outranks_an_absent_file() {
-        let dir = std::env::temp_dir();
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root();
         assert!(matches!(
             resolve(
+                &store,
                 &dir,
                 Some("no-such-transcript-here.jsonl"),
                 Some(Harness::CodexCli)
@@ -3206,19 +3532,44 @@ mod tests {
     /// as facts, which is the whole reason `resolve` is total instead of raising.
     #[test]
     fn an_undecodable_line_resolves_to_unreadable_with_a_pointer() {
-        let dir = std::env::temp_dir().join("batten-transcript-unreadable");
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        std::fs::write(dir.join("s.jsonl"), "{\"type\":\"user\"}\nnot json\n")
+        let store = crate::fsio::files::Memory::new();
+        let dir = memory_root().join("batten-transcript-unreadable");
+        store.create_dir_all_at(&dir).expect("fixture dir");
+        store
+            .write_at(dir.join("s.jsonl"), "{\"type\":\"user\"}\nnot json\n")
             .expect("fixture transcript");
 
         let Capability::Unreadable(pointer) =
-            resolve(&dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
+            resolve(&store, &dir, Some("s.jsonl"), Some(Harness::ClaudeCode))
         else {
             panic!("an undecodable line is neither absent nor present");
         };
         assert!(pointer.contains("s.jsonl:2"), "names the line: {pointer}");
         assert!(!pointer.contains("not json"), "never the line: {pointer}");
         assert_eq!(Capability::Unreadable(pointer).as_str(), "unreadable");
+    }
+
+    /// The torn-append shape (measured on this repository's session): a record
+    /// cut short with the next written onto the same line. Fails by: the whole
+    /// parse aborting (every transcript rule off), the appended record dropped,
+    /// or the torn line not recorded.
+    #[test]
+    fn a_torn_line_is_read_past_and_named() {
+        let body = concat!(
+            "{\"type\":\"user\"}\n",
+            "{\"type\":\"system\",\"content\":[\"a\",\"b{\"type\":\"user\"}\n",
+            "{\"type\":\"user\"}\n",
+        );
+        let stream = parse(body, "s.jsonl", RecordShape::Jsonl).expect("a torn line is read past");
+        assert_eq!(stream.torn, [2]);
+        assert!(
+            parse(
+                "{\"type\":\"user\"}\nnot json\n",
+                "s.jsonl",
+                RecordShape::Jsonl
+            )
+            .is_err()
+        );
     }
 
     #[test]

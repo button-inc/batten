@@ -14,14 +14,14 @@
 //! Prints one line: mode, input bytes, wall ms, peak RSS KiB, digest prefix.
 
 // A measurement program: a failed read is the run's answer, printed and fatal.
-#![allow(clippy::print_stdout, clippy::print_stderr, clippy::expect_used)]
+#![allow(clippy::expect_used)]
 
 use std::io::{BufReader, Read, Write};
 
 const CHUNK: usize = 16 * 1024;
 
 fn peak_rss_kib() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
+    batten::fsio::stream::source_text("/proc/self/status")
         .ok()
         .and_then(|status| {
             status
@@ -52,8 +52,8 @@ fn current(path: &str) -> (u64, String) {
     std::fs::File::open(path)
         .and_then(|mut file| file.read_to_string(&mut text))
         .expect("read");
-    let value: serde_json::Value = serde_json::from_str(&text).expect("parse");
-    let bytes = serde_json::to_vec(&value["tool_response"]).expect("serialize");
+    let value: batten_facts::json::Value = batten_facts::json::from_str(&text).expect("parse");
+    let bytes = batten_facts::json::to_vec(&value["tool_response"]).expect("serialize");
     (
         text.len() as u64,
         blake3::hash(&bytes).to_hex()[..12].to_owned(),
@@ -63,8 +63,9 @@ fn current(path: &str) -> (u64, String) {
 fn reader(path: &str) -> (u64, String) {
     let file = std::fs::File::open(path).expect("open");
     let len = file.metadata().map_or(0, |meta| meta.len());
-    let value: serde_json::Value = serde_json::from_reader(BufReader::new(file)).expect("parse");
-    let bytes = serde_json::to_vec(&value["tool_response"]).expect("serialize");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_reader(BufReader::new(file)).expect("parse");
+    let bytes = batten_facts::json::to_vec(&value["tool_response"]).expect("serialize");
     (len, blake3::hash(&bytes).to_hex()[..12].to_owned())
 }
 
@@ -132,7 +133,7 @@ fn main() {
             .map(|bytes| bytes.len())
             .max()
             .unwrap_or(0);
-        println!("o200k-longest\t{longest} bytes");
+        _ = writeln!(batten::exec::stdout(), "o200k-longest\t{longest} bytes");
         return;
     }
     if mode == "bpe-load" {
@@ -146,7 +147,8 @@ fn main() {
         let counted_at = std::time::Instant::now();
         let tokens = tokenizer.count(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "bpe-load\t{loaded:.1}ms load+first count\t{counted:.2}ms for {tokens} tokens\t{}KiB\tfirst={first}",
             peak_rss_kib()
         );
@@ -167,7 +169,8 @@ fn main() {
         let split_at = std::time::Instant::now();
         let pieces = regex.find_iter(&text).count();
         let split = split_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "o200k-regex\t{compiled:.1}ms compile\t{split:.2}ms for {pieces} pieces\t{}KiB",
             peak_rss_kib()
         );
@@ -183,7 +186,8 @@ fn main() {
         let counted_at = std::time::Instant::now();
         let tokens = batten::o200k::tokens(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "static-load\t{loaded:.2}ms first call\t{counted:.2}ms for {tokens} tokens\t{}KiB\tfirst={first}",
             peak_rss_kib()
         );
@@ -199,7 +203,8 @@ fn main() {
         let counted_at = std::time::Instant::now();
         let tokens = bpe.encode_ordinary(&text).len();
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "o200k-load\t{loaded:.1}ms load\t{counted:.2}ms for {tokens} tokens\t{}KiB",
             peak_rss_kib()
         );
@@ -214,7 +219,8 @@ fn main() {
         other => panic!("unknown mode {other}"),
     };
     let wall = started.elapsed().as_secs_f64() * 1000.0;
-    println!(
+    _ = writeln!(
+        batten::exec::stdout(),
         "{mode}\t{len}\t{wall:.1}ms\t{}KiB\t{digest}",
         peak_rss_kib()
     );

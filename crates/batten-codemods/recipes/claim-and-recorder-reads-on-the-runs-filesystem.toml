@@ -1,0 +1,18 @@
+requires = "^1.16"
+summary = "A claim's receipt and the recorder stores are read, and a claim minted, through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/claim.rs", "crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "claim_text",
+    "claimed_token",
+    "receipt_on_the_same_base",
+    "carried_ids",
+    "mint",
+    "recorder_blocked",
+    "recorder_records",
+    "recorded_stores",
+    "append_all",
+    "crate::claim::claimed_token",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

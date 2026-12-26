@@ -39,22 +39,52 @@
 //! unlanded sets is a separate concern (CLOUD-36, CLOUD-37) that layers on top of
 //! this walk without changing the rule model.
 
+use crate::config_check::rules::RuleExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use clap::ValueEnum;
 use regex::Regex;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::config_check::rules::Declared;
+#[cfg(test)]
+use crate::config_check::rules::Located;
+#[cfg(test)]
+use crate::config_check::rules::validate;
+#[cfg(test)]
+use crate::config_check::rules::validate_composition;
+use crate::config_check::rules::{COLUMN_CENSUS, Declares};
+use crate::config_model::CeilingUnit;
+use crate::config_model::Conserves;
+use crate::config_model::Direction;
+#[cfg(test)]
+use crate::config_model::FieldBound;
+use crate::config_model::GitRead;
+use crate::config_model::NativeGate;
+#[cfg(test)]
+use crate::config_model::ReceiptKey;
+#[cfg(test)]
+use crate::config_model::ReceiptTrigger;
+use crate::config_model::RequireVia;
+#[cfg(test)]
+use crate::config_model::Rewrite;
+use crate::config_model::Rule;
+use crate::config_model::RuleKind;
+#[cfg(test)]
+use crate::config_model::VerdictProgram;
+#[cfg(test)]
+use crate::config_model::preset_name_schema;
 use crate::error::UsageError;
 use crate::findings::{Check, NotObserved, Remediation};
 use crate::identity;
+use crate::preset_catalog::RuleScope;
 use crate::refusal::{Fix, Refusal};
-use crate::severity::{self, AdvisoryTier, ReportLevel, RuleSeverity};
+use crate::selector::glob_match;
+use crate::severity::{self, ReportLevel, RuleSeverity};
+use crate::surface_table::Half;
 
 /// The columns a [`RuleKind::Pipeline`] row may carry — both predicate families
 /// plus the shared remedy (CLOUD-864).
@@ -74,64 +104,9 @@ const PIPELINE_PERMITS: &[&str] = &[
     "interprets",
     "reason",
     "policy_url",
-    "bypass_env",
     "severity",
     "no_retry_reason",
 ];
-
-/// One reference-to-path rewrite for a [`CeilingUnit::TrackedArtifacts`] ceiling
-/// (CLOUD-925).
-///
-/// Both fields are the **consumer's**. A shorthand a repository writes in its own
-/// prompts to name its own files is a property of that repository, so naming
-/// either half in `crates/batten` would be the consumer-specific identifier
-/// non-negotiable rule 1 forbids — the same split
-/// [`crate::budget::EmbeddedDecl`] already makes for a config key it counts.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Rewrite {
-    /// The reference shape, as a regular expression over one candidate token.
-    /// Capture groups are available to `path`.
-    pub reference: String,
-    /// The repository-relative path the reference names, with `$1`-style
-    /// references to `reference`'s capture groups.
-    pub path: String,
-}
-
-/// What a [`Rule::max`] ceiling counts over its declared projection (CLOUD-925).
-///
-/// Two units rather than one, because `fanout-guard`'s two conjuncts measure the
-/// same bytes and differ in the *subject* of the cap: the prompt's own size, and
-/// how many tracked artifacts it names. A single unit would have forced one of
-/// them into a second rule kind.
-///
-/// **The unit cannot be inferred from the projection**, which is why this is a
-/// column rather than a derivation: one prompt has both a token count and a
-/// manifest count, and a row has to say which one it is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum CeilingUnit {
-    /// Estimated tokens over the projection, via [`crate::budget::estimate_tokens`].
-    ///
-    /// **The same estimator the file-set budget uses**, not a second one: CLOUD-925
-    /// §1 requires one authority for what a ceiling is, so a per-call cap must not
-    /// arrive with its own arithmetic. `free` — the bytes are already decoded.
-    Tokens,
-    /// How many **tracked** repository artifacts the projection names.
-    ///
-    /// The reading manifest: path-shaped tokens intersected with the tracked set,
-    /// plus resolvable memory references. Tracked is the whole of it — a spawn
-    /// naming a path this repository does not carry is naming nothing it can be
-    /// made to read, so it does not count, and a URL or a branch name drops out
-    /// by construction rather than by an allowlist somebody has to tune.
-    ///
-    /// **This unit is the one that acquires.** It needs the tracked set, which is
-    /// a property of a checkout and not of the envelope, so it is resolved at the
-    /// boundary and reaches [`crate::hook::adjudicate`] as a fact — never opened
-    /// from inside the decision, which stays pure.
-    TrackedArtifacts,
-}
 
 /// The columns a [`RuleKind::Shape`] row may carry.
 ///
@@ -168,11 +143,16 @@ const SHAPE_PERMITS: &[&str] = &[
     // precondition row, where the same bytes would silently stop demanding a
     // receipt.
     "unless_contains",
+    // CLOUD-2669: one whole argv word, by anchored expression. `unless_word`
+    // switches a deny off, so it is `shape` only for `unless_contains`'s reason.
+    "word",
+    "unless_word",
+    // CLOUD-2662: an event the engine resolves on every route it knows.
+    "on",
     "require_via",
     "requires_key",
     "base",
     "policy_url",
-    "bypass_env",
     "severity",
     "no_retry_reason",
 ];
@@ -187,6 +167,8 @@ const SHAPE_PERMITS: &[&str] = &[
 const RECEIPT_PERMITS: &[&str] = &[
     "pattern",
     "tool",
+    // CLOUD-2662: the third selector, an event rather than a spelling.
+    "on",
     "checks",
     "checks_any",
     "key",
@@ -215,245 +197,9 @@ const RECEIPT_PERMITS: &[&str] = &[
     "reason",
     "contains",
     "policy_url",
-    "bypass_env",
     "severity",
     "no_retry_reason",
 ];
-
-/// The kind of predicate a [`Rule`] applies to its matched files.
-///
-/// Serialized as a lowercase `kind = "..."` token in `batten.toml`. Marked
-/// `#[non_exhaustive]` because the engine is designed to grow kinds (the dynamic
-/// `command` kind is CLOUD-89) without that being a breaking change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum RuleKind {
-    /// A static banned shape, one line at a time. Every line of a matched file
-    /// that carries the banned shape is a finding, unless `exclude` takes it
-    /// back out. The check is inspection-only.
-    ///
-    /// The shape is either the literal `pattern` or the expression `regex` —
-    /// exactly one, never both (CLOUD-283). The literal is the common case and
-    /// the readable one; the expression is for a predicate that genuinely is a
-    /// shape, such as a flag cluster judged by its letters.
-    Forbid,
-    /// A dynamic check: run the `check` template and treat its exit code as the
-    /// predicate — `0` passes, non-zero is a violation. The sanctioned escape
-    /// hatch for rules no static shape can express.
-    ///
-    /// The kind carries house style §9's **`check`/`fix` duality**: `check` is
-    /// the inspection-only gate and the only side enforcement ever runs, `fix`
-    /// is the optional mutating half. The duality is a contract with the config
-    /// author that Batten cannot verify — an arbitrary command declared as a
-    /// check may still write — so it governs how a rule is *authored* and never
-    /// licenses the verb that runs it to claim `read`.
-    ///
-    /// It is an **exit-code predicate, not a judge** (CLOUD-93): the command's
-    /// output is never parsed for meaning. Because it executes a process
-    /// declared in `batten.toml`, it runs only on the non-`read` surface (§5,
-    /// CLOUD-170).
-    Command,
-    /// A banned **command shape**: the mediated call `batten hook` is
-    /// adjudicating matches `pattern` read as an effective program plus the
-    /// adjacent words that must follow it.
-    ///
-    /// Distinct from [`RuleKind::Command`], which *runs* a declared command.
-    /// This one runs nothing — it is a string match over a command line the
-    /// host handed us, so it cannot spawn and stays on the read-safe surface.
-    Shape,
-    /// A **count that may only move one way** (CLOUD-55): the total occurrences
-    /// of `pattern` across files matching `glob`, compared between a base rev
-    /// and the working tree, must not move in the banned `direction`.
-    ///
-    /// The counted shape is `pattern` or `regex`, exactly one, as for
-    /// [`RuleKind::Forbid`]. The expression is for a token one literal cannot
-    /// spell: an attribute is counted wherever it is indented and in every form
-    /// it takes, while a prose mention of it is not (CLOUD-2059).
-    ///
-    /// The kind exists because the property worth gating on a test suite is not
-    /// immutability — tests are edited every day, so a protected path would
-    /// block writing them — but *direction of change*. That is the same shape
-    /// `trust.rs` already encodes for config: which way is weakening is a
-    /// property of the key.
-    ///
-    /// Counted in **aggregate per rule**, never per file: a test moved between
-    /// two files matching the glob changes nothing, so renames and
-    /// consolidations that preserve the suite are clean with no rename tracking.
-    /// The price is that the finding names counts rather than locations, and
-    /// `git diff` answers *where*.
-    Ratchet,
-    /// A mediated call that requires a **verification receipt** to be valid
-    /// before it is allowed (CLOUD-312, over CLOUD-203's receipt store).
-    ///
-    /// Distinct from [`RuleKind::Shape`], which refuses a command outright:
-    /// this one refuses a command *whose precondition has not been proved*, and
-    /// the same command is allowed the moment the receipt exists. The predicate
-    /// is [`crate::receipt::validity`] — already total and fail-closed — so this
-    /// kind adds a trigger and a refusal, never a second opinion about what a
-    /// valid receipt is.
-    ///
-    /// The verdicts are resolved at the hook's boundary and handed to the
-    /// adjudicator as data, because adjudication is contractually pure. That is
-    /// the same split the bypass hatch already uses.
-    Receipt,
-    /// A mediated call whose **exit status is discarded by the structure it sits
-    /// in** (CLOUD-443).
-    ///
-    /// Distinct from [`RuleKind::Shape`] by what it reads, not by severity. A
-    /// shape row matches a program and its adjacent words; this one is about what
-    /// SURROUNDS the command — what its status is handed to (a pipe), what
-    /// replaces it (a following `;` or `||` element), and whether it was detached
-    /// (`nohup`, a trailing `&`). Those are properties of the operators between
-    /// segments, which the parser used to discard, so no amount of word matching
-    /// could express them.
-    ///
-    /// Every shape it denies **fails green** — exit 0 with plausible output —
-    /// which is why noticing them repeatedly did not stop them. `&&` is
-    /// deliberately not among them: it short-circuits, so a failure still
-    /// propagates and there is no false green to refuse.
-    ///
-    /// The row carries the two tables the predicate is defined over: which
-    /// programs are verdict-bearing (`verdict`) and which stages substitute
-    /// output for status (`filters`). Both are the consumer's — one repository's
-    /// build command is another's irrelevance — so the crate names neither.
-    Pipeline,
-    /// A **model-validated** rule (CLOUD-56): hand the row's `criteria` and the
-    /// admitted classes of its matched files to the command in `[judge].run`,
-    /// and read that command's exit code.
-    ///
-    /// The kind exists for the predicates no static shape can express — "this
-    /// test asserts behaviour, not a tautology" — and it is the one kind whose
-    /// outcome is **advisory-only and structurally unable to block** (house
-    /// style §0.3; the 2026-08-07 evidence base measured model judges at AUROC
-    /// ≤0.65 on false-success detection, so a judge verdict may inform and never
-    /// gate).
-    ///
-    /// "Structurally" is literal, and it is why this variant looks unfinished
-    /// next to the others: a judge outcome **never becomes a [`Finding`]**.
-    /// `run_rule` cannot produce one — the row is `allow`, which that walker
-    /// already skips — so [`any_blocking`] and `--fail-on-warning` have nothing
-    /// to see. Blocking is not forbidden here, it is unrepresentable.
-    ///
-    /// Distinct from [`RuleKind::Command`], which also runs something and reads
-    /// an exit code: that one is an *exit-code predicate* whose command is a
-    /// gate, and its findings deny. This one's command consults a model, and its
-    /// findings advise. The gate/judge line (CLOUD-93) is exactly this pair.
-    Judge,
-    /// A **credential in the tree** (CLOUD-59): run the pinned secret scanner
-    /// over the matched paths and turn each match into a pointer.
-    ///
-    /// The kind exists because [`RuleKind::Forbid`] bans literals named in
-    /// advance, and a credential is the banned shape nobody can enumerate — so a
-    /// committed secret passes every other gate this engine has. Detection is
-    /// adopted prior art; what this kind owns is **containment**, in
-    /// [`crate::secrets`].
-    ///
-    /// Distinct from [`RuleKind::Command`], which could run the same binary and
-    /// could not express this: a command rule's contract is the exit code alone,
-    /// with both child streams nulled, so it yields one batch verdict per glob —
-    /// no per-secret `path:line`, no per-secret identity, and nothing to key.
-    /// Reading the scanner's output is precisely what makes this kind different,
-    /// and precisely what makes it dangerous: the scanner prints the byte it
-    /// matched. Every span is opaque from the parse boundary onward
-    /// ([`crate::identity::SecretSpan`]), and [`Finding`] has no field one could
-    /// occupy, so pointer-only output is structural rather than a property of
-    /// the renderer.
-    Secrets,
-    /// Address a node in a structured document and compare it to a literal
-    /// (CLOUD-772).
-    ///
-    /// The kind that turns a parsed document into policy. It reads a file the
-    /// `glob` selects, parses it as the declared `format`, walks to `node`, and
-    /// reports when the value there is not `pattern`. What it never does is name
-    /// an artifact: `format` and `node` are the consumer's, so a rule over a
-    /// workflow file and a rule over a package manifest are the same code
-    /// (non-negotiable rule 1).
-    ///
-    /// Three-valued (CLOUD-757), which is the whole reason it exists. A file
-    /// that does not parse is **could not look** and is reported, never silently
-    /// clean — an extraction that returns nothing reading as agreement is the
-    /// live failure mode of every hand-rolled reader this replaces.
-    Document,
-    /// A **registered policy module** evaluated over the resolved fact set
-    /// (CLOUD-647, CLOUD-689): the module contributes denials, and decides
-    /// nothing else.
-    ///
-    /// The kind exists because the rule table is a flat loop — no row consumes
-    /// another's verdict — so a predicate over *relationships* between facts is
-    /// not expressible as a row at all. The layer this engine is absorbing shows
-    /// what that costs: 57 of 126 tasks compose over a sibling's exit code, a
-    /// three-state channel that forces every consumer to re-derive the
-    /// producer's structure.
-    ///
-    /// **Admitted to [`RuleScope::MediatedCall`], which is the whole point**, and
-    /// admitted on [`Authority::Supplied`] rather than by exception. A
-    /// [`RuleKind::Command`] row spawns a process that can read any file and
-    /// reach the network; a module evaluated over `Facts` sees the fields the
-    /// boundary resolved and acquires nothing. The fact set *is* the bound, which
-    /// is why it had to exist before this kind could (CLOUD-763).
-    ///
-    /// **Deny-only, and that is structural.** Only the module's `deny` set is
-    /// read; there is no spelling for an allow that overrides a TOML deny. That
-    /// preserves §8's raise-only invariant *and* removes the allow/deny
-    /// contradiction class by construction, leaving nothing for a consumer to
-    /// get wrong in the direction that weakens a gate.
-    ///
-    /// The module is **registered**, never discovered: `module` names it in the
-    /// one committed authority. §8 forbids the upward directory walk and the
-    /// `conf.d` merge — that is, implicit discovery — and naming each module in
-    /// the authority is the opposite of both. Globbing a policy directory would
-    /// be the thing §8 refuses.
-    Policy,
-    /// **Every cited token resolves to a key of a declared `[[register]]`**
-    /// (CLOUD-2005): the predicate a consumer otherwise hand-writes per citation
-    /// shape, measured at 94.6 s for one policy row whose joins rescanned every
-    /// register row per row.
-    ///
-    /// The join is the engine's, in [`crate::register::resolve`]: a map probe per
-    /// citation, never a rescan, so the cost is linear in citations plus keys.
-    /// The row's [`Rule::cites`] names the register and the citer; the citer's
-    /// paths come from the row's `glob` unless it cites another register.
-    ///
-    /// Deny-only and pointer-only: rule id, citer `path:line` or path, and the
-    /// register id. A register that could not be built is could-not-look and is
-    /// reported as such, never as an empty set.
-    Reference,
-    /// **One of the engine's compiled mediated-call gates, enabled and graded by
-    /// a row** (CLOUD-2291): [`Rule::gate`] names which.
-    ///
-    /// The predicate is the engine's, never the row's — the row says only
-    /// whether the gate runs and at what severity. The verdict strings are the
-    /// gate's own and do not change, so every route, waiver and `policy explain`
-    /// that names one keeps working; the row `id` is the rule id only.
-    ///
-    /// **A gate with no row runs at `deny`**, and only `severity = "allow"`
-    /// switches one off. A config predating the kind keeps its gates, and no
-    /// added row can lower a gate it does not name; a row grading one below
-    /// `deny` is a weakening `config lint` reports, and only the committed
-    /// authority may carry one.
-    Native,
-}
-
-// Declared through `token_enum!` (CLOUD-2442). `ALL`'s order is the order the
-// mediated chain runs the gates.
-token_enum! {
-    serde
-    /// The compiled gates a [`RuleKind::Native`] row may enable (CLOUD-2291).
-    #[derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-    )]
-    #[non_exhaustive]
-    pub enum NativeGate by as_str {
-        /// A `git reset` that would discard commits no ref holds (CLOUD-462).
-        DestructiveReset => "destructive-reset",
-        /// A second copy of a one-per-clone task (CLOUD-438).
-        Singleton => "singleton",
-        /// A config row changed by a context that has not read its history
-        /// (CLOUD-2144).
-        History => "history",
-    }
-}
 
 /// The severity `rules` grade `gate` at (CLOUD-2291): the strongest `native` row
 /// naming it, or `deny` where none does.
@@ -470,7 +216,19 @@ pub fn native_grade(rules: &[Rule], gate: NativeGate) -> RuleSeverity {
         .filter(|rule| rule.kind == RuleKind::Native && rule.gate == Some(gate))
         .map(Rule::severity)
         .max()
-        .unwrap_or(RuleSeverity::Deny)
+        .unwrap_or(absent_grade(gate))
+}
+
+/// The grade of a gate no row names: `deny`, so no addition lowers a gate it
+/// does not name, EXCEPT `repository-reach` (CLOUD-2672), which is `allow` until
+/// a row arms it. A session spanning several repositories is the ordinary case
+/// on every host that documents one, so a default-on gate would refuse it in
+/// every consumer.
+fn absent_grade(gate: NativeGate) -> RuleSeverity {
+    match gate {
+        NativeGate::RepositoryReach => RuleSeverity::Allow,
+        _ => RuleSeverity::Deny,
+    }
 }
 
 /// The columns a [`RuleKind::Reference`] row accepts (CLOUD-2005): its `cites`
@@ -560,45 +318,18 @@ pub const fn admissible_at_mediated_call(authority: Authority) -> bool {
     !authority.is_ambient()
 }
 
-impl RuleKind {
+/// `RuleKind` behaviour that belongs to this module's layer, not the type's (CLOUD-2793).
+pub trait RuleKindExt: Sized {
     /// Every kind the engine knows, so the partitions below are total.
     ///
     /// A new variant must be added here or [`tests::all_covers_every_kind`]
     /// fails — which is what keeps [`RuleKind::carries_ambient_authority`] from silently
     /// defaulting a spawning kind to "safe".
-    pub const ALL: &'static [RuleKind] = &[
-        RuleKind::Forbid,
-        RuleKind::Command,
-        RuleKind::Shape,
-        RuleKind::Ratchet,
-        RuleKind::Receipt,
-        RuleKind::Pipeline,
-        RuleKind::Judge,
-        RuleKind::Secrets,
-        RuleKind::Document,
-        RuleKind::Policy,
-        RuleKind::Reference,
-        RuleKind::Native,
-    ];
+    const ALL: &'static [RuleKind];
 
     /// The stable lowercase token used in config and machine output (§6).
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            RuleKind::Forbid => "forbid",
-            RuleKind::Command => "command",
-            RuleKind::Shape => "shape",
-            RuleKind::Ratchet => "ratchet",
-            RuleKind::Receipt => "receipt",
-            RuleKind::Pipeline => "pipeline",
-            RuleKind::Judge => "judge",
-            RuleKind::Secrets => "secrets",
-            RuleKind::Document => "document",
-            RuleKind::Policy => "policy",
-            RuleKind::Reference => "reference",
-            RuleKind::Native => "native",
-        }
-    }
+    fn as_str(&self) -> &'static str;
 
     /// What this kind may reach beyond the inputs the boundary handed it
     /// (CLOUD-763).
@@ -628,7 +359,124 @@ impl RuleKind {
     /// cross product, and it is **strictly stronger** than the spawn-only pin it
     /// replaces: [`Authority::Acquires`] passes "does it spawn?" and fails this.
     #[must_use]
-    pub const fn authority(self) -> Authority {
+    fn authority(self) -> Authority;
+
+    /// Whether this kind may reach beyond its supplied inputs at all.
+    ///
+    /// The `scopes` predicate and `run_static`'s refusal both read this and
+    /// nothing else, so "which kinds are excluded from the mediated call" and
+    /// "which kinds `batten check` refuses" cannot drift apart.
+    #[must_use]
+    fn carries_ambient_authority(self) -> bool;
+
+    /// The columns this kind cannot load without.
+    #[must_use]
+    fn requires(self) -> &'static [&'static str];
+
+    /// Whether this kind's predicate **decides** the question it claims to
+    /// answer, or only approximates it (CLOUD-331).
+    ///
+    /// The bar to block is decidability against a declared OBJECT, not mere
+    /// computability. A rule can be perfectly deterministic and still be an
+    /// approximation, because the question it is asked is open-ended: `CodeShield`
+    /// is Semgrep and regex with no model in the loop, and its measured recall
+    /// is 0.79 — so 21% of what it looks for passes silently while a
+    /// computability test admits it as blocking.
+    ///
+    /// **The classification is authored, and that is the honest bound on it.**
+    /// What the mechanism buys is that the claim is written down per kind, in
+    /// one place, and that violating it is a failure rather than a design drift.
+    ///
+    /// **Absence fails safe to `Approximating`** — the same reading
+    /// [`crate::effect::Effect::Ask`] gives an unlisted command. A Rust `match`
+    /// has no absent arm, so that default lives where a kind can actually be
+    /// missing: [`decidability_of`], over a finding whose owning row cannot be
+    /// resolved.
+    #[must_use]
+    fn decidability(self) -> Decidability;
+
+    /// Every column this kind accepts — a superset of [`RuleKind::requires`].
+    ///
+    /// Anything outside this set is a usage error rather than an ignored key: a
+    /// `glob` on a shape rule selects files a shape rule never reads, so
+    /// accepting it would let a reviewer believe a rule is scoped when it is not.
+    #[must_use]
+    /// Whether a `fix` on this kind is executed at the mediated boundary
+    /// (CLOUD-1639).
+    ///
+    /// **The kinds that reach `crate::hook`.** `fix` lived on `Command` alone,
+    /// which is a TREE-scope check kind — so the repair column sat on the one
+    /// kind that never sees a call, and `run_all` refused it outright because
+    /// nothing there could run it. These three DO see a call, and the boundary
+    /// runs their repair under the raised class's
+    /// [`crate::preset_catalog::Applicability`].
+    ///
+    /// A match with no wildcard: a kind added later is a compile error here
+    /// rather than one silently answered `false`, which would be a repair a
+    /// consumer declared and nothing ran — the exact false green `run_all`'s
+    /// refusal exists to prevent.
+    fn repairs_at_the_boundary(self) -> bool;
+
+    #[must_use]
+    fn permits(self) -> &'static [&'static str];
+
+    /// The scopes this kind may declare.
+    ///
+    /// The pairing is what makes the scope key a real router rather than a label:
+    /// a file kind scoped to the mediated call, or a shape kind scoped to the
+    /// tree, would be a rule that no surface ever evaluates — present, inert, and
+    /// reading as covered.
+    #[must_use]
+    fn scopes(self) -> &'static [RuleScope];
+
+    /// What evaluating this kind costs, and the narrowest surface it may be
+    /// evaluated on (CLOUD-757's two axes, CLOUD-773's composition input).
+    ///
+    /// Stated per kind rather than inferred, for [`RuleKind::carries_ambient_authority`]'s
+    /// reason: a kind that lands unclassified would compose as whatever the
+    /// default happened to be, and the cheap default is the one direction the
+    /// mistake is expensive in. This is the value [`Rule::derives`] publishes and
+    /// [`Rule::reads`] is judged against — a reference that would make the
+    /// reading rule more expensive or narrower than it declares is refused at
+    /// load rather than answering from a fact that was never resolvable there.
+    #[must_use]
+    fn fact_class(self, scope: RuleScope) -> crate::facts::Class;
+}
+
+impl RuleKindExt for RuleKind {
+    const ALL: &'static [RuleKind] = &[
+        RuleKind::Forbid,
+        RuleKind::Command,
+        RuleKind::Shape,
+        RuleKind::Ratchet,
+        RuleKind::Receipt,
+        RuleKind::Pipeline,
+        RuleKind::Judge,
+        RuleKind::Secrets,
+        RuleKind::Document,
+        RuleKind::Policy,
+        RuleKind::Reference,
+        RuleKind::Native,
+    ];
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            RuleKind::Forbid => "forbid",
+            RuleKind::Command => "command",
+            RuleKind::Shape => "shape",
+            RuleKind::Ratchet => "ratchet",
+            RuleKind::Receipt => "receipt",
+            RuleKind::Pipeline => "pipeline",
+            RuleKind::Judge => "judge",
+            RuleKind::Secrets => "secrets",
+            RuleKind::Document => "document",
+            RuleKind::Policy => "policy",
+            RuleKind::Reference => "reference",
+            RuleKind::Native => "native",
+        }
+    }
+
+    fn authority(self) -> Authority {
         match self {
             // `Ratchet` reaches git plumbing, which is a *process* — and still
             // `Supplied`, because the invocations are fixed literals in this
@@ -670,19 +518,11 @@ impl RuleKind {
         }
     }
 
-    /// Whether this kind may reach beyond its supplied inputs at all.
-    ///
-    /// The `scopes` predicate and `run_static`'s refusal both read this and
-    /// nothing else, so "which kinds are excluded from the mediated call" and
-    /// "which kinds `batten check` refuses" cannot drift apart.
-    #[must_use]
-    pub const fn carries_ambient_authority(self) -> bool {
+    fn carries_ambient_authority(self) -> bool {
         self.authority().is_ambient()
     }
 
-    /// The columns this kind cannot load without.
-    #[must_use]
-    pub const fn requires(self) -> &'static [&'static str] {
+    fn requires(self) -> &'static [&'static str] {
         match self {
             // `pattern` is deliberately absent: `forbid` requires exactly one of
             // `pattern` or `regex`, and this list cannot express "one of"
@@ -823,27 +663,7 @@ impl RuleKind {
         }
     }
 
-    /// Whether this kind's predicate **decides** the question it claims to
-    /// answer, or only approximates it (CLOUD-331).
-    ///
-    /// The bar to block is decidability against a declared OBJECT, not mere
-    /// computability. A rule can be perfectly deterministic and still be an
-    /// approximation, because the question it is asked is open-ended: `CodeShield`
-    /// is Semgrep and regex with no model in the loop, and its measured recall
-    /// is 0.79 — so 21% of what it looks for passes silently while a
-    /// computability test admits it as blocking.
-    ///
-    /// **The classification is authored, and that is the honest bound on it.**
-    /// What the mechanism buys is that the claim is written down per kind, in
-    /// one place, and that violating it is a failure rather than a design drift.
-    ///
-    /// **Absence fails safe to `Approximating`** — the same reading
-    /// [`crate::effect::Effect::Ask`] gives an unlisted command. A Rust `match`
-    /// has no absent arm, so that default lives where a kind can actually be
-    /// missing: [`decidability_of`], over a finding whose owning row cannot be
-    /// resolved.
-    #[must_use]
-    pub const fn decidability(self) -> Decidability {
+    fn decidability(self) -> Decidability {
         match self {
             // THE ONE APPROXIMATING KIND, and it is the archetype: a judge
             // returns a model's opinion, which is CLOUD-93's rejection arriving
@@ -883,27 +703,7 @@ impl RuleKind {
         }
     }
 
-    /// Every column this kind accepts — a superset of [`RuleKind::requires`].
-    ///
-    /// Anything outside this set is a usage error rather than an ignored key: a
-    /// `glob` on a shape rule selects files a shape rule never reads, so
-    /// accepting it would let a reviewer believe a rule is scoped when it is not.
-    #[must_use]
-    /// Whether a `fix` on this kind is executed at the mediated boundary
-    /// (CLOUD-1639).
-    ///
-    /// **The kinds that reach `crate::hook`.** `fix` lived on `Command` alone,
-    /// which is a TREE-scope check kind — so the repair column sat on the one
-    /// kind that never sees a call, and `run_all` refused it outright because
-    /// nothing there could run it. These three DO see a call, and the boundary
-    /// runs their repair under the raised class's
-    /// [`crate::verdict::Applicability`].
-    ///
-    /// A match with no wildcard: a kind added later is a compile error here
-    /// rather than one silently answered `false`, which would be a repair a
-    /// consumer declared and nothing ran — the exact false green `run_all`'s
-    /// refusal exists to prevent.
-    pub const fn repairs_at_the_boundary(self) -> bool {
+    fn repairs_at_the_boundary(self) -> bool {
         match self {
             // `policy` AND ONLY `policy`, AND THE FIXTURE IS WHAT NARROWED IT.
             //
@@ -937,8 +737,7 @@ impl RuleKind {
         }
     }
 
-    #[must_use]
-    pub const fn permits(self) -> &'static [&'static str] {
+    fn permits(self) -> &'static [&'static str] {
         match self {
             // `verbatim` narrows a hashed span, so only the kind that hashes one
             // accepts it: a `verbatim` on a command rule would name a
@@ -994,6 +793,12 @@ impl RuleKind {
                 // trees — see the column's own doc for why that asymmetry is
                 // forced rather than chosen.
                 "admits_with",
+                // CLOUD-2663: the token measure `policy budget` uses, as the
+                // counted unit in place of `pattern` or `regex`; exactly one of the
+                // three is refused in `validate_forbid_predicate`.
+                "counts",
+                // CLOUD-2663: each matched file judged against its own base count.
+                "per_file",
                 "reason",
                 "policy_url",
                 "no_fix_reason",
@@ -1082,6 +887,7 @@ impl RuleKind {
                 "invocation_sources",
                 "uses",
                 "use_sources",
+                "unit_sources",
                 // CLOUD-1167. A declared READ like the four above, and the only
                 // one whose subject lives outside the repository — which is why
                 // it is permitted on this kind alone: `check` is bounded by the
@@ -1093,14 +899,6 @@ impl RuleKind {
                 "identity_key",
                 "reason",
                 "policy_url",
-                // Permitted because this kind takes BOTH scopes: a
-                // `mediated-call` policy row denies through the same channel a
-                // `shape` row does, so it owes the same findable hatch. On a
-                // `tree`-scoped row it names nothing and costs nothing —
-                // `check` is read-only and has no mediation to suppress, which
-                // is the same reason `deny_text` is `hook`'s and not
-                // `Refusal`'s.
-                "bypass_env",
                 // CLOUD-1049's second half. The EXTENSION decides a declared
                 // path's format wherever it can, and this says what to do where
                 // it cannot: a `staged` path whose extension no `Format` owns is
@@ -1129,14 +927,7 @@ impl RuleKind {
         }
     }
 
-    /// The scopes this kind may declare.
-    ///
-    /// The pairing is what makes the scope key a real router rather than a label:
-    /// a file kind scoped to the mediated call, or a shape kind scoped to the
-    /// tree, would be a rule that no surface ever evaluates — present, inert, and
-    /// reading as covered.
-    #[must_use]
-    pub const fn scopes(self) -> &'static [RuleScope] {
+    fn scopes(self) -> &'static [RuleScope] {
         match self {
             // `Document` is `Tree` alone, and that pairing is `facts::DOCUMENT`
             // read back: the fact's narrowest surface is `facts::Surface::Check`,
@@ -1178,18 +969,7 @@ impl RuleKind {
         }
     }
 
-    /// What evaluating this kind costs, and the narrowest surface it may be
-    /// evaluated on (CLOUD-757's two axes, CLOUD-773's composition input).
-    ///
-    /// Stated per kind rather than inferred, for [`RuleKind::carries_ambient_authority`]'s
-    /// reason: a kind that lands unclassified would compose as whatever the
-    /// default happened to be, and the cheap default is the one direction the
-    /// mistake is expensive in. This is the value [`Rule::derives`] publishes and
-    /// [`Rule::reads`] is judged against — a reference that would make the
-    /// reading rule more expensive or narrower than it declares is refused at
-    /// load rather than answering from a fact that was never resolvable there.
-    #[must_use]
-    pub const fn fact_class(self, scope: RuleScope) -> crate::facts::Class {
+    fn fact_class(self, scope: RuleScope) -> crate::facts::Class {
         use crate::facts::{Class, Cost, Surface};
         match self {
             // Reads matched files, on the tree surface. `Ratchet` adds fixed git
@@ -1256,2799 +1036,54 @@ impl RuleKind {
     }
 }
 
-/// Which file domain a rule evaluates over — *where a rule looks*, never what a
-/// match does (CLOUD-61).
-///
-/// Scope and severity are two independent keys on a [`Rule`], deliberately: the
-/// question "which files does this gate watch" and the question "what happens
-/// when it matches" ([`RuleSeverity`]) are different axes, and conflating them
-/// is the config bug this type makes inexpressible. Neither vocabulary
-/// deserializes as the other, so a severity token in the `scope` key (or the
-/// reverse) is a usage error (exit `1`), never a silent reinterpretation.
-///
-/// Marked `#[non_exhaustive]` like [`RuleKind`]: the git change-set / protected
-/// / unlanded domains (CLOUD-36, CLOUD-37) slot in as new variants without a
-/// breaking change. The default is pinned as data —
-/// [`tests::scope_default_is_pinned`] asserts it — so it is an explicit,
-/// per-field default rather than an implicit fallback buried in code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum RuleScope {
-    /// The whole working tree: every file the walk yields. The pinned default.
-    #[default]
-    Tree,
-    /// The single command `batten hook` is adjudicating — not a file domain at
-    /// all, which is why a rule declaring it reads no `glob`.
-    ///
-    /// Spelled `mediated_call` rather than `command` on purpose: `command` is
-    /// already a [`RuleKind`] token meaning "run this", and one word meaning two
-    /// unrelated things across two keys is the cross-vocabulary confusion
-    /// [`tests::severity_and_scope_vocabularies_do_not_cross`] exists to prevent.
-    MediatedCall,
+use crate::sink::Sink;
+#[cfg(test)]
+use crate::sink::SinkKey;
+
+/// Each rule that declares a sink, as its id and that sink: what `sink`'s
+/// store questions take, so the store never needs the whole `Rule`.
+fn declared_sinks(rules: &[Rule]) -> impl Iterator<Item = (&str, &Sink)> {
+    rules
+        .iter()
+        .filter_map(|rule| Some((rule.id.as_str(), rule.produces.as_ref()?)))
 }
 
-impl RuleScope {
-    /// Every scope the engine knows, so vocabulary tests stay total.
-    pub const ALL: &'static [RuleScope] = &[RuleScope::Tree, RuleScope::MediatedCall];
-
-    /// The stable lowercase token used in config and machine output (§6).
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            RuleScope::Tree => "tree",
-            RuleScope::MediatedCall => "mediated_call",
-        }
+/// What earlier runs produced for the keys this rule set's sinks declare,
+/// read through the run's filesystem. Empty when no rule declares a sink —
+/// the guard `run`'s comment on `produced` explains — or outside a checkout
+/// (could-not-look over the whole store); an unreadable record is an error.
+fn produced_records(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> std::io::Result<BTreeMap<String, String>> {
+    if !crate::sink::any_declared(declared_sinks(rules)) {
+        return Ok(BTreeMap::new());
     }
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
+        return Ok(BTreeMap::new());
+    };
+    // The branch is a second read, so it is resolved only when a sink is
+    // keyed by one — the economy `receipt::verdicts` already states.
+    let branch = if crate::sink::any_branch_keyed(declared_sinks(rules)) {
+        crate::git::current_branch(env, root).ok().flatten()
+    } else {
+        None
+    };
+    crate::sink::store(
+        files,
+        &git_dir,
+        &crate::sink::declared_records(declared_sinks(rules), branch.as_deref()),
+    )
 }
 
-/// The published schema for [`Rule::preset`]: a string constrained to the
-/// **embedded** preset names (CLOUD-836 §4).
-///
-/// Generated from [`crate::policy::preset_names`] rather than written out, so
-/// the schema and the binary cannot disagree about what may be enabled. A
-/// hand-maintained enum here would be a second authority over the same set, and
-/// the failure mode is the quiet one: an editor accepting a name the loader then
-/// refuses, or refusing one it accepts.
-fn preset_name_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let _ = generator;
-    let names: Vec<serde_json::Value> = crate::policy::preset_names()
-        .into_iter()
-        .map(|name| serde_json::Value::String(name.to_owned()))
-        .collect();
-    schemars::json_schema!({
-        "type": ["string", "null"],
-        "enum": names,
-    })
-}
+// Housed in `crate::facts` (CLOUD-2789), which reads it too; the path here is
+// unchanged.
+use crate::facts::selects_tool_name;
 
-/// One declarative rule from `batten.toml`'s `[[rule]]` array.
-///
-/// `deny_unknown_fields` keeps the surface narrow (§8): a mistyped key is a hard
-/// error, never a silently ignored setting that disables a gate. The struct is
-/// flat rather than an enum with `#[serde(flatten)]` precisely so this guarantee
-/// holds — `flatten` silently defeats `deny_unknown_fields`.
-/// `severity` is required by every kind but `judge`, which is refused it
-/// (CLOUD-445). The field is an `Option` so a judge row can omit it, so the
-/// derived `required` list cannot carry it — and a schema that merely dropped it
-/// would stop flagging the missing key on the four kinds that must have one,
-/// moving a check out of the editor with nothing taking its place.
-///
-/// This conditional puts it back, stated once here and derived into both
-/// published schemas. It mirrors [`RuleKind::requires`] and
-/// [`RuleKind::permits`]; `tests::the_schema_conditional_matches_the_column_census`
-/// is what keeps the two from drifting.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(extend("allOf" = serde_json::json!([{
-    "if": { "properties": { "kind": { "const": "judge" } }, "required": ["kind"] },
-    "then": { "not": { "required": ["severity"] } },
-    "else": { "required": ["severity"] }
-}])))]
-// `#[non_exhaustive]` for [`crate::facts::Fact`]'s reason, one layer over: every
-// declared-read family adds a COLUMN here, so `constructible_struct_adds_field`
-// made each one an API break. A downstream caller constructs a `Rule` through
-// serde rather than a struct literal — which is what `deny_unknown_fields` and
-// the schema are for — so this closes a break nobody was using.
-#[non_exhaustive]
-pub struct Rule {
-    /// A stable identifier for the rule, surfaced in findings so a violation
-    /// points back at the policy that produced it.
-    pub id: String,
-    /// Which predicate to apply to the matched files.
-    pub kind: RuleKind,
-    /// The glob selecting which files the rule inspects, matched against
-    /// repo-relative paths (`/`-separated). `**` matches any run of path
-    /// segments, `*` and `?` match within a single segment.
-    ///
-    /// Optional at the type level and required per-kind: a file kind cannot load
-    /// without it, and [`RuleKind::Shape`] — which inspects no files — rejects it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glob: Option<String>,
-    /// What a match does: `deny` fails the run, `warn` reports without failing
-    /// (until `--fail-on-warning` promotes it, CLOUD-49), `allow` switches the
-    /// rule off (cargo-deny's model, CLOUD-61).
-    ///
-    /// **Required for every kind but one**, and required *per kind* rather than
-    /// by the type (CLOUD-445). Every committed rule states what a match does
-    /// explicitly, with no implicit fallback — omitting the key is a usage error
-    /// (exit `1`), never a silently assumed level.
-    ///
-    /// The exception is [`RuleKind::Judge`], which is **refused** the column: a
-    /// judge verdict is advisory and must not reach the exit contract by any
-    /// path, so the axis it declares instead is [`Rule::tier`]. Both halves come
-    /// free from the ordinary column census — `severity` is in
-    /// [`RuleKind::requires`] for the other four kinds and absent from
-    /// [`RuleKind::permits`] for this one — which is why this is an `Option`
-    /// rather than a required field with a loader-side exception. A type that
-    /// demanded the key would make a valid judge config undeserializable, and
-    /// the derived JSON Schema would flag the one row that must not carry it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub severity: Option<RuleSeverity>,
-    /// Which file domain the rule evaluates over. Independent of `severity` —
-    /// scope says *where* the rule looks, severity says *what a match does* —
-    /// and neither key's vocabulary parses as the other's. Defaults to
-    /// [`RuleScope::Tree`], the pinned per-field default.
-    #[serde(default)]
-    pub scope: RuleScope,
-    /// The literal shape this rule bans — one meaning, two domains.
-    ///
-    /// For [`RuleKind::Forbid`] it is a substring banned from matched *files*.
-    /// For [`RuleKind::Shape`] it is a banned *command line*: the first word is
-    /// the effective program (matched after wrapper look-through) and the rest
-    /// are the adjacent non-flag words that must follow it, so
-    /// `pattern = "gh pr merge"` reads exactly as a reviewer would say it aloud.
-    /// Required by both kinds, rejected by [`RuleKind::Command`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pattern: Option<String>,
-    /// The banned shape as a regular expression — [`RuleKind::Forbid`]'s
-    /// **alternative** to `pattern`, never an addition to it (CLOUD-283), and the
-    /// counted token's for [`RuleKind::Ratchet`] on the same terms (CLOUD-2059).
-    ///
-    /// A row carries exactly one of the two, and one carrying both is a load
-    /// error rather than a precedence rule nobody can read. `pattern` stays the
-    /// common case because a literal is the readable one (§9); this is the
-    /// escape for a predicate that genuinely is a *shape* — a flag cluster
-    /// judged by its letters, where `-qxF` must count as `-q` and an enumeration
-    /// of spellings rots.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub regex: Option<String>,
-    /// A regex that **un**-matches: a matched line carrying it is not a finding.
-    ///
-    /// [`RuleKind::Forbid`] only, and regex-only with no literal twin — an
-    /// exclusion is inherently shape-based, and the measured one (a whole-line
-    /// comment, `^[[:space:]]*#`) cannot be written as a literal at all.
-    ///
-    /// Comment-awareness lives here, in the consumer's config, rather than as a
-    /// `skip_comments` flag in the engine: per-language comment syntax inside
-    /// `crates/batten` would break non-negotiable rule 1, and it would also be
-    /// wrong — `no-conflict-markers` must still fire inside a comment. What a
-    /// comment looks like is a property of a repository, not of Batten.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exclude: Option<String>,
-    /// A regex over the content a write would LAND, for a
-    /// [`RuleKind::Shape`] row on the mediated path (CLOUD-758).
-    ///
-    /// **The first content-keyed predicate on this surface.** Every write-shaped
-    /// gate before it was path-keyed — it could see which file was being touched
-    /// and not what would end up in it, which is CLOUD-736's reported symptom:
-    /// `git rm` on a workflow refused and a `Write` of one permitted.
-    ///
-    /// Regex-only with no literal twin, for [`Rule::exclude`]'s reason: a
-    /// predicate over file content is inherently shape-based, and an enumeration
-    /// of spellings rots.
-    ///
-    /// **Rule 4 is the load-bearing clause.** A row here DECIDES over the
-    /// content and the refusal carries this rule's id and the path — never a
-    /// matched byte. The content reaches the typed predicate and stops: it is
-    /// projected into the policy input as a shape and a count, so no free-form
-    /// consumer message can echo it.
-    ///
-    /// **The predicate runs over the whole prospective content**, so a bare `^`
-    /// anchors to the start of the FILE rather than of a line. A per-line
-    /// predicate wants `(?m)`, and the difference is not academic: without it a
-    /// row catches a marker a write puts on the first byte and misses the same
-    /// marker three lines in.
-    ///
-    /// A tool whose shape carries no content — a shell command, an MCP call —
-    /// yields [`crate::facts::Look::CouldNotLook`], and a row here does not fire
-    /// on it. That is *not* the same as matching an empty file, and collapsing
-    /// the two would make the row fire on every call as though it had looked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    /// The tool a `mediated_call` row is **about** — matched exactly, or as a
-    /// `__`-delimited suffix (CLOUD-924).
-    ///
-    /// **The third way to key a mediated row**, beside [`Rule::pattern`] (a
-    /// command line) and [`Rule::content`] (what a write would land), and the
-    /// only one a *structured* call can satisfy. `adjudicate` returns `Allow`
-    /// the moment `envelope.command` is empty, and an MCP call, a `Read` and a
-    /// `Task` spawn all carry an empty command — so before this column the two
-    /// connector guards had nothing to retire onto, which is CLOUD-312's rows 4
-    /// and 5. It reads [`crate::hook::Envelope::raw_tool`], the host's own word,
-    /// and never the normalized [`crate::hook::Event`] (CLOUD-779's split).
-    ///
-    /// # Why a suffix, and why not a bare one
-    ///
-    /// **The suffix half is not a convenience.** A host mints the prefix of an
-    /// MCP tool name and rotates it: CLOUD-665 and CLOUD-684 are the same
-    /// measured failure twice, a rule naming a server label the host never
-    /// registers under, matching nothing, silently. A consumer that already
-    /// keyed its own hook matchers on a trailing pattern did so for exactly that
-    /// reason. An exact-only selector here would rebuild the defect those two
-    /// rows closed.
-    ///
-    /// **A bare suffix over-matches, so the delimiter is load-bearing.**
-    /// `tool = "Edit"` would select `NotebookEdit`, and `tool = "Read"` any tool
-    /// whose name happens to end in those bytes — a row selecting a neighbouring
-    /// tool nobody named is the widening direction a policy engine may never
-    /// drift in. So a match is the whole name, or the whole final `__`-delimited
-    /// segment of it, which is `board-payloads`' own rule (`endswith("__get_issue")`)
-    /// and carries its reasoning: MCP names are `mcp__<server>__<tool>`, and the
-    /// tool is the last segment. `save_issue` therefore selects
-    /// `mcp__Linear__save_issue` and `mcp__cc451d34-…__save_issue` alike, and
-    /// `Edit` selects `Edit` alone.
-    ///
-    /// Permitted on [`RuleKind::Shape`] and [`RuleKind::Receipt`] — the kinds a
-    /// row can key on a tool with no command in hand. **Not** on
-    /// [`RuleKind::Pipeline`], whose predicate is the operators *between* a
-    /// command's segments: a structured call has none, so the column would load,
-    /// match nothing, and read as coverage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    /// Narrow a `mediated_call` row to a call whose named projection is
-    /// **absent** (CLOUD-987).
-    ///
-    /// A MODIFIER, not a selector: the row still selects on its own terms —
-    /// `tool` for a structured call, `pattern` for a shell one — and this decides
-    /// whether that selection refuses. The same shape [`Rule::requires_key`] and
-    /// [`Rule::require_via`] already carry, and it is listed in `permits` rather
-    /// than `requires` for the reason `require_via` gives: a modifier that
-    /// narrowed by DEFAULT would silently change every row that never asked.
-    ///
-    /// **It exists because the absence is the predicate.** CLOUD-312's row 1
-    /// gates *creating* a tracker row and must not gate *editing* one, and the
-    /// two differ only in whether the call named an id. Its own header:
-    /// *"Denying an update would demand a search before every edit to an issue,
-    /// which is absurd and would get the guard switched off within a day."* A row
-    /// that could not say "only when this is absent" would be that guard.
-    ///
-    /// Absent means the projection read `None` — which for
-    /// [`crate::hook::Field`] collapses missing, null, empty and
-    /// wrong-typed, exactly as every other reader of that allowlist sees it. One
-    /// definition of absence, in the decoder, rather than a second one here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when_absent: Option<crate::hook::Field>,
-    /// Which projection supplies the subject for a [`ReceiptKey::Named`] receipt
-    /// (CLOUD-987).
-    ///
-    /// Required by that key and refused without it: a `named` receipt with no
-    /// projection has no subject to file under, and a receipt keyed on nothing
-    /// would read the same file for every call — which is
-    /// [`ReceiptKey::Branch`] wearing a different name, and the exact collapse
-    /// that variant's doc refuses.
-    ///
-    /// A [`crate::hook::Field`] rather than a free-form key, for the reason the
-    /// allowlist exists: the subject of a receipt is about to become a path
-    /// component under `$GIT_DIR`, so which values can reach it must be a closed
-    /// set somebody enumerated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_from: Option<crate::hook::Field>,
-    /// Which ref a [`ReceiptKey::Delta`] receipt's identity is taken against
-    /// (CLOUD-1547) — the read-side twin of [`crate::mint::Declared::key_base`].
-    ///
-    /// Required by that key and refused without it, and refused ON any other:
-    /// the identity is a diff and a diff needs two sides, so a `delta` row with
-    /// no base has no subject, and a base on a `head` row is a column the engine
-    /// would silently never read.
-    ///
-    /// A CONSUMER's ref name, so it lives on the row rather than as a constant in
-    /// the crate (non-negotiable rule 1): which branch a repository lands on is
-    /// that repository's business, and `must_land_on` already answers it for a
-    /// different question rather than for this one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_base: Option<String>,
-    /// Narrow [`Rule::when_present`] from *the key is there* to *the key holds
-    /// THIS value* (CLOUD-312 row 3).
-    ///
-    /// **Presence was not enough, and row 3 is the measured case.** That guard
-    /// gates one transition — a move to In Review — and its header prices the
-    /// alternative in the same terms row 1's does: gating every column "would
-    /// demand a graph-check before every edit, which is how a guard gets switched
-    /// off within a day (CLOUD-199)." A row that could only ask whether the call
-    /// named a state would fire on every edit that named any, so the guard stayed
-    /// bash on a column boundary rather than on a missing projection.
-    ///
-    /// **The comparison is normalised, and the normalisation is generic rather
-    /// than a consumer's.** Case is folded and spaces, underscores and hyphens are
-    /// dropped from both sides, because a tracker's state parameter accepts a
-    /// type, a name or an id, so a column's three spellings are one move. What is normalised is the SHAPE of a comparison; which value matters
-    /// is the consumer's and lives in their `batten.toml` (non-negotiable rule 1).
-    ///
-    /// It qualifies `when_present` rather than standing alone: a value with no
-    /// projection names nothing to read it out of, and that is a load error.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when_value: Option<String>,
-    /// The shape a value must have to be a receipt subject at all (CLOUD-312
-    /// row 2).
-    ///
-    /// **A projection can legitimately carry a value that names no subject, and
-    /// reading one as a missing receipt is a false positive rather than a
-    /// finding.** Row 2 is the measured case: the tracker's `id` parameter takes
-    /// an issue key OR a UUID, the receipt namespace is keyed by key, and
-    /// resolving a UUID needs a credential no hook has. The retiring guard calls
-    /// that a genuine cannot-look and ALLOWS, in its own words because denying
-    /// "would refuse a legitimate update over a spelling the agent is entitled to
-    /// use, which is the false-positive rate that gets a guard bypassed and then
-    /// enforces nothing."
-    ///
-    /// Without this the engine would file the UUID as a subject, find no file and
-    /// deny — strictly worse than the bash it replaced, on the call the bash was
-    /// careful about.
-    ///
-    /// So a value the shape does not match resolves the subject to **absent**,
-    /// which [`crate::receipt::verdicts`] already takes to could-not-look and
-    /// therefore to allow. It narrows what counts as a subject; it never denies.
-    ///
-    /// The expression is the CONSUMER's, because what a tracker's identifiers look
-    /// like is a consumer fact (non-negotiable rule 1) — the core knows only that
-    /// a subject may be shape-constrained.
-    ///
-    /// Compiled at load by [`Rule::validate_receipt_columns`], so a bad expression
-    /// is a config error rather than a per-call surprise. That sentence was here
-    /// before the check was, which is the defect review caught on #680: an
-    /// unparseable expression was discarded per call and the row it qualified went
-    /// quietly dead. The direction matters — the failure ALLOWED — and a comment
-    /// asserting an invariant nothing enforces is what stops the next reader
-    /// looking for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_shape: Option<String>,
-    /// How old a receipt for this row may be, in seconds (CLOUD-988).
-    ///
-    /// **Existence was the whole verdict until this column, and for CLOUD-312's
-    /// row 2 existence is the wrong question.** `issue-read-guard`'s predicate is
-    /// CLOUD-508's bound — not *which* row was read but *how recently* — and a
-    /// receipt that merely exists answers a read of unbounded age, which is the
-    /// defect that issue names. So the row declares the bound and the engine
-    /// compares.
-    ///
-    /// **THE CLOCK IS THE BOUNDARY'S, NEVER `adjudicate`'s.** The comparison
-    /// happens where the receipt is already being read — [`crate::receipt`],
-    /// called from the boundary — and reaches the decision as an ordinary
-    /// [`crate::receipt::Validity`], exactly as staleness does. That is the
-    /// waiver table's precedent: a waiver lapses on a date, and `today()` is
-    /// handed in rather than taken inside, pinned by
-    /// `adjudicate_reads_no_clock_even_now_that_a_waiver_can_lapse`. This column
-    /// buys a fourth `Validity` and no clock in the core.
-    ///
-    /// Seconds rather than a duration string, because the output contract is
-    /// byte-stable and a parsed duration is a second spelling of one number.
-    /// Zero is refused: a receipt that is expired the instant it is written
-    /// refuses every call and reads as a bound from the file.
-    ///
-    /// Absent means what it always meant — existence is the verdict — so no
-    /// committed row changes meaning by this column arriving.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_age: Option<u64>,
-    /// What one field of the receipt must say for this row to be satisfied
-    /// (CLOUD-1100).
-    ///
-    /// **Existence and recency are both statements about the READ, and this is
-    /// the first column that is a statement about what was read.** `max_age`
-    /// bounds how old the receipt is; nothing until this asked what it recorded.
-    /// A Todo promotion needs the second question: a row read seconds ago and
-    /// found unready must be refused, and a receipt that merely exists cannot
-    /// distinguish that from a row read seconds ago and found ready.
-    ///
-    /// **Three-valued, and it fails OPEN.** The field says the required value ->
-    /// satisfied. The field says something else -> [`crate::receipt::Validity::
-    /// Refuted`], a deny. The field is **absent** — a shorter receipt, a receipt
-    /// minted by the hand-run task that predates the column, a renderer that
-    /// could not judge and wrote the absent token — -> satisfied, because a
-    /// verdict about the environment must never be spoken as a verdict about the
-    /// subject. That direction is what lets the column be added to a live receipt
-    /// family without invalidating a single receipt already on disk.
-    ///
-    /// Positional, because the receipt body is positional by construction and
-    /// that is already this repository's convention for reading one — the
-    /// censused readers take field 4 and field 5 of `issue-read` today.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requires_field: Option<FieldBound>,
-    /// Narrow a `mediated_call` row to a call whose named projection is
-    /// **present** (CLOUD-987).
-    ///
-    /// [`Rule::when_absent`]'s mirror, and the pair is what makes CLOUD-312's
-    /// rows 1 and 3 different rules rather than one with a flag: row 1 gates the
-    /// call that named NO id, row 3 gates the call that DID name a state. Same
-    /// modifier shape, opposite polarity, and neither is the default.
-    ///
-    /// **It exists because "moved" is a fact about the arguments.**
-    /// `board-move-guard` fires only when a call moves a row between columns, and
-    /// a call that merely edits one names no `state`. Without this the row would
-    /// gate every edit — the same over-fire `when_absent` prevents one key over,
-    /// and the reason both directions had to land together.
-    ///
-    /// Present means the projection read `Some` — one definition of presence, in
-    /// the decoder, shared with `when_absent` so the two cannot disagree about
-    /// what `state: ""` means.
-    ///
-    /// A row may carry both, over different projections: row 3 wants *a state was
-    /// named* and, in principle, *an id was named*. Carrying both over the SAME
-    /// projection is refused at load, because it can never fire.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when_present: Option<crate::hook::Field>,
-    /// A branch-keyed marker whose PRESENCE is this row's firing condition
-    /// (CLOUD-1390).
-    ///
-    /// **The third modifier polarity, and the one the other two cannot express.**
-    /// [`Rule::when_absent`] and [`Rule::when_present`] condition on a projection
-    /// of the CALL — what the harness handed over. This conditions on a fact about
-    /// the BRANCH that an earlier turn left behind, which no field of this call
-    /// carries.
-    ///
-    /// **It exists because a punt is the absence of an action.** A gate refuses
-    /// actions, and at the moment a turn ends by offering work instead of doing it
-    /// there is no action to refuse — CLOUD-97 and CLOUD-219 each ruled out making
-    /// the turn's end a deny, because committing and pushing is what survives a
-    /// container reclaim and that path must stay free. So the observation is made
-    /// where the evidence is and the refusal lands where a refusal is allowed: the
-    /// next mediated write. `ready-guard` and `claim read unread` are the same
-    /// shape one surface over.
-    ///
-    /// **Presence, never validity**, and the distinction is what keeps this from
-    /// being a second opinion about receipts. [`crate::receipt::validity`] decides
-    /// whether a receipt PROVES something; this asks only whether a marker file
-    /// exists. A marker is not a proof and carries no conclusion to be stale.
-    ///
-    /// **The spend is deletion, by the sweep that already runs.** A row named here
-    /// must be one of [`crate::land::BRANCH_KEYED_RECEIPTS`], so landing clears it
-    /// and nothing else has to know how it is retired — which is also what stops
-    /// this from becoming a state machine with its own lifecycle.
-    ///
-    /// Absent on every row that predates this column, which then behaves exactly
-    /// as before: the modifiers are additive, and absent means "this row is about
-    /// the selection alone".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub while_marker: Option<String>,
-    /// Fire only while `HEAD` exists in this clone and on no remote-tracking ref
-    /// (CLOUD-843).
-    ///
-    /// **The harm a punt row names, measured rather than proxied.** `turn mint
-    /// ahead` refuses because work "committed nowhere but this container" dies
-    /// with a reclaim, and its remedy says a push is what makes stopping safe —
-    /// but nothing it selected on read a push. Its only lever was a `verify`
-    /// receipt for `HEAD`, and on a tree that compiles only after edits that
-    /// receipt cannot be earned without the writes the row refuses: a deadlock
-    /// whose sole exit, a head-bound admission, every commit voids.
-    ///
-    /// Conjoined with the other modifiers, so a row carrying `while_marker` too
-    /// fires while the marker exists AND `HEAD` is unpushed. Could-not-look
-    /// selects the row, the direction `while_marker`'s own unreadable arms take:
-    /// an unknown answer must not switch a refusal off.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub while_unpushed: bool,
-    /// The envelope projection a [`Rule::max`] ceiling measures (CLOUD-925).
-    ///
-    /// A [`crate::hook::Field`], reusing the existing named allowlist rather than
-    /// minting a second vocabulary for the same thing — and inheriting its safety
-    /// argument, which is what makes this admissible at all: the allowlist can
-    /// never name `Envelope::input` wholesale, so a ceiling can only ever be
-    /// pointed at a projection somebody deliberately exposed.
-    ///
-    /// Required with `max` and `counts`, refused without them: a projection named
-    /// with no cap measures something and decides nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub measures: Option<crate::hook::Field>,
-    /// What the [`Rule::max`] ceiling counts over [`Rule::measures`] (CLOUD-925).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub counts: Option<CeilingUnit>,
-    /// The per-CALL ceiling: the largest measurement that still passes
-    /// (CLOUD-925).
-    ///
-    /// **A ceiling whose subject is one call, which `[budget.<name>]` structurally
-    /// cannot express** — that table is a file set, `files` globs plus
-    /// `max_tokens`, evaluated over the tree by `policy budget`. So the bound
-    /// `fanout-guard` carries (count the prompt, count the reading manifest,
-    /// refuse past a cap) had no spelling as a row, and CLOUD-312's row 6 read
-    /// "config" with no mechanism behind it.
-    ///
-    /// **The boundary is `<=`: exactly at the cap passes.** Inherited from
-    /// [`crate::budget::Report::over_budget`] rather than decided again, because
-    /// CLOUD-925 §1 requires one authority for what a ceiling *is* — a second
-    /// comparison semantics for the same word is how the two would drift, and
-    /// which side of the boundary is inclusive is precisely the kind of detail
-    /// that drifts silently.
-    ///
-    /// **A modifier, not a keying column.** The row still selects on its own
-    /// terms — `tool` for a structured call (CLOUD-924), `pattern` for a shell
-    /// one — and this decides whether that selection refuses. Same shape
-    /// [`Rule::requires_key`] already carries, and for the same reason: the
-    /// selection half is unchanged.
-    ///
-    /// Rule 4 holds structurally: a breach reports the measurement, the cap and
-    /// the row id. Never a byte of what was measured — which is the argument
-    /// [`crate::hook::Field::Prompt`] already carries for counting bytes it may
-    /// not echo.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<usize>,
-    /// How a reference in the measured projection resolves to a repository path,
-    /// for a [`CeilingUnit::TrackedArtifacts`] ceiling (CLOUD-925).
-    ///
-    /// **The consumer's vocabulary, and non-negotiable rule 1 is why it is a
-    /// column.** A repository that writes `mem:core` in a prompt to mean one of
-    /// its own files knows that mapping; `crates/batten` must not. So the engine
-    /// knows only the RELATIONSHIP — a token is rewritten, and the result is
-    /// counted if the tree tracks it — and the shorthand itself is config.
-    ///
-    /// Each entry is a regular expression and a replacement, applied to a
-    /// candidate token before the tracked-set lookup. A token no entry matches is
-    /// looked up as written, so a plain path needs no rewrite at all and the
-    /// column stays absent for every consumer that uses none.
-    ///
-    /// Compiled at load like `regex`, `exclude` and `content`: left to
-    /// adjudication an unparseable expression is skipped on every call, which is
-    /// a ceiling that reads as configured and counts less than it should — the
-    /// permissive direction.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub resolves: Vec<Rewrite>,
-    /// An extra literal that must appear in the mediated command **as written**
-    /// for a [`RuleKind::Shape`] rule to fire. Optional, that kind only.
-    ///
-    /// It exists for one real case rather than as a general escape hatch: a
-    /// landing directive lives inside a quoted `--body`, so it is not one of the
-    /// words the shape matches, and without this an ordinary `gh pr comment`
-    /// would be denied alongside the one that carries the directive. Matched
-    /// against the raw text of the same segment, quotes included.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contains: Option<String>,
-    /// A literal whose presence **exempts** the command from a
-    /// [`RuleKind::Shape`] row that would otherwise fire (CLOUD-1477's sibling).
-    ///
-    /// [`Rule::contains`]'s twin in the other polarity, and it exists for the
-    /// same structural reason rather than as a general escape hatch: the operand
-    /// matcher drops flags before comparing, so a row cannot distinguish two
-    /// commands that differ only by a flag. `contains` is how a row DEMANDS one;
-    /// this is how a row EXCLUDES one, and without it the only expressible
-    /// predicate over a flag is "must be present".
-    ///
-    /// **The measured case is `git rebase`.** `patch run loose` bans a
-    /// hand-driven landing lap — `git rebase origin/main` — by asking whether the
-    /// line names `origin/main`. But `git rebase --onto origin/main <upstream>
-    /// <branch>` names it too, and is not a lap at all: `--onto` moves a range
-    /// somewhere else, which is a history edit the landing loop cannot perform,
-    /// so the row refused an operation its own remedy does not offer and declared
-    /// no route to it. A lap never spells itself with `--onto`, because a lap has
-    /// no upstream to name.
-    ///
-    /// Matched against the raw text of the same line as `contains`, quotes
-    /// included, and for the same reason: line one's text must not exempt line
-    /// two's command.
-    ///
-    /// **The permissive direction is the one to fear here**, which is why it is
-    /// `shape` only and a literal rather than a regex. A `contains` that is wrong
-    /// makes a row fire less often than it reads; so does this — but this is the
-    /// column whose whole job is to switch a deny off, so it stays the narrowest
-    /// thing that can do the job and is named in the row's `reason` wherever it
-    /// is used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unless_contains: Option<String>,
-    /// Narrow a [`RuleKind::Shape`] deny to a call that reached its program
-    /// **without** the named mediator (CLOUD-271).
-    ///
-    /// The row still selects on the command shape; this decides whether that
-    /// selection refuses. Without it a row keyed on `cargo` denies every route
-    /// to `cargo`, the sanctioned one included — because
-    /// `hook::effective_program` looks *through* `mise exec` by design, so the
-    /// mediated call resolves to the same program as the bare one. The
-    /// objection here is not to the program but to the **toolchain selection**:
-    /// a bare `cargo` compiles against whatever is ambient, and the pin is what
-    /// makes a local green mean anything.
-    ///
-    /// So the mediator is read from the segment **as written**, which is the
-    /// one place the two routes still differ, and a wrapper cannot launder it:
-    /// `env RUSTFLAGS=-Awarnings cargo build` names no mediator and is refused,
-    /// while `env FOO=1 mise exec -- cargo build` names one and is not.
-    ///
-    /// A closed set rather than a free string: an unrecognised mediator would
-    /// be a row that never finds what it is looking for and therefore denies
-    /// everything, which is the loud half of the same silence
-    /// [`validate`] exists to refuse.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub require_via: Option<RequireVia>,
-    /// Narrow a [`RuleKind::Shape`] deny to work that names **no** tracker key
-    /// (CLOUD-446).
-    ///
-    /// A bare shape row means *this command is banned*. This modifier turns the
-    /// same row into *this command is banned unless the work is keyed*: the row
-    /// still selects on the command shape, and the expression decides whether
-    /// that selection refuses. It is a modifier rather than a kind of its own
-    /// precisely because the selection half is unchanged.
-    ///
-    /// The evidence is the mediated command itself plus, resolved at the
-    /// boundary, the branch name and the commit subjects on
-    /// `<base>..HEAD` — the same fixed VCS-query class [`RuleKind::Receipt`]
-    /// already makes, which is why [`RuleKind::carries_ambient_authority`] stays `false`.
-    /// Requires `base`, since the range has to be named by the consumer rather
-    /// than by a trunk name baked into the crate.
-    ///
-    /// **The vocabulary is the consumer's.** `CLOUD-<n>` is this repository's
-    /// tracker, not Batten's, so what a key looks like is an expression in
-    /// `batten.toml` (non-negotiable rule 1). Compiled at load, like `regex` and
-    /// `exclude`, so a bad one names its row rather than becoming a gate that
-    /// silently allows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requires_key: Option<String>,
-    /// Why this rule refuses, and what to do instead — the deny's whole text.
-    ///
-    /// Required by [`RuleKind::Shape`], where the refusal is all a caller gets;
-    /// optional elsewhere, where a `path:line` pointer plus the id already says
-    /// where to look.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// An optional link to the policy this rule enforces, appended to the deny.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy_url: Option<String>,
-    /// The environment variable that suppresses **this row**, named in this
-    /// row's own deny (CLOUD-437).
-    ///
-    /// Absent means no hatch: there is no general one to fall back to, so a row
-    /// without this column is suppressed only by a waiver or an admission, both
-    /// of which leave a record. A row declaring one is declaring that its bypass
-    /// is a *separate decision* from every other row's.
-    ///
-    /// Why a per-row column rather than one global name: the bash guards this
-    /// surface inherited each had their own hatch, so an operator could suppress
-    /// `memory-guard` alone while `ready-guard` stayed live. One global name
-    /// silently widens the blast radius of every bypass — invisibly, because the
-    /// deny text cannot say what else it just switched off.
-    ///
-    /// It is an environment variable rather than a `batten.local.toml` key on
-    /// purpose. A hatch LOWERS policy, and house-style §8's override channel is
-    /// raise-only; an env var is a per-invocation decision, visible in the
-    /// command that took it and gone when the process exits, where a config key
-    /// would make the same lowering persistent and invisible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bypass_env: Option<String>,
-    /// The **inspection-only** command template a [`RuleKind::Command`] rule
-    /// runs as its gate. Required by that kind, rejected by any other.
-    ///
-    /// Split on whitespace into `program` plus arguments and executed
-    /// **directly — never through a shell**, so what runs is exactly what a
-    /// reviewer reads (§9: rules "name a command already on the operator's
-    /// PATH"). A bare [`FILES_PLACEHOLDER`] argument expands in place to the
-    /// matched paths; omit it and the command self-discovers.
-    ///
-    /// Named for the half it is, not for the act of running: §9's duality has
-    /// two commands, and a column called `run` could name either. Enforcement
-    /// is always this one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub check: Option<String>,
-    /// The **mutating** half of §9's duality: the command that repairs what
-    /// `check` condemned. Optional, [`RuleKind::Command`] only.
-    ///
-    /// Parsed today and **executed by nothing**: serialised fix execution is an
-    /// engine capability that does not exist yet. The key is reserved now
-    /// rather than later because §2 declares no back-compatibility surface, so
-    /// a config author who writes one is writing the final spelling.
-    ///
-    /// A row carrying it is refused by [`run_all`] rather than quietly ignored
-    /// — a declared repair that silently never runs is the false green this
-    /// engine exists to refuse.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fix: Option<String>,
-    /// What this rule PRODUCES: the record the boundary writes after the rule has
-    /// decided (CLOUD-851).
-    ///
-    /// The first column on this struct that is not an input selector. Every other
-    /// path-shaped key — `glob`, `documents`, `pattern` — narrows what the rule
-    /// READS; this one names what the run leaves behind, which is the notion the
-    /// model had none of and which eleven bash writers need somewhere to land.
-    ///
-    /// **It does not make the rule impure and it does not make it spawn.** The
-    /// rule stays [`crate::facts::Cost::Read`] and
-    /// [`RuleKind::carries_ambient_authority`] is untouched: a declaration here
-    /// yields a [`crate::sink::Requested`] value, and the boundary performs it.
-    /// `the_two_axes_agree_about_every_kind` still holds, which is the assertion
-    /// that a sink was added as a third axis rather than `Cost::Effect` quietly
-    /// repurposed into meaning "mutates".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub produces: Option<Sink>,
-    /// Path globs this rule's [`Rule::glob`] selects but must NOT judge
-    /// (CLOUD-883).
-    ///
-    /// **`glob` could say "these files" and not "these files except those",** so
-    /// a broad rule and a precise one could not compose over one tree: the broad
-    /// one always double-reported what the narrow one owned. Measured on
-    /// CLOUD-881, whose `forbid` row over `**` reports `Cargo.toml:225` — a
-    /// legitimate dependency pin — because deciding that needs the TOML table the
-    /// line sits in, which is a `policy` row's question and not a literal's.
-    ///
-    /// **Not [`Rule::exclude`], which is a regex over the matched LINE and never
-    /// sees a path.** The two are confused often enough that this column is named
-    /// for what it subtracts rather than for the globs it holds.
-    ///
-    /// # Narrowing is structural here
-    ///
-    /// Selection is a [`PathSet`]: `glob` is the only include and these are the
-    /// excludes, so the selected set is a SUBSET of what `glob` alone selects, by
-    /// construction. `PathSet`'s rule is that an exclude beats an include and the
-    /// outcome does not depend on the order patterns were written in — which is
-    /// what makes this safe where gitignore's last-match-wins is not. There, a
-    /// later positive pattern re-includes, so a negation can WIDEN, and widening
-    /// is the one direction a policy engine may never drift ([`Selector`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude_paths: Vec<String>,
-    /// The retired spelling of [`Rule::check`], present only so the refusal can
-    /// name its replacement.
-    ///
-    /// Carried as a field rather than left to `deny_unknown_fields` for the
-    /// same reason [`crate::config::OverrideConfig::min_batten_version`] is:
-    /// "unknown field `run`" reads as a typo, where this is a rename with one
-    /// specific fix. Every deny points to it (CLOUD-122).
-    ///
-    /// Deliberately absent from [`Rule::columns`]: that census classifies the
-    /// columns a kind may *carry*, and no kind carries this one — it is refused
-    /// outright by [`Rule::validate`], ahead of any per-kind question.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<String>,
-    /// Hash the matched span **verbatim** rather than collapsing its whitespace.
-    ///
-    /// For a rule whose subject *is* literal content, where a reformat genuinely
-    /// changes the thing being flagged. The default collapses whitespace on the
-    /// `git patch-id` model, so a formatter reflow does not re-mint an identity;
-    /// a `verbatim` rule trades that for sensitivity to the bytes it is about.
-    /// `Option<bool>` rather than `bool` so the column census can see presence
-    /// (`Rule::columns`), which is what makes a `verbatim` on a kind that hashes
-    /// no span a usage error instead of an ignored key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verbatim: Option<bool>,
-    /// A per-rule identity discriminator: split one identity into several.
-    ///
-    /// **Split-only by construction, not by validation.** The default identity
-    /// is hashed as a field of the override's preimage
-    /// ([`crate::identity::override_fingerprint`]), so two spans with different
-    /// default identities cannot collide under any discriminator — this can
-    /// fragment a group and is mathematically unable to merge two. Changing it
-    /// is a deliberate re-mint, not a rename.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_key: Option<String>,
-    /// Which way a [`RuleKind::Ratchet`] count may move. Required by that kind,
-    /// rejected by every other.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub direction: Option<Direction>,
-    /// The git rev a [`RuleKind::Ratchet`] counts against, and the one a
-    /// `requires_key` shape row reads commit subjects since. Any rev git
-    /// resolves; one it cannot is a usage error naming the rev for the ratchet,
-    /// and "could not look" for the shape row — a tree gate owes an answer where
-    /// a mediated call must not become un-runnable outside a checkout.
-    ///
-    /// One column for both because it is one question — *since where* — and a
-    /// second spelling of it would be the trunk name written twice.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
-    /// The header token a [`RuleKind::Ratchet`]'s files declare their SUBJECT
-    /// with, turning the row into *a decrease is admitted when the subject
-    /// died* (CLOUD-807).
-    ///
-    /// A bare ratchet means *this count may not fall*, and the only hatch for a
-    /// legitimate reduction is a `[[waiver]]` — which expires, and which cannot
-    /// say WHICH reductions are legitimate. This modifier says it. The value is
-    /// the line prefix a matched file writes its subject after; everything to
-    /// the end of that line is read as whitespace-separated paths.
-    ///
-    /// **The vocabulary is the consumer's** (non-negotiable rule 1). `#
-    /// subject:` is one repository's comment syntax, not Batten's, so the token
-    /// is config and this crate never names a specific repo's files. What the
-    /// core knows is the RELATIONSHIP: a file declares paths, and those paths
-    /// dying is what buys its own deletion.
-    ///
-    /// Declaring it has two consequences, and the second is what makes the
-    /// first honest:
-    ///
-    /// 1. **Admission.** A decrease is admitted iff every file whose own count
-    ///    fell declares a subject, and every path that subject names was a blob
-    ///    at `base` and is absent from the working tree.
-    /// 2. **Obligation.** EVERY matched file must carry a resolvable header —
-    ///    not merely the ones a given change touches. Absent, empty, or naming
-    ///    a path that no longer exists is a finding at the row's severity.
-    ///
-    /// Without (2) the admission rests on a header nobody checks, and a suite
-    /// outliving its subject — the header rotted into a lie — reads exactly
-    /// like one that never had a subject at all.
-    ///
-    /// **Headers are read from the BASE tree.** A retired file does not exist
-    /// in the working tree, so base is the only place its subject can be read —
-    /// and it is also the right place: a change cannot rewrite its own
-    /// permission by editing the header in the same commit. The price is that
-    /// widening a too-narrow header before a retirement takes a prior landed
-    /// commit, which is the correct direction for the trade, since a header
-    /// narrower than the truth is a hole and one wider than it is only friction.
-    ///
-    /// Requires `base`, like the ratchet's count itself: the admission is
-    /// decidable from two trees and one of them has to be named.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retires_with: Option<String>,
-    /// How a deletion proves it conserved logic, not merely files (CLOUD-908).
-    ///
-    /// [`Rule::retires_with`] buys a decrease with a dead subject; this obliges
-    /// every named case inside that decrease to be claimed by exactly one arm in
-    /// the head tree. See [`Conserves`] for the three arms and what each owes.
-    ///
-    /// Requires `retires_with`, and therefore `base`: it refines that column's
-    /// admission rather than standing beside it, and a mapping with no admission
-    /// to refine would decide nothing on a rule that never permits a decrease.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conserves: Option<Conserves>,
-    /// How a change declares that a newly added file cannot migrate (CLOUD-929).
-    ///
-    /// [`Rule::retires_with`] admits a DECREASE with a subject that died; this
-    /// admits an INCREASE with a reason the author writes down. Both let a
-    /// ratchet permit the movement it exists to refuse, so both are the same
-    /// shape — a line prefix, read for a declaration — and neither is a waiver:
-    /// the permit lives in the rule rather than in a row that expires.
-    ///
-    /// **It is read from the WORKING tree, and that asymmetry is the whole
-    /// design rather than an oversight.** `retires_with` reads the BASE tree
-    /// because a retired file has no working copy, and because reading base is
-    /// what stops a change rewriting its own permission in the commit that
-    /// spends it. For an increase that inverts exactly: a new file is absent
-    /// from base, so the working tree is the only place its marker can be read,
-    /// and a change therefore *can* write its own permission.
-    ///
-    /// So this column is **structurally weaker than its sibling and must not be
-    /// described as the same guarantee**. It is a declaration a reviewer reads in
-    /// the diff, not a proof the engine verified against a tree the author could
-    /// not edit. What it buys is still worth having: it converts a silent
-    /// increase into a visible, attributed one, and it makes the author name the
-    /// reason at the moment they incur it rather than in a retrospective.
-    ///
-    /// The engine checks only that a declaration is PRESENT and non-empty. Any
-    /// convention about what it must say — an issue key, a bucket name — is the
-    /// consumer's, because a tracker's vocabulary inside this crate is
-    /// non-negotiable rule 1's violation.
-    ///
-    /// Requires `base` for its sibling's reason: the admission is decidable only
-    /// against two trees, since "newly added" means "absent from base".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admits_with: Option<String>,
-    /// How to parse the documents a [`RuleKind::Document`] row selects. Required
-    /// by that kind, rejected by every other.
-    ///
-    /// **Declared, never inferred from the path.** An extension is a naming
-    /// convention — a JSON5 file is conventionally `.json5` and legally
-    /// anything — and this column is what decides which parser reads the bytes.
-    /// Guessing wrong yields "could not look" on a file that is perfectly well
-    /// formed, which blames the document for the engine's inference.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<crate::facts::Format>,
-    /// The dotted node path a [`RuleKind::Document`] row addresses — `a.b.0.c`,
-    /// walking maps by key and lists by index. Required by that kind, rejected
-    /// by every other.
-    ///
-    /// The path is the consumer's, like every other artifact-shaped value here:
-    /// `crates/batten` knows how to walk a document and nothing about what any
-    /// particular one contains (non-negotiable rule 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<String>,
-    /// The name this rule publishes its derived value under, for another rule to
-    /// read (CLOUD-773). [`RuleKind::Document`] only.
-    ///
-    /// **A value, not a verdict.** Composition already exists in the layer this
-    /// engine is absorbing: 57 of 126 tasks invoke a sibling and branch on its
-    /// exit code. That channel carries three states and nothing else, so a
-    /// consumer that needs the producer's *structure* re-derives it — measured,
-    /// `graph-check` spawns `ready-lint` and then re-spells the issue-key regex
-    /// three times. The re-derivation is caused by values not crossing the
-    /// boundary, which is what this column is for.
-    ///
-    /// Names are global to the config and unique: two rows deriving one name is
-    /// refused at load, because "which one did I read" is not a question a
-    /// reviewer should have to answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub derives: Option<String>,
-    /// What a [`RuleKind::Reference`] row cites and the register it resolves
-    /// against (CLOUD-2005). Required by that kind, refused by every other.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cites: Option<crate::register::Cites>,
-    /// The derived value this rule compares its node against — [`Rule::pattern`]'s
-    /// **alternative**, never an addition to it. [`RuleKind::Document`] only.
-    ///
-    /// A row carries exactly one of the two, the shape `forbid`'s
-    /// `pattern`/`regex` pair already uses (CLOUD-283): a row carrying both is a
-    /// load error rather than a precedence rule nobody can read.
-    ///
-    /// Three checks run at load and never later (house-style §8, and CLOUD-647
-    /// measured that the obvious candidate engine reports the third at
-    /// *evaluation*, which on the mediated path is the worst possible time):
-    /// the name must be derived by some row, the reference graph must be
-    /// acyclic, and the derivation's [`RuleKind::fact_class`] must not make this
-    /// rule more expensive or narrower than its own kind already is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reads: Option<String>,
-    /// Per-predicate severity, keyed by an id the module publishes (CLOUD-832).
-    /// [`RuleKind::Policy`] only.
-    ///
-    /// **Why a row's single `severity` is not enough.** A bundle carries many
-    /// predicates and this repository's own rules span `deny` and lower
-    /// severities; one row cannot carry both, so without this key every
-    /// predicate in a bundle inherits one verdict and the bundle is as strict as
-    /// its strictest member or as lax as its laxest. That is the "severity
-    /// flattens" half of CLOUD-832, and it is the half a waiver cannot stand in
-    /// for — a waiver suppresses, it does not lower.
-    ///
-    /// Absent, and absent per key, means [`Rule::severity`] — the row's own
-    /// value is the default for every predicate it registers, so the narrow case
-    /// stays one line. A key naming an id no module publishes is refused at
-    /// load by [`crate::policy::load`], which is the only place that sees both
-    /// the row and the module's declared set; it would otherwise be a setting
-    /// that parses and does nothing, which house style §8 refuses everywhere
-    /// else.
-    ///
-    /// This does NOT widen §8's raise-only invariant, and the argument is worth
-    /// stating rather than leaving to luck, because the key appears in the
-    /// OVERRIDE schema too. Three refusals already standing close it:
-    /// [`crate::config::OverrideConfig`] admits rules a local file *adds* and
-    /// refuses a redefinition of a committed id, so there is no committed bar
-    /// here to lower; [`crate::policy::load`] refuses two rows registering one
-    /// module, so an override cannot re-register the same bundle at a lower
-    /// severity; and it refuses two modules publishing one predicate id, so an
-    /// override cannot smuggle a laxer copy of a predicate in beside the
-    /// original. On top of that a module is deny-only by construction — there is
-    /// no spelling for an allow — so a predicate's severity chooses how loudly it
-    /// refuses, never whether some other gate stops refusing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub predicate_severity: Option<BTreeMap<String, RuleSeverity>>,
-    /// The vendored preset this rule enables, by name (CLOUD-836).
-    /// [`RuleKind::Policy`] only, and the third of the three mutually-exclusive
-    /// sources — [`Rule::module`] is one file, [`Rule::bundle`] one folder, this
-    /// one a bundle compiled into the binary.
-    ///
-    /// **A preset is not an authority; it is content the authority enables.**
-    /// That is what keeps it clear of CLOUD-29's one-committed-authority rule,
-    /// and why enabling one is explicit here rather than default-on: a consumer
-    /// who enables nothing gets nothing, so this adds no implicit behaviour for
-    /// §8 to have an opinion about.
-    ///
-    /// The valid names are [`crate::policy::preset_names`], derived from the
-    /// embedded set — an unknown name is a config error at load (exit `1`),
-    /// never a silent no-op, and the published schema's enum is generated from
-    /// the same list so the two cannot disagree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "preset_name_schema")]
-    pub preset: Option<String>,
-    /// The CI provider this repository runs, where the enabled preset reads one
-    /// (CLOUD-1625).
-    ///
-    /// **A consumer fact, so it lives in the consumer's config** — which is
-    /// non-negotiable rule 1 applied to the seam that broke it. The engine
-    /// declares which provider's language a preset's modules read
-    /// ([`crate::preset::Manifest::provider`]); this declares which one is in
-    /// use here; and the two are compared at load. Neither guesses the other.
-    ///
-    /// Omitted is the ordinary case: six of the seven presets read no provider's
-    /// language, so a row enabling one needs nothing here. A row enabling a
-    /// preset that DOES read one, and naming no provider or a different one, is
-    /// refused before compilation — because the alternative is the preset
-    /// evaluating over an empty document set and reporting clean.
-    ///
-    /// ON THIS ROW rather than in `[ci]`: that table is "this repository's
-    /// committed copy of the host's contract" (`crate::ci::Ci`), a mirror of the
-    /// host's branch protection that `ci-drift` polices key by key, and a key
-    /// with no host counterpart breaks the mirror. `[host]` is the host's repo
-    /// settings and is no better a fit. One optional key beside the `preset` it
-    /// qualifies keeps the configuration narrow, which is rule 6.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    /// Modules of the enabled preset this row does NOT compile, by name — the
-    /// file stem, as `plan-mode-refuses-writes` (CLOUD-2290).
-    ///
-    /// The half of ejecting a module that the binary owns: a local copy declares
-    /// the ids the vendored module did, and `claim_ids` refuses one id from two
-    /// bundles, so the vendored module has to step aside for the copy to load.
-    /// `batten preset eject` writes this key; it is ordinary config, so a
-    /// consumer may write it by hand too.
-    ///
-    /// A name the preset does not ship is refused at load (exit `1`), never
-    /// ignored: an `except` that excepts nothing would leave the vendored module
-    /// running beside the copy that was meant to replace it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub except: Vec<String>,
-    /// Which compiled gate a [`RuleKind::Native`] row enables (CLOUD-2291).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate: Option<NativeGate>,
-    /// The bundle root this rule enables, as a repository-relative directory
-    /// (CLOUD-833). [`RuleKind::Policy`] only, and the **alternative** to
-    /// [`Rule::module`] rather than an addition to it.
-    ///
-    /// A row carries exactly one of the two, the shape `forbid`'s
-    /// `pattern`/`regex` pair already uses (CLOUD-283): a row carrying both is a
-    /// load error rather than a precedence rule nobody can read.
-    ///
-    /// **Why a folder does not reopen §8.** §8 forbids *implicit discovery* —
-    /// the upward directory walk and the `conf.d` merge — because merging can
-    /// weaken. Nothing here merges. The one committed authority names the root
-    /// explicitly, and every module inside it is deny-only by construction, so
-    /// enumerating them can only ADD refusals. §8's invariant is raise-only, and
-    /// a set that cannot subtract satisfies it more strongly than the typed rule
-    /// table does. Globbing for `*.rego` anywhere ELSE would be the thing §8
-    /// refuses; naming this root is the opposite of it.
-    ///
-    /// The root joins the `protected` set for the same reason a named module
-    /// does — see [`Rule::module`]. A folder must not be less protected than a
-    /// file was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle: Option<String>,
-    /// The documents a tree-scoped policy row hands its bundle (CLOUD-833).
-    /// [`RuleKind::Policy`] with [`RuleScope::Tree`] only.
-    ///
-    /// **Bounded by declaration, never by an ambient walk.** A bundle is handed
-    /// exactly the documents its row names, the way [`crate::facts::Declared`]
-    /// already works — which is what keeps house style §4's "cheap when
-    /// irrelevant" true: a row whose declared inputs are unchanged does no work
-    /// at all. A rule that walked the tree would pay for every file on every
-    /// invocation and would make the `read` classification a lie by degrees.
-    ///
-    /// Each entry is a repository-relative path. The parsed result is
-    /// `input.tree.documents[<path>]`, built by
-    /// [`crate::rules::tree_document`] from `facts.rs`'s existing `Format`/`Node`
-    /// substrate (CLOUD-772) — reused rather than re-implemented, so no second
-    /// parser lands.
-    ///
-    /// A declared document the tree does not carry is
-    /// [`crate::facts::Look::CouldNotLook`] and never an empty input: a module
-    /// that could not see its subject has not established anything about it,
-    /// which is CLOUD-251's vacuous pass in the place it would be least visible.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub documents: Vec<String>,
-    /// The paths this rule needs before its body is worth running (CLOUD-125).
-    ///
-    /// The **declared input-precondition**: every entry must exist under the
-    /// run's root, or the rule is [`NotObserved::RuleSkipped`] and the first
-    /// missing path is reported as the unmet requirement. Absent — the default —
-    /// means the rule is unconditional, which is what makes this additive: a row
-    /// that declares none behaves exactly as it did before the column existed.
-    ///
-    /// **Not spelled `precondition`**, and that is not aesthetic. A
-    /// `[[verdict.route]]` already carries a `precondition`, and that one is a
-    /// human-answerable question an override is granted against
-    /// ([`crate::admission`]) — a different thing entirely from a predicate the
-    /// engine decides. One word for both would put two unrelated concepts under
-    /// one name in the same config file. The `requires_` prefix is the family
-    /// this actually belongs to, beside `requires_key` and `requires_field`.
-    ///
-    /// **Resolvable without a subprocess, by construction** — the whole line
-    /// CLOUD-125 draws against the `command` kind. Existence of a declared path
-    /// is a stat; a precondition that needed a program to answer would be a
-    /// second, unbounded evaluation before the one the rule declares, and that
-    /// is what the `command` kind is for, evaluated *inside* the check.
-    ///
-    /// Deliberately absent from [`Rule::columns`], with the git and document
-    /// families and for their reason: this classifies as a declared READ rather
-    /// than a per-kind capability, so it is permitted on every kind rather than
-    /// listed in ten `permits()` arms that would then have to be kept in step.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires_path: Vec<String>,
-    /// The documents a tree-scoped policy row hands its bundle, **selected by
-    /// glob** (CLOUD-850).
-    ///
-    /// [`Rule::documents`]'s sibling and the reason it stopped being the only
-    /// spelling. `documents` is literal-path only — the sole path handling was
-    /// `root.join(path)`, no expansion — so `documents = ["mise-tasks/*"]` was
-    /// read as a file with a `*` in its name, failed, landed in `missing`, and
-    /// skipped the whole rule. Silently, green. A policy row was the one kind
-    /// excluded from the glob machinery every other kind uses, and it is the kind
-    /// the entire retirement campaign migrates onto: 27 of the 82 bash gates open
-    /// more than five files.
-    ///
-    /// Resolved with [`Selector`] — `globset` with `literal_separator(true)` —
-    /// against the run's one `ignore` walk, exactly as every glob-taking kind
-    /// already does. No second matcher.
-    ///
-    /// **Additive, and `documents` is unchanged.** A row may declare either or
-    /// both; the union is what its bundle is handed. Keeping the literal spelling
-    /// working is what makes this not a breaking change, and it stays the right
-    /// spelling for the ~55 gates that each open one to four named paths.
-    ///
-    /// A glob that matches nothing is a **stated** skip rather than a silent one,
-    /// for the reason the whole row exists: a selector that selects nothing and a
-    /// tree that satisfies the predicate are otherwise the same green.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<String>,
-    /// The files a tree-scoped policy row hands its bundle as **lines**
-    /// (CLOUD-846).
-    ///
-    /// [`Rule::documents`]'s unparsed sibling, and the ceiling it lifts was
-    /// measured: of the 20 tree-scoped gates, 8 read structured config and 12
-    /// read content no fact could carry — 4 markdown, 5 `.bats`/`.rs`/`.pkl`
-    /// source, 3 no file literals at all. `Format::for_path` answers `None` for
-    /// every one of those, so the path landed in `missing` and the row skipped.
-    ///
-    /// The value is `input.tree.lines[<path>]`, an array of strings. A path that
-    /// cannot be read stays in `missing` — **could-not-look, never an empty
-    /// array**, which is the distinction that keeps CLOUD-251's vacuous pass out:
-    /// a file nobody could read and a file with no matching line are not the same
-    /// answer.
-    ///
-    /// **Bounded by declaration, exactly as `documents` is.** A row reads the
-    /// paths it names and no others.
-    ///
-    /// **Rule 4 is what picks this shape over raw text.** A module may SEE a
-    /// line; a finding may not CARRY one. Lines are the widest shape that cannot
-    /// put content into a finding by accident, and `tests/pointer_only.rs` holds
-    /// that structurally rather than by review.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lines: Vec<String>,
-    /// The files a tree-scoped policy row hands its bundle as lines, **selected
-    /// by glob** (CLOUD-864).
-    ///
-    /// [`Rule::lines`] is to this what [`Rule::documents`] is to
-    /// [`Rule::sources`], and the pair landed asymmetric: CLOUD-850 gave the
-    /// parsed half a glob and the unparsed half kept literal paths only. That
-    /// leaves the fact model's widest surface reachable only by naming every
-    /// path — and the gates that need LINES rather than a parsed document are
-    /// precisely the ones reading many files, since `Format::for_path` answers
-    /// `None` for source text.
-    ///
-    /// Measured need: the shebang rule this column was added for decides over
-    /// **137** shell programs. Enumerating them is a list that goes stale the
-    /// next time one is added, silently and green — the failure the declaration
-    /// bound is supposed to prevent, reintroduced by the spelling.
-    ///
-    /// Same [`Selector`], same union semantics, same stated-skip on a glob that
-    /// matches nothing. Additive: `lines` is unchanged and stays right for a row
-    /// naming one or two paths.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub line_sources: Vec<String>,
-    /// The Rust files this policy row reads as **call sites**, by literal path
-    /// (CLOUD-914).
-    ///
-    /// [`Rule::lines`]' sibling one tier up: `lines` answers *does this token
-    /// appear in this file*, and this answers *does it appear in command
-    /// position*. A row wanting the second must say so, because parsing is
-    /// strictly more expensive than splitting and nobody should pay it by
-    /// accident.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invocations: Vec<String>,
-    /// The same, glob-selected (CLOUD-914).
-    ///
-    /// Ships WITH its literal column rather than arriving a row later, which is
-    /// the asymmetry `line_sources` records having to fix: a gate over call
-    /// sites is a gate over many files by construction, so the enumerated
-    /// spelling would go stale the first time a module was added.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub invocation_sources: Vec<String>,
-    /// The Rust files this policy row reads as a **`use` graph**, by literal path
-    /// (CLOUD-762).
-    ///
-    /// Separate from [`Rule::invocations`] because the two answer different
-    /// questions over the same parse — what a file CALLS versus what it REACHES —
-    /// and a row wanting one should not pay to project the other.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub uses: Vec<String>,
-    /// The same, glob-selected (CLOUD-762).
-    ///
-    /// A layering rule decides over every module by construction, so the glob is
-    /// the spelling that matters and it ships with its literal column.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub use_sources: Vec<String>,
-    /// The git facts this policy row reads, **declared** (CLOUD-907).
-    ///
-    /// [`Rule::documents`]'s sibling for the family that is not a file, and the
-    /// declaration is load-bearing twice over.
-    ///
-    /// **It is what keeps `Cost::Read` honest.** `bench/gates/RESULTS.md`
-    /// re-derived the corpus and 22 gate tasks need a git fact the engine could
-    /// not emit; every one of them names which. Resolving the family ambiently
-    /// instead would make every run pay for every variant — and this tree has
-    /// already measured that bill: CLOUD-851 took `check` from a p50 of 4.76ms to
-    /// 10.01ms, 2.103x, by locating the git dir and reading HEAD unconditionally
-    /// for a question no rule had asked.
-    ///
-    /// **And it is what makes the acquisition auditable.** A reader of
-    /// `batten.toml` sees exactly which rows read the checkout's state, which is
-    /// the same property `documents` gives for files.
-    ///
-    /// Refs and ranges are [`Rule::refs`] and [`Rule::ranges`] rather than
-    /// entries here, because those two carry a parameter and these three do not.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub git: Vec<GitRead>,
-    /// Whether this policy row reads the **resolved-symbol** fact (CLOUD-760).
-    ///
-    /// A bare flag rather than a path list, because the fact is one whole-crate
-    /// value: a delegated analyser resolves names across the compilation, and
-    /// asking it about one file would be asking a different, cheaper question
-    /// that [`Rule::invocations`] already answers.
-    ///
-    /// **Declared rather than ambient, and here the reason is the cost class.**
-    /// This is the first `Cost::Effect` fact — resolving it RUNS `cargo clippy`
-    /// over the crate, which is seconds rather than the milliseconds every other
-    /// fact costs. Every git fact is declared for a bill CLOUD-851 measured at
-    /// 2.103x; this one would be far worse, and a run that paid it without being
-    /// asked would make `check` unusable.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub symbols: bool,
-    /// The vendored reviews this policy row reads, **declared** (CLOUD-472).
-    ///
-    /// Each becomes an entry of `input.tree.review` under its own `id`. Declared
-    /// per row for `symbols`' reason and more so: this is the second
-    /// `Cost::Effect` fact, and a MISS dispatches an agent — minutes and tokens,
-    /// where clippy is seconds. The digest key makes that once per unique
-    /// subject rather than once per lap, but a run that paid it unasked would
-    /// still be the shape that gets a gate switched off.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub review: Vec<crate::facts::ReviewQuery>,
-    /// The refs this policy row resolves, **declared** (CLOUD-907).
-    ///
-    /// Each becomes an entry of `input.tree["git-refs"]` carrying the commit it
-    /// names and whether HEAD descends from it. A ref that does not resolve is
-    /// **absent from that map**, never present with `ancestor_of_head: false`:
-    /// `origin/main` missing in a shallow clone is not "the branch has not
-    /// landed", and a gate reading it that way reports the wrong verdict with
-    /// full confidence.
-    ///
-    /// Separate from [`Rule::ranges`] although git's own ref-name rules would
-    /// make one column injective — `git check-ref-format` forbids `..` in a ref
-    /// name, so an entry containing it could only be a range. Two columns
-    /// anyway: the two ask different questions, they sit on different surfaces
-    /// (a ref is bounded and a range is not), and CLOUD-883's lesson is that a
-    /// column earns its name from what it does rather than from what it can be
-    /// packed with.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub refs: Vec<String>,
-    /// The commit ranges this policy row reads, **declared** (CLOUD-907).
-    ///
-    /// Spelled `<base>..<head>`, and each becomes an entry of
-    /// `input.tree["git-ranges"]` carrying that range's commits as a sha and a
-    /// subject each. A range whose endpoints do not resolve is **absent**, never
-    /// an empty list — "nothing landed in this range" and "I could not read this
-    /// range" are the two answers a migration gate most needs kept apart.
-    ///
-    /// Pointer-only at the boundary: a subject is git's `%s`, which is how the
-    /// log itself points at a commit. A message body or a diff would put tracked
-    /// content on the policy input, and rule 4 is decided at the acquisition
-    /// rather than at the report.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ranges: Vec<String>,
-    /// The commit ranges this policy row reads the IDENTITY FIELDS of,
-    /// **declared** (CLOUD-1187).
-    ///
-    /// Each becomes an entry of `input.tree["commit-meta"]` carrying, per commit,
-    /// its sha, author, committer and trailers — and **no message body and no
-    /// diff**. That omission is structural rather than careful:
-    /// [`crate::git::CommitMeta`] has no body field, so rule 4 is decided by the
-    /// type and not by a projection remembering to drop something.
-    ///
-    /// **Its own column rather than a widening of [`Rule::ranges`]**, and the
-    /// reason is cost. `ranges` reads a subject per commit; this peels a commit
-    /// OBJECT per commit, and range length is unbounded per declaration —
-    /// `origin/main..HEAD` is one declaration and an unknown number of commits.
-    /// Folding the two would make every row that wants subjects pay for a peel it
-    /// never asked for.
-    ///
-    /// A range whose endpoints do not resolve is **absent**, never an empty list,
-    /// exactly as `ranges` is.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commits: Vec<String>,
-    /// The paths this policy row reads the STAGED bytes of, **declared**
-    /// (CLOUD-1203).
-    ///
-    /// `git show :<path>` — the index, never the working tree. That distinction
-    /// is the whole column: [`crate::facts::Fact::Tracked`] walks the checkout,
-    /// so a gate judging THE COMMIT rather than the developer's working copy
-    /// cannot use it and would pass over a staged-but-unsaved edit.
-    ///
-    /// Each becomes an entry of `input.tree.staged`, parsed by the path's own
-    /// format. A path with no staged entry, one whose bytes are not UTF-8, and
-    /// one this build cannot parse are each **absent** and named in `missing`
-    /// with the cause — never present with an empty node.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub staged: Vec<String>,
-    /// The history PATTERNS this policy row resolves, **declared** (CLOUD-1200).
-    ///
-    /// [`Rule::refs`] and [`Rule::ranges`] name what they want; these describe
-    /// it, because the answer set is not knowable at declaration time — every tag
-    /// matching a glob, the commit that deleted a path. Each row becomes an entry
-    /// of `input.tree["git-history"]` under its own `id`.
-    ///
-    /// **The pattern is the bound.** A pattern no row names resolves nothing, so
-    /// this is a projection of a declared set rather than a git shell — the same
-    /// negative half every family here owes.
-    ///
-    /// A SHALLOW clone leaves the whole fact `null`: it cannot see the history a
-    /// path query walks, and a truncated walk reported as a result is a gate
-    /// deciding over history it could not see. A declared pattern that matched
-    /// nothing is present with an empty list, which is a real answer.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub history: Vec<crate::facts::HistoryQuery>,
-    /// The tag GLOBS this policy row lists, **declared** (CLOUD-843).
-    ///
-    /// Each becomes an entry of `input.tree["git-tags"]` under the glob as
-    /// written, carrying every tag it matches — by `git tag --list`'s own match —
-    /// with the commit each peels to and when it was cut. A glob matching nothing
-    /// is present with an empty list, which is an answer; `null` is the
-    /// references that could not be read.
-    ///
-    /// Not [`Rule::history`]'s tag query: that family nulls on a shallow clone,
-    /// because a path query walks history, and a tag listing walks none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    /// The config KEYS this policy row reads, **declared** (CLOUD-843).
-    ///
-    /// Each becomes an entry of `input.tree["git-config"]` carrying the value in
-    /// force and the value each scope sets, with git's boolean reading of each.
-    /// Resolved across every scope git consults, because the question a signing
-    /// posture asks is a conflict BETWEEN scopes.
-    ///
-    /// **The declaration is the secrecy bound.** A config file can carry a
-    /// credential; a key no row names is never read. A key git could not address
-    /// (`section.name` at least) is refused at load.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub git_config: Vec<String>,
-    /// The PATHSPECS this policy row reads the index under, **declared**
-    /// (CLOUD-843).
-    ///
-    /// Each becomes an entry of `input.tree["git-index"]` under the spec as
-    /// written, carrying the index entries it selects (path, mode, oid, stage),
-    /// the selected tracked paths the working tree has diverged from, and the
-    /// untracked paths beneath it. git's pathspec rules without magic; a
-    /// `:`-magic spec is refused at load rather than read as a literal that
-    /// selects nothing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub index: Vec<String>,
-    /// The refs this policy row reads the engine's own finding store for,
-    /// **declared** (CLOUD-1203).
-    ///
-    /// Each becomes an entry of `input.tree.state` carrying that ref's pointer
-    /// lines — a fingerprint, a rule id and a count each, and nothing a finding
-    /// said. **Keyed by ref**, so a listing accumulated on another branch is
-    /// simply not in the map: a finding observed elsewhere is not evidence about
-    /// this checkout's work.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub state: Vec<String>,
-    /// The commit SHAs this policy row reads the forge's verdict for,
-    /// **declared** (CLOUD-1154).
-    ///
-    /// Each becomes an entry of `input.tree.forge` carrying that SHA's check
-    /// verdicts as `name -> conclusion` tokens, read back from a record a
-    /// producer wrote OUTSIDE the engine. **The engine opens no socket** — house
-    /// style §5 forbids an HTTP client here — so the fetch is somebody else's and
-    /// this is a keyed read off disk, which `evaluator-io-check` gates.
-    ///
-    /// **Keyed by SHA, which is the safety property.** A record taken against a
-    /// different commit is not evidence about this one, so it does not answer.
-    /// That is the difference between reading a verdict and inheriting a stale
-    /// one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub forge: Vec<String>,
-    /// The third-party tool verdicts this policy row reads, **declared**
-    /// (CLOUD-1171).
-    ///
-    /// Each row becomes an entry of `input.tree["tool-verdict"]` under its own
-    /// `id`, carrying that tool's findings as `name -> pointer` tokens — read
-    /// back from a record a producer wrote OUTSIDE the engine, because `check` is
-    /// `read` and structurally cannot run a validator.
-    ///
-    /// **Keyed by (tool, pinned version, input digest), and the keying is the
-    /// safety property.** A record from a differently-pinned tool, or one taken
-    /// over bytes that have since changed, lives under a different name and is
-    /// never opened. That is what makes a verdict stale by construction rather
-    /// than by a comparison a module could forget.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<crate::facts::ToolQuery>,
-
-    /// The adopted gate runner's EFFECTIVE plan, per declared surface
-    /// (CLOUD-949).
-    ///
-    /// Each row becomes an entry of `input.tree.plan` under its own `id`,
-    /// carrying what the runner said it would run — acquired from the runner
-    /// itself, never re-derived from its config, because the runner owns its
-    /// selector and a second derivation is a second authority on which files a
-    /// step runs over.
-    ///
-    /// **Acquired fresh rather than read back, which is the difference from
-    /// `tools`.** A verdict is a statement about bytes that have a digest; a plan
-    /// is a statement about a WORKING TREE, whose dirty and index state move
-    /// without HEAD. Keying a stored plan would mean comparing every binding
-    /// field before trusting it, and a comparison a caller can forget is the
-    /// staleness class this avoids by simply taking the plan now.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plan: Vec<crate::hk::PlanQuery>,
-    /// The already-minted receipt fields this policy row reads, **declared**
-    /// (CLOUD-1310).
-    ///
-    /// Each row becomes an entry of `input.tree.minted` under its own `id`,
-    /// carrying `subject -> value` tokens taken from receipts the MEDIATED
-    /// boundary wrote. The engine fetches nothing: the credential existed in the
-    /// session that read the subject, and what happens here is a line off disk.
-    ///
-    /// **Bounded by AGE, and that is why this is not [`Rule::captured`].** The
-    /// capture store is keyed by content and carries no clock, so a question
-    /// about a MUTABLE field answers from whichever read sorts first by digest —
-    /// the state before the work. Here a reading older than the row declares is
-    /// simply absent, which is [`Rule::tools`]' stale-by-construction property
-    /// rather than the capture store's.
-    ///
-    /// **Absent is the ORDINARY answer.** The receipt store lives under the git
-    /// directory and is never committed, so on a fresh clone and on every CI
-    /// runner it is empty. A module over this column therefore refuses narrowly
-    /// and abstains widely, and one that read absence as agreement would report
-    /// clean everywhere it matters least.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub minted: Vec<crate::facts::MintedQuery>,
-    /// The reductions this policy row reads out of the capture store,
-    /// **declared** (CLOUD-1188).
-    ///
-    /// Each row becomes an entry of `input.tree.captured` under its own `id`,
-    /// carrying the REDUCTION it asked for — a boolean, a count, or a bounded
-    /// token — and never the response it came from. A row declares what to reduce
-    /// and how, because handing a module a payload would put a tracker's prose on
-    /// the policy input where any predicate could lift it into a pointer.
-    ///
-    /// **The store, never stdin**: a stdin-fed fact is dropped by the surface
-    /// table before projection, is context re-sent every turn, and is invisible to
-    /// the `batten step` key — three independent refusals, any one of which is
-    /// enough.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub captured: Vec<crate::facts::CaptureQuery>,
-    /// The task manifests this row reads, **declared** (CLOUD-856).
-    ///
-    /// Parsed ONCE at session start and recorded; the mediated call reads the
-    /// record. `Fact::Document` stays unresolvable on that path because a
-    /// document is unbounded there, and this is how the one predicate that
-    /// genuinely needs a manifest gets it without putting a parse on the hot
-    /// path.
-    ///
-    /// The manifest's own bytes key the record, so a manifest that moves
-    /// invalidates it by construction.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tasks: Vec<crate::facts::TaskQuery>,
-    /// The extractions this row reads over the session's own transcript,
-    /// **declared** (CLOUD-1172).
-    ///
-    /// Each row becomes an entry of `input.facts.extracted` under its own `id`,
-    /// carrying an INTEGER — the extractor set is closed and every member counts
-    /// a typed event, so no span of session text can reach a module through this
-    /// column. An extractor no row declares yields nothing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extract: Vec<crate::facts::ExtractQuery>,
-    /// The landing targets this policy row asks about, **declared** (CLOUD-880).
-    ///
-    /// Each becomes an entry of `input.tree.landing` answering whether THIS
-    /// checkout's work is on that target — **by patch identity**, because CLOUD-36
-    /// decides merged-ness that way and a rebased landing is invisible to
-    /// ancestry. That is the question [`Rule::refs`] deliberately does not answer:
-    /// a ref resolves to a commit there, and reachability was refused precisely so
-    /// this column could carry the honest test instead.
-    ///
-    /// A target that cannot be scanned is **absent**, never a negative. It is the
-    /// same absence-versus-empty rule as `refs` and `ranges`, and here it is the
-    /// most dangerous of the three to get wrong: `landed: false` fabricated from a
-    /// failed scan reads as *this work is outstanding* and a gate acts on it.
-    ///
-    /// Declaration bounds the cost. A scan walks the head-side commits and
-    /// computes a patch id per commit, so it is one scan per named target rather
-    /// than an ambient sweep of the trunk — the same bound `refs` puts on ref
-    /// resolution, and what makes `Cost::Read` an honest classification.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub landing: Vec<String>,
-    /// The globs whose paths this policy row wants classified against
-    /// [`Rule::base`] — added, edited or deleted (CLOUD-1059).
-    ///
-    /// **Requires `base`**, and the load refuses the column without it, because a
-    /// delta with no rev to compare against is not a narrower question but an
-    /// unanswerable one. That is [`Rule::retires_with`]'s rule, and this column
-    /// shares the `base` it reads on purpose: two spellings of "what did this
-    /// branch change" is the drift a single column exists to prevent.
-    ///
-    /// Declaration bounds WHICH paths are reported and deliberately does not bound
-    /// what answering costs — a glob is a selection over the whole tree, so the
-    /// walk happens either way. That is why [`crate::facts::BASE_DELTA`] is
-    /// `Surface::Check` and never `Hook`.
-    ///
-    /// A base that does not resolve leaves the whole fact `None`, projected as
-    /// `null`, never an empty delta: "this branch changed nothing" and "I could
-    /// not read the base" are the two answers a migration gate must keep apart.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub delta_sources: Vec<String>,
-    /// The files OUTSIDE the repository root this policy row may read,
-    /// **declared** (CLOUD-1167).
-    ///
-    /// Each row becomes an entry of `input.tree.external` under its own `id`,
-    /// carrying the parsed node of the file found at `path` beneath the directory
-    /// the named `root` environment variable holds.
-    ///
-    /// **This column is the entire bound, and the negative half is the point.** A
-    /// module reads the ids ITS OWN row declares and nothing else, so no module
-    /// can read a path no row names — which is the difference between a fact and
-    /// a filesystem scanner, and what keeps house style §5's read-only allowlist
-    /// and non-negotiable rule 1 satisfied. The engine expands a variable; it
-    /// does not know what any variable means, so a launcher's or a toolchain's
-    /// directory layout stays in the consumer's config where rule 1 puts it.
-    ///
-    /// An id whose root variable is unset, whose file is absent or unreadable, or
-    /// whose bytes the parser refused is **absent** from the map and named in
-    /// `missing` with its cause — never present with an empty node. "This host
-    /// has no such root" and "the file says nothing" are different answers, and a
-    /// gate that confuses them reports green on every host that never had the
-    /// root.
-    ///
-    /// Declared on the row rather than in a root table so
-    /// [`crate::trust::weakenings`] compares it for free: every `Rule` column
-    /// outside `RULE_NON_PREDICATE` is compared byte-for-byte, so a branch
-    /// repointing a row at a different file is reported as a weakening. That move
-    /// — choosing the evidence — is exactly the one that has to be visible.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external: Vec<crate::facts::Rooted>,
-    /// The registered policy module this rule evaluates, as a repository-relative
-    /// path (CLOUD-647). [`RuleKind::Policy`] only.
-    ///
-    /// **Registration, never discovery.** §8 forbids the upward directory walk
-    /// and the `conf.d` merge; naming the module here, in the one committed
-    /// authority, is the opposite of both, and the list of registered modules is
-    /// itself reviewable data. Globbing a policy directory would be the thing §8
-    /// refuses, and is why this is a path per row rather than a directory key.
-    ///
-    /// The path is what a reader reviews and what `[epoch] tracked` should hash;
-    /// the module's SOURCE never appears in any emitted document, because a
-    /// rendered policy body is a payload and rule 4 admits only pointers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub module: Option<String>,
-    /// Why this rule's findings have no fix — the stated answer, which is not
-    /// the same as an absent one (CLOUD-81).
-    ///
-    /// A finding a caller can neither clear nor act on spends attention for
-    /// nothing, so "there is no fix" must be *said*. The **alternative** to
-    /// [`Rule::fix`], never an addition: a row carrying both is a load error
-    /// rather than a precedence rule nobody can read.
-    ///
-    /// This is the only column CLOUD-81 adds. `fix` already exists — CLOUD-215
-    /// reserved it as the `command` kind's repair side — and
-    /// [`Rule::remediation`] reads it rather than declaring a second spelling of
-    /// the same thing. Recording a repair on a finding is not *running* one, so
-    /// this does not disturb `run_all`'s refusal of a rule that declares it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub no_fix_reason: Option<String>,
-    /// Why a declared repair does NOT hand the call back to be re-issued
-    /// (CLOUD-1639).
-    ///
-    /// Required on a row whose class declares
-    /// [`crate::verdict::Applicability::Silent`], and rejected on every other
-    /// row — the same both-directions shape [`Rule::no_fix_reason`] has, and for
-    /// a sharper reason. `retry` is the posture the field supports: pre-commit
-    /// fails the run when a hook modifies files, Ruff makes the caller opt in,
-    /// and the one measurement of silent server-side rewrite put it 22.3% down
-    /// on utility. So proceeding without telling the caller to re-issue is the
-    /// exception, and an exception with no stated reason is a default wearing
-    /// one.
-    ///
-    /// It is NOT [`Rule::no_fix_reason`]'s sibling in meaning: that one says why
-    /// a row declares no repair at all, this says why a repair that RAN does not
-    /// owe a re-issue. A row can honestly carry both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub no_retry_reason: Option<String>,
-    /// The receipts a [`RuleKind::Receipt`] row requires, all of which must be
-    /// valid before the matched call is allowed. Required by that kind,
-    /// rejected by every other.
-    ///
-    /// A list rather than a single name because the predicate this ports is
-    /// already a conjunction — readying a PR requires that the branch both
-    /// verified and is linear on the trunk — and expressing it as two rows
-    /// would let one be deleted while the other kept the gate looking whole.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checks: Option<Vec<String>>,
-    /// The receipts a [`RuleKind::Receipt`] row accepts **any one** of. Required
-    /// by that kind when [`Rule::checks`] is absent, rejected by every other.
-    ///
-    /// The disjunction beside the conjunction, rather than a spelling inside
-    /// `checks`, because the two say different things and a row usually wants
-    /// both: `checks` is what must ALL hold, `checks_any` is one alternative
-    /// among equals. A row carrying both is read as the conjunction of the two —
-    /// every name in `checks` valid, AND at least one name here valid — which is
-    /// conjunctive normal form and so expresses anything either column alone
-    /// could not.
-    ///
-    /// The measured occasion is CLOUD-1297. `verify`'s own body accepts a
-    /// `claim`, a `bot` or a `carry` receipt and treats any one as enough, and
-    /// the mediated gate could not follow it: `claim-needs-receipt` demanded
-    /// `claim` alone, so a branch legitimately carrying a `bot.<branch>` receipt
-    /// was denied on every write despite holding a valid attestation — a live
-    /// false positive since CLOUD-693, which CLOUD-1295's third receipt kind
-    /// inherited. Spelling it as a second `checks` row could not work: a second
-    /// receipt row is a second AND, so it would have denied every ordinary write
-    /// on every branch.
-    ///
-    /// An ALTERNATION LOWERS A BAR, which is why a consumer row adopting one
-    /// owes `config-lint` a groomed `Weakens:` clause. That is the raise-only
-    /// discipline of house-style §8 working, not an obstacle to it: the column
-    /// makes a weakening expressible and therefore reviewable, where before it
-    /// was expressible only as a false positive nobody could remove.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checks_any: Option<Vec<String>>,
-    /// Which git fact a [`RuleKind::Receipt`] row's receipts are keyed to.
-    ///
-    /// Optional with a pinned default of [`ReceiptKey::Head`], the conservative
-    /// one: a HEAD-keyed receipt expires on an amend or a rebase, so omitting
-    /// the key can only make a gate stricter than intended, never weaker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<ReceiptKey>,
-    /// What makes a [`RuleKind::Receipt`] row fire — a command shape, or the fact
-    /// that the call writes (CLOUD-444).
-    ///
-    /// Optional with a pinned default of [`ReceiptTrigger::Command`], which is
-    /// what every row written before this column meant. The axis is orthogonal to
-    /// `key`: a trigger says *when* the precondition is due, a key says *what
-    /// invalidates* the proof of it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<ReceiptTrigger>,
-    /// The programs whose exit status IS the answer, for a
-    /// [`RuleKind::Pipeline`] row (CLOUD-443).
-    ///
-    /// Declared on the rule rather than as a config-root table because it is what
-    /// this rule is *defined over*: a global table would be a second authority
-    /// with no other consumer, and the set would outlive the row that reads it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verdict: Option<Vec<VerdictProgram>>,
-    /// The pipeline stages that substitute output for status — pagers and
-    /// filters alike, since each replaces the verdict with its own.
-    ///
-    /// A plain name list, not a `VerdictProgram`: a filter's identity is the
-    /// program, and no subcommand makes `tail` more or less of one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filters: Option<Vec<String>>,
-    /// The text utilities whose use **as a first stage over a repository path**
-    /// stands in for a first-class tool, for a [`RuleKind::Pipeline`] row
-    /// (CLOUD-864).
-    ///
-    /// The second predicate this kind carries, and it belongs here for the
-    /// reason the kind exists: what separates a substitution from a legitimate
-    /// filter is not the program but **what surrounds it**. `grep pat crates/`
-    /// answers a question `Grep` answers better; `git ls-files | grep crates/`
-    /// is a filter over another command's output and no tool replaces it. Same
-    /// program, same operand, opposite verdicts — and only the position in the
-    /// pipeline tells them apart, which is precisely what a `shape` row cannot
-    /// see (`matching_shape_rows` iterates every segment with no index in scope,
-    /// so it would refuse the filter too).
-    ///
-    /// A plain name list, like `filters` and for the same reason: a substitute's
-    /// identity is the program.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub substitutes: Option<Vec<String>>,
-    /// The script interpreters whose script FILE operand must resolve inside the
-    /// repository, for a [`RuleKind::Pipeline`] row (CLOUD-2304).
-    ///
-    /// The third family, and `substitutes`' mirror: the same first-stage walk,
-    /// the same pipe bound, the containment test pointed the other way. A
-    /// script file carries its writes in its own body, where no edit guard
-    /// reads them, so one outside the tree is refused and one the tree holds —
-    /// reviewed code — runs. A plain name list, the consumer's fact: which
-    /// programs run a file operand varies by repository.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interprets: Option<Vec<String>>,
-    /// What a [`RuleKind::Judge`] row asks the model — the committed evaluation
-    /// instruction handed to the judge command (CLOUD-56).
-    ///
-    /// **Committed, and that is the point.** The question a model is asked is
-    /// policy: it belongs in the authority a reviewer reads and a diff shows,
-    /// not in a prompt assembled at run time out of something else. It is also
-    /// the one payload class that carries no egress question at all
-    /// ([`crate::judge::RuleText`]) — it is the config author's own words, on
-    /// their way back to them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub criteria: Option<String>,
-    /// How fast a [`RuleKind::Judge`] finding must be answered
-    /// ([`crate::severity::AdvisoryTier`], CLOUD-80). Absent means
-    /// [`AdvisoryTier::Advisory`], the least-urgent rank.
-    ///
-    /// This is the axis a judge row declares **instead of** `severity`, and the
-    /// substitution is the whole advisory bound: `severity` decides the exit
-    /// contract, `tier` decides a response deadline. A judge row is refused the
-    /// `severity` column outright, so the axis a model's opinion could ride into
-    /// the exit code does not exist for this kind.
-    ///
-    /// A default rather than a required column, unlike `severity` on every other
-    /// kind: an omitted deadline resolves to the weakest one, which withholds no
-    /// gate because there is no gate here to withhold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<AdvisoryTier>,
-}
-
-/// Which git fact a receipt is keyed to, and therefore what invalidates it.
-///
-/// The distinction is not a tuning knob, it is what the receipt *attests*.
-/// A `head` receipt claims something about those exact bytes, so an amend or a
-/// rebase must expire it. A `branch` receipt claims a decision about the work,
-/// which every commit on the branch continues to serve, so a SHA-keyed one
-/// would demand a re-claim per commit — the false-positive rate that gets a
-/// guard bypassed. Both spellings are carried from the shell layer that proved
-/// them (`ready-guard` keys by SHA, `claim-check` by branch).
-///
-/// **`ValueEnum` because the CLI selects the same keying** (CLOUD-741). A
-/// `receipt` rule is pinned to [`RuleScope::MediatedCall`], so `batten check`
-/// can never evaluate one and `verify` cannot reach this predicate through the
-/// engine — which left `verify` re-implementing it in shell, weakly enough that
-/// CLOUD-516's own incident passed. `receipt status --key branch` is how the
-/// tree surface reaches the one implementation instead, so config and CLI must
-/// name the keying with the same tokens or the two surfaces disagree about what
-/// they asked for. `clap`'s and serde's renames both land on `head`/`branch`;
-/// the `clap(rename_all)` is stated rather than inferred so a future variant
-/// cannot drift them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
-#[serde(rename_all = "lowercase")]
-#[clap(rename_all = "lowercase")]
-#[derive(Default)]
-pub enum ReceiptKey {
-    /// Keyed to the exact commit; an amend, a rebase, or a moved trunk expires it.
-    #[default]
-    Head,
-    /// Keyed to the branch; every commit on it continues to serve the claim.
-    Branch,
-    /// Keyed to a value the CALL names, read through [`Rule::key_from`]
-    /// (CLOUD-987).
-    ///
-    /// **The subject is one row of somebody's board, not one checkout**, and that
-    /// is the whole reason this variant exists. CLOUD-312's row 2 bounds how stale
-    /// a read may be before a write is authorised, and `issue-read-check`'s header
-    /// says why the key cannot be the branch: *"a branch legitimately updates
-    /// several issues; a branch key would let a fresh read of one issue authorise
-    /// a stale write to another."* So collapsing this to [`ReceiptKey::Branch`]
-    /// is not a simplification — it is the defect that comment refuses, and
-    /// CLOUD-508 is the incident.
-    ///
-    /// **The value becomes a filename, so it is refused rather than sanitised.**
-    /// [`SinkKey`]'s doc already states the hazard for a config-spelled key; a
-    /// PAYLOAD-supplied one is strictly worse, because the call is what a rule is
-    /// judging. A value that is not a single safe path component — empty, or
-    /// carrying a separator, or `.`/`..`, or absurdly long — resolves to
-    /// could-not-look and **allows**, rather than being rewritten into something
-    /// that would file under a subject the caller did not name. Rewriting could
-    /// silently collide two subjects onto one receipt, which is the one outcome
-    /// worse than not looking.
-    Named,
-    /// Keyed to the identity of the branch's whole CHANGE against
-    /// [`Rule::key_base`] (CLOUD-1547) — the read side of [`crate::mint::MintKey::Delta`].
-    ///
-    /// **The fourth keying, and it exists because the other three price a review
-    /// at the wrong rate.** [`ReceiptKey::Head`] expires on every commit AND on
-    /// every rebase, so a landing loop that rebases per lap re-buys the receipt
-    /// each lap for a change that did not move — the false-positive rate
-    /// [`ReceiptKey::Branch`]'s own doc says gets a guard bypassed.
-    /// [`ReceiptKey::Branch`] goes the other way and expires on nothing but a
-    /// restart, so a branch reviewed once may then push anything. Neither is
-    /// *these bytes, however they were replayed*.
-    ///
-    /// The subject is [`crate::git::branch_patch_id`] — a merge-base diff over
-    /// COMMITTED bytes with line numbers excluded — so a rebase that changes no
-    /// content resolves to the same name and the receipt still answers, while a
-    /// single changed line files it under a name nothing looks up.
-    ///
-    /// **Read through the one identity the mint writes under, never re-derived.**
-    /// A second notion of *the same change* is free to disagree with the first
-    /// about exactly the rebase this keying turns on, which is the class
-    /// `.claude/rules/policy-modules.md` records for `base-delta` and the reason
-    /// `receipt::delta_subject` and `mint::render` resolve through the same
-    /// function rather than through two readings of one rule.
-    ///
-    /// An identity that does not resolve — no `key_base`, an unresolvable base
-    /// ref, or an EMPTY diff — is could-not-look, and a rule keyed on it answers
-    /// [`crate::receipt::Validity::Missing`] rather than fabricating a subject. A branch that
-    /// changed nothing has no identity, and minting one would let two empty
-    /// changes compare equal.
-    Delta,
-}
-
-/// One field of a receipt, and what it must say (CLOUD-1100).
-///
-/// A struct rather than two flat columns because the pair is meaningless split:
-/// a position with no required value decides nothing, and a required value with
-/// no position has nothing to read. Spelling them as one table makes the
-/// half-declared form unwritable rather than merely refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct FieldBound {
-    /// Which whitespace-separated field of the receipt's first line, 1-indexed.
-    ///
-    /// 1-indexed rather than 0-indexed because every prose reader of these
-    /// receipts already counts that way — `claim-check` reads "field 4" and
-    /// `finding-sink-check` "field 5" — and a config that counted differently
-    /// from the comments describing it is a second convention nobody asked for.
-    pub at: usize,
-    /// The value that satisfies the row. Any other value refutes it; an absent
-    /// field is could-not-look and satisfies.
-    pub is: String,
-}
-
-/// What a rule's produced record is filed under (CLOUD-851).
-///
-/// Two, and both are answers the BOUNDARY has: the rule's own id, which is
-/// constant, and the current branch, which is a fact about the checkout. Deliberately
-/// not a free-form string — a key a config could spell arbitrarily is a filename a
-/// config could point anywhere, and the store lives under `$GIT_DIR`.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum SinkKey {
-    /// Filed under the rule's own id: one record per rule, whatever the checkout
-    /// is doing. The right key for a journal.
-    #[default]
-    Rule,
-    /// Filed under the current branch, so every commit on it continues to serve
-    /// the same record — `claim.<branch>`'s shape, and the reason
-    /// [`crate::rules::ReceiptKey::Branch`] exists for the reading half.
-    Branch,
-}
-
-/// Whether `selector` names `raw_tool`: the whole name, or its whole final
-/// `__`-delimited segment.
-///
-/// **One authority, because two callers need the identical answer** (CLOUD-1024).
-/// [`Rule::selects_tool`] decides which rows adjudicate a call and
-/// [`crate::mint::Declared::tool`] decides which results mint a receipt; a rule
-/// that fires on a call whose result minted nothing is a gate nobody can satisfy,
-/// and that is exactly what two hand-rolled matchers would eventually produce.
-///
-/// Never a bare suffix: that would make `Edit` select `NotebookEdit`, widening a
-/// row onto a tool nobody named. The delimiter is what lets a selector survive
-/// the host rotating the server label it was minted under (CLOUD-178, CLOUD-665,
-/// CLOUD-684) — measured on one connector exposed under three names across
-/// registration episodes, where a row naming one matched none of the others and
-/// the miss was silent.
-///
-/// An empty selector is refused at load by both callers, so it cannot reach here
-/// and match the empty final segment of a name ending in `__`.
-#[must_use]
-pub fn selects_tool_name(selector: &str, raw_tool: &str) -> bool {
-    if raw_tool == selector {
-        return true;
-    }
-    // `strip_suffix` then a `__` test, rather than `ends_with("__{selector}")`
-    // built by formatting: the same answer without allocating a string per row
-    // per call, on the hottest path in the binary.
-    raw_tool
-        .strip_suffix(selector)
-        .is_some_and(|prefix| prefix.ends_with("__"))
-}
-
-/// A git fact a rule declares reading, for the three variants that take no
-/// parameter (CLOUD-907).
-///
-/// The parameterised two are [`Rule::refs`] and [`Rule::ranges`]. A closed enum
-/// rather than a string, for [`SinkKey`]'s reason: a name the config could spell
-/// arbitrarily is a question the engine would have to answer at runtime, and an
-/// unknown variant here is a load error rather than a fact that silently
-/// resolves to undefined — which is the shape a Rego predicate reads as "does
-/// not hold".
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum GitRead {
-    /// [`crate::facts::Fact::GitHead`] — HEAD's commit, branch and detachedness.
-    Head,
-    /// [`crate::facts::Fact::GitStatus`] — how the working tree differs from
-    /// HEAD. Tree surface only: it walks the checkout.
-    Status,
-    /// [`crate::facts::Fact::GitRemote`] — the configured remotes and HEAD's
-    /// upstream. Read from `.git/config`; never over the network.
-    Remote,
-    /// [`crate::facts::Fact::GitWorktrees`] — the linked worktree registrations,
-    /// and whether each one's directory is still there (CLOUD-1424). Tree surface
-    /// only: it lists the registry and stats each entry.
-    Worktrees,
-}
-
-/// A rule's declared output (CLOUD-851).
-///
-/// A kind and a key, and nothing else. There is no path column on purpose: a
-/// sink that could name its own destination is a config that can write anywhere,
-/// and the store's layout is the engine's to own.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Sink {
-    /// Which of the three censused kinds this is, deciding whether the record is
-    /// appended, replaced, or merely touched — and whether a later run reads it
-    /// back as a fact.
-    pub kind: crate::facts::Production,
-    /// What the record is filed under.
-    #[serde(default)]
-    pub key: SinkKey,
-}
-
-/// How a deletion proves it conserved LOGIC and not merely files (CLOUD-908).
-///
-/// [`Rule::retires_with`] admits a decrease when the deleted file's declared
-/// subject died. That conserves **files**: it asks *is the subject gone* and never
-/// *did the cases move*, so a migration can delete a suite and land green with
-/// nothing asserting what replaced it. Measured on the one retirement that has
-/// happened — 22 named cases deleted, 18 successors, six identifiable from
-/// nothing in the tree, and one whose behaviour changed deliberately with no
-/// mark on it.
-///
-/// This column closes that. Every named case in a file whose count fell must be
-/// claimed, in the HEAD tree, by **exactly one** arm. Three shipped with
-/// CLOUD-908 and the two optional ones arrived with the classes they are for —
-/// which is why the count is not restated in prose: it went stale the moment
-/// `withdrawn` landed, and this table is the authority instead.
-///
-/// | arm | means | obliges |
-/// | --- | --- | --- |
-/// | `carried` | the same assertion, in a new home | a target that resolves; feeds the differential replay |
-/// | `subsumed` | a general property elsewhere now covers it | a target that resolves |
-/// | `changed` | it diverges deliberately | a target that resolves **and** a reason |
-/// | `ported` | it moved, and the subject STAYED | a target that resolves **and** the surviving subject |
-///
-/// An unclaimed case, an arm naming a target this tree does not have, or one case
-/// claimed twice, all refuse the deletion.
-///
-/// **Declared, never inferred.** The same argument [`Rule::retires_with`] makes
-/// for `# subject:`: a name heuristic over case titles would be worse than
-/// nothing, because titles are prose. The engine knows the RELATIONSHIP — a
-/// deleted named thing is claimed by exactly one arm naming something that
-/// exists — and every token spelling it is the consumer's (non-negotiable rule 1).
-///
-/// **The arms live on their targets, and the walk that finds them is bounded by
-/// declaration.** `declared_in` is the glob the head tree is read over, never an
-/// ambient sweep: the same posture the git facts take, and the reason a mapping
-/// is greppable rather than filed in a second register nothing keeps current.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Conserves {
-    /// The line prefix a named case is declared after, in the file being deleted.
-    ///
-    /// The name STARTS immediately after this token and ENDS at the next
-    /// [`Conserves::close`], so a token ending in the opening delimiter — `@test
-    /// "` — reads the quoted title and nothing else on the line.
-    pub case: String,
-    /// The delimiter a case name ends at, in a dying file and in an arm alike.
-    ///
-    /// One field for both, because they are one question: an arm has to spell the
-    /// case it claims the same way the case spells itself, or the match is between
-    /// two different vocabularies and the mapping decides nothing.
-    pub close: String,
-    /// The token an arm claiming *the same assertion, moved* is written after.
-    pub carried: String,
-    /// The token an arm claiming *a general property covers this now* is written
-    /// after.
-    pub subsumed: String,
-    /// The token an arm claiming *this diverges, deliberately* is written after.
-    /// Alone among the three it also owes a reason — the text after its target.
-    pub changed: String,
-    /// The token an arm claiming *nothing replaces this, the subject is gone* is
-    /// written after (CLOUD-1080). Optional, so a row without it behaves exactly
-    /// as it did before this column existed.
-    ///
-    /// **The other three all name a successor, and a WITHDRAWAL has none.** They
-    /// describe a suite migrating into another mechanism; this describes a feature
-    /// removed, where the honest mapping is that there is nothing to map. Without
-    /// it the only ways past a withdrawal are a false `subsumed` — a ledger entry
-    /// that lies to pass — or a `[[waiver]]`, which `config-lint` refuses as
-    /// `waiver-added` unless the weakening was groomed onto the issue before the
-    /// work. So the gate had no honest path, which is a defect rather than a
-    /// verdict.
-    ///
-    /// **It is admissible ONLY where the dying file's declared subject is absent
-    /// at head**, which is what keeps it strictly narrower than the waiver it
-    /// replaces: it cannot excuse deleting cases whose subject is still standing,
-    /// and that is the abuse a bare fourth verb would open. It owes a reason and
-    /// names no target, for the same reason it exists — there is no successor to
-    /// name, and a column demanding one would be the false `subsumed` again.
-    pub withdrawn: Option<String>,
-    /// The token an arm claiming *the case moved, and the subject STAYED* is
-    /// written after (CLOUD-1268). Optional, like [`Conserves::withdrawn`].
-    ///
-    /// **The exact mirror of the fourth arm, and that symmetry is the design.**
-    /// `withdrawn` is admissible only where the dying file's declared subject
-    /// died; this one only where it LIVES. Between them the two answers to "what
-    /// happened to the subject" both have a spelling, and neither can be written
-    /// over the other's condition.
-    ///
-    /// **The class it exists for was measured and had no honest route.** Where a
-    /// migration retires one LAYER, a suite may declare a subject that layer never
-    /// contains — a manifest, a tool config, a launcher program, a source file.
-    /// [`SubjectFacts::died`] is `.all()`, so it can never hold for such a suite,
-    /// which is undeletable BY CONSTRUCTION and in silence. Measured in this
-    /// engine's own consumer, that was a fifth of a serial test corpus, including
-    /// the longest single suite in a lane whose makespan cannot fall below it.
-    ///
-    /// Which paths those are is the CONSUMER's fact and is not named here
-    /// (non-negotiable rule 1): the engine knows only that a declared subject
-    /// survived. Both other routes edit the dying suite in place, which a consumer
-    /// gate over authored rules may refuse outright — so the spelling has to live
-    /// in the ledger, which is here.
-    ///
-    /// **It obliges MORE than `carried`, never less.** A target the tree carries,
-    /// exactly as the first three do — and additionally a `subject:` field naming
-    /// a path the DYING FILE ITSELF DECLARED at base and the head tree still
-    /// carries. That field is what clears the aggregate subject-alive term, by
-    /// naming the survivor rather than by a `carried` row falsely claiming the
-    /// case moved into it. The subject is read from the base header rather than
-    /// taken from the author, which is the anti-fabrication term: a row cannot
-    /// name a convenient survivor it invented.
-    pub ported: Option<String>,
-    /// The glob the head tree is read over to find arms.
-    ///
-    /// Required rather than defaulted to the rule's own `glob`: the successors of
-    /// a retired suite are by definition NOT under the glob the suite was, so a
-    /// default would look total and select nothing — a mapping that admits
-    /// everything, which is the failure this column exists to end.
-    pub declared_in: String,
-}
-
-/// One program family whose **exit status is the answer** (CLOUD-443).
-///
-/// Enumerable on purpose. "Is this command's status the thing the caller wants"
-/// is not decidable in general, and an open predicate would be a judgement
-/// (non-negotiable rule 3) — so the set is a closed list the consumer declares,
-/// and the read-only member of each family is excluded by name, because a query's
-/// output *is* its answer and piping it is ordinary composition.
-///
-/// The four optional columns are not four ideas: each is the shape one real
-/// family needs, and no row may carry two that contradict.
-///
-/// | column | matches | the family it exists for |
-/// | --- | --- | --- |
-/// | `subcommands` | first non-flag word is one of these | a task runner's `run`, a VCS's mutating verbs |
-/// | `nested` | second non-flag word is one of these | a forge CLI's `<noun> <verb>` |
-/// | `except` | a first word exists and is NOT listed | a build tool with far more verdict subcommands than query ones |
-/// | `any_argument` | a first word merely exists | a test runner, where a bare invocation prints usage and answers nothing |
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct VerdictProgram {
-    /// The program name as it appears on a command line. Matched exactly, on the
-    /// EFFECTIVE program — wrapper lookthrough is the hook parser's, not a second
-    /// implementation here.
-    pub program: String,
-    /// The first non-flag words that make this program verdict-bearing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subcommands: Option<Vec<String>>,
-    /// The second non-flag words, for a program that dispatches twice. Requires
-    /// `subcommands`, since a nested word with nothing above it names no action.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nested: Option<Vec<String>>,
-    /// The first non-flag words that are **queries** — everything else is a
-    /// verdict. The inverse of `subcommands` and refused alongside it: a row
-    /// cannot both allow-list and deny-list the same position.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub except: Option<Vec<String>>,
-    /// Whether any first non-flag word at all makes this a verdict, for a program
-    /// whose bare form answers nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub any_argument: Option<bool>,
-}
-
-impl VerdictProgram {
-    /// Whether `program` and `words` — the effective program and the non-flag
-    /// words after it — make this invocation verdict-bearing.
-    ///
-    /// The program is compared FIRST and exactly. Leaving it out was a real
-    /// defect for the length of one differential run: an `except` row is a
-    /// deny-list over subcommands, so with no program test it matched every
-    /// command carrying any argument, and `git log … | head` — a read-only query,
-    /// the exact false positive this kind must not produce — was refused.
-    #[must_use]
-    pub(crate) fn matches(&self, program: &str, words: &[&str]) -> bool {
-        if self.program != program {
-            return false;
-        }
-        let first = words.first().copied();
-        if let Some(allowed) = self.subcommands.as_deref() {
-            let Some(first) = first else { return false };
-            if !allowed.iter().any(|candidate| candidate == first) {
-                return false;
-            }
-            let Some(nested) = self.nested.as_deref() else {
-                return true;
-            };
-            return words
-                .get(1)
-                .is_some_and(|second| nested.iter().any(|candidate| candidate == second));
-        }
-        if let Some(queries) = self.except.as_deref() {
-            return first.is_some_and(|first| !queries.iter().any(|query| query == first));
-        }
-        self.any_argument.unwrap_or_default() && first.is_some()
-    }
-
-    /// Reject a row that cannot mean anything.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for an empty `program`, an empty
-    /// list in any column, a `nested` with no `subcommands`, a row carrying both
-    /// `subcommands` and `except`, an `any_argument` beside either of them, and a
-    /// row declaring no column at all. Every one of those either matches nothing
-    /// or contradicts itself, and both read as coverage from the file.
-    fn validate(&self, rule: &str) -> anyhow::Result<()> {
-        let refuse = |detail: &str| {
-            Err(UsageError::raise(format!(
-                "rule {rule}: verdict {}: {detail}",
-                self.program
-            )))
-        };
-        if self.program.trim().is_empty() || self.program.split_whitespace().count() != 1 {
-            return Err(UsageError::raise(format!(
-                "rule {rule}: a verdict entry names one program, not {:?}",
-                self.program
-            )));
-        }
-        for (name, list) in [
-            ("subcommands", self.subcommands.as_deref()),
-            ("nested", self.nested.as_deref()),
-            ("except", self.except.as_deref()),
-        ] {
-            if list.is_some_and(<[String]>::is_empty) {
-                return refuse(&format!("`{name}` is empty, so it narrows nothing"));
-            }
-        }
-        if self.subcommands.is_some() && self.except.is_some() {
-            return refuse("`subcommands` and `except` are opposite readings of the same position");
-        }
-        if self.nested.is_some() && self.subcommands.is_none() {
-            return refuse(
-                "`nested` needs `subcommands` — a second word with no first names nothing",
-            );
-        }
-        let any = self.any_argument.unwrap_or_default();
-        if any && (self.subcommands.is_some() || self.except.is_some()) {
-            return refuse("`any_argument` already admits every word, so it cannot be narrowed");
-        }
-        if !any && self.subcommands.is_none() && self.except.is_none() {
-            return refuse("declares no condition, so it never matches");
-        }
-        Ok(())
-    }
-}
-
-/// The mediator a [`Rule::require_via`] row requires (CLOUD-271).
-///
-/// One variant, deliberately, and it is a variant rather than a string because
-/// the set is the set of mediators the matcher knows how to look for. A free
-/// string would let a typo load as a row that never finds its mediator and
-/// therefore refuses every call — a gate that reads as narrow and denies wide.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum RequireVia {
-    /// The pinned toolchain: the call reached its program through `mise`.
-    ///
-    /// `mise run <task>` and `mise exec -- <program>` both count. They are the
-    /// same fact for this key — the program was selected by the pin rather than
-    /// by `PATH` — and only the second reaches the program token at all, since
-    /// `mise run` names a task and is judged as `mise` itself.
-    Mise,
-}
-
-/// What makes a receipt row fire (CLOUD-444).
-///
-/// The two triggers answer different questions and neither subsumes the other. A
-/// [`ReceiptTrigger::Command`] row says "before you run *this*, prove *that*" —
-/// the precondition is due at one recognisable invocation, and the row names it
-/// with a `pattern`. A [`ReceiptTrigger::Write`] row says the precondition is due
-/// before the work is *touched at all*, which no command shape can express:
-/// the claim gate fires on every write precisely because the edit it exists to
-/// catch is the first one, whatever tool makes it.
-///
-/// A write-triggered row therefore carries no `pattern` and no `contains` — both
-/// name a command line a write does not have — and its exclusions (git-ignored,
-/// outside the repository, inside `.git`) are boundary facts rather than config,
-/// because they are questions about a checkout and this table is not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ReceiptTrigger {
-    /// Fires on a mediated command matching the row's `pattern`.
-    #[default]
-    Command,
-    /// Fires on any mediated call that writes a judgeable path.
-    Write,
-}
-
-/// Which way a ratcheted count may move.
-///
-/// Named for the *permitted* direction rather than the banned one, so a config
-/// row reads as the promise it makes: `non_decreasing` says this count will not
-/// fall.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Direction {
-    /// The count may rise or hold, never fall. The test-deletion guard.
-    NonDecreasing,
-    /// The count may fall or hold, never rise. The new-`#[ignore]` guard.
-    NonIncreasing,
-}
-
-impl Direction {
-    /// Every direction, so a census is derived rather than hand-maintained.
-    pub const ALL: &'static [Direction] = &[Direction::NonDecreasing, Direction::NonIncreasing];
-
-    /// The stable config token.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Direction::NonDecreasing => "non_decreasing",
-            Direction::NonIncreasing => "non_increasing",
-        }
-    }
-
-    /// Whether moving from `base` to `working` broke the promise.
-    ///
-    /// Equality is never a violation in either direction — a ratchet bans
-    /// movement, not stasis.
-    #[must_use]
-    pub const fn violated(self, base: usize, working: usize) -> bool {
-        match self {
-            Direction::NonDecreasing => working < base,
-            Direction::NonIncreasing => working > base,
-        }
-    }
-}
-
-/// One `Rule` column and what the fact model says about it (CLOUD-1282).
-///
-/// # Why a census rather than a list of tree-only columns
-///
-/// A list of the columns to refuse is exactly what stood here before, and its
-/// own comment recorded it lagging the struct. A census answers for EVERY field,
-/// so a column added to `Rule` fails
-/// [`tests::every_rule_column_carries_a_fact_verdict`] until somebody decides
-/// what it declares — the same shape [`crate::trust::CENSUS`] uses, and for the
-/// same reason: the field list is read off the struct's own source, so the table
-/// cannot silently fall behind it.
-#[derive(Debug, Clone, Copy)]
-pub struct ColumnCensus {
-    /// The column, spelled as `Rule` declares it.
-    pub field: &'static str,
-    /// What it says about fact acquisition.
-    pub declares: Declares,
-}
-
-/// A column's verdict in [`COLUMN_CENSUS`]: it declares a fact, or it does not.
-#[derive(Debug, Clone, Copy)]
-pub enum Declares {
-    /// The column declares acquisition of this fact, and the closure answers
-    /// whether a given row actually declared anything in it.
-    ///
-    /// The closure is what makes the derivation possible at all: a census of
-    /// names could say WHICH columns are tree-only and not whether THIS row
-    /// declared one, and the refusal has to name a column the author wrote.
-    Fact(crate::facts::Fact, fn(&Rule) -> bool),
-    /// The column acquires no fact, with the reason — a selector, a remedy, a
-    /// severity, a shape. Recorded rather than omitted, because "not covered"
-    /// and "considered and not fact-bearing" are the two readings a silent
-    /// absence cannot be told apart from.
-    NotFactBearing(&'static str),
-}
-
-/// One column named as declaring a fact that this scope cannot resolve.
-#[derive(Debug, Clone, Copy)]
-pub struct TreeOnlyColumn {
-    /// The column the author wrote.
-    pub field: &'static str,
-    /// The fact it declares.
-    pub fact: crate::facts::Fact,
-}
-
-/// Every `Rule` column, with what it declares.
-///
-/// **Read the surface off the fact, never off this table.** A row names a
-/// [`crate::facts::Fact`] and nothing else; whether that fact reaches the
-/// mediated call is `Fact::class().surface`'s answer, so reclassifying a fact
-/// moves this refusal with it and cannot leave the two disagreeing.
-pub const COLUMN_CENSUS: &[ColumnCensus] = &[
-    ColumnCensus {
-        field: "id",
-        declares: Declares::NotFactBearing("the row's own name"),
-    },
-    ColumnCensus {
-        field: "kind",
-        declares: Declares::NotFactBearing("which predicate decides the row"),
-    },
-    ColumnCensus {
-        field: "glob",
-        declares: Declares::NotFactBearing(
-            "selects files; the tree walk is the engine's, not a declared fact",
-        ),
-    },
-    ColumnCensus {
-        field: "severity",
-        declares: Declares::NotFactBearing("the exit contract"),
-    },
-    ColumnCensus {
-        field: "scope",
-        declares: Declares::NotFactBearing(
-            "the surface this row is judged on — the question, never an answer to it",
-        ),
-    },
-    ColumnCensus {
-        field: "pattern",
-        declares: Declares::NotFactBearing("a literal the predicate matches"),
-    },
-    ColumnCensus {
-        field: "regex",
-        declares: Declares::NotFactBearing("a pattern the predicate matches"),
-    },
-    ColumnCensus {
-        field: "exclude",
-        declares: Declares::NotFactBearing("narrows a match"),
-    },
-    ColumnCensus {
-        field: "content",
-        declares: Declares::NotFactBearing("a literal the predicate matches"),
-    },
-    ColumnCensus {
-        field: "tool",
-        declares: Declares::NotFactBearing(
-            "selects on the call's own tool name, which the envelope carries",
-        ),
-    },
-    ColumnCensus {
-        field: "when_absent",
-        declares: Declares::NotFactBearing("a condition over a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "key_from",
-        declares: Declares::NotFactBearing("names where a receipt's key comes from"),
-    },
-    ColumnCensus {
-        field: "key_base",
-        declares: Declares::NotFactBearing(
-            "names the ref a delta-keyed receipt's identity is taken against",
-        ),
-    },
-    ColumnCensus {
-        field: "when_value",
-        declares: Declares::NotFactBearing("a condition over a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "key_shape",
-        declares: Declares::NotFactBearing("the shape a key must have"),
-    },
-    ColumnCensus {
-        field: "max_age",
-        declares: Declares::NotFactBearing("a bound on a receipt another column declared"),
-    },
-    ColumnCensus {
-        field: "requires_field",
-        declares: Declares::NotFactBearing("a condition over the call's own payload"),
-    },
-    ColumnCensus {
-        field: "when_present",
-        declares: Declares::NotFactBearing("a condition over a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "while_marker",
-        // NOT `Fact::Receipts`, and the distinction is the reason this column can
-        // exist at all (CLOUD-1390). That fact is the boundary RESOLVING receipt
-        // verdicts — validity, staleness, the key it was filed under — and every
-        // one of those questions costs the resolution `checks` pays for. This
-        // column asks whether one path exists. A marker carries no conclusion, so
-        // there is nothing to resolve and nothing that could come back stale.
-        //
-        // Declaring the fact anyway would not be a harmless over-statement: it
-        // would put receipt resolution on the acquisition list for every row
-        // carrying this column, which is CLOUD-460's regression — a resolution
-        // paid for by `ls` and by every file edit — and the whole economy of
-        // `modifier_admits` reaching the filesystem only for a row that asked.
-        declares: Declares::NotFactBearing(
-            "a branch-keyed marker's PRESENCE, which is a path test rather than a \
-             receipt verdict — nothing is resolved, so nothing is acquired",
-        ),
-    },
-    ColumnCensus {
-        field: "while_unpushed",
-        declares: Declares::NotFactBearing(
-            "whether HEAD is on a remote-tracking ref, walked by the modifier that \
-             asked — no receipt is resolved, so nothing is acquired",
-        ),
-    },
-    ColumnCensus {
-        field: "measures",
-        declares: Declares::NotFactBearing(
-            "names a projection of the call, which the envelope carries",
-        ),
-    },
-    ColumnCensus {
-        field: "counts",
-        declares: Declares::NotFactBearing("a condition over a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "max",
-        declares: Declares::NotFactBearing("a ceiling on a measurement"),
-    },
-    ColumnCensus {
-        field: "resolves",
-        declares: Declares::NotFactBearing("a condition over a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "contains",
-        declares: Declares::NotFactBearing("a condition over a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "unless_contains",
-        declares: Declares::NotFactBearing(
-            "a condition over a fact another column declared, in the exempting polarity",
-        ),
-    },
-    ColumnCensus {
-        field: "require_via",
-        declares: Declares::NotFactBearing("narrows how a requirement may be met"),
-    },
-    ColumnCensus {
-        field: "requires_key",
-        // Hook-surface: the boundary already resolves the key evidence for the
-        // typed rule table, so a mediated row declaring it is asking for
-        // something it is handed.
-        declares: Declares::Fact(crate::facts::Fact::Keys, |rule| rule.requires_key.is_some()),
-    },
-    ColumnCensus {
-        field: "reason",
-        declares: Declares::NotFactBearing("the consumer's remedy prose"),
-    },
-    ColumnCensus {
-        field: "policy_url",
-        declares: Declares::NotFactBearing("a pointer a refusal carries"),
-    },
-    ColumnCensus {
-        field: "bypass_env",
-        declares: Declares::NotFactBearing("names this row's hatch"),
-    },
-    ColumnCensus {
-        field: "check",
-        declares: Declares::NotFactBearing(
-            "the command a `command` row runs; a spawn, which no mediated kind may do",
-        ),
-    },
-    ColumnCensus {
-        field: "fix",
-        declares: Declares::NotFactBearing("the command a `command` row repairs with"),
-    },
-    ColumnCensus {
-        field: "produces",
-        declares: Declares::Fact(crate::facts::Fact::Produced, |rule| rule.produces.is_some()),
-    },
-    ColumnCensus {
-        field: "exclude_paths",
-        declares: Declares::NotFactBearing("narrows `glob`"),
-    },
-    ColumnCensus {
-        field: "run",
-        declares: Declares::NotFactBearing("the command a row runs"),
-    },
-    ColumnCensus {
-        field: "verbatim",
-        declares: Declares::NotFactBearing("normalisation of a hashed span"),
-    },
-    ColumnCensus {
-        field: "identity_key",
-        declares: Declares::NotFactBearing("how a finding is identified across runs"),
-    },
-    ColumnCensus {
-        field: "direction",
-        declares: Declares::NotFactBearing("which way a ratchet turns"),
-    },
-    ColumnCensus {
-        field: "base",
-        declares: Declares::NotFactBearing("names the ref a ratchet compares against"),
-    },
-    ColumnCensus {
-        field: "retires_with",
-        declares: Declares::NotFactBearing("an admission's shape"),
-    },
-    ColumnCensus {
-        field: "conserves",
-        declares: Declares::NotFactBearing("an obligation inside an admission"),
-    },
-    ColumnCensus {
-        field: "admits_with",
-        declares: Declares::NotFactBearing("an admission's shape on the other side of the count"),
-    },
-    ColumnCensus {
-        field: "format",
-        declares: Declares::NotFactBearing(
-            "how a declared document is parsed, not whether one is acquired",
-        ),
-    },
-    ColumnCensus {
-        field: "node",
-        declares: Declares::NotFactBearing("addresses inside a document another column declared"),
-    },
-    ColumnCensus {
-        field: "derives",
-        declares: Declares::NotFactBearing(
-            "how a value is computed from a fact another column declared",
-        ),
-    },
-    ColumnCensus {
-        field: "cites",
-        declares: Declares::NotFactBearing(
-            "which declared register a reference row resolves against, and how it cites; the \
-             files read are the register's own declared paths, never a fact",
-        ),
-    },
-    ColumnCensus {
-        field: "reads",
-        declares: Declares::NotFactBearing("addresses inside a fact another column declared"),
-    },
-    ColumnCensus {
-        field: "predicate_severity",
-        declares: Declares::NotFactBearing("per-predicate exit contract"),
-    },
-    ColumnCensus {
-        field: "preset",
-        declares: Declares::NotFactBearing(
-            "names a vendored module; the facts are that module's own declarations",
-        ),
-    },
-    ColumnCensus {
-        field: "provider",
-        declares: Declares::NotFactBearing(
-            "qualifies `preset`, selecting which of its modules compile; the facts stay \
-             those modules' own declarations (CLOUD-1625)",
-        ),
-    },
-    ColumnCensus {
-        field: "gate",
-        declares: Declares::NotFactBearing(
-            "names one of the engine's compiled gates; the facts are the gate's own (CLOUD-2291)",
-        ),
-    },
-    ColumnCensus {
-        field: "except",
-        declares: Declares::NotFactBearing(
-            "qualifies `preset`, naming modules it does not compile; the facts stay the \
-             remaining modules' own declarations (CLOUD-2290)",
-        ),
-    },
-    ColumnCensus {
-        field: "bundle",
-        declares: Declares::NotFactBearing("names a vendored bundle, as `preset` does"),
-    },
-    ColumnCensus {
-        field: "documents",
-        declares: Declares::Fact(crate::facts::Fact::Document, |rule| {
-            !rule.documents.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "requires_path",
-        // A `try_exists` per entry — no glob expansion, no read, nothing
-        // spawned — and permitted on every kind by design. It is a filesystem
-        // question and NOT a `Fact`, so the derivation does not reach it. Named
-        // here rather than left silent, because "the census does not cover it"
-        // and "the census considered it" are the two readings an omission
-        // cannot be told apart from.
-        declares: Declares::NotFactBearing(
-            "a `try_exists` per declared entry, permitted on every kind and acquiring no fact",
-        ),
-    },
-    ColumnCensus {
-        field: "sources",
-        declares: Declares::Fact(crate::facts::Fact::Document, |rule| {
-            !rule.sources.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "lines",
-        declares: Declares::Fact(crate::facts::Fact::Lines, |rule| !rule.lines.is_empty()),
-    },
-    ColumnCensus {
-        field: "line_sources",
-        declares: Declares::Fact(crate::facts::Fact::Lines, |rule| {
-            !rule.line_sources.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "invocations",
-        declares: Declares::Fact(crate::facts::Fact::Invocations, |rule| {
-            !rule.invocations.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "invocation_sources",
-        declares: Declares::Fact(crate::facts::Fact::Invocations, |rule| {
-            !rule.invocation_sources.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "uses",
-        declares: Declares::Fact(crate::facts::Fact::Uses, |rule| !rule.uses.is_empty()),
-    },
-    ColumnCensus {
-        field: "use_sources",
-        declares: Declares::Fact(crate::facts::Fact::Uses, |rule| {
-            !rule.use_sources.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "git",
-        // The head/status/remote/worktrees family. All four are
-        // `Surface::Check`, so the column is tree-only whichever read a row
-        // asked for and one fact answers for it.
-        declares: Declares::Fact(crate::facts::Fact::GitHead, |rule| !rule.git.is_empty()),
-    },
-    ColumnCensus {
-        field: "symbols",
-        declares: Declares::Fact(crate::facts::Fact::Symbols, |rule| rule.symbols),
-    },
-    ColumnCensus {
-        field: "review",
-        declares: Declares::Fact(crate::facts::Fact::Review, |rule| !rule.review.is_empty()),
-    },
-    ColumnCensus {
-        field: "refs",
-        declares: Declares::Fact(crate::facts::Fact::GitRef, |rule| !rule.refs.is_empty()),
-    },
-    ColumnCensus {
-        field: "ranges",
-        declares: Declares::Fact(crate::facts::Fact::GitRange, |rule| !rule.ranges.is_empty()),
-    },
-    ColumnCensus {
-        field: "commits",
-        declares: Declares::Fact(crate::facts::Fact::CommitMeta, |rule| {
-            !rule.commits.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "staged",
-        declares: Declares::Fact(crate::facts::Fact::Staged, |rule| !rule.staged.is_empty()),
-    },
-    ColumnCensus {
-        field: "history",
-        declares: Declares::Fact(crate::facts::Fact::GitHistory, |rule| {
-            !rule.history.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "tags",
-        declares: Declares::Fact(crate::facts::Fact::GitTags, |rule| !rule.tags.is_empty()),
-    },
-    ColumnCensus {
-        field: "git_config",
-        declares: Declares::Fact(crate::facts::Fact::GitConfig, |rule| {
-            !rule.git_config.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "index",
-        declares: Declares::Fact(crate::facts::Fact::GitIndex, |rule| !rule.index.is_empty()),
-    },
-    ColumnCensus {
-        field: "state",
-        declares: Declares::Fact(crate::facts::Fact::State, |rule| !rule.state.is_empty()),
-    },
-    ColumnCensus {
-        field: "forge",
-        declares: Declares::Fact(crate::facts::Fact::Forge, |rule| !rule.forge.is_empty()),
-    },
-    ColumnCensus {
-        field: "tools",
-        declares: Declares::Fact(crate::facts::Fact::ToolVerdict, |rule| {
-            !rule.tools.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "plan",
-        declares: Declares::Fact(crate::facts::Fact::Plan, |rule| !rule.plan.is_empty()),
-    },
-    ColumnCensus {
-        field: "minted",
-        declares: Declares::Fact(crate::facts::Fact::Minted, |rule| !rule.minted.is_empty()),
-    },
-    ColumnCensus {
-        field: "captured",
-        declares: Declares::Fact(crate::facts::Fact::Captured, |rule| {
-            !rule.captured.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "tasks",
-        // Hook-surface (CLOUD-856): read from a receipt minted at session start,
-        // so the mediated path parses no manifest. A mediated row declaring it
-        // is asking for something this surface can answer.
-        declares: Declares::Fact(crate::facts::Fact::Tasks, |rule| !rule.tasks.is_empty()),
-    },
-    ColumnCensus {
-        field: "extract",
-        // Hook-surface (CLOUD-1172): a declared extractor's COUNT over this
-        // session's transcript, an integer over typed events.
-        declares: Declares::Fact(crate::facts::Fact::Extracted, |rule| {
-            !rule.extract.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "landing",
-        declares: Declares::Fact(crate::facts::Fact::Landing, |rule| !rule.landing.is_empty()),
-    },
-    ColumnCensus {
-        field: "delta_sources",
-        declares: Declares::Fact(crate::facts::Fact::BaseDelta, |rule| {
-            !rule.delta_sources.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "external",
-        declares: Declares::Fact(crate::facts::Fact::External, |rule| {
-            !rule.external.is_empty()
-        }),
-    },
-    ColumnCensus {
-        field: "module",
-        declares: Declares::NotFactBearing(
-            "names the module file; the facts are that module's own declarations",
-        ),
-    },
-    ColumnCensus {
-        field: "no_fix_reason",
-        declares: Declares::NotFactBearing("states why a row declares no fix"),
-    },
-    ColumnCensus {
-        field: "no_retry_reason",
-        declares: Declares::NotFactBearing(
-            "states why a repaired call has nothing to re-issue, so the row's \
-             class may be `silent` rather than `retry` (CLOUD-1639)",
-        ),
-    },
-    ColumnCensus {
-        field: "checks",
-        // Hook-surface: the boundary already resolves receipt verdicts for the
-        // typed rule table, which is what makes `ready-guard` a mediated row.
-        declares: Declares::Fact(crate::facts::Fact::Receipts, |rule| rule.checks.is_some()),
-    },
-    ColumnCensus {
-        field: "checks_any",
-        // THE SAME FACT AS `checks`, and that is the whole of the entry: the two
-        // columns differ in how they are ADJUDICATED — all of one, any of the
-        // other — and not at all in what has to be resolved to adjudicate them.
-        // A row naming three receipts in an alternation needs all three verdicts
-        // resolved, because "any one is valid" cannot be answered without asking
-        // about each; the alternation is applied to the answers, never to which
-        // questions get asked.
-        //
-        // So this entry is what makes `Rule::receipt_names` honest at the
-        // acquisition layer, the same way that helper makes it honest at every
-        // resolution site: a column declaring no fact here would say the
-        // alternation's names need not be resolved, which is the dead gate
-        // CLOUD-1297 exists to have avoided.
-        declares: Declares::Fact(crate::facts::Fact::Receipts, |rule| {
-            rule.checks_any.is_some()
-        }),
-    },
-    ColumnCensus {
-        field: "key",
-        declares: Declares::NotFactBearing(
-            "which git fact a receipt is keyed to, not a fact itself",
-        ),
-    },
-    ColumnCensus {
-        field: "trigger",
-        declares: Declares::NotFactBearing("what makes a receipt row fire"),
-    },
-    ColumnCensus {
-        field: "verdict",
-        declares: Declares::NotFactBearing("the verdict-bearing programs a pipeline row knows"),
-    },
-    ColumnCensus {
-        field: "filters",
-        declares: Declares::NotFactBearing("the filter programs a pipeline row knows"),
-    },
-    ColumnCensus {
-        field: "substitutes",
-        declares: Declares::NotFactBearing("the utilities a pipeline row redirects"),
-    },
-    ColumnCensus {
-        field: "interprets",
-        declares: Declares::NotFactBearing("the interpreters a pipeline row contains"),
-    },
-    ColumnCensus {
-        field: "criteria",
-        declares: Declares::NotFactBearing("what a judge row asks a model"),
-    },
-    ColumnCensus {
-        field: "tier",
-        declares: Declares::NotFactBearing("a judge finding's advisory tier"),
-    },
-];
-
-impl Rule {
+/// `Rule` behaviour that belongs to this module's layer, not the type's (CLOUD-2793).
+pub trait RuleExt: Sized {
     /// The program a [`RuleKind::Command`] rule invokes: the first
     /// whitespace-separated token of [`Rule::check`].
     ///
@@ -4064,12 +1099,7 @@ impl Rule {
     /// `None` for any other kind, and for a `check` with no tokens (which the
     /// runner refuses as a usage error).
     #[must_use]
-    pub fn program(&self) -> Option<&str> {
-        if self.kind != RuleKind::Command {
-            return None;
-        }
-        self.check.as_deref()?.split_whitespace().next()
-    }
+    fn program(&self) -> Option<&str>;
 
     /// What a match does, for the kinds that decide anything.
     ///
@@ -4085,9 +1115,7 @@ impl Rule {
     /// column is required at load, so the `unwrap_or` is unreachable through a
     /// config that parsed.
     #[must_use]
-    pub fn severity(&self) -> RuleSeverity {
-        self.severity.unwrap_or(RuleSeverity::Allow)
-    }
+    fn severity(&self) -> RuleSeverity;
 
     /// The severity a denial is reported at: the predicate's own when
     /// [`Rule::predicate_severity`] names it, the row's otherwise (CLOUD-832).
@@ -4100,990 +1128,7 @@ impl Rule {
     /// [`Rule::severity`] — which is the pre-CLOUD-832 behaviour reached without
     /// a special case.
     #[must_use]
-    pub fn severity_for(&self, predicate: Option<&str>) -> RuleSeverity {
-        let Some(predicate) = predicate else {
-            return self.severity();
-        };
-        self.predicate_severity
-            .as_ref()
-            .and_then(|table| table.get(predicate))
-            .copied()
-            .unwrap_or_else(|| self.severity())
-    }
-
-    /// The obligation [`RuleKind::permits`] cannot express (CLOUD-758).
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) for a shape row carrying neither column, or
-    /// both, or a `content` expression the matcher cannot compile.
-    ///
-    /// A shape row is keyed on a command or on content — exactly one (CLOUD-758).
-    ///
-    /// The "one of" `forbid`'s `pattern`/`regex` pair carries, and for the same
-    /// reason: a row with NEITHER loads, matches every mediated call, and turns
-    /// a ban into a universal gate; a row with BOTH is two predicates where the
-    /// reader can see one, and a precedence rule nobody can read is worse than a
-    /// refusal.
-    ///
-    /// # Errors
-    ///
-    fn validate_shape_columns(&self) -> anyhow::Result<()> {
-        if self.kind != RuleKind::Shape {
-            return Ok(());
-        }
-        // THREE KEYING COLUMNS NOW, EXACTLY ONE OF WHICH A ROW CARRIES
-        // (CLOUD-924). Counted rather than matched as a tuple: a 2x2 match was
-        // already at its readable limit and a 2x2x2 one would spell six
-        // impossible arms to reach the two that matter.
-        let keys: Vec<&str> = [
-            ("pattern", self.pattern.is_some()),
-            ("content", self.content.is_some()),
-            ("tool", self.tool.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, present)| present.then_some(name))
-        .collect();
-        if keys.len() > 1 {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"shape\" carries {}; a row is keyed on a command \
-                 (`pattern`), on written content (`content`), or on the tool a call names \
-                 (`tool`) — never on more than one",
-                self.id,
-                keys.join(" and ")
-            )));
-        }
-        if let Some(selector) = self.tool.as_deref() {
-            // Refused at load rather than at adjudication, where an empty
-            // selector would match the empty final segment of every name ending
-            // in `__` — a row that reads as naming one tool and selects a family.
-            if selector.is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `tool` is empty; name the tool this row is about",
-                    self.id
-                )));
-            }
-            // The same command-only modifiers `content` refuses below, refused
-            // for the same reason one column over: a structured call carries no
-            // argv either, so each would read as configured and narrow nothing.
-            self.refuse_command_modifiers("tool")?;
-            return self.validate_ceiling();
-        }
-        match (self.pattern.is_some(), self.content.as_deref()) {
-            (true, None) => self.validate_ceiling(),
-            // Compiled at load, the way `regex`, `exclude` and `requires_key`
-            // already are. Left to adjudication an unparseable expression is
-            // skipped on every mediated call, which is a gate that reads as
-            // configured in the file and denies nothing — the one failure this
-            // kind's whole validation surface exists to close.
-            (false, Some(expression)) => {
-                Regex::new(expression).map_err(|err| {
-                    UsageError::raise(format!(
-                        "rule {}: `content` is not a valid regular expression: {err}",
-                        self.id
-                    ))
-                })?;
-                // AND THE COMMAND-ONLY MODIFIERS ARE REFUSED HERE, because the
-                // column census permits them on this kind and `adjudicate`
-                // evaluates only `content` for a content-keyed row. Left to load
-                // they are accepted, ignored on every call, and the row denies
-                // writes the configuration appears to narrow — a rule that reads
-                // as scoped and is not, which is the same inert-coverage failure
-                // the `content` compile above closes one column over.
-                //
-                self.refuse_command_modifiers("content")?;
-                self.validate_ceiling()
-            }
-            (false, None) => Err(UsageError::raise(format!(
-                "rule {}: kind \"shape\" requires `pattern` (a command line), `content` (a \
-                 regex over what a write would land), or `tool` (the tool a call names)",
-                self.id
-            ))),
-            // Unreachable: the count above refuses every row carrying more than
-            // one keying column, and this is one of those. Kept as an arm rather
-            // than wildcarded so a fourth keying column has to come back here and
-            // be decided (non-negotiable rule 6's shape, applied to a match).
-            (true, Some(_)) => Err(UsageError::raise(format!(
-                "rule {}: kind \"shape\" carries both `pattern` and `content`; a row is keyed \
-                 on a command or on written content, never on both",
-                self.id
-            ))),
-        }
-    }
-
-    /// The three ceiling columns travel together, or none of them does
-    /// (CLOUD-925).
-    ///
-    /// A value inside the row decides the obligation, so the per-kind census
-    /// structurally cannot state it — the same reason `receipt`'s
-    /// trigger-dependent columns and `policy`'s one-of-three source live here.
-    ///
-    /// Each partial row is a distinct silent failure and that is why all three
-    /// are refused rather than defaulted: a `max` with no `measures` caps
-    /// something unnamed, a `measures` with no `max` measures and decides
-    /// nothing, and a pair with no `counts` cannot say whether 6000 means tokens
-    /// or artifacts — which is a cap off by three orders of magnitude, in the
-    /// permissive direction.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) naming the columns a partial row is missing.
-    /// The two polarity modifiers may not name the same projection (CLOUD-987).
-    ///
-    /// A row asking for one key to be both absent and present can never fire, so
-    /// it loads, matches nothing, and reads from the file as a narrowing — the
-    /// inert-coverage failure this whole validation surface refuses. Naming
-    /// *different* projections is legitimate and is what row 3 wants.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) naming the projection asked for twice.
-    fn validate_polarity(&self) -> anyhow::Result<()> {
-        if let (Some(absent), Some(present)) = (self.when_absent, self.when_present)
-            && absent == present
-        {
-            return Err(UsageError::raise(format!(
-                "rule {}: `when_absent` and `when_present` both name the same projection, so \
-                 this row can never fire; name different ones or drop one",
-                self.id
-            )));
-        }
-        // THE VALUE QUALIFIER TRAVELS WITH ITS PROJECTION (CLOUD-312 row 3), and
-        // both directions are refused because each is a different silent failure.
-        //
-        // A value with no `when_present` names nothing to read it out of, so the
-        // row compares against a projection it never took — a column that reads as
-        // a narrowing and performs none.
-        //
-        // **HERE RATHER THAN IN `validate_receipt_columns`**, which is where these
-        // two were written first and where they were half-dead: `when_value` is
-        // permitted on `shape` as well as `receipt`, and that function returns
-        // early for every other kind — so a `shape` row carrying the column with
-        // no projection loaded clean and narrowed nothing. Caught in review on
-        // #680. Every kind that can carry the column reaches this function.
-        if self.when_value.is_some() && self.when_present.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `when_value` qualifies `when_present` — name the projection whose value \
-                 this is, or the row compares against nothing and narrows nothing",
-                self.id
-            )));
-        }
-        // EMPTY **AFTER FOLDING**, not before, and the difference is the whole
-        // check. The comparison drops spaces, underscores and hyphens, so `"___"`
-        // and `"---"` fold to nothing and then compare equal to any value made
-        // only of separators — a match nobody intended. Testing the raw string for
-        // emptiness caught `""` and let the other two through, which is the defect
-        // the previous version of this comment described without covering.
-        if self
-            .when_value
-            .as_deref()
-            .is_some_and(|value| crate::hook::comparable(value).is_empty())
-        {
-            return Err(UsageError::raise(format!(
-                "rule {}: `when_value` folds to nothing, so it matches any value made only of \
-                 spaces, underscores or hyphens; name the value this row is about",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    fn validate_ceiling(&self) -> anyhow::Result<()> {
-        let declared: Vec<&str> = [
-            ("measures", self.measures.is_some()),
-            ("counts", self.counts.is_some()),
-            ("max", self.max.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, present)| present.then_some(name))
-        .collect();
-        if declared.is_empty() {
-            // A rewrite table with no ceiling to serve rewrites nothing, and
-            // reads from the file as though it narrowed a count.
-            if !self.resolves.is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `resolves` needs a `counts = \"tracked-artifacts\"` ceiling to \
-                     serve; on its own it rewrites nothing",
-                    self.id
-                )));
-            }
-            return Ok(());
-        }
-        if declared.len() != 3 {
-            return Err(UsageError::raise(format!(
-                "rule {}: a per-call ceiling needs `measures`, `counts` and `max` together; \
-                 this row carries only {}. A partial ceiling measures something it cannot \
-                 decide over, or caps a number whose unit is unstated",
-                self.id,
-                declared.join(" and ")
-            )));
-        }
-        // TOOL-KEYED ONLY, and narrower than the column census can say.
-        //
-        // A ceiling is a modifier over a selection, and the only selection it has
-        // a consumer for is a tool: CLOUD-312's row 6 is `fanout-guard`, which
-        // fires on `Task`. Admitting it on a `pattern` row would ship a
-        // combination with no test behind it and no caller asking for it, and
-        // `rules/rust.md`'s reading is that the cheap default is the one
-        // direction the mistake is expensive in. Widening this is one line plus
-        // the cases that prove it.
-        if self.tool.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: a per-call ceiling is keyed on `tool` — the ceiling decides whether \
-                 that selection refuses, and a command-keyed one has no consumer yet",
-                self.id
-            )));
-        }
-        // A rewrite table only means something to the unit that resolves paths.
-        // On a token ceiling it would load, rewrite nothing, and read as a
-        // narrowing — the inert-coverage failure this whole surface refuses.
-        if !self.resolves.is_empty() && self.counts != Some(CeilingUnit::TrackedArtifacts) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `resolves` belongs to `counts = \"tracked-artifacts\"`; a token \
-                 ceiling resolves no paths",
-                self.id
-            )));
-        }
-        // Compiled at load, the way `regex`, `exclude` and `content` are: left to
-        // adjudication an unparseable expression is skipped on every call, which
-        // makes the ceiling count LESS than it should — the permissive direction,
-        // and silent.
-        for rewrite in &self.resolves {
-            Regex::new(&rewrite.reference).map_err(|err| {
-                UsageError::raise(format!(
-                    "rule {}: `resolves.reference` is not a valid regular expression: {err}",
-                    self.id
-                ))
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Refuse the command-only modifiers on a row keyed by `keyed_on`, a column
-    /// that names no command line.
-    ///
-    /// Shared by the `content` and `tool` arms of [`Rule::validate_shape_columns`]
-    /// because the argument is identical one column over, and stating it twice is
-    /// how the two would drift when a sixth modifier lands. Each of the five
-    /// names a COMMAND: `contains` and `unless_contains` are substring tests over
-    /// an argv in the two polarities, `require_via` is a via-shape test over the
-    /// same argv, `requires_key` asks whether the work is keyed before a
-    /// command may run, and `base` exists only to tell `requires_key` which
-    /// commits to read. A write and a structured call carry no argv for any of
-    /// them to read, so left to load they are accepted, ignored on every call,
-    /// and the row narrows nothing the configuration appears to narrow.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) naming the first modifier present.
-    fn refuse_command_modifiers(&self, keyed_on: &str) -> anyhow::Result<()> {
-        for (field, present) in [
-            ("contains", self.contains.is_some()),
-            ("unless_contains", self.unless_contains.is_some()),
-            ("require_via", self.require_via.is_some()),
-            ("requires_key", self.requires_key.is_some()),
-            ("base", self.base.is_some()),
-        ] {
-            if present {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"shape\" keyed on `{keyed_on}` cannot carry `{field}`; \
-                     that column narrows a command line, and this row names none",
-                    self.id
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// The obligations a receipt row carries that [`RuleKind::permits`] cannot
-    /// express (CLOUD-444).
-    ///
-    /// Which columns a receipt row owes depends on its `trigger`, a value inside
-    /// the row — so the per-kind census cannot state it, exactly as it cannot
-    /// state a policy row's one-of-three source. Both refusals have the same
-    /// reasoning: a column that reads as configured and decides nothing is the
-    /// defect this kind was added to close.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) for a command-triggered row with no
-    /// `pattern`, for a write-triggered row carrying either command column, and
-    /// for an empty `checks` list.
-    /// The `delta` key and its base travel together (CLOUD-1547).
-    ///
-    /// Refused in BOTH directions, for the reason `key_from`'s pair is and with
-    /// the same pair of silent failures one keying over.
-    ///
-    /// A `delta` key with no base has no second side to diff against, so it has
-    /// no identity at all and would read no file for any call — which reads as
-    /// *never reviewed* and denies everything. That is the direction that gets a
-    /// guard switched off rather than satisfied, and it is worse than the
-    /// permissive one here precisely because it looks like the gate working. A
-    /// base on any other key is the mirror: a column that reads as configured and
-    /// is never consulted.
-    ///
-    /// **Its own function rather than a fourth arm inside
-    /// [`Rule::validate_receipt_columns`]**, which clippy's line ceiling forced
-    /// and which is the right shape anyway: that one decides what a `trigger`
-    /// owes, and this decides what a `key` owes.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) for `key = "delta"` with no `key_base`, and
-    /// for a `key_base` on any other keying.
-    fn validate_delta_base(&self) -> anyhow::Result<()> {
-        match (self.receipt_key(), self.key_base.as_deref()) {
-            (ReceiptKey::Delta, None) => Err(UsageError::raise(format!(
-                "rule {}: `key = \"delta\"` requires `key_base` — the ref the identity is taken \
-                 against. Without one the change has no second side to diff, so the receipt \
-                 would be keyed on nothing and no call could ever satisfy it",
-                self.id
-            ))),
-            (key, Some(_)) if key != ReceiptKey::Delta => Err(UsageError::raise(format!(
-                "rule {}: `key_base` belongs to `key = \"delta\"`; a {} receipt is keyed on a ref \
-                 or a value rather than on a diff, so there is nothing to take a base against",
-                self.id,
-                match key {
-                    ReceiptKey::Head => "head-keyed",
-                    ReceiptKey::Branch => "branch-keyed",
-                    ReceiptKey::Named => "named-keyed",
-                    ReceiptKey::Delta => unreachable!("guarded by the arm above"),
-                }
-            ))),
-            _ => Ok(()),
-        }
-    }
-
-    fn validate_receipt_columns(&self) -> anyhow::Result<()> {
-        if self.kind != RuleKind::Receipt {
-            return Ok(());
-        }
-        // `key = "branch"` was refused from this same spot until the
-        // branch-keyed store existed; every refusal here has that one's
-        // reasoning — a column that reads as configured and decides nothing is
-        // the defect this kind was added to close.
-        match self.receipt_trigger() {
-            // A command-triggered row selecting on NOTHING matches every
-            // mediated call, turning a precondition into a universal gate.
-            // `tool` satisfies the obligation as well as `pattern` does
-            // (CLOUD-924): both name what the row is about, one by command line
-            // and one by the tool a structured call names — and CLOUD-312's rows
-            // 1-3 are precisely the second shape.
-            ReceiptTrigger::Command if self.pattern.is_none() && self.tool.is_none() => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"receipt\" with `trigger = \"command\"` (the default) requires `pattern` (the command whose precondition this is) or `tool` (the tool a structured call names)",
-                    self.id
-                )));
-            }
-            // Both columns key on one call, and a row carrying both is two
-            // selectors where a reader can see one — `validate_shape_columns`'
-            // argument, on the kind that shares the columns.
-            ReceiptTrigger::Command if self.pattern.is_some() && self.tool.is_some() => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"receipt\" carries both `pattern` and `tool`; a row is keyed on a command line or on the tool a call names, never on both",
-                    self.id
-                )));
-            }
-            // A write carries no command line, so either column would sit there
-            // matching nothing while reading as a narrowing. `tool` is NOT
-            // refused here: a write tool has a name, and keying a write-triggered
-            // row to one is how a precondition narrows from every write to the
-            // writes a particular tool makes.
-            ReceiptTrigger::Write if self.pattern.is_some() || self.contains.is_some() => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"receipt\" with `trigger = \"write\"` takes neither `pattern` nor `contains` — a write has no command line for either to match",
-                    self.id
-                )));
-            }
-            _ => {}
-        }
-        // THE `named` KEY AND ITS PROJECTION TRAVEL TOGETHER (CLOUD-987), and
-        // both halves are refused because each is a different silent failure.
-        //
-        // A `named` key with no projection has no subject, so it would read one
-        // file for every call — `ReceiptKey::Branch` under another name, and the
-        // collapse that variant's doc refuses. A projection with some other key
-        // is a column that reads as configured and is never consulted.
-        match (self.receipt_key(), self.key_from) {
-            (ReceiptKey::Named, None) => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `key = \"named\"` requires `key_from` — the projection that supplies \
-                     the subject. Without one the receipt would be keyed on nothing and read the \
-                     same file for every call",
-                    self.id
-                )));
-            }
-            (key, Some(_)) if key != ReceiptKey::Named => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `key_from` belongs to `key = \"named\"`; a {} receipt takes its \
-                     subject from the checkout, not from the call",
-                    self.id,
-                    match key {
-                        ReceiptKey::Head => "head-keyed",
-                        ReceiptKey::Branch => "branch-keyed",
-                        ReceiptKey::Named => unreachable!("guarded by the arm above"),
-                        ReceiptKey::Delta => "delta-keyed",
-                    }
-                )));
-            }
-            _ => {}
-        }
-        self.validate_delta_base()?;
-        // COMPILED AT LOAD, for the reason `resolves.reference` is and with the
-        // failure running the same direction: left to adjudication an unparseable
-        // expression is discarded per call, the subject resolves to absent,
-        // `verdicts` reads that as could-not-look, and the call is ALLOWED. So a
-        // typo silently disables the row it was meant to qualify — the permissive
-        // direction, and invisible.
-        //
-        // This clause is here because the column shipped without it while its own
-        // doc comment claimed it: caught in review on #680, and the comment was
-        // the worse half, because a stated invariant is what stops the next reader
-        // checking.
-        if let Some(shape) = self.key_shape.as_deref() {
-            Regex::new(shape).map_err(|err| {
-                UsageError::raise(format!(
-                    "rule {}: `key_shape` is not a valid regular expression: {err}",
-                    self.id
-                ))
-            })?;
-        }
-        // A zero bound expires a receipt the instant it is written, so the row
-        // refuses every call it selects while reading from the file as though it
-        // permitted a fresh one. Same shape as the empty-`checks` refusal below:
-        // a column whose value makes the row unsatisfiable is a config error, not
-        // a very strict policy.
-        if self.max_age == Some(0) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `max_age = 0` expires every receipt the moment it is written, so no call \
-                 can satisfy this row; name the number of seconds a receipt stays good for",
-                self.id
-            )));
-        }
-        // Refused for `validate_shape_columns`' reason, on the kind that shares
-        // the column: an empty selector would match the empty final segment of
-        // every name ending in `__`.
-        if self.tool.as_deref().is_some_and(str::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `tool` is empty; name the tool this row is about",
-                self.id
-            )));
-        }
-        // Both halves of the field bound are refused for the reason `max_age = 0`
-        // is: a value that makes the column decide nothing reads from the file as
-        // though it decided something. `at = 0` names no field under 1-indexed
-        // counting, so it can never match and the row would satisfy every call
-        // through the absent-is-could-not-look arm; an empty `is` would be
-        // satisfied only by a receipt field that is itself empty, which the
-        // whitespace split cannot produce.
-        if let Some(bound) = self.requires_field.as_ref() {
-            if bound.at == 0 {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `requires_field.at = 0` names no field — receipt fields are counted \
-                     from 1, as every reader of these receipts already counts them",
-                    self.id
-                )));
-            }
-            if bound.is.is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `requires_field.is` is empty, so no receipt field can ever match it \
-                     and the row would decide nothing; name the value that satisfies this row",
-                    self.id
-                )));
-            }
-        }
-        self.validate_receipt_names()?;
-        self.validate_marker()
-    }
-
-    /// A `while_marker` must name a family that landing sweeps (CLOUD-1390).
-    ///
-    /// **A REFUSAL NEEDS A SPEND, and this is the only thing that supplies one.**
-    /// The column's whole contract is *fires while the marker exists*; what makes
-    /// that finite is [`crate::land::retire_branch`] deleting the file. Name a
-    /// family outside [`crate::land::BRANCH_KEYED_RECEIPTS`] and the row is a
-    /// deny nothing clears — the work lands, the marker survives the retirement,
-    /// and the next piece of work to reuse the branch name is refused for a punt
-    /// somebody else took. That is CLOUD-774's inherited-suppression defect in the
-    /// refusing direction, which is strictly worse than the advisory one.
-    ///
-    /// Asserted at load rather than documented, because the doc on
-    /// [`Rule::while_marker`] said exactly this and a sentence in a doc comment
-    /// stops nobody (non-negotiable rule 2). The pair can now only drift by
-    /// failing.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) naming the row and the marker. Pointer-only:
-    /// the two ids and the permitted list, never a path from the receipt store.
-    fn validate_marker(&self) -> anyhow::Result<()> {
-        let Some(marker) = self.while_marker.as_deref() else {
-            return Ok(());
-        };
-        if crate::land::BRANCH_KEYED_RECEIPTS.contains(&marker) {
-            return Ok(());
-        }
-        Err(UsageError::raise(format!(
-            "rule {}: `while_marker = \"{marker}\"` names no branch-keyed receipt family, so \
-             landing would not clear it and the row would deny forever — including on the next \
-             piece of work to reuse the branch name. Name one of: {}",
-            self.id,
-            crate::land::BRANCH_KEYED_RECEIPTS.join(", ")
-        )))
-    }
-
-    /// The three refusals over a receipt row's two name columns (CLOUD-1297).
-    ///
-    /// Split out of [`Rule::validate_receipt_columns`] because that function
-    /// crossed the 100-line bound when the alternation arrived, and this is the
-    /// half that comes out whole: every arm here is about WHICH RECEIPTS the row
-    /// names, where everything left behind is about the trigger and the columns
-    /// it implies.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) for an empty `checks` list, an empty
-    /// `checks_any` list, or a row naming neither column.
-    fn validate_receipt_names(&self) -> anyhow::Result<()> {
-        // A row naming an empty `checks` list gates its trigger on nothing and
-        // allows every call, which reads as coverage from the file.
-        if self.checks.as_ref().is_some_and(Vec::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"receipt\" requires at least one entry in `checks`; an empty list gates nothing",
-                self.id
-            )));
-        }
-        // The same refusal for the alternation, and it is worth its own arm
-        // rather than folding into the one above: an empty ALTERNATION is
-        // satisfied by nothing, so a row carrying one can never allow a call at
-        // all. That fails in the opposite direction to an empty conjunction —
-        // one gates nothing, the other gates everything — and a reader handed a
-        // single message would be told the wrong thing about their row.
-        if self.checks_any.as_ref().is_some_and(Vec::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"receipt\" requires at least one entry in `checks_any`; an empty alternation is satisfied by no receipt, so the row could never allow a call",
-                self.id
-            )));
-        }
-        // CLOUD-1297's conditional requirement, standing in for the `checks`
-        // entry `RuleKind::permits` used to carry. A row naming NEITHER column
-        // gates its trigger on nothing and allows every call — the same defect
-        // the empty-`checks` arm above refuses, arrived at by omission rather
-        // than by an empty list, and the census cannot express "one of these
-        // two".
-        if self.checks.is_none() && self.checks_any.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"receipt\" requires `checks` (every named receipt must be valid) or `checks_any` (any one of them), or both; a row naming neither gates its trigger on nothing",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    /// `ask` is a MEDIATED-CALL disposition, and both refusals below are config
-    /// faults rather than silent downgrades (CLOUD-340).
-    ///
-    /// Extracted for the reason its neighbours are: `validate` is at its line
-    /// ceiling, and this is a question about a value INSIDE the row — a
-    /// severity, not a kind — which the per-kind census structurally cannot ask.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) when a non-`mediated_call` row declares
-    /// `ask`, or when an `ask` row carries no `reason`.
-    fn validate_ask_disposition(&self) -> anyhow::Result<()> {
-        // A tree-scoped rule has no caller to ask: `batten check` walks a
-        // repository and answers to whoever ran it, so there is no in-band
-        // decision channel and no call to hold open. Accepting `ask` there and
-        // rendering it as a deny would be a downgrade nobody wrote down — the
-        // shape this repository refuses everywhere else — so it is exit 1 here.
-        //
-        // The `reason` requirement is the same one a deny carries and for a
-        // sharper version of the same purpose: an escalation reaches a HUMAN as
-        // the entire explanation, with none of the surrounding output a check
-        // run has. A refusal that reads "denied by rule 7" is poor; an escalation
-        // that reads that way is unanswerable.
-        if self.severity == Some(crate::severity::RuleSeverity::Ask) {
-            if self.scope != RuleScope::MediatedCall {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `severity = \"ask\"` hands the decision to a human, and a \
-                     `scope = \"{}\"` rule has no caller to hand it to — a repository walk \
-                     answers to whoever ran it. Use `deny`, or move the row to \
-                     `scope = \"mediated_call\"`",
-                    self.id,
-                    self.scope.as_str(),
-                )));
-            }
-            if self.reason.as_ref().is_none_or(|it| it.trim().is_empty()) {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `severity = \"ask\"` requires a `reason` — it reaches a person \
-                     as the whole explanation, with none of the output a check run carries \
-                     around it",
-                    self.id,
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// The load-time refusals the three repository-state columns owe
-    /// (CLOUD-843).
-    ///
-    /// Each refuses a declaration the acquisition could only answer wrongly: an
-    /// empty tag glob lists nothing, a config key git cannot address resolves to
-    /// a permanent `unset`, and a `:`-magic pathspec read as a literal selects
-    /// nothing. Every one would load, acquire, and hand its module an answer to a
-    /// question nobody asked — CLOUD-845's dead gate by way of a typo — so each is
-    /// named here with the column and the entry.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) naming the first offending entry.
-    fn validate_repository_state(&self) -> anyhow::Result<()> {
-        if self.tags.iter().any(String::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `tags` carries an empty glob, which lists no tag and would read as \
-                 a repository that has none",
-                self.id
-            )));
-        }
-        if let Some(key) = self
-            .git_config
-            .iter()
-            .find(|key| !crate::git::config_key_parses(key))
-        {
-            return Err(UsageError::raise(format!(
-                "rule {}: `git_config` key `{key}` is not one git can address — a key is \
-                 `section.name` or `section.subsection.name`, and this one would read as unset \
-                 forever",
-                self.id
-            )));
-        }
-        if let Some(spec) = self
-            .index
-            .iter()
-            .find(|spec| !crate::git::pathspec_is_supported(spec))
-        {
-            return Err(UsageError::raise(format!(
-                "rule {}: `index` pathspec `{spec}` is empty or uses pathspec magic, which this \
-                 build does not implement; read as a literal it would select nothing",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    /// The three obligations a policy row carries that [`RuleKind::permits`]
-    /// cannot express (CLOUD-833, CLOUD-836).
-    ///
-    /// All three depend on a value INSIDE the row rather than on its kind, which
-    /// is what a flat per-kind column list structurally cannot say — the same
-    /// reason `forbid`'s `pattern`/`regex` pair and `receipt`'s trigger-dependent
-    /// columns live in `validate` rather than in the census.
-    ///
-    /// # Errors
-    ///
-    /// A [`UsageError`] (→ exit `1`) when the row names no source or more than
-    /// one, when a mediated-call row declares `documents`, or when a tree-scoped
-    /// row declares none.
-    fn validate_policy_source(&self) -> anyhow::Result<()> {
-        // A QUALIFIER WITH NOTHING TO QUALIFY IS THE DEAD COLUMN THIS ROW EXISTS
-        // TO END (CLOUD-1625). `provider` selects among a preset's modules and is
-        // read nowhere else, so a row declaring it without `preset` — on this kind
-        // or any other — parses, loads, and has the key read by nothing, which is
-        // exactly the silence `columns()`'s census refuses one layer over. Checked
-        // BEFORE the kind guard, because the wrong kind is the case where the
-        // silence is total.
-        if self.provider.is_some() && self.preset.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `provider` qualifies `preset`, and this row names no preset; \
-                 nothing reads the column, so it would declare a CI provider that \
-                 selects nothing",
-                self.id
-            )));
-        }
-        // `except` qualifies `preset` exactly as `provider` does (CLOUD-2290).
-        if !self.except.is_empty() && self.preset.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `except` names modules of a preset to skip, and this row names \
-                 no preset; nothing reads the column, so it would skip nothing",
-                self.id
-            )));
-        }
-        if self.kind != RuleKind::Policy {
-            return Ok(());
-        }
-        // A policy row names exactly one source, and `permits` cannot say so —
-        // a flat column list has no "one of" (CLOUD-833). Same split
-        // `Document`'s `pattern`/`reads` pair already carries, and the same
-        // reason: a row with both is a load error rather than a precedence rule
-        // nobody can read.
-        let sources = [
-            self.module.as_deref().map(|_| "module"),
-            self.bundle.as_deref().map(|_| "bundle"),
-            self.preset.as_deref().map(|_| "preset"),
-        ];
-        let named: Vec<&str> = sources.into_iter().flatten().collect();
-        match named.len() {
-            0 => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"policy\" requires one of `module` (one file), \
-                         `bundle` (a folder) or `preset` (a vendored bundle); a row naming \
-                         none enables no policy and could only ever decide nothing",
-                    self.id
-                )));
-            }
-            1 => {}
-            _ => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"policy\" takes exactly one of `module`, `bundle` or \
-                         `preset`, and this names {}; two sources for one row is a precedence \
-                         question nobody should have to answer",
-                    self.id,
-                    named.join(" and ")
-                )));
-            }
-        }
-        // THE COLUMN REFUSAL IS DERIVED (CLOUD-1282). Six hand-written blocks
-        // stood here — `documents`, `sources`, `lines`, `line_sources`, `uses`,
-        // `invocations` — and the second one's own comment recorded how the list
-        // grew: "`sources` and `lines` are tree columns for the same reason
-        // `documents` is, and they were added to `permits` without this."
-        //
-        // So the list was already KNOWN to lag the struct, and it still did:
-        // `git`, `refs`, `ranges`, `commits`, `staged`, `history`, `state`,
-        // `forge`, `tools`, `captured`, `landing`, `delta_sources`, `external`
-        // and `symbols` were all declarable on a mediated row, and each parsed,
-        // loaded, was never acquired for that scope, and left the module reading
-        // the corresponding `input.tree.*` key deciding nothing — CLOUD-845's
-        // dead-gate class one layer up.
-        //
-        // Adding fourteen more names is the wrong fix and is the mechanism that
-        // produced the gap. `COLUMN_CENSUS` says which FACT each column
-        // declares, `Fact::class().surface` says where that fact resolves, and
-        // the two together answer for a column added tomorrow with no edit here.
-        if self.scope == RuleScope::MediatedCall
-            && let Some(column) = self.tree_only_column()
-        {
-            return Err(UsageError::raise(format!(
-                "rule {}: `{}` declares `{}`, a fact resolvable only on the {} surface, and this \
-                 row is `scope = \"mediated_call\"` — the column would parse, load, and never be \
-                 acquired, leaving a module that reads it deciding nothing",
-                self.id,
-                column.field,
-                column.fact.as_str(),
-                column.fact.class().surface.as_str(),
-            )));
-        }
-        // A MALFORMED SELECTOR IS A CONFIG FAULT, REFUSED HERE. `acquire_declared`
-        // and `policy_rule` both discard the error `declared_documents` returns —
-        // deliberately, because by then the run is under way — so without this the
-        // row would be SILENTLY SKIPPED under `check` while `policy test` (which
-        // propagates it) hard-failed. A bad pattern disabling a gate quietly is
-        // the exact failure CLOUD-845 and CLOUD-850 exist to close, and adding a
-        // column without this check reopened it for the new field.
-        for pattern in &self.sources {
-            Selector::new(pattern).map_err(|err| {
-                UsageError::raise(format!(
-                    "rule {}: `sources` pattern `{pattern}` is not valid: {err}",
-                    self.id
-                ))
-            })?;
-        }
-        // CLOUD-843, for the reason the selector check above states: a
-        // declaration the acquisition could only ever answer wrongly is a config
-        // fault at load, never a gate that quietly decides over nothing.
-        self.validate_repository_state()?;
-        // A DECLARED DOCUMENT THIS BUILD CAN NEVER PARSE IS A CONFIG FAULT, not
-        // a verdict (CLOUD-845). It used to be neither: `tree_document` checked
-        // the extension BEFORE any I/O and dropped the path into `missing`, so
-        // `policy_rule` skipped the whole rule — silently, green, without the
-        // file ever being opened. A row declaring a prose, script or
-        // configuration-language path this build parses none of therefore looked
-        // exactly like a row whose document was absent, and a migrated gate could
-        // go dead by declaring the wrong extension just as surely as by naming a
-        // field the engine never emits.
-        //
-        // The split is what §5's exit-1 attaches to: no state of the filesystem
-        // makes an unparseable extension parseable, so reporting it as
-        // could-not-look would report a permanent authoring error as a transient
-        // one. Absent, unreadable and unparsed stay verdicts; this one is caught
-        // at load, where a config error belongs.
-        for path in &self.documents {
-            if crate::facts::Format::for_path(path).is_none() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `documents` names `{path}`, whose extension this build has no \
-                     parser for — the row would skip silently rather than decide. Parseable \
-                     extensions are {}",
-                    self.id,
-                    crate::facts::parseable_extensions()
-                )));
-            }
-        }
-        self.validate_declared_format_matches_glob()?;
-        // THE CONVERSE WAS A REFUSAL AND IS NOT ONE ANY MORE (CLOUD-845). It
-        // read: a tree row with no declared documents "is handed an empty tree
-        // and decides nothing about the repository", so refusing it was better
-        // than letting it read as a configured gate.
-        //
-        // That reasoning was exactly right while `documents` was the ONLY thing
-        // the tree document carried. It is not any more: `tracked` is emitted on
-        // every tree evaluation, from the walk the run already did, so a row
-        // declaring no documents is handed the checkout's path list and can
-        // decide plenty about the repository — `no-docs-tree`-shaped predicates
-        // over *which files exist* are precisely that row, and CLOUD-846 counts
-        // three of the twenty tree-scoped gates that read no file literals at
-        // all.
-        //
-        // The bound the old refusal protected still holds and is unweakened,
-        // because it was a bound on CONTENT: a row still reads no file it did
-        // not name. `tracked` is paths, costs nothing per rule, and cannot carry
-        // a byte of any file — which is why widening here does not widen what a
-        // module may see of a file's insides.
-        Ok(())
-    }
-
-    /// Refuse a `document` row whose declared `format` contradicts the extension
-    /// its glob names (CLOUD-1787).
-    ///
-    /// # The trap this closes
-    ///
-    /// `format` is declared and never inferred, which is right — a `.json` file
-    /// that is really JSON5 must be declarable as JSON5. But nothing checked the
-    /// declaration against the paths it would meet, and one pairing is actively
-    /// dangerous rather than merely wrong: `format = "yaml"` over `*.md`
-    /// **appears to work**, because `---` is YAML's document-start marker, so a
-    /// markdown file's frontmatter is document 1 of the stream and gets read.
-    /// Document 2 is the body, which is only accidentally valid YAML. Measured
-    /// in CLOUD-1787: with identical correct frontmatter, prose and `**bold**`
-    /// passed while a table, a task list and a block quote failed — the verdict
-    /// decided by the prose, not the data.
-    ///
-    /// A row whose correctness depends on whether prose happens to lex is not a
-    /// gate, and it fails silently in both directions, so it is refused at load
-    /// where a config error costs a config error.
-    ///
-    /// # Why the literal suffix and not the glob
-    ///
-    /// Deciding what an arbitrary glob *can* match needs a glob engine and
-    /// answers "possibly" for most inputs. The extension a glob ENDS in is a
-    /// string, it is what every real row writes (`*.md`, `**/*.md`,
-    /// `notes/*.md`), and it is exactly the case above. A computed or
-    /// extensionless glob is not caught here and the message says so rather than
-    /// implying a totality this does not have.
-    fn validate_declared_format_matches_glob(&self) -> anyhow::Result<()> {
-        let (Some(declared), Some(glob)) = (self.format, self.glob.as_deref()) else {
-            return Ok(());
-        };
-        let Some(named) = crate::facts::Format::for_path(glob) else {
-            return Ok(());
-        };
-        if named == declared {
-            return Ok(());
-        }
-        Err(UsageError::raise(format!(
-            "rule {}: `glob` is `{glob}`, whose extension names {}, but `format` says {} — one \
-             of the two is wrong, and the pairing is admitted by neither. Declare `format = \
-             \"{}\"` to read the file as its extension says. (Checked on the literal extension \
-             a glob ends in; a computed glob is not checked.)",
-            self.id,
-            named.as_str(),
-            declared.as_str(),
-            named.as_str()
-        )))
-    }
-
-    /// Validate that the per-kind fields present match the declared `kind`.
-    ///
-    /// The struct is flat (a `#[serde(flatten)]` enum would silently defeat
-    /// `deny_unknown_fields`), so the kind/field agreement that a tagged enum
-    /// would give for free is asserted here instead — and a field belonging to
-    /// another kind is an *error*, never ignored, so a rule can never half-apply.
-    /// Every optional column, paired with whether this rule carries it.
-    ///
-    /// The census is what keeps [`Rule::validate`] total. The previous version
-    /// hand-wrote one match arm per kind naming one required and one forbidden
-    /// field, which was correct for two kinds and two columns and goes stale
-    /// silently the moment either grows: a new column simply appears in no arm,
-    /// so every kind accepts it. Listing the columns once and asking each kind
-    /// about all of them makes that failure impossible, and
-    /// [`tests::every_optional_rule_field_is_classified_by_every_kind`] fails if
-    /// a column is added here without being placed.
-    fn columns(&self) -> [(&'static str, bool); 59] {
-        [
-            // In the census because it is now per-kind, which is what makes
-            // "required by every kind but the judge" a fact the existing
-            // machinery decides rather than a special case anyone maintains.
-            ("severity", self.severity.is_some()),
-            ("criteria", self.criteria.is_some()),
-            ("tier", self.tier.is_some()),
-            ("no_fix_reason", self.no_fix_reason.is_some()),
-            ("no_retry_reason", self.no_retry_reason.is_some()),
-            ("glob", self.glob.is_some()),
-            ("pattern", self.pattern.is_some()),
-            ("regex", self.regex.is_some()),
-            ("exclude", self.exclude.is_some()),
-            ("content", self.content.is_some()),
-            ("tool", self.tool.is_some()),
-            ("measures", self.measures.is_some()),
-            ("counts", self.counts.is_some()),
-            ("max", self.max.is_some()),
-            ("resolves", !self.resolves.is_empty()),
-            ("when_absent", self.when_absent.is_some()),
-            ("when_present", self.when_present.is_some()),
-            ("when_value", self.when_value.is_some()),
-            ("key_from", self.key_from.is_some()),
-            ("key_base", self.key_base.is_some()),
-            ("key_shape", self.key_shape.is_some()),
-            ("max_age", self.max_age.is_some()),
-            ("requires_field", self.requires_field.is_some()),
-            ("check", self.check.is_some()),
-            ("fix", self.fix.is_some()),
-            ("contains", self.contains.is_some()),
-            ("unless_contains", self.unless_contains.is_some()),
-            ("require_via", self.require_via.is_some()),
-            ("requires_key", self.requires_key.is_some()),
-            ("reason", self.reason.is_some()),
-            ("policy_url", self.policy_url.is_some()),
-            ("bypass_env", self.bypass_env.is_some()),
-            ("verbatim", self.verbatim.is_some()),
-            ("identity_key", self.identity_key.is_some()),
-            ("direction", self.direction.is_some()),
-            ("base", self.base.is_some()),
-            ("retires_with", self.retires_with.is_some()),
-            ("conserves", self.conserves.is_some()),
-            ("admits_with", self.admits_with.is_some()),
-            ("format", self.format.is_some()),
-            ("node", self.node.is_some()),
-            ("derives", self.derives.is_some()),
-            ("cites", self.cites.is_some()),
-            ("reads", self.reads.is_some()),
-            ("module", self.module.is_some()),
-            ("checks", self.checks.is_some()),
-            ("checks_any", self.checks_any.is_some()),
-            ("key", self.key.is_some()),
-            ("trigger", self.trigger.is_some()),
-            ("verdict", self.verdict.is_some()),
-            ("filters", self.filters.is_some()),
-            ("substitutes", self.substitutes.is_some()),
-            ("interprets", self.interprets.is_some()),
-            // CLOUD-2291: a `native` row's whole predicate is which gate.
-            ("gate", self.gate.is_some()),
-            // `landing` is NOT here, and neither are `git`, `refs` or `ranges`
-            // (CLOUD-880, following CLOUD-907). The census drives the per-kind
-            // permit/require validation, and a column in it owes an entry in some
-            // kind's `permits()` — `every_optional_rule_field_is_classified_by_
-            // every_kind` is the gate, and it caught this column the first time it
-            // was added here. The four git-family columns are declared reads
-            // rather than per-kind capabilities, so they follow their siblings
-            // rather than inventing a fifth classification for one of them.
-            ("line_sources", !self.line_sources.is_empty()),
-            ("invocations", !self.invocations.is_empty()),
-            ("invocation_sources", !self.invocation_sources.is_empty()),
-            ("uses", !self.uses.is_empty()),
-            ("use_sources", !self.use_sources.is_empty()),
-        ]
-    }
+    fn severity_for(&self, predicate: Option<&str>) -> RuleSeverity;
 
     /// Every receipt name this row mentions, in either column (CLOUD-1297).
     ///
@@ -5101,25 +1146,7 @@ impl Rule {
     /// So ADJUDICATION reads the two columns apart, because they mean different
     /// things, and RESOLUTION reads them together, because the question there is
     /// only "which facts does this row need answered".
-    pub fn receipt_names(&self) -> impl Iterator<Item = &String> {
-        self.checks
-            .iter()
-            .flatten()
-            .chain(self.checks_any.iter().flatten())
-    }
-
-    /// What makes this row fire, with the pinned default applied — the one place
-    /// absence is resolved, so no call site reads it a second way.
-    #[must_use]
-    pub fn receipt_trigger(&self) -> ReceiptTrigger {
-        self.trigger.unwrap_or_default()
-    }
-
-    /// Which git fact this row's receipts are keyed to, default applied.
-    #[must_use]
-    pub fn receipt_key(&self) -> ReceiptKey {
-        self.key.unwrap_or_default()
-    }
+    fn receipt_names(&self) -> impl Iterator<Item = &String>;
 
     /// The mediator this row requires, if it requires one.
     ///
@@ -5127,679 +1154,7 @@ impl Rule {
     /// CLOUD-271 and is why the column is optional rather than defaulted: a
     /// default would silently narrow every existing shape row.
     #[must_use]
-    pub fn require_via(&self) -> Option<RequireVia> {
-        self.require_via
-    }
-
-    fn validate(&self) -> anyhow::Result<()> {
-        let kind = self.kind.as_str();
-        // Ahead of every per-kind question, so the rename is what the author
-        // reads. Left to the census, a `run` on a command rule would report
-        // "requires `check`" — true, and silent about the key already holding
-        // the value.
-        if self.run.is_some() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `run` is now `check` (house style §9's check/fix duality); rename the key",
-                self.id
-            )));
-        }
-        self.validate_external_rows()?;
-        self.validate_tool_rows()?;
-        self.validate_minted_rows()?;
-        self.validate_pipeline_tables()?;
-        self.validate_sink()?;
-        self.validate_exclude_paths()?;
-        // The key modifier's own obligations (CLOUD-446). Both here rather than
-        // in the column census for the reason stated below it: the census is a
-        // per-kind const, and these depend on a value inside the row.
-        if let Some(expression) = self.requires_key.as_deref() {
-            // Without a range there is nothing to read commit subjects over, so
-            // the row would fall back to the branch name alone — a narrowing
-            // nobody wrote, arrived at by omission.
-            if self.base.is_none() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `requires_key` requires `base` — the rev its commit evidence is read since",
-                    self.id
-                )));
-            }
-            // Compiled at load, like `regex` and `exclude`: an expression the
-            // matcher cannot parse must name its row. Left to adjudication it
-            // would fail open on every call, which is a gate that reads as
-            // present and denies nothing.
-            Regex::new(expression).map_err(|err| {
-                UsageError::raise(format!(
-                    "rule {}: `requires_key` is not valid: {err}",
-                    self.id
-                ))
-            })?;
-        }
-        self.validate_admission_columns()?;
-        self.validate_conserves()?;
-        // Extracted for `validate_policy_source`'s reason, and it is the same
-        // class of obligation: which columns a receipt row owes depends on a
-        // value inside it, which the per-kind census cannot say.
-        self.validate_shape_columns()?;
-        self.validate_polarity()?;
-        self.validate_receipt_columns()?;
-        // Extracted rather than inlined, because `validate` is at its line ceiling
-        // and a per-kind block is what it should shed first: the census above is
-        // the general mechanism, and these are the three things a flat column
-        // list structurally cannot say about one kind.
-        self.validate_policy_source()?;
-        self.validate_ask_disposition()?;
-        for column in self.kind.requires() {
-            let present = self
-                .columns()
-                .into_iter()
-                .any(|(name, present)| name == *column && present);
-            if !present {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"{kind}\" requires `{column}`",
-                    self.id
-                )));
-            }
-        }
-        for (name, present) in self.columns() {
-            if present && !self.kind.permits().contains(&name) {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `{name}` is not valid for kind \"{kind}\"",
-                    self.id
-                )));
-            }
-        }
-        // Scope routes a rule to the surface that evaluates it, so a pairing the
-        // engine cannot honour must be refused rather than accepted and never
-        // run. An inert rule reads as coverage.
-        if !self.kind.scopes().contains(&self.scope) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"{kind}\" does not evaluate over scope \"{}\"",
-                self.id,
-                self.scope.as_str()
-            )));
-        }
-        if self.glob.as_deref().is_some_and(str::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `glob` must not be empty",
-                self.id
-            )));
-        }
-        // Compiled at load, like `regex` and `exclude` above it (CLOUD-214): a
-        // pattern the matcher cannot parse must name the row that carries it,
-        // rather than becoming a rule that selects nothing and reads as a gate
-        // that found nothing wrong.
-        if let Some(glob) = self.glob.as_deref() {
-            Selector::new(glob)
-                .map_err(|err| UsageError::raise(format!("rule {}: {err}", self.id)))?;
-        }
-        self.validate_command_pattern()?;
-        self.validate_forbid_predicate()?;
-        self.validate_document_predicate()?;
-        self.validate_remediation()
-    }
-
-    /// The pipeline row's own tables (CLOUD-443).
-    ///
-    /// Refused for the reason everything in [`Rule::validate`] is refused: a
-    /// list that narrows nothing, or a row whose conditions contradict, loads
-    /// clean and decides nothing. Extracted rather than inlined so `validate`
-    /// stays under the line limit as columns accumulate — the census below it
-    /// is the part that must stay whole.
-    fn validate_pipeline_tables(&self) -> anyhow::Result<()> {
-        if self.kind != RuleKind::Pipeline {
-            return Ok(());
-        }
-        for entry in self.verdict.iter().flatten() {
-            entry.validate(&self.id)?;
-        }
-        if self.verdict.as_ref().is_some_and(Vec::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"pipeline\" requires at least one `verdict` entry; with none it judges no command",
-                self.id
-            )));
-        }
-        if self.filters.as_ref().is_some_and(Vec::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"pipeline\" requires at least one `filters` entry; with none it cannot recognise the substitution it refuses",
-                self.id
-            )));
-        }
-        if self.substitutes.as_ref().is_some_and(Vec::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"pipeline\" requires at least one `substitutes` entry; with none it recognises no substitution",
-                self.id
-            )));
-        }
-        if self.interprets.as_ref().is_some_and(Vec::is_empty) {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"pipeline\" requires at least one `interprets` entry; with none it recognises no interpreter",
-                self.id
-            )));
-        }
-        // ONE of the two families, whole (CLOUD-864). The per-kind required
-        // table cannot express this — it is a disjunction over sibling columns,
-        // and that table is a flat list — so the obligation lands here, which is
-        // the same place `Receipt`'s conditional `pattern` requirement lives.
-        //
-        // Stated as a disjunction rather than as "at least one column set" on
-        // purpose: a row carrying `verdict` and no `filters` recognises a
-        // verdict-bearing command and nothing that could discard it, which
-        // matches and decides nothing. Half a family is the inert row, not a
-        // narrower gate.
-        let discard_family = self.verdict.is_some() && self.filters.is_some();
-        let substitution_family = self.substitutes.is_some() || self.interprets.is_some();
-        if !discard_family && !substitution_family {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"pipeline\" needs either `verdict` AND `filters` (the discard family) or `substitutes` or `interprets` (the substitution family); with neither it matches nothing",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    /// Refuse a `pattern` the command matcher cannot honour (CLOUD-401).
-    ///
-    /// The empty-operand fix closed one row that loaded into silence; this
-    /// closes the **class**. `hook::matching_shape_rows` and
-    /// `hook::matching_receipt_rows` compare a pattern against a command that
-    /// has already been normalised two ways — `effective_program` has stepped
-    /// past env assignments and look-through wrappers, and the operand words
-    /// have had every flag dropped — so a pattern naming what that
-    /// normalisation removes is a row that can never fire. It loads clean,
-    /// gates nothing, and reads as coverage, which is the exact defect
-    /// [`validate`]'s doc comment is written against.
-    ///
-    /// Refused here rather than in the per-kind column census because the
-    /// census is a const list of column NAMES: this depends on the value inside
-    /// the column. Both surfaces that key on a command line are covered — a
-    /// `shape` row's ban and a `receipt` row's trigger read the same pattern
-    /// through the same matcher (`Rule::trigger`), so a rule inert on one is
-    /// inert on the other.
-    ///
-    /// A program-only pattern is **valid**, and that is the point: it is the
-    /// reading `Rule::pattern`'s doc comment already invites, and the one this
-    /// validator must not take back.
-    fn validate_command_pattern(&self) -> anyhow::Result<()> {
-        // The kinds that key on a command line. A `write`-triggered receipt row
-        // is refused a `pattern` outright above, so it never reaches here.
-        let keys_on_a_command = self.kind == RuleKind::Shape
-            || (self.kind == RuleKind::Receipt
-                && self.receipt_trigger() == ReceiptTrigger::Command);
-        if !keys_on_a_command {
-            return Ok(());
-        }
-        if self.pattern.is_none() {
-            return Ok(());
-        }
-        // `trigger()` yields nothing for a pattern with no word in it, and a
-        // row it cannot read is a row the matcher skips.
-        let Some((program, wanted)) = self.trigger() else {
-            return Err(UsageError::raise(format!(
-                "rule {}: `pattern` names no program; a pattern of only whitespace matches no command",
-                self.id
-            )));
-        };
-        if crate::hook::is_lookthrough_wrapper(program) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `pattern` names the wrapper `{program}`, which the matcher looks THROUGH to judge the program it wraps; name that program instead",
-                self.id
-            )));
-        }
-        if crate::hook::is_env_assignment(program) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `pattern` starts with the environment assignment `{program}`, which the matcher steps past; name the program instead",
-                self.id
-            )));
-        }
-        if let Some(flag) = wanted.iter().find(|word| word.starts_with('-')) {
-            return Err(UsageError::raise(format!(
-                "rule {}: `pattern` requires the flag `{flag}`, and the matcher compares operand words with flags already dropped; use `contains` for a flag",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    /// `fix` and `no_fix_reason` are alternatives, never both (CLOUD-81).
-    ///
-    /// Not expressible in [`RuleKind::requires`] for the same reason
-    /// `pattern`-xor-`regex` is not: that list is columns that must *all* be
-    /// present. [`RuleKind::permits`] carries the other half — a `shape` row is
-    /// refused both columns there, because it is adjudicated per mediated call
-    /// and never reaches the store, the same reasoning that already denies it
-    /// `identity_key`.
-    ///
-    /// **Carrying neither is refused at ingest, not here** (§5). A rule with no
-    /// remediation still loads and still gates: `check` and `enforce` render its
-    /// findings and exit on them exactly as before. What it cannot do is put one
-    /// in the store, because a *stored* finding is one something later has to
-    /// close. Refusing at load would instead make an un-actionable rule
-    /// un-runnable, which turns a store-shaped requirement into a gate outage
-    /// for every consumer whose config predates this field.
-    /// The out-of-root bound's own obligations, refused at LOAD (CLOUD-1167).
-    ///
-    /// Its own function rather than a block inside `validate` for
-    /// [`Rule::validate_tool_rows`]' reason: that function is at its 100-line
-    /// ceiling, and every declared-read family adds a paragraph to it.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a row missing an `id` or a
-    /// `root`, one whose `path` can leave the root it named, or one id declared
-    /// twice over different files.
-    fn validate_external_rows(&self) -> anyhow::Result<()> {
-        // THE OUT-OF-ROOT BOUND, REFUSED AT LOAD (CLOUD-1167). Both halves are
-        // config faults rather than verdicts: no state of the filesystem makes
-        // either admissible, so reporting them as could-not-look would present a
-        // permanent authoring error as a transient one — the choice
-        // `NotAcquired::UnknownFormat` already makes one layer down.
-        //
-        // Checked before the kind gate below so it binds every kind that may
-        // carry the column, and stated here rather than in the per-kind census
-        // because the census is a flat list of column NAMES and this is a
-        // property of a column's CONTENTS.
-        let mut seen_external: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
-        for row in &self.external {
-            if row.id.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: an `external` row needs a non-empty `id`; it is the key the file is projected under and a module has no other way to name it",
-                    self.id
-                )));
-            }
-            if row.root.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `external` row {:?} needs a non-empty `root`; it is the NAME of the environment variable the path resolves beneath, and an empty one would resolve against the process's working directory",
-                    self.id, row.id
-                )));
-            }
-            // THE ANTI-ESCAPE HALF. A declaration that can walk back out of the
-            // root it named is a scanner with extra steps, and this is the one
-            // place it can be refused for good rather than per run.
-            if row.path.trim().is_empty() || row.escapes() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `external` row {:?} needs a `path` that is relative and stays beneath its root; an absolute path or a `..` component would read outside the root the row declared, which is the bound this column exists to hold",
-                    self.id, row.id
-                )));
-            }
-            // THE ONE-ID-ONE-FILE HALF. Acquisition caches by id across the whole
-            // rule set, so two rows declaring one id differently would resolve by
-            // whichever row the loop reached first — a silent precedence rule
-            // over which file a module actually reads. `Wanted` records the same
-            // lesson one family over, where keying a cache on the path alone
-            // starved the losing row.
-            if let Some((root, path)) = seen_external.insert(&row.id, (&row.root, &row.path))
-                && (root != row.root || path != row.path)
-            {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `external` id {:?} is declared twice with different roots or paths; one id names one file, or which file a module reads depends on rule order",
-                    self.id, row.id
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// The tool-verdict key's own obligations, refused at LOAD (CLOUD-1171).
-    ///
-    /// Its own function rather than another block inside `validate` for the
-    /// reason `validate_sink` is one: that function is at its line ceiling and
-    /// every declared-read family adds a paragraph to it.
-    ///
-    /// Every refusal here is a CONFIG FAULT rather than a verdict, which is the
-    /// choice `NotAcquired::UnknownFormat` already makes: no state of the
-    /// filesystem makes an empty tool name or a separator inside a version
-    /// admissible, so reporting either as could-not-look would present a
-    /// permanent authoring error as a transient one.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a row whose key cannot be
-    /// composed unambiguously, or for one id declared twice over different keys.
-    fn validate_tool_rows(&self) -> anyhow::Result<()> {
-        let mut seen: BTreeMap<&str, &crate::facts::ToolQuery> = BTreeMap::new();
-        for row in &self.tools {
-            if row.id.trim().is_empty() || row.input.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: a `tools` row needs a non-empty `id` and `input`; the id is the key the verdict is projected under, and the input is the file whose digest keys the record",
-                    self.id
-                )));
-            }
-            // THE AMBIGUOUS-KEY HALF. The three components are joined into one
-            // record name, so a component carrying the separator or a path
-            // component would let two different declarations compose the same
-            // key — two questions with one answer, decided by whichever producer
-            // wrote last.
-            if row.malformed() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `tools` row {:?} needs a `tool` and `version` that are non-empty and carry no `{}` or path separator; all three key components are joined into one record name, and a separator inside one would let two declarations compose the same key",
-                    self.id,
-                    row.id,
-                    crate::facts::KEY_SEPARATOR
-                )));
-            }
-            // THE ONE-ID-ONE-KEY HALF, for `external`'s reason: acquisition keys
-            // by id, so two rows declaring one id differently would resolve by
-            // whichever the loop reached first — a silent precedence rule over
-            // which verdict a module actually reads.
-            if let Some(first) = seen.insert(&row.id, row)
-                && (first.tool != row.tool
-                    || first.version != row.version
-                    || first.input != row.input)
-            {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `tools` id {:?} is declared twice with different keys; one id names one verdict, or which record a module reads depends on rule order",
-                    self.id, row.id
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Refuse a `[[rule.minted]]` row that cannot address a receipt, or an id
-    /// declared twice over different questions (CLOUD-1310).
-    ///
-    /// **The mint NAME is not resolved against the mint table, and that is
-    /// deliberate.** A mint that has never fired leaves no receipts, which is
-    /// could-not-look and is the ordinary state on any fresh clone — so refusing
-    /// the row at load would refuse the common case rather than an authoring
-    /// error. What is refused here is only what no state of the filesystem could
-    /// make admissible.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a row naming an unusable mint or
-    /// id, for a row whose two column indices are the same, and for one id
-    /// declared twice over different questions.
-    fn validate_minted_rows(&self) -> anyhow::Result<()> {
-        let mut seen: BTreeMap<&str, &crate::facts::MintedQuery> = BTreeMap::new();
-        for row in &self.minted {
-            if row.malformed() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: a `minted` row needs a non-empty `id` and a `mint` that is non-empty and carries no path separator; the mint names the receipt files this reads and a separator would send it outside the store",
-                    self.id
-                )));
-            }
-            // THE TWO-COLUMNS-ARE-DIFFERENT HALF. The value and the time it was
-            // read are different columns of one line; declaring them the same
-            // index projects the timestamp as the value while the bound compares
-            // the timestamp against itself, so the row is always fresh and always
-            // answers with a clock. It reads as a working gate.
-            if row.field == row.recency {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `minted` row {:?} declares `field` and `recency` at the same index {}; the value and the time it was read are different columns, and collapsing them projects the timestamp as the value while the age bound compares it against itself",
-                    self.id, row.id, row.field
-                )));
-            }
-            // THE ONE-ID-ONE-QUESTION HALF, for `tools`' reason one function up:
-            // acquisition keys by id, so two rows declaring one id differently
-            // would resolve by whichever the loop reached first.
-            if let Some(first) = seen.insert(&row.id, row)
-                && (first.mint != row.mint
-                    || first.field != row.field
-                    || first.recency != row.recency
-                    || first.max_age_days != row.max_age_days)
-            {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `minted` id {:?} is declared twice with different questions; one id names one field of one mint at one bound, or which reading a module gets depends on rule order",
-                    self.id, row.id
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// A declared sink must be on a kind that can actually request one
-    /// (CLOUD-851).
-    ///
-    /// The request set is built from a [`Scan`], which only the TREE surface
-    /// produces: `adjudicate` returns a decision about one call and has no
-    /// findings vector to digest. So a `produces` on a `mediated_call`-only kind
-    /// would parse, read as configured, and write nothing on every call — the
-    /// inert-coverage failure `validate_shape_columns` and
-    /// `validate_receipt_columns` each close one column over, and the same one
-    /// `Rule::fix`'s refusal states rather than pretends about.
-    ///
-    /// Refused at LOAD rather than skipped at run time, because a skip is
-    /// invisible: the run reports its findings and the record simply is not
-    /// there, which looks exactly like a run that had nothing to produce.
-    fn validate_sink(&self) -> anyhow::Result<()> {
-        if self.produces.is_none() {
-            return Ok(());
-        }
-        // THE ROW'S OWN SCOPE, not the kind's CAPABILITY, and the difference is a
-        // real hole the first version left. `RuleKind::Policy` scopes to BOTH
-        // surfaces, so `kind.scopes().contains(&Tree)` is true for a policy row
-        // configured `scope = "mediated_call"` — it passed validation, the tree
-        // runner skipped it as another surface's business, `requested_sinks`
-        // excluded it as not-evaluated, and the declared record was never
-        // written. Exactly the inert-coverage failure this function exists to
-        // refuse, reached through the one kind that spans both scopes.
-        if self.scope != RuleScope::Tree {
-            return Err(UsageError::raise(format!(
-                "rule {}: `produces` on a `{}`-scoped row, which is decided by `adjudicate` \
-                 rather than by a findings scan; there is nothing for a sink to summarise \
-                 and the record would never be written",
-                self.id,
-                self.scope.as_str()
-            )));
-        }
-        Ok(())
-    }
-
-    /// The value-dependent obligations on the two ratchet admission columns,
-    /// [`Rule::retires_with`] and [`Rule::admits_with`].
-    ///
-    /// Extracted from [`Rule::validate`] for `validate_conserves`'s reason — the
-    /// per-kind census sees a present column and nothing about what is inside it
-    /// — and the two are here together because they are the same three refusals
-    /// mirrored, so a reader comparing them should not have to hold two screens.
-    ///
-    /// Each column admits ONE direction of change, and all three refusals close
-    /// the same failure: a column that reads as a configured permission and
-    /// decides nothing.
-    ///
-    /// * **`base` must be there.** Each column asks a question about another
-    ///   tree — was this subject alive, was this file absent — and there is no
-    ///   such tree without it. The ratchet kind already requires `base`, but the
-    ///   obligation is on the VALUE, so a future kind taking either column
-    ///   inherits the refusal rather than the omission.
-    /// * **The token must not be blank.** An empty prefix matches at the start of
-    ///   every line, so every file would "declare" whatever its first line
-    ///   happens to say. That is `requires_key`'s compile-at-load failure in the
-    ///   one form these columns can take it.
-    /// * **The direction must be the one the column governs.** This is the blank
-    ///   token's failure reached by the other axis, and it is the sharper of the
-    ///   two because the column is not merely inert on the wrong row — it
-    ///   switches the row OFF. `retires_with`'s block inspects only the files
-    ///   whose count FELL, so on a `non_increasing` row it collects no subject,
-    ///   leaves the blocker set empty, and the evaluator returns clean over every
-    ///   increase. `undeclared_growth` is the mirror: it inspects only the files
-    ///   that ROSE, so on a `non_decreasing` row every decrease is admitted in
-    ///   silence. Found by review of #694 on `admits_with`; the sibling had
-    ///   carried it latent since CLOUD-807.
-    fn validate_admission_columns(&self) -> anyhow::Result<()> {
-        for (name, token, wanted, wanted_name, base_reason) in [
-            (
-                "retires_with",
-                self.retires_with.as_deref(),
-                Direction::NonDecreasing,
-                "DECREASE",
-                "the rev a subject must have been alive at",
-            ),
-            (
-                "admits_with",
-                self.admits_with.as_deref(),
-                Direction::NonIncreasing,
-                "INCREASE",
-                "an increase is only decidable against the tree a file was absent from",
-            ),
-        ] {
-            let Some(token) = token else {
-                continue;
-            };
-            if self.base.is_none() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `{name}` requires `base` — {base_reason}",
-                    self.id
-                )));
-            }
-            if token.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `{name}` cannot be blank — it is the line prefix a declaration is read after, and an empty one matches every line",
-                    self.id
-                )));
-            }
-            if self.direction != Some(wanted) {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `{name}` requires `direction = \"{}\"` — it admits a {wanted_name}, and on a row that refuses the other direction it switches the row off instead of refining it",
-                    self.id,
-                    wanted.as_str(),
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Every token in a [`Conserves`] decides something, so a blank one is a
-    /// configured admission (CLOUD-908).
-    ///
-    /// The obligations, and each closes a way the mapping could read as present
-    /// and decide nothing:
-    ///
-    /// * **`retires_with` must be there.** This column refines that admission. A
-    ///   ratchet that never permits a decrease has no deletion to map, so the
-    ///   mapping would be inert — and inert coverage is what the whole row is
-    ///   about.
-    /// * **No token may be blank.** An empty prefix matches at the start of every
-    ///   line, so every line would "declare" a case or claim one. The same
-    ///   reading `retires_with` takes over its own token.
-    /// * **The three arms must be distinct.** Two arms spelled alike make "exactly
-    ///   one arm" undecidable: one line would claim a case twice, and the refusal
-    ///   for a double claim would fire on every correct mapping instead.
-    /// * **`declared_in` must compile.** A glob `globset` cannot parse selects
-    ///   nothing, and a mapping read over nothing admits every deletion.
-    fn validate_conserves(&self) -> anyhow::Result<()> {
-        let Some(conserves) = self.conserves.as_ref() else {
-            return Ok(());
-        };
-        if self.retires_with.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `conserves` requires `retires_with` — it obliges a mapping INSIDE that column's admission, and a ratchet that admits no decrease has no deletion to map",
-                self.id
-            )));
-        }
-        for (name, token) in [
-            ("case", &conserves.case),
-            ("close", &conserves.close),
-            ("carried", &conserves.carried),
-            ("subsumed", &conserves.subsumed),
-            ("changed", &conserves.changed),
-            ("declared_in", &conserves.declared_in),
-        ] {
-            if token.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `conserves.{name}` cannot be blank — every token here decides something, and an empty one matches every line",
-                    self.id
-                )));
-            }
-        }
-        // Blank is refused for the optional arm too, where it is DECLARED: an
-        // empty token matches every line, so `withdrawn = ""` would claim every
-        // case in the ledger. Absent and blank are different answers, and only the
-        // first one means "this row has three arms".
-        for (name, token) in [
-            ("withdrawn", conserves.withdrawn.as_deref()),
-            ("ported", conserves.ported.as_deref()),
-        ] {
-            if let Some(token) = token
-                && token.trim().is_empty()
-            {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `conserves.{name}` is declared but blank — an empty token matches every line, which would claim every case. Remove the key to leave the arm undeclared.",
-                    self.id
-                )));
-            }
-        }
-        let arms: Vec<&String> = [
-            Some(&conserves.carried),
-            Some(&conserves.subsumed),
-            Some(&conserves.changed),
-            conserves.withdrawn.as_ref(),
-            conserves.ported.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for (index, arm) in arms.iter().enumerate() {
-            if arms[index + 1..].contains(arm) {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `conserves` spells two arms alike, so \"exactly one arm\" cannot be decided — one line would claim a case twice",
-                    self.id
-                )));
-            }
-        }
-        Selector::new(&conserves.declared_in)?;
-        Ok(())
-    }
-
-    /// `exclude_paths` has to be honoured by everything that reads the rule's
-    /// selection, and two shapes cannot honour it (CLOUD-883).
-    ///
-    /// **No `glob`.** The column subtracts from an include set, so with nothing to
-    /// subtract from it narrows nothing while reading as a narrowing — the
-    /// inert-coverage failure `validate_sink` and `validate_shape_columns` each
-    /// close one column over.
-    ///
-    /// **A ratchet.** Its verdict compares the working tree against a count taken
-    /// at the base rev by `git::count_at_rev`, which globs on its own and knows
-    /// nothing of this column. The two sides would select different sets, and the
-    /// direction is the dangerous one CLOUD-328 measured: a working side narrowed
-    /// below a base that counted everything sits permanently under its baseline,
-    /// so no addition could ever push it over and **the gate cannot fail**.
-    /// Refused rather than half-implemented, because a ratchet that cannot fail
-    /// reads exactly like one that is passing.
-    fn validate_exclude_paths(&self) -> anyhow::Result<()> {
-        if self.exclude_paths.is_empty() {
-            return Ok(());
-        }
-        if self.glob.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `exclude_paths` subtracts from `glob`, and this row declares none — \
-                 it would narrow nothing while reading as a narrowing",
-                self.id
-            )));
-        }
-        if self.kind == RuleKind::Ratchet {
-            return Err(UsageError::raise(format!(
-                "rule {}: kind \"ratchet\" counts the base rev with its own glob, which cannot \
-                 read `exclude_paths`; the two sides would select different sets and the \
-                 working side could never rise above the base, so the gate could not fail",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    fn validate_remediation(&self) -> anyhow::Result<()> {
-        if let Some(why) =
-            crate::remedy::malformed(self.fix.as_deref(), self.no_fix_reason.as_deref())
-        {
-            return Err(UsageError::raise(format!("rule {}: {why}", self.id)));
-        }
-        // `no_retry_reason` WITHOUT a repair says why something that never runs
-        // does not hand back — a sentence about nothing (CLOUD-1639). The
-        // converse (a `fix` with no `no_retry_reason`) is legal and is the
-        // ordinary `retry` row; what makes it owed is the CLASS declaring
-        // `silent`, which is a cross-table question and lives in
-        // `crate::policy::check_repairs_are_applicable`.
-        if self.no_retry_reason.is_some() && self.fix.is_none() {
-            return Err(UsageError::raise(format!(
-                "rule {}: `no_retry_reason` says why a repair does not hand the call back, and \
-                 this row declares no `fix` to repair with",
-                self.id
-            )));
-        }
-        Ok(())
-    }
+    fn require_via(&self) -> Option<RequireVia>;
 
     /// The predicate that settles this rule's findings (CLOUD-81).
     ///
@@ -5818,7 +1173,151 @@ impl Rule {
     ///
     /// `None` for [`RuleKind::Shape`], which never reaches the store.
     #[must_use]
-    pub fn settling_check(&self) -> Option<Check> {
+    fn settling_check(&self) -> Option<Check>;
+
+    /// [`Rule::settling_check`] for a judge row, given the resolved command.
+    ///
+    /// Split from the method above because the judge's argv is not on the row:
+    /// `[judge].run` is a table-level key, so the row alone cannot answer, and
+    /// returning a placeholder that a caller *might* fill would be the kind of
+    /// half-built value that reads as complete. This one takes what it needs.
+    #[must_use]
+    fn settling_argv(&self, argv: &[String]) -> Option<Check>;
+
+    /// The fix, or the stated reason there is none.
+    ///
+    /// Reads the existing [`Rule::fix`] column rather than declaring a second
+    /// spelling of it. CLOUD-215 reserved `fix` and has `run_all` refuse a rule
+    /// that declares one, because serialised fix execution is not a capability
+    /// this build has — but *recording* a repair on a finding is not running it,
+    /// so the two coexist: the column says what would fix this, and nothing here
+    /// executes it.
+    ///
+    /// `None` for a row carrying neither, which is what
+    /// [`crate::findings::record`] refuses at ingest.
+    #[must_use]
+    fn remediation(&self) -> Option<Remediation>;
+
+    /// Whether this row's [`Rule::tool`] selector names `raw_tool` (CLOUD-924).
+    ///
+    /// `false` for a row carrying no selector, so a caller can ask this of any
+    /// row without first testing the column — the same totality every other
+    /// modifier accessor here has.
+    ///
+    /// The match is the whole name **or** the whole final `__`-delimited segment
+    /// of it, never a bare suffix. `Rule::tool`'s doc carries the argument; the
+    /// short form is that a bare suffix makes `Edit` select `NotebookEdit`,
+    /// which widens a row onto a tool nobody named, while the delimiter is what
+    /// lets `save_issue` survive the host rotating the server label it minted
+    /// (CLOUD-665, CLOUD-684).
+    ///
+    /// An empty selector is refused at load, so it cannot reach here and match
+    /// the empty segment of a name ending in `__`.
+    #[must_use]
+    fn selects_tool(&self, raw_tool: &str) -> bool;
+
+    /// The banned command shape: the effective program, then the adjacent words
+    /// that must follow it.
+    ///
+    /// `None` for any kind but [`RuleKind::Shape`], and for a `pattern` with no
+    /// program token.
+    #[must_use]
+    fn shape(&self) -> Option<(&str, Vec<&str>)>;
+
+    /// Every fact this row declares, read off [`COLUMN_CENSUS`] (step 13a).
+    fn census_facts(&self) -> impl Iterator<Item = crate::facts::Fact> + '_;
+
+    /// Which half of a split `enforce` judges this row (step 13a).
+    ///
+    /// [`Half::Tree`] only where the verdict is provably a function of the
+    /// indexed tree, so a receipt keyed on that tree may stand in for it; every
+    /// other answer — and every answer this cannot establish — is
+    /// [`Half::Live`], the half that always re-runs.
+    ///
+    /// * `forbid`, `document`, `secrets`, `reference`: tree when every fact the
+    ///   row declares is [`crate::facts::Subject::Tree`].
+    /// * `ratchet`: tree when its `base` is one of `keyed_bases` — the refs the
+    ///   caller's receipt keys the merge base of — and its facts are tree.
+    /// * `policy`: tree when its facts are tree and its bundle's
+    ///   [`crate::policy::Bundle::tree_reads`] names only tree keys. No bundle
+    ///   is live.
+    /// * every spawning, mediated or native kind, any `scope = "mediated_call"`
+    ///   row, and any row gated on `requires_path` (an existence test the tree
+    ///   key does not cover, since the path may be ignored): live.
+    #[must_use]
+    fn half(&self, bundle: Option<&crate::policy::Bundle>, keyed_bases: &[String]) -> Half;
+
+    /// The command shape this row keys on, for **any** kind that keys on one.
+    ///
+    /// Split out of [`Rule::shape`] because two kinds now match a command line
+    /// and they mean different things by it: `shape` names a command that is
+    /// banned, `receipt` names one that is gated on a precondition. `shape()`
+    /// keeps its kind check so its existing callers cannot be handed a receipt
+    /// row by accident — the failure that costs nothing to prevent here and is
+    /// invisible when it happens, since an unmatched rule simply allows.
+    #[must_use]
+    fn trigger(&self) -> Option<(&str, Vec<&str>)>;
+
+    /// The first [`Rule::requires_path`] entry the tree does not carry, or
+    /// `None` when the rule's declared inputs are all present (CLOUD-125).
+    ///
+    /// **The FIRST rather than all of them**, which is the pointer discipline
+    /// applied to a precondition: the reader has one thing to go and create, and
+    /// a row declaring four absent paths reports one line rather than four
+    /// saying the same thing. Declaration order decides, so the answer is
+    /// byte-stable for a given config (§6) — it does not depend on the walk, the
+    /// filesystem's ordering, or how many entries happen to be missing.
+    ///
+    /// A rule declaring nothing answers `None`, so a caller can ask this of any
+    /// row without first testing the column — the totality every other modifier
+    /// accessor here has.
+    ///
+    /// This is the one place the precondition touches the filesystem, and it is
+    /// one stat per declared entry through the run's filesystem: no glob
+    /// expansion, no read, and nothing spawned. A path that exists but cannot be
+    /// *stated* (a permission error on an ancestor) counts as missing, which is
+    /// the fail-closed reading — could-not-look is not evidence the input is
+    /// there.
+    #[must_use]
+    fn unmet_requirement(&self, files: &dyn crate::fsio::files::Files, root: &Path)
+    -> Option<&str>;
+}
+
+impl RuleExt for Rule {
+    fn program(&self) -> Option<&str> {
+        if self.kind != RuleKind::Command {
+            return None;
+        }
+        self.check.as_deref()?.split_whitespace().next()
+    }
+
+    fn severity(&self) -> RuleSeverity {
+        self.severity.unwrap_or(RuleSeverity::Allow)
+    }
+
+    fn severity_for(&self, predicate: Option<&str>) -> RuleSeverity {
+        let Some(predicate) = predicate else {
+            return self.severity();
+        };
+        self.predicate_severity
+            .as_ref()
+            .and_then(|table| table.get(predicate))
+            .copied()
+            .unwrap_or_else(|| self.severity())
+    }
+
+    fn receipt_names(&self) -> impl Iterator<Item = &String> {
+        self.checks
+            .iter()
+            .flatten()
+            .chain(self.checks_any.iter().flatten())
+    }
+
+    fn require_via(&self) -> Option<RequireVia> {
+        self.require_via
+    }
+
+    fn settling_check(&self) -> Option<Check> {
         match self.kind {
             RuleKind::Command => Some(Check::Argv(
                 self.check
@@ -5867,33 +1366,14 @@ impl Rule {
         }
     }
 
-    /// [`Rule::settling_check`] for a judge row, given the resolved command.
-    ///
-    /// Split from the method above because the judge's argv is not on the row:
-    /// `[judge].run` is a table-level key, so the row alone cannot answer, and
-    /// returning a placeholder that a caller *might* fill would be the kind of
-    /// half-built value that reads as complete. This one takes what it needs.
-    #[must_use]
-    pub fn settling_argv(&self, argv: &[String]) -> Option<Check> {
+    fn settling_argv(&self, argv: &[String]) -> Option<Check> {
         match self.kind {
             RuleKind::Judge => Some(Check::Argv(argv.to_vec())),
             _ => self.settling_check(),
         }
     }
 
-    /// The fix, or the stated reason there is none.
-    ///
-    /// Reads the existing [`Rule::fix`] column rather than declaring a second
-    /// spelling of it. CLOUD-215 reserved `fix` and has `run_all` refuse a rule
-    /// that declares one, because serialised fix execution is not a capability
-    /// this build has — but *recording* a repair on a finding is not running it,
-    /// so the two coexist: the column says what would fix this, and nothing here
-    /// executes it.
-    ///
-    /// `None` for a row carrying neither, which is what
-    /// [`crate::findings::record`] refuses at ingest.
-    #[must_use]
-    pub fn remediation(&self) -> Option<Remediation> {
+    fn remediation(&self) -> Option<Remediation> {
         if let Some(fix) = &self.fix {
             return Some(Remediation::Fix(
                 fix.split_whitespace().map(ToOwned::to_owned).collect(),
@@ -5902,543 +1382,100 @@ impl Rule {
         self.no_fix_reason.clone().map(Remediation::NoFix)
     }
 
-    /// The `pattern`-xor-`regex` rule, and the regexes' own well-formedness.
-    ///
-    /// Not expressible in [`RuleKind::requires`], which is a flat list of
-    /// columns that must all be present — "exactly one of these two" needs a
-    /// check of its own (CLOUD-283). Refusing a row that carries both is what
-    /// keeps this a *choice* rather than a precedence rule a reader has to know.
-    ///
-    /// Each expression is compiled here, at load, so a bad one is a config error
-    /// naming the row rather than a failure part-way through a scan.
-    /// A document row's predicate: exactly one of `pattern` or `reads`.
-    ///
-    /// The same "one of" the forbid predicate carries and for the same reason —
-    /// a flat column list cannot express it, so it lives here where the pair is
-    /// in scope. A row with neither loads, matches a document, and asks nothing
-    /// of it; a row with both declares two answers to one comparison.
-    fn validate_document_predicate(&self) -> anyhow::Result<()> {
-        if self.kind != RuleKind::Document {
-            return Ok(());
-        }
-        match (self.pattern.is_some(), self.reads.is_some()) {
-            (true, true) => Err(UsageError::raise(format!(
-                "rule {}: `pattern` and `reads` are alternatives; a row carries exactly one, \
-                 never both",
-                self.id
-            ))),
-            (false, false) => Err(UsageError::raise(format!(
-                "rule {}: kind \"document\" requires `pattern` (a literal) or `reads` (another \
-                 rule's derived value)",
-                self.id
-            ))),
-            _ => Ok(()),
-        }
-    }
-
-    fn validate_forbid_predicate(&self) -> anyhow::Result<()> {
-        if !matches!(self.kind, RuleKind::Forbid | RuleKind::Ratchet) {
-            return Ok(());
-        }
-        match (self.pattern.is_some(), self.regex.is_some()) {
-            (true, true) => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `pattern` and `regex` are alternatives; a row carries exactly one, \
-                     never both",
-                    self.id
-                )));
-            }
-            (false, false) => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: kind \"{}\" requires `pattern` (a literal) or `regex` (a shape)",
-                    self.id,
-                    self.kind.as_str()
-                )));
-            }
-            _ => {}
-        }
-        for (column, expression) in [("regex", &self.regex), ("exclude", &self.exclude)] {
-            if let Some(expression) = expression {
-                Regex::new(expression).map_err(|err| {
-                    UsageError::raise(format!("rule {}: `{column}` is not valid: {err}", self.id))
-                })?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether this row's [`Rule::tool`] selector names `raw_tool` (CLOUD-924).
-    ///
-    /// `false` for a row carrying no selector, so a caller can ask this of any
-    /// row without first testing the column — the same totality every other
-    /// modifier accessor here has.
-    ///
-    /// The match is the whole name **or** the whole final `__`-delimited segment
-    /// of it, never a bare suffix. `Rule::tool`'s doc carries the argument; the
-    /// short form is that a bare suffix makes `Edit` select `NotebookEdit`,
-    /// which widens a row onto a tool nobody named, while the delimiter is what
-    /// lets `save_issue` survive the host rotating the server label it minted
-    /// (CLOUD-665, CLOUD-684).
-    ///
-    /// An empty selector is refused at load, so it cannot reach here and match
-    /// the empty segment of a name ending in `__`.
-    #[must_use]
-    pub fn selects_tool(&self, raw_tool: &str) -> bool {
+    fn selects_tool(&self, raw_tool: &str) -> bool {
         let Some(selector) = self.tool.as_deref() else {
             return false;
         };
         selects_tool_name(selector, raw_tool)
     }
 
-    /// The banned command shape: the effective program, then the adjacent words
-    /// that must follow it.
-    ///
-    /// `None` for any kind but [`RuleKind::Shape`], and for a `pattern` with no
-    /// program token.
-    #[must_use]
-    pub fn shape(&self) -> Option<(&str, Vec<&str>)> {
+    fn shape(&self) -> Option<(&str, Vec<&str>)> {
         if self.kind != RuleKind::Shape {
             return None;
         }
         self.trigger()
     }
 
-    /// The first column this row declares whose fact the mediated call cannot
-    /// resolve (CLOUD-1282).
-    ///
-    /// Derived rather than listed: [`COLUMN_CENSUS`] says which fact each column
-    /// declares and [`crate::facts::Fact::class`] says where that fact resolves,
-    /// so a column added to this struct is covered the day it lands — and a fact
-    /// RECLASSIFIED onto the hook surface stops being refused here without an
-    /// edit, which a list could not manage in either direction.
-    ///
-    /// `Surface::Hook` is the NARROWEST surface a fact may be resolved on, so it
-    /// is the one value that reaches the mediated call; every other means the
-    /// column would parse, load and never be acquired.
-    ///
-    /// Census order decides which column a multi-column row is refused for,
-    /// which is declaration order in the struct — the same tie-break every other
-    /// table here uses, and the one a reviewer reading top to bottom expects.
-    #[must_use]
-    pub fn tree_only_column(&self) -> Option<TreeOnlyColumn> {
+    fn census_facts(&self) -> impl Iterator<Item = crate::facts::Fact> + '_ {
         COLUMN_CENSUS
             .iter()
-            .find_map(|column| match column.declares {
-                Declares::Fact(fact, declared)
-                    if fact.class().surface != crate::facts::Surface::Hook && declared(self) =>
-                {
-                    Some(TreeOnlyColumn {
-                        field: column.field,
-                        fact,
-                    })
-                }
+            .filter_map(|column| match column.declares {
+                Declares::Fact(fact, declared) if declared(self) => Some(fact),
                 Declares::Fact(..) | Declares::NotFactBearing(_) => None,
             })
     }
 
-    /// The command shape this row keys on, for **any** kind that keys on one.
-    ///
-    /// Split out of [`Rule::shape`] because two kinds now match a command line
-    /// and they mean different things by it: `shape` names a command that is
-    /// banned, `receipt` names one that is gated on a precondition. `shape()`
-    /// keeps its kind check so its existing callers cannot be handed a receipt
-    /// row by accident — the failure that costs nothing to prevent here and is
-    /// invisible when it happens, since an unmatched rule simply allows.
-    #[must_use]
-    pub fn trigger(&self) -> Option<(&str, Vec<&str>)> {
+    fn half(&self, bundle: Option<&crate::policy::Bundle>, keyed_bases: &[String]) -> Half {
+        if self.scope == RuleScope::MediatedCall || !self.requires_path.is_empty() {
+            return Half::Live;
+        }
+        // `base-delta` is the diff against this row's own `base`, so it is keyed
+        // as a ratchet is: by that base's commit, when it is a keyed base
+        // (CLOUD-2329).
+        let base_keyed = self
+            .base
+            .as_ref()
+            .is_some_and(|base| keyed_bases.contains(base));
+        let keyable = |fact: crate::facts::Fact| {
+            keyable_in_tree_half(fact) || (fact == crate::facts::Fact::BaseDelta && base_keyed)
+        };
+        let facts_tree = self.census_facts().all(keyable);
+        let tree = match self.kind {
+            RuleKind::Forbid | RuleKind::Document | RuleKind::Secrets | RuleKind::Reference => {
+                facts_tree
+            }
+            RuleKind::Ratchet => facts_tree && base_keyed,
+            RuleKind::Policy => {
+                facts_tree
+                    && bundle.is_some_and(|bundle| match bundle.tree_reads() {
+                        crate::policy::Reads::Known(keys) => keys.iter().all(|key| {
+                            key == TREE_MISSING_KEY
+                                || crate::facts::Fact::from_tree_key(key).is_some_and(keyable)
+                        }),
+                        crate::policy::Reads::Opaque => false,
+                    })
+            }
+            RuleKind::Command
+            | RuleKind::Judge
+            | RuleKind::Receipt
+            | RuleKind::Shape
+            | RuleKind::Pipeline
+            | RuleKind::Native => false,
+        };
+        if tree { Half::Tree } else { Half::Live }
+    }
+
+    fn trigger(&self) -> Option<(&str, Vec<&str>)> {
         let mut words = self.pattern.as_deref()?.split_whitespace();
         let program = words.next()?;
         Some((program, words.collect()))
     }
 
-    /// The first [`Rule::requires_path`] entry the tree does not carry, or
-    /// `None` when the rule's declared inputs are all present (CLOUD-125).
-    ///
-    /// **The FIRST rather than all of them**, which is the pointer discipline
-    /// applied to a precondition: the reader has one thing to go and create, and
-    /// a row declaring four absent paths reports one line rather than four
-    /// saying the same thing. Declaration order decides, so the answer is
-    /// byte-stable for a given config (§6) — it does not depend on the walk, the
-    /// filesystem's ordering, or how many entries happen to be missing.
-    ///
-    /// A rule declaring nothing answers `None`, so a caller can ask this of any
-    /// row without first testing the column — the totality every other modifier
-    /// accessor here has.
-    ///
-    /// This is the one place the precondition touches the filesystem, and it is
-    /// a `try_exists` per declared entry: no glob expansion, no read, and
-    /// nothing spawned. A path that exists but cannot be *stated* (a permission
-    /// error on an ancestor) counts as missing, which is the fail-closed
-    /// reading — could-not-look is not evidence the input is there.
-    #[must_use]
-    pub fn unmet_requirement(&self, root: &Path) -> Option<&str> {
+    fn unmet_requirement(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        root: &Path,
+    ) -> Option<&str> {
         self.requires_path
             .iter()
-            .find(|declared| !root.join(declared).try_exists().unwrap_or(false))
+            .find(|declared| !files.exists(&root.join(declared)))
             .map(String::as_str)
     }
 }
+// CLOUD-2669: `refuse_command_modifiers` above, which a row inside the `impl`
+// cannot sit beside at column 0.
+// CLOUD-2662's `validate_on_columns`, in the same `impl`.
 
-/// Validate a whole `[[rule]]` table, and refuse a duplicated id.
-///
-/// Called at **load** rather than only by a runner (`config::parse_ungated`),
-/// because there are now two runners: the tree engine and `batten hook`. A rule
-/// validated only by the surface that happens to run it is a rule the other
-/// surface accepts malformed — and for the hook that means a policy row that
-/// loads, matches nothing, and reads as coverage.
-///
-/// Two rows for one id is a policy question with two answers, and silently
-/// taking the first is how a tightening edit gets lost behind a stale row. Same
-/// reasoning, and the same shape, as [`crate::verbs::validate`].
-///
-/// # Errors
-///
-/// Returns a [`UsageError`] (→ exit `1`) for a malformed or duplicated rule.
-pub fn validate(rules: &[Rule]) -> anyhow::Result<()> {
-    validate_rows(rules)?;
-    validate_composition(rules, None)
-}
+// `Finding` lives in `findings` (CLOUD-2789), beside the `Check` and
+// `Remediation` it carries, so the modules below `rules` can name a finding
+// without reaching up here.
+use crate::findings::Finding;
 
-/// Everything [`validate`] checks except the cross-row composition — split out so
-/// [`validate_in`] can run the composition half with a locator instead of
-/// running it twice and reporting the unlocated message first.
-fn validate_rows(rules: &[Rule]) -> anyhow::Result<()> {
-    for (index, rule) in rules.iter().enumerate() {
-        rule.validate()?;
-        if rules[..index].iter().any(|prior| prior.id == rule.id) {
-            return Err(UsageError::raise(format!(
-                "rule {}: declared twice; a rule has one definition",
-                rule.id
-            )));
-        }
-        // One check name, one keying (CLOUD-444). The boundary resolves each
-        // required name to a single verdict, so two rows disagreeing about what
-        // invalidates the same receipt would silently resolve it one row's way —
-        // a branch-keyed claim expiring per commit, or a HEAD-keyed verification
-        // outliving the bytes it validated. Both are false greens, and the
-        // per-row `validate` cannot see the collision, so it is refused here.
-        for prior in &rules[..index] {
-            let (Some(mine), Some(theirs)) = (rule.checks.as_ref(), prior.checks.as_ref()) else {
-                continue;
-            };
-            if rule.receipt_key() == prior.receipt_key() {
-                continue;
-            }
-            if let Some(shared) = mine.iter().find(|check| theirs.contains(check)) {
-                return Err(UsageError::raise(format!(
-                    "rules {} and {}: both require the receipt `{shared}` under different `key` values; one check name has one keying",
-                    prior.id, rule.id
-                )));
-            }
-        }
-        // ONE PLAN ID, ONE QUERY — the same argument as the row above, over
-        // `[[rule.plan]]` (CLOUD-949). `plan_facts` writes every declared query
-        // into one map keyed by `id`, so two queries sharing an id and differing
-        // in `hook`, `required` or `prohibited_profiles` resolve to whichever
-        // was inserted last. That is a false green of the worst kind: the
-        // module reads `input.tree.plan["gate"]` and is answered about a
-        // DIFFERENT surface than the row it belongs to declared, so a required
-        // step can go unchecked while the gate reports clean.
-        //
-        // Refused at LOAD rather than deduplicated at acquisition, because
-        // silently picking one of two disagreeing declarations is the same
-        // defect one layer down. An IDENTICAL redeclaration is accepted: it
-        // names one query, so there is nothing to resolve.
-        //
-        // The per-row `validate` cannot see this — the collision is between
-        // rows as often as within one — which is why it lives here beside
-        // CLOUD-444's, whose reasoning it borrows wholesale.
-        for query in &rule.plan {
-            let collides = |other: &crate::hk::PlanQuery| other.id == query.id && other != query;
-            if let Some(prior) = rules[..index]
-                .iter()
-                .find(|prior| prior.plan.iter().any(collides))
-            {
-                return Err(UsageError::raise(format!(
-                    "rules {} and {}: both declare the plan `{}` with different terms; one plan id has one query",
-                    prior.id, rule.id, query.id
-                )));
-            }
-            if rule.plan.iter().any(collides) {
-                return Err(UsageError::raise(format!(
-                    "rule {}: declares the plan `{}` twice with different terms; one plan id has one query",
-                    rule.id, query.id
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// [`validate`], with the config text in hand so a composition refusal can point
-/// at a **line** rather than only at a rule id (CLOUD-773's §5).
-///
-/// The located form is what the two real loaders call; the bare [`validate`]
-/// stays for callers holding a rule table and no file — the defaults, and the
-/// runner's own defence in depth. One implementation, an optional locator, so
-/// the two can never disagree about what is refused.
-///
-/// # Errors
-///
-/// As [`validate`].
-pub fn validate_in(rules: &[Rule], text: &str, source: &str) -> anyhow::Result<()> {
-    validate_rows(rules)?;
-    validate_composition(rules, Some(Located { text, source }))
-}
-
-/// The config text and its path, for turning a rule id into `path:line`.
-#[derive(Clone, Copy)]
-struct Located<'a> {
-    text: &'a str,
-    source: &'a str,
-}
-
-impl Located<'_> {
-    /// `<source>:<line>` for the row declaring `id`, or `<source>` where the
-    /// declaration cannot be located.
-    ///
-    /// A literal search for the `id` key rather than a second TOML parse: the
-    /// pointer is a courtesy on an error path, and a parser here would be a
-    /// second reader of the file the loader already read.
-    fn pointer(self, id: &str) -> String {
-        let needle = format!("id = \"{id}\"");
-        for (index, line) in self.text.lines().enumerate() {
-            if line.trim_start().starts_with(&needle) {
-                return format!("{}:{}", self.source, index + 1);
-            }
-        }
-        self.source.to_owned()
-    }
-}
-
-/// Where a rule id renders when there is no config text to locate it in.
-fn pointer_for(at: Option<Located<'_>>, id: &str) -> String {
-    match at {
-        Some(located) => located.pointer(id),
-        None => format!("rule {id}"),
-    }
-}
-
-/// Refuse a composition a run could not honour, **at load and never later**.
-///
-/// Four refusals, and the ordering matters only in that each is checked over the
-/// whole table rather than per row — which is why this cannot live in
-/// [`Rule::validate`]:
-///
-/// 1. **Two rows deriving one name.** "Which one did I read" is not a question a
-///    reviewer should have to answer, and the answer would be positional.
-/// 2. **A reference to a name nothing derives.** The row loads, matches a
-///    document, and compares against a value that will never exist — the
-///    present-and-inert gate this file is written against.
-/// 3. **A cycle.** Once B can reference A, A can reference B. CLOUD-647 measured
-///    that the obvious candidate engine reports cycles at *evaluation*, which on
-///    the mediated path is the worst possible time and the wrong exit class.
-/// 4. **A reference that changes the reading rule's class.** CLOUD-757 settled
-///    composition as the **meet on both axes**: a derived fact is at most as
-///    cheap as its most expensive input and at most as wide as its narrowest.
-///    So if meeting the derivation's class with the reader's own moves it, the
-///    reader is not the rule it declares itself to be — a `read`-class row would
-///    silently inherit an `effect`-class dependency, or a hook-surface row would
-///    answer from a fact never resolvable there.
-///
-/// Pointer-only (rule 4): a `path:line` and a rule id, never a derived value.
-///
-/// # Errors
-///
-/// A [`UsageError`] (→ exit `1`) for each of the four. A config declaring a
-/// composition the engine cannot honour is the config-or-usage class, never a
-/// policy verdict about the repository.
-fn validate_composition(rules: &[Rule], at: Option<Located<'_>>) -> anyhow::Result<()> {
-    let mut derived: BTreeMap<&str, &Rule> = BTreeMap::new();
-    for rule in rules {
-        let Some(name) = rule.derives.as_deref() else {
-            continue;
-        };
-        if let Some(prior) = derived.insert(name, rule) {
-            return Err(UsageError::raise(format!(
-                "{} and {}: both derive `{name}`; a derived value has one definition",
-                pointer_for(at, &prior.id),
-                pointer_for(at, &rule.id)
-            )));
-        }
-    }
-    for rule in rules {
-        let Some(name) = rule.reads.as_deref() else {
-            continue;
-        };
-        let Some(producer) = derived.get(name).copied() else {
-            return Err(UsageError::raise(format!(
-                "{}: reads `{name}`, which no rule derives",
-                pointer_for(at, &rule.id)
-            )));
-        };
-        // The meet on BOTH axes. Equality with the reader's own class is the
-        // predicate rather than a comparison per axis, because "did this
-        // reference move me" is one question and asking it twice invites the
-        // two halves to drift.
-        //
-        // EACH SIDE IS JUDGED AT ITS OWN SCOPE (CLOUD-833). `fact_class` used to
-        // key on the kind alone; a `policy` row is `Free` x `Hook` on the
-        // mediated call and `Read` x `Check` on the tree, so asking for one
-        // rule's class while holding the other's scope would compare two things
-        // neither row declares. `rule.scope` and `producer.scope` are the values
-        // each row actually carries, and passing anything else here is how this
-        // check would start answering a question nobody asked.
-        let mine = rule.kind.fact_class(rule.scope);
-        let theirs = producer.kind.fact_class(producer.scope);
-        if mine.meet(theirs) != mine {
-            return Err(UsageError::raise(format!(
-                "{}: reads `{name}`, derived by {} at cost `{}` on surface `{}`, which a rule at \
-                 cost `{}` on surface `{}` cannot carry — composition takes the meet on both axes",
-                pointer_for(at, &rule.id),
-                pointer_for(at, &producer.id),
-                theirs.cost.as_str(),
-                theirs.surface.as_str(),
-                mine.cost.as_str(),
-                mine.surface.as_str()
-            )));
-        }
-    }
-    // Depth-first over the reference edges. The graph is tiny — one edge per row
-    // that reads — so the walk is the whole algorithm and there is nothing to
-    // memoise that would pay for itself.
-    for rule in rules {
-        if rule.reads.is_none() {
-            continue;
-        }
-        let mut seen: Vec<&str> = vec![rule.id.as_str()];
-        let mut here = rule;
-        while let Some(name) = here.reads.as_deref() {
-            let Some(next) = derived.get(name).copied() else {
-                break;
-            };
-            if seen.contains(&next.id.as_str()) {
-                return Err(UsageError::raise(format!(
-                    "{} and {}: their `reads`/`derives` references form a cycle, so neither \
-                     value can be resolved; refused at load, where a cycle costs a config error \
-                     rather than a decision",
-                    pointer_for(at, &here.id),
-                    pointer_for(at, &next.id)
-                )));
-            }
-            seen.push(next.id.as_str());
-            here = next;
-        }
-    }
-    Ok(())
-}
-
-/// A single policy finding: the rule that fired and where, as a pointer only.
-///
-/// A finding never carries the matched bytes (non-negotiable rule 4) — only the
-/// rule id and a `path:line` location the caller can open.
-///
-/// The `severity` is the producing rule's — the value the exit contract
-/// consumes: a `deny` finding fails the run, a `warn` finding reports without
-/// failing it (CLOUD-49 promotes it). It rides along for that decision only; it
-/// is **never** an identity input (see [`crate::identity`] — re-rating a
-/// finding must not re-mint it).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Finding {
-    /// The [`Rule::id`] that produced this finding.
-    pub rule: String,
-    /// The ROW this finding belongs to, where that is not [`Finding::rule`]
-    /// (CLOUD-1087).
-    ///
-    /// `None` means "the rule id is the owner", which is true for every kind but
-    /// `policy` — a policy finding reports the PREDICATE's id (CLOUD-832), and a
-    /// module may carry many predicates under one row.
-    ///
-    /// # Why a field and not a lookup
-    ///
-    /// This replaces `Scan::attributed`, a side map keyed on the scope
-    /// fingerprint. Review of #721 raised the same objection twice in two
-    /// shapes — keyed on the predicate id, then keyed on the fingerprint — and
-    /// re-keying a third time answers the instance rather than the class. Both
-    /// rounds were saying that the owner was being INFERRED from a value that
-    /// means something else, when it can simply be RECORDED. A construction
-    /// where a `command` row's id equals a predicate id and its glob equals the
-    /// verdict token mints the same `scope_fingerprint`, so the map could hand
-    /// one row's findings to another; a field cannot collide, because nothing
-    /// is looked up.
-    ///
-    /// [`Finding::rule`] is deliberately untouched and keeps the predicate id:
-    /// reporting and [`crate::waiver::apply`] ask a different question and their
-    /// answer is already right.
-    ///
-    /// Engine-internal — it reaches no pointer and no record, so rule 4 needs no
-    /// new decision here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    /// The producing rule's [`Rule::severity`], for the exit-contract decision.
-    pub severity: RuleSeverity,
-    /// Where the violation is. A file-scoped kind reports the repo-relative
-    /// path (`/`-separated); a rule-scoped kind — a command whose exit code
-    /// condemns a whole batch rather than one line — reports the rule's `glob`,
-    /// which is the tightest honest pointer available for it.
-    pub path: String,
-    /// The 1-based line number of the offending line, when the kind locates one.
-    /// `None` for a rule-scoped finding.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub line: Option<usize>,
-    /// The finding's identity, minted **engine-side** (CLOUD-164).
-    ///
-    /// Position is deliberately not an input: `line` moves when a neighbour is
-    /// inserted and this does not, which is what lets a store recognise the same
-    /// defect across an edit. Before this field existed the churn pack read the
-    /// matched line and hashed it test-side, which could pin the identity
-    /// *function* but never the extractor — there was none. This is the
-    /// extractor, and deleting that test-side join is how the pack now proves it
-    /// picks the right span.
-    pub identity: crate::identity::StoredIdentity,
-    /// The predicate that settles this finding, captured from the producing rule
-    /// (CLOUD-81). Carried on the finding rather than looked up later, so the
-    /// store never has to reach back into a config it cannot see.
-    pub check: Check,
-    /// The fix, or the stated reason there is none. `None` only for a rule
-    /// [`Rule::validate`] would have refused; [`crate::findings::record`]
-    /// refuses to store one.
-    pub remediation: Option<Remediation>,
-    /// Which of the producing kind's answers this finding is, where the kind
-    /// has more than one (CLOUD-1787).
-    ///
-    /// `None` for every kind whose findings mean one thing. A `document` row
-    /// has three — the node differs, the node is absent, the document could not
-    /// be read, and now a fourth: there is no document here — and they were
-    /// **computed and then dropped**, reaching only
-    /// [`crate::identity::code_fingerprint`]. So two findings with opposite
-    /// remedies printed the same `path:1 rule-id`, and an author told their
-    /// `tier` was wrong went looking at a `tier` that was correct. That is the
-    /// harm CLOUD-1787 reports first, and it is an OUTPUT defect: the decision
-    /// was always right.
-    ///
-    /// # Still a pointer (rule 4)
-    ///
-    /// A closed vocabulary of `&'static str` tokens the engine owns, never a
-    /// byte of the file. `no-document` says what the reader found, not what the
-    /// file says.
-    ///
-    /// Skipped when absent, so every finding that does not set one serialises
-    /// exactly as it did before — §6 movement is confined to the kind that
-    /// gained the field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<&'static str>,
-    /// A policy finding's subjects other than the one [`Finding::path`] holds,
-    /// rendered, in the module's order (CLOUD-2213).
-    ///
-    /// `path` is one slot, so `issue file same` printed `at batten.toml` and
-    /// dropped the row id it judged. These ride the line after the pointer;
-    /// identity, admission and baseline still key on `path` alone, so nothing
-    /// already recorded moves.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub carried: Vec<String>,
-}
-
-/// The renderer this type went without (CLOUD-371).
+/// The renderer [`Finding`] went without (CLOUD-371).
 ///
 /// Every other emitted type in the engine named its own `line`/`line_text`/
 /// `summary`; the most-emitted one had none, so its pointer shape lived as an
-/// inline `match` on [`Finding::line`] at two separate call sites in
+/// inline `match` on `Finding::line` at two separate call sites in
 /// `lib.rs` — `run_policy_hooks` and `run_rules` — which is the asymmetry that
 /// proved the funnel was missing. The bytes below are exactly what both sites
 /// composed, moved rather than rewritten.
@@ -6453,10 +1490,15 @@ pub struct Finding {
 /// `batten <severity> <id> at <path>[:<line>][ <reason>]`. The head names the
 /// source inside a task's interleaved output, where the command a reader ran
 /// (`mise run verify`) does not; a consumer wanting structure reads `-J`.
-//MUTANT check-line-unheaded|s@^        let head = crate::refusal::head(self.severity.finding_severity(), \&self.rule);$@        let head = self.rule.clone();@|a_check_finding_line_labels_its_rule
+///
+/// HERE, IN A MODULE THAT ALREADY REACHES BOTH SIDES (CLOUD-2789): in
+/// `findings` the impl gave every plumbing module reading a finding
+/// (`emission`, `session`) an edge up to `output` and `surface`; in `output`
+/// it gave everything reaching `output` (`render`, through `spec`) the
+/// findings closure. `rules` reaches both already, so here it adds no edge.
 impl crate::output::Line for Finding {
     fn line(&self) -> String {
-        let head = crate::refusal::head(self.severity.finding_severity(), &self.rule);
+        let head = crate::grammar::head(self.severity.finding_severity(), &self.rule);
         let mut at = match self.line {
             Some(line) => format!("{head} at {}:{line}", self.path),
             None => format!("{head} at {}", self.path),
@@ -6618,6 +1660,10 @@ pub struct Scan {
     /// operator told only that a gate "errored" when the engine knows, and used
     /// to say, that a scanner and its own output disagreed.
     pub errored: BTreeMap<String, RuleFailure>,
+    /// The rows a split `enforce` left to the OTHER half (step 13a): neither
+    /// judged here nor withheld, so a baseline entry for one of them is the
+    /// other half's to apply and never stale in this one. Empty on an unsplit run.
+    pub other_half: BTreeSet<String>,
 }
 
 /// What a contained failure is reported as: its class, and the reason it gave.
@@ -6697,7 +1743,7 @@ enum Isolated {
 ///   "Batten could not answer" about a file they can fix, and would silently
 ///   move a landed contract (`enforce`'s missing-binary refusal) from `1` to
 ///   `3`;
-/// * a [`crate::error::Denial`] is a **verdict**. Containing it would downgrade
+/// * a [`crate::refusal::Denial`] is a **verdict**. Containing it would downgrade
 ///   a decided refusal into an infrastructure complaint — the identical mistake
 ///   CLOUD-126's own precedence row exists to refuse, arriving one layer down.
 ///
@@ -6721,7 +1767,7 @@ fn isolate(body: impl FnOnce() -> anyhow::Result<Option<NotObserved>>) -> Isolat
         Ok(Ok(Some(why))) => Isolated::NotEvaluated(why),
         Ok(Err(failure)) => {
             if failure.downcast_ref::<UsageError>().is_some()
-                || failure.downcast_ref::<crate::error::Denial>().is_some()
+                || failure.downcast_ref::<crate::refusal::Denial>().is_some()
             {
                 Isolated::Propagate(failure)
             } else {
@@ -6772,19 +1818,24 @@ pub const SPAWNING_VERB: &str = "batten enforce";
 /// processes, naming [`SPAWNING_VERB`] as the verb that runs it, and for a
 /// malformed rule. An I/O failure propagates as an internal error (→ exit `3`).
 pub fn run_static(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     // The declared pattern table (CLOUD-885), riding beside `provisions` for the
     // same reason it does: a second config table the rule set evaluates against.
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
 ) -> anyhow::Result<Scan> {
     run_over(
+        cache,
         rules,
         provisions,
         vocabulary,
         root,
         RunOptions {
+            half: None,
+            keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: crate::policy::ModuleChecks::Run,
             scope: &Scope::Tree,
             // The tree verbs, so the surface their `Cost::Effect` facts are
@@ -6811,13 +1862,22 @@ pub fn run_static(
 /// As [`run_static`]: a config fault at load, or a declared row this surface
 /// cannot honestly run.
 pub fn run_static_over(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
-    run_over(rules, provisions, vocabulary, root, opts, RunKind::Static)
+    run_over(
+        cache,
+        rules,
+        provisions,
+        vocabulary,
+        root,
+        opts,
+        RunKind::Static,
+    )
 }
 
 /// [`run_all`] with the config-fault checks the caller is entitled to make.
@@ -6826,13 +1886,22 @@ pub fn run_static_over(
 ///
 /// As [`run_all`]: a config fault at load, or a rule whose command fails to run.
 pub fn run_all_over(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
-    run_over(rules, provisions, vocabulary, root, opts, RunKind::All)
+    run_over(
+        cache,
+        rules,
+        provisions,
+        vocabulary,
+        root,
+        opts,
+        RunKind::All,
+    )
 }
 
 /// What a caller asked a run to narrow (CLOUD-519).
@@ -6882,7 +1951,28 @@ pub struct RunOptions<'a> {
     /// admits: the fail-closed direction for a bound whose job is to stop a
     /// stale answer being trusted.
     pub now: Option<u64>,
+    /// Which half of a split `enforce` this run judges (step 13a), or `None`
+    /// for every row — what `enforce` has always meant.
+    ///
+    /// Partitioned after the bundles load, because a policy row's half is read
+    /// off its compiled modules. Under [`Half::Tree`] the backstop also nulls
+    /// every live key of the tree document and skips acquiring the live
+    /// families, so a misclassified row reads `null` rather than a moved world.
+    pub half: Option<Half>,
+    /// The refs a tree-half receipt keys the merge base of (`--keyed-base`), which
+    /// is what admits a `ratchet` row to [`Half::Tree`].
+    pub keyed_bases: &'a [String],
+    /// The spill threshold, in `o200k` tokens: the count past which a tool
+    /// read of a file is replaced by a capture pointer (`[capture]
+    /// result_max_tokens`). [`crate::facts::Fact::Spills`] judges each declared
+    /// lines file against it, so a module never holds a second literal.
+    pub spill_bound: u64,
 }
+
+/// The one `input.tree` key no fact carries: the could-not-look causes of the
+/// per-path facts the row itself declared. Under a tree-half row every declared
+/// fact is tree, so its causes are too.
+const TREE_MISSING_KEY: &str = "missing";
 
 /// Which files a run selects rules against (CLOUD-519).
 ///
@@ -6914,6 +2004,14 @@ impl Scope {
     /// Borrowing in the unnarrowed case is what keeps the ordinary run allocating
     /// nothing: the flag is absent on every invocation that does not pass it, and
     /// §4 asks a feature to be cheap when it is irrelevant.
+    /// The change-set this scope narrows to, or `None` for the whole tree.
+    fn changed(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Scope::Tree => None,
+            Scope::Changed(changed) => Some(changed),
+        }
+    }
+
     fn apply<'a>(&self, files: &'a [String]) -> std::borrow::Cow<'a, [String]> {
         match self {
             Scope::Tree => std::borrow::Cow::Borrowed(files),
@@ -6938,22 +2036,24 @@ enum RunKind {
 }
 
 fn run_over(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
     kind: RunKind,
 ) -> anyhow::Result<Scan> {
     match kind {
-        RunKind::Static => run_static_inner(rules, provisions, vocabulary, root, opts),
-        RunKind::All => run_all_inner(rules, provisions, vocabulary, root, opts),
+        RunKind::Static => run_static_inner(cache, rules, provisions, vocabulary, root, opts),
+        RunKind::All => run_all_inner(cache, rules, provisions, vocabulary, root, opts),
     }
 }
 
 fn run_static_inner(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    _provisions: &[crate::provision::Provision],
+    _provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
@@ -6970,9 +2070,11 @@ fn run_static_inner(
     // process or reach the network, a property CLOUD-831 gates rather than
     // asserts. So admitting it here makes `check` MORE capable without making it
     // less honest, and the spawning refusal below is untouched.
-    let bundles = crate::policy::load(root, rules, vocabulary, checks, None)?;
     // Refuse before any work: the read-only surface must not even begin a run
-    // it cannot complete honestly.
+    // it cannot complete honestly. BEFORE THE BUNDLES LOAD, too (#1276): loading
+    // first let an unreadable module's usage error answer for a config whose
+    // real refusal is the spawning kind, and which of the two a caller saw
+    // turned on what the loader could resolve.
     for rule in rules {
         if rule.kind.carries_ambient_authority() {
             // The refusal contract (CLOUD-122) covers this deny site too, and it
@@ -6984,7 +2086,7 @@ fn run_static_inner(
             return Err(UsageError::raise(
                 Refusal::declared(
                     &rule.id,
-                    crate::verdict::Native::SpawningRuleOnReadVerb,
+                    crate::error::Native::SpawningRuleOnReadVerb,
                     &[crate::verdict::Subject::Artifact {
                         artifact: rule.kind.as_str().to_owned(),
                     }],
@@ -6994,7 +2096,15 @@ fn run_static_inner(
             ));
         }
     }
-    run(rules, &[], root, &bundles, vocabulary, opts)
+    let bundles = crate::policy::load(
+        (cache.census(), cache.stores(), cache.files()),
+        root,
+        rules,
+        vocabulary,
+        checks,
+        None,
+    )?;
+    run(cache, rules, &[], root, &bundles, vocabulary, opts)
 }
 
 /// Run only the rules that cannot spawn a process, and report the ones that can
@@ -7049,8 +2159,9 @@ fn run_static_inner(
 /// As [`run`]: a [`UsageError`] (→ exit `1`) for a malformed rule, and an I/O
 /// failure while walking the tree as an internal error (→ exit `3`).
 pub fn run_recorded(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     // WHICH CONFIG-FAULT CHECKS THIS CALLER IS ENTITLED TO (CLOUD-1480). The
@@ -7071,14 +2182,25 @@ pub fn run_recorded(
         .iter()
         .partition(|rule| !rule.kind.carries_ambient_authority());
     let evaluable: Vec<Rule> = evaluable.into_iter().cloned().collect();
-    let bundles = crate::policy::load(root, &evaluable, vocabulary, checks, None)?;
+    let bundles = crate::policy::load(
+        (cache.census(), cache.stores(), cache.files()),
+        root,
+        &evaluable,
+        vocabulary,
+        checks,
+        None,
+    )?;
     let mut scan = run(
+        cache,
         &evaluable,
         provisions,
         root,
         &bundles,
         vocabulary,
         RunOptions {
+            half: None,
+            keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks,
             scope: &Scope::Tree,
             // The caller's surface: `Surface::Check` for the `state record`
@@ -7115,17 +2237,22 @@ pub fn run_recorded(
 /// `1`): a config naming a capability the binary lacks is the config-or-usage
 /// class (§7), never a policy verdict about the repository.
 pub fn run_all(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
 ) -> anyhow::Result<Scan> {
     run_over(
+        cache,
         rules,
         provisions,
         vocabulary,
         root,
         RunOptions {
+            half: None,
+            keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: crate::policy::ModuleChecks::Run,
             scope: &Scope::Tree,
             // The tree verbs, so the surface their `Cost::Effect` facts are
@@ -7140,8 +2267,9 @@ pub fn run_all(
 }
 
 fn run_all_inner(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     opts: RunOptions<'_>,
@@ -7173,8 +2301,131 @@ fn run_all_inner(
             )));
         }
     }
-    let bundles = crate::policy::load(root, rules, vocabulary, checks, None)?;
-    run(rules, provisions, root, &bundles, vocabulary, opts)
+    let bundles = crate::policy::load(
+        (cache.census(), cache.stores(), cache.files()),
+        root,
+        rules,
+        vocabulary,
+        checks,
+        None,
+    )?;
+    let Some(half) = opts.half else {
+        return run(cache, rules, provisions, root, &bundles, vocabulary, opts);
+    };
+    let (kept, bundles) = partition_half(rules, bundles, half, opts.keyed_bases, checks)?;
+    let mut scan = run(cache, &kept, provisions, root, &bundles, vocabulary, opts)?;
+    scan.other_half = rules
+        .iter()
+        .filter(|rule| !kept.iter().any(|judged| judged.id == rule.id))
+        .map(|rule| rule.id.clone())
+        .collect();
+    Ok(scan)
+}
+
+/// The rows of `rules` that `half` judges, and the bundles they own (step 13a).
+///
+/// After [`crate::policy::load`], because a policy row's half is read off its
+/// compiled modules. A row the caller SELECTED by `--rule` that belongs to the
+/// other half is refused rather than dropped: a narrowed run that silently
+/// judged nothing would report a pass from a gate that never ran, which is
+/// exactly what `--rule`'s own unknown-id refusal exists to prevent.
+///
+/// # Errors
+///
+/// A [`UsageError`] (exit `1`) naming the first selected row of the other half.
+pub fn partition_half(
+    rules: &[Rule],
+    bundles: Vec<crate::policy::Bundle>,
+    half: Half,
+    keyed_bases: &[String],
+    checks: crate::policy::ModuleChecks,
+) -> anyhow::Result<(Vec<Rule>, Vec<crate::policy::Bundle>)> {
+    let (kept, other): (Vec<&Rule>, Vec<&Rule>) = rules.iter().partition(|rule| {
+        let bundle = bundles.iter().find(|bundle| bundle.id() == rule.id);
+        rule.half(bundle, keyed_bases) == half
+    });
+    if checks == crate::policy::ModuleChecks::RunOverSelection
+        && let Some(rule) = other.first()
+    {
+        return Err(UsageError::raise(format!(
+            "rule `{}` is judged by the other half of a split `enforce`, not `--half {}`; \
+             select it under `--half {}`, or drop `--half`",
+            rule.id,
+            half.as_str(),
+            match half {
+                Half::Tree => Half::Live.as_str(),
+                Half::Live => Half::Tree.as_str(),
+            }
+        )));
+    }
+    let kept: Vec<Rule> = kept.into_iter().cloned().collect();
+    let bundles = bundles
+        .into_iter()
+        .filter(|bundle| kept.iter().any(|rule| rule.id == bundle.id()))
+        .collect();
+    Ok((kept, bundles))
+}
+
+/// The tree half's backstop (step 13a): `document` with every live key of
+/// `input.tree` set to `null`.
+///
+/// [`Rule::half`] is what keeps a live read out of the tree half; this is what
+/// keeps a misclassification from reaching a module as a moved world. `null` is
+/// could-not-look on every tree key, so a module reading one stays silent
+/// rather than judging state the receipt does not key. A key no fact carries,
+/// bar `missing`, is nulled too — unknown is live. A document that will not
+/// parse is returned unchanged, since the engine refuses it as before.
+#[must_use]
+/// Whether the tree half may read `fact`: a tree fact, or out-of-tree state
+/// whose exact bytes [`crate::step::tree_inputs_digest`] folds into the half's
+/// key, so a receipt over it is a hit only on identical state (CLOUD-2329).
+/// The recorder stores are the second kind: [`crate::recorder::recorded_for_digest`]
+/// digests precisely what [`crate::recorder::recorded_stores`] hands the run.
+pub(crate) fn keyable_in_tree_half(fact: crate::facts::Fact) -> bool {
+    fact.subject() == crate::facts::Subject::Tree
+        || matches!(
+            fact,
+            crate::facts::Fact::Records | crate::facts::Fact::RecordsBlocked
+        )
+}
+
+#[must_use]
+pub fn null_live_keys(document: &str) -> String {
+    let Ok(mut value) = batten_facts::json::from_str::<batten_facts::json::Value>(document) else {
+        return document.to_owned();
+    };
+    null_live_keys_in(&mut value);
+    batten_facts::json::to_string(&value).unwrap_or_else(|_| document.to_owned())
+}
+
+/// [`null_live_keys`] over a document already held as a value.
+fn null_live_keys_in(value: &mut batten_facts::json::Value) {
+    if let Some(tree) = value
+        .get_mut("tree")
+        .and_then(batten_facts::json::Value::as_object_mut)
+    {
+        for (key, slot) in tree.iter_mut() {
+            // `base-delta` is kept: only rows whose `base` is a keyed base reach
+            // the tree half (`Rule::half`), so the delta here is over one.
+            let tree_fact = key == TREE_MISSING_KEY
+                || crate::facts::Fact::from_tree_key(key).is_some_and(|fact| {
+                    keyable_in_tree_half(fact) || fact == crate::facts::Fact::BaseDelta
+                });
+            if !tree_fact {
+                *slot = batten_facts::json::Value::Null;
+            }
+        }
+    }
+}
+
+/// How many threads evaluate a surface's due rules: one on the hook, which
+/// `rules/rust.md` holds to a single thread, else every core.
+fn workers_for(surface: crate::facts::Surface) -> usize {
+    if surface == crate::facts::Surface::Hook {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    }
 }
 
 /// Run every rule in `rules` against the tree rooted at `root`, returning all
@@ -7186,8 +2437,9 @@ fn run_all_inner(
 /// `glob`). An I/O failure while walking the tree propagates as an internal
 /// error (→ exit `3`).
 fn run(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
-    provisions: &[crate::provision::Provision],
+    provisions: &[crate::config_model::Provision],
     root: &Path,
     bundles: &[crate::policy::Bundle],
     // The declared recorders, so their records can be projected (CLOUD-1051).
@@ -7200,6 +2452,7 @@ fn run(
     // whole purpose is that arity does not grow per narrowing.
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
+    let env = cache.env();
     // WHY THE SURFACE IS HERE AT ALL (CLOUD-1480). `run_static` refuses a
     // spawning KIND before any work, and that read as the whole of §5's
     // read-only promise — but a `Cost::Effect` FACT is not a kind, so
@@ -7211,9 +2464,16 @@ fn run(
         scope,
         surface,
         now,
+        half,
+        keyed_bases: _,
+        spill_bound,
     } = opts;
+    // The tree half's backstop (step 13a): the families no tree row declares are
+    // not acquired at all, and `null_live_keys` nulls what remains.
+    let tree_half = half == Some(Half::Tree);
     let recorders = vocabulary.recorders;
-    let files = tree_files(root)?;
+    let (stores, fs) = (cache.stores(), cache.files());
+    let files = crate::git::tree_files_in(&cache.env(), fs, root)?;
     // The narrowed selection, computed once beside the walk. Every acquisition
     // below still reads the FULL set: a document a rule declares, a derived fact
     // and the symbol census are all properties of the repository rather than of
@@ -7224,12 +2484,14 @@ fn run(
     // That is the entire point: the shell layer this replaces re-derives because
     // a producer's value cannot cross the boundary, so it pays the extraction
     // per consumer. Here the producer pays once and every reader reads.
-    let derived = resolve_derived(rules, root, &files);
+    let census = cache.rule_census();
+    let derived = resolve_derived(census, stores, fs, rules, root, &files);
     // Resolved ONCE for the whole run, beside the two above and for the same
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
     // than inline only because it put `run` over `too_many_lines`; the reasoning
     // it carries is the callee's own.
-    let documents = acquire_declared_measured(rules, root, &files)?;
+    let documents =
+        acquire_declared_measured(&env, census, (stores, fs), rules, root, &files, &scoped)?;
 
     // WHAT EARLIER RUNS PRODUCED, acquired once for the whole run beside the
     // three above and for the same reason (CLOUD-851). Bounded by DECLARATION —
@@ -7246,25 +2508,10 @@ fn run(
     // 4.76ms -> 10.01ms (2.103x) against the merge base — `perf-compare` refused
     // the branch — for a question no rule in the set had asked. A run whose rules
     // declare no sink now does exactly what it did before this row landed.
-    let produced = if crate::sink::any_declared(rules) {
-        match crate::git::git_dir(root) {
-            Err(_) => BTreeMap::new(),
-            Ok(git_dir) => {
-                // The branch is a second read, so it is resolved only when a sink is
-                // keyed by one — the economy `receipt::verdicts` already states.
-                let branch = if crate::sink::any_branch_keyed(rules) {
-                    crate::git::current_branch(root).ok().flatten()
-                } else {
-                    None
-                };
-                crate::sink::store(
-                    &git_dir,
-                    &crate::sink::declared_records(rules, branch.as_deref()),
-                )?
-            }
-        }
-    } else {
+    let produced = if tree_half {
         BTreeMap::new()
+    } else {
+        produced_records(&env, fs, rules, root)?
     };
 
     // THE GIT FACT FAMILY (CLOUD-907), acquired once for the whole run beside
@@ -7280,11 +2527,11 @@ fn run(
     // Every failure is could-not-look and yields `None`, which the projection
     // writes as `null`: outside a checkout there is no answer to give, and a
     // fabricated one is worse than none.
-    let git = git_facts(rules, root);
+    let git = git_facts_within(&env, rules, root, scope.changed());
     // The one acquisition of the `Cost::Effect` fact (CLOUD-760), beside the git
     // family and for the same reason: a projection must not spawn, so the spend
     // happens once here and only when a row declared it.
-    let (symbols, review) = effect_facts(rules, root, surface);
+    let (symbols, review) = effect_facts(cache, rules, root, surface);
     // THE OUT-OF-ROOT FILES (CLOUD-1167), acquired once for the whole run beside
     // the families above and, like every one of them, ONLY FOR WHAT A ROW
     // DECLARED. A ruleset naming no `[[rule.external]]` reads no environment
@@ -7294,7 +2541,14 @@ fn run(
     // It shares `READ_BUDGET` with the document family rather than carrying its
     // own: both are "declared files this run may open", and two budgets over one
     // resource is two numbers that can disagree.
-    let external = external_facts(rules, READ_BUDGET);
+    let external = external_facts(
+        cache,
+        cache.rule_census(),
+        cache.stores(),
+        cache.files(),
+        rules,
+        READ_BUDGET,
+    );
     // THE ENGINE'S OWN FINDING STORE (CLOUD-1203 unit B), per declared ref and
     // guarded on the declaration for `produced`'s reason: resolving the store
     // locates the git dir and reads every record file, which a run whose rows ask
@@ -7314,24 +2568,24 @@ fn run(
     };
     // THE FORGE RECORDS (CLOUD-1154) — see `forge_facts`, extracted because
     // `run` is at its line ceiling and the fact model keeps growing families.
-    let forge = forge_facts(rules, root);
+    let forge = forge_facts(&env, cache.files(), rules, root);
     // THE TOOL VERDICTS (CLOUD-1171) — `forge_facts`' mechanism with a different
     // key, extracted for the same reason.
-    let tool_verdicts = tool_facts(rules, root);
-    let plan = plan_facts(rules, root);
-    let minted = minted_facts(rules, root, now);
+    let tool_verdicts = tool_facts(&env, cache.files(), rules, root);
+    let plan = plan_facts(&env, rules, root);
+    let minted = minted_facts(&env, cache.files(), rules, root, now);
     // THE CAPTURED REDUCTIONS (CLOUD-1188) — guarded on the declaration for
     // `forge_facts`' reason, and here the guard matters more: resolving this
     // reads and parses every response in the store, so a run whose rows ask for
     // none must not pay for one.
-    let captured = captured_facts(rules, root);
-    let state = if declared_state.is_empty() {
+    let captured = captured_facts(cache, cache.files(), rules, root);
+    let state = if tree_half || declared_state.is_empty() {
         None
     } else {
-        crate::store::resolve(root)
+        crate::store::resolve(cache, cache.files(), root)
             .ok()
             .and_then(|opened| crate::store::bound_dir(&opened))
-            .and_then(|dir| crate::findings::load_all(&dir).ok())
+            .and_then(|dir| crate::findings::load_all(cache, &dir).ok())
             .map(|records| crate::findings::pointer_lines_for(&records, &declared_state))
     };
 
@@ -7353,42 +2607,37 @@ fn run(
     // VERB-WRITTEN STORES ARE READ UNCONDITIONALLY, which is why the guard above
     // is no longer the whole answer (CLOUD-472). A `[[recorder]]` store exists
     // because config declared one, so a repository declaring none has nothing to
-    // read. `crate::record::VERB_WRITTEN` is different in kind: the ENGINE owns
+    // read. `crate::config_check::record::VERB_WRITTEN` is different in kind: the ENGINE owns
     // both the writer and the reader, so there is no declaration for a consumer
     // to forget and no config to make the gate conditional on. Reading them only
     // when some unrelated recorder happened to be declared would make a gate's
     // liveness depend on a table it has nothing to do with.
     // `record_key`, not `current_branch`: the key the producers wrote under, which
     // on a detached HEAD (every CI checkout) is the commit rather than nothing.
-    let records = match (crate::git::git_dir(root), crate::git::record_key(root)) {
-        (Ok(git_dir), Ok(branch)) => recorder_records(
-            &git_dir,
-            &branch,
-            recorders,
-            vocabulary.records,
-            crate::record::VERB_WRITTEN,
-        ),
-        _ => BTreeMap::new(),
-    };
-    // CLOUD-1126, read UNCONDITIONALLY for `VERB_WRITTEN`'s reason: the engine
-    // owns both the writer and the reader of this store, so there is no
-    // declaration a consumer could forget and nothing to make the read
-    // conditional on.
-    let records_blocked = match (crate::git::git_dir(root), crate::git::record_key(root)) {
-        (Ok(git_dir), Ok(branch)) => recorder_blocked(&git_dir, &branch),
-        _ => BTreeMap::new(),
-    };
+    let (records, records_blocked) = crate::recorder::recorded_stores(
+        &cache.env(),
+        stores,
+        fs,
+        root,
+        recorders,
+        vocabulary.records,
+    );
 
     // The union the engine DECIDES against, built once for the run (CLOUD-1220).
     // `registry_for` is the one authority on it, and a vendored class replaces a
     // consumer row of the same token, so resolving a module's token against
     // anything narrower would answer for half the classes a module may raise.
-    let registry = crate::policy::registry_for(vocabulary.verdicts)?;
-    let tables = RunTables::new(vocabulary, root, &files)?;
+    // SHARED, never copied, and merged on first read (CLOUD-2904): the run only
+    // reads it to render a remedy, and a run that finds nothing never does.
+    let registry = Registry::merging(vocabulary.verdicts);
+    let tables = RunTables::new(vocabulary, (cache, root), &files, spill_bound)?;
 
     let inputs = RunInputs {
         provisions,
         files: &files,
+        fs: cache.files(),
+        stores: cache.stores(),
+        cache,
         scoped: &scoped,
         derived: &derived,
         documents: &documents,
@@ -7409,6 +2658,7 @@ fn run(
         bundles,
         verdicts: &registry,
         tables: &tables,
+        half,
     };
 
     let mut scan = Scan::default();
@@ -7484,6 +2734,7 @@ fn evaluate_rules(
     inputs: &RunInputs<'_>,
     scan: &mut Scan,
 ) -> anyhow::Result<()> {
+    let mut due: Vec<&Rule> = Vec::new();
     for rule in rules {
         // A COPY BEHIND ITS PRESET (CLOUD-2290), on the tree verbs only and for
         // every scope: an ejected module usually decides the mediated call, which
@@ -7505,7 +2756,7 @@ fn evaluate_rules(
         // to be skipped instead of refused. `run_rule`'s own `validate` call
         // stays where it is; re-running it here would recompile every row's
         // regexes a second time per run to re-refuse what cannot arrive.
-        if let Some(missing) = rule.unmet_requirement(root) {
+        if let Some(missing) = rule.unmet_requirement(inputs.fs, root) {
             scan.not_evaluated
                 .insert(rule.id.clone(), NotObserved::RuleSkipped);
             scan.unmet.insert(rule.id.clone(), missing.to_owned());
@@ -7560,36 +2811,40 @@ fn evaluate_rules(
         // the state this row found, where nothing reported and the largest item
         // in CI was a silent span.
         //
-        // Deltas over the process-global counters rather than an accumulator
-        // threaded through nine read sites. Sound because this loop is serial,
-        // which `rules/rust.md` records as a measured verdict rather
-        // than an accident.
+        // Deltas over this THREAD's read counters ([`thread_reads`]) rather
+        // than an accumulator threaded through nine read sites: rules run side
+        // by side off the hook surface (#1276), so the process-global counters
+        // interleave and only a thread's own count is one rule's.
         //
         // AROUND `isolate` RATHER THAN AROUND `run_rule`, which is where the
         // precondition skip above puts it: a rule held back by an unmet
         // requirement never enters the body, so it has no cost to report and a
         // zero row for it would read as "evaluated, and free".
-        let started = std::time::Instant::now();
-        let (files_before, bytes_before) = (files_read(), bytes_read());
-        let outcome = {
-            let Scan {
-                findings, classes, ..
-            } = &mut *scan;
-            isolate(|| run_rule(rule, root, inputs, findings, classes))
-        };
-        costs_lock().push(RuleCost {
-            rule: rule.id.clone(),
-            elapsed: started.elapsed(),
-            files_read: files_read().saturating_sub(files_before),
-            bytes_read: bytes_read().saturating_sub(bytes_before),
-        });
-        match outcome {
+        due.push(rule);
+    }
+    // EVERY DUE RULE IS EVALUATED, THEN FOLDED IN DECLARATION ORDER (#1276).
+    // The loop above stays serial: it is cheap and writes the scan in order.
+    // Evaluation runs on `workers` threads off the tree verbs — measured on
+    // #1276, `enforce --half live` spent ~200 s on one core of four, every
+    // rule reading shared, read-only inputs and writing only its own findings
+    // and classes. Each rule fills its own buffers and they are folded in the
+    // order the table declares, so the output is byte-for-byte what the serial
+    // loop produced (§6). The hook surface stays on one thread: `rules/rust.md`
+    // holds `batten hook` to at most one runtime and never a multi-thread one.
+    let workers = workers_for(inputs.surface);
+    let evaluated = evaluate_due(&due, root, inputs, workers);
+    for (rule, done) in due.iter().zip(evaluated) {
+        scan.findings.extend(done.findings);
+        scan.classes.extend(done.classes);
+        inputs.cache.rule_census().costs_lock().push(done.cost);
+        match done.outcome {
             Isolated::Evaluated => {}
             Isolated::NotEvaluated(why) => {
                 scan.not_evaluated.insert(rule.id.clone(), why);
             }
             // A typed answer the boundary owns — see `isolate` for why these two
-            // are not a gate's to contain.
+            // are not a gate's to contain. The first in declaration order wins,
+            // as it did when the loop stopped there.
             Isolated::Propagate(failure) => return Err(failure),
             Isolated::Errored(failure) => {
                 // Both maps, and both are load-bearing: `not_evaluated` is what
@@ -7603,6 +2858,81 @@ fn evaluate_rules(
         }
     }
     Ok(())
+}
+
+/// One rule's evaluation, held until it is folded in declaration order.
+struct Evaluated {
+    findings: Vec<Finding>,
+    classes: BTreeMap<String, String>,
+    outcome: Isolated,
+    cost: RuleCost,
+}
+
+/// Evaluate each of `due` on up to `workers` scoped threads, answering in
+/// `due`'s order. A worker takes the next index until none is left, so a slow
+/// rule holds one thread and the rest drain past it.
+///
+/// THE CENSUS IS TAKEN AROUND THE DISPATCH, not inside each kind (CLOUD-1217),
+/// and its read counts are THIS THREAD'S ([`thread_reads`]): the process-wide
+/// counters interleave once rules run side by side.
+fn evaluate_due(
+    due: &[&Rule],
+    root: &Path,
+    inputs: &RunInputs<'_>,
+    workers: usize,
+) -> Vec<Evaluated> {
+    let one = |rule: &Rule| {
+        let started = std::time::Instant::now();
+        let reads = Reads::counting(inputs.cache.rule_census());
+        let mut findings = Vec::new();
+        let mut classes = BTreeMap::new();
+        let outcome = isolate(|| {
+            run_rule_counted(
+                inputs.stores,
+                rule,
+                root,
+                inputs,
+                (&mut findings, &reads),
+                &mut classes,
+            )
+        });
+        let (files_read, bytes_read) = reads.get();
+        Evaluated {
+            findings,
+            classes,
+            outcome,
+            cost: RuleCost {
+                rule: rule.id.clone(),
+                elapsed: started.elapsed(),
+                files_read,
+                bytes_read,
+            },
+        }
+    };
+    let workers = workers.clamp(1, due.len().max(1));
+    if workers == 1 {
+        return due.iter().map(|rule| one(rule)).collect();
+    }
+    batten_ambient::thread::fan_out(due, workers, &|rule: &&Rule| one(rule))
+        .into_iter()
+        .zip(due)
+        .map(|(slot, rule)| {
+            slot.unwrap_or_else(|| Evaluated {
+                findings: Vec::new(),
+                classes: BTreeMap::new(),
+                outcome: Isolated::Errored(RuleFailure {
+                    class: ErrorClass::Panic,
+                    reason: String::new(),
+                }),
+                cost: RuleCost {
+                    rule: rule.id.clone(),
+                    elapsed: std::time::Duration::ZERO,
+                    files_read: 0,
+                    bytes_read: 0,
+                },
+            })
+        })
+        .collect()
 }
 
 /// What the run asks the boundary to write (CLOUD-851).
@@ -7664,7 +2994,7 @@ fn requested_sinks(rules: &[Rule], scan: &Scan) -> Vec<crate::sink::Requested> {
                 digest: if sink.kind == crate::facts::Production::Marker {
                     String::new()
                 } else {
-                    crate::receipt::hex_sha256(subject.as_bytes())
+                    crate::digest::sha256_hex(subject.as_bytes())
                 },
                 count,
             })
@@ -7747,125 +3077,6 @@ fn dedup_scoped(findings: &mut Vec<Finding>) {
     });
 }
 
-/// Read each declared recorder's branch-keyed record, skipping any that is not
-/// there or cannot be read.
-///
-/// A skipped record is ABSENT from the map rather than present and empty, which
-/// is the could-not-look channel this whole model keeps open: the gate reading
-/// this passes on absence, so a fabricated empty list would be a measured
-/// nothing and would silently satisfy a predicate about the record's contents.
-///
-/// Keyed by the RECORD, not by the recorder row. Several rows may write one
-/// file — that many-to-one is the recorder model's own — so reading per row
-/// would open the same file once per row and project the same lines under
-/// several names.
-/// The recorder could-not-look lines this branch accumulated (CLOUD-1126).
-///
-/// **Last write wins per recorder, deliberately.** The store is append-only, so a
-/// row blocked twice appears twice; a reader wants the current answer rather than
-/// a history, and the later line is the one the branch is living with. A recorder
-/// that was blocked and later answered still appears here — this channel records
-/// that a call could not be looked at, not that the row never succeeded, and
-/// collapsing those would make the entry mean something no writer wrote.
-///
-/// A malformed line is skipped rather than judged, matching every other record
-/// reader here: the writer already refused a bad line, so anything unparseable at
-/// read time is a torn store and not an author's claim.
-fn recorder_blocked(git_dir: &std::path::Path, branch: &str) -> BTreeMap<String, String> {
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
-    let path = crate::recorder::blocked_path(git_dir, branch, claim.as_deref());
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    text.lines()
-        .filter_map(|line| {
-            let (recorder, reason) = line.split_once(' ')?;
-            (!recorder.is_empty() && !reason.is_empty())
-                .then(|| (recorder.to_owned(), reason.to_owned()))
-        })
-        .collect()
-}
-
-// THE PROJECTION'S OWN DISCRIMINATION (CLOUD-1810). The first mutation is the
-// defect this row fixed, restored: with the declared names dropped from the
-// chain, a `record named` family reaches no module and its rule reports clean.
-// The second replaces the declaration with a hardcoded name, which is the
-// ambient sweep this table exists to refuse — it passes the present case and
-// only a case asserting that an UNDECLARED family stays unprojected can see it.
-//MUTANT-SUITE crates/batten/tests/it/record_families.rs
-//MUTANT declared-family-unprojected|s@        .chain(families.iter().map(\x7cfamily\x7c family.record.as_str()))@@|a_declared_family_reaches_the_module_that_reads_it
-//MUTANT undeclared-family-projected|s@        .chain(families.iter().map(\x7cfamily\x7c family.record.as_str()))@        .chain(std::iter::once("measured"))@|an_undeclared_family_is_not_projected_whatever_the_store_holds
-fn recorder_records(
-    git_dir: &std::path::Path,
-    branch: &str,
-    recorders: &[crate::recorder::Declared],
-    // The verb-written families this repository declares (CLOUD-1810). A THIRD
-    // source beside the two below rather than an extension of either, because the
-    // three differ in who writes them: a `[[recorder]]` row is filled from a
-    // mediated tool call, `verb_written` names the stores the ENGINE owns both
-    // halves of, and these are filled by a producer calling `record named`.
-    //
-    // Without it a `record named` family was in no source at all, so its key never
-    // reached `input.tree.records`, every rule beneath it was undefined, and the
-    // row reading it reported clean over a record that said otherwise.
-    families: &[crate::record::Declared],
-    verb_written: &[&str],
-) -> BTreeMap<String, Vec<String>> {
-    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // The declared stores first, then the engine's own. Order decides nothing —
-    // the names cannot collide, because a `[[recorder]]` naming a verb-written
-    // record would be a second writer for one store and `config lint` refuses it
-    // — but reading declared config first keeps the consumer's table the one a
-    // reader looks at when a name is ambiguous.
-    let names = recorders
-        .iter()
-        .map(|recorder| recorder.record.as_str())
-        .chain(families.iter().map(|family| family.record.as_str()))
-        .chain(verb_written.iter().copied());
-    // THE SAME PARTITION THE WRITER USED (CLOUD-1300). A branch name outlives the
-    // branch it described, so reading by name alone let this attempt read the
-    // previous one's lines — and the dangerous direction is the silent one, where a
-    // key from a merged PR's record exempts a row the current PR does not close.
-    // Resolved once, for `append_all`'s reason: every record on this run belongs to
-    // one attempt.
-    //
-    // It partitions the VERB-WRITTEN stores too, and that is the merge of these two
-    // changes rather than either one: the engine's own records are keyed by branch
-    // exactly as a declared recorder's are, so leaving them unpartitioned would have
-    // reopened the defect on the half that arrived later.
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
-    for name in names {
-        if found.contains_key(name) {
-            continue;
-        }
-        // THE CLAIM RECEIPT IS NEVER PARTITIONED BY ITS OWN TOKEN, and it cannot
-        // be: `claimed_token` DERIVES the partition from that very file, so
-        // keying it by the answer it produces is circular — the reader looks for
-        // `claim.<branch>.<token>`, finds nothing, and the record vanishes.
-        //
-        // Measured rather than reasoned: `plan-complete`'s anti-vacuity arm went
-        // red when this was missed. That module asks whether the branch pulled a
-        // row before it asks whether the row was planned, so an unreadable claim
-        // record does not merely lose one key — it stops the predicate deciding
-        // at all, which is a gate switched off rather than a finding moved.
-        let partition = if name == "claim" {
-            None
-        } else {
-            claim.as_deref()
-        };
-        let path = crate::recorder::record_path(git_dir, name, branch, partition);
-        // ABSENT STAYS ABSENT, and that is the three-valued read this whole
-        // surface rests on: an unreadable store leaves the key out of the map so
-        // a module sees *does not hold*, where an empty file is a key whose value
-        // is the empty list — "nothing was recorded" rather than "nothing looked".
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        found.insert(name.to_owned(), text.lines().map(str::to_owned).collect());
-    }
-    found
-}
-
 /// Apply one rule to the pre-collected, sorted `files` list.
 ///
 /// Returns `Some(reason)` when the rule **did not evaluate** — which is not the
@@ -7877,8 +3088,19 @@ fn recorder_records(
 /// one by one because it is exactly the set `run` hoists above its loop, and
 /// because it grows by a field every time an acquisition row lands.
 struct RunInputs<'a> {
-    provisions: &'a [crate::provision::Provision],
+    /// Which half of a split `enforce` this run judges (step 13a); under
+    /// [`Half::Tree`] the tree document passes through [`null_live_keys`].
+    half: Option<Half>,
+    provisions: &'a [crate::config_model::Provision],
     files: &'a [String],
+    /// The run's filesystem, which every declared document is acquired through.
+    fs: &'a dyn crate::fsio::files::Files,
+    /// Where the run keeps its unit stores (AU31), which a rule's facts cache
+    /// and its compiled bundles are opened through.
+    stores: &'a dyn batten_facts::unit_store::Stores,
+    /// The run's parse cache, whose pin memo a command or scanner spawn
+    /// repairs through (AU30).
+    cache: &'a crate::config::ParseCache,
     /// The file set a rule is SELECTED against, which is `files` narrowed by the
     /// caller's declared change-set (CLOUD-519), and `files` itself when no flag
     /// narrowed it.
@@ -7922,7 +3144,7 @@ struct RunInputs<'a> {
     minted: Option<&'a BTreeMap<String, BTreeMap<String, String>>>,
     /// The declared reductions over the capture store (CLOUD-1188). `None` is
     /// could-not-look: nobody asked, or no store is readable.
-    captured: Option<&'a BTreeMap<String, serde_json::Value>>,
+    captured: Option<&'a BTreeMap<String, batten_facts::json::Value>>,
     /// The out-of-root files this rule set declared (CLOUD-1167). One read per
     /// declared id for the whole run, beside `documents`, and empty when no row
     /// declared one — which is what keeps a run that asks for none from reading
@@ -7939,10 +3161,50 @@ struct RunInputs<'a> {
     /// Here rather than re-resolved per violation: it is config, fixed for the
     /// life of the run, and this is the shape `Vocabulary` already threads for
     /// exactly that reason.
-    verdicts: &'a [crate::verdict::DeclaredVerdict],
+    verdicts: &'a Registry<'a>,
     /// The declared tables a `reference` row and a traversal read, resolved
     /// once for the run (CLOUD-2005, CLOUD-1868).
     tables: &'a RunTables<'a>,
+}
+
+/// A run's verdict registry, merged the first time a row reads it
+/// (CLOUD-2904).
+///
+/// Read only to render a finding's remedy, so a run that finds nothing never
+/// pays for the merge: 2.1M of a 46M-Ir clean `ci_parity` case.
+pub(crate) struct Registry<'a> {
+    /// The config's declared rows.
+    declared: &'a [crate::config_model::DeclaredVerdict],
+    /// [`crate::policy::registry_merged`] over them, built on first read.
+    merged: std::sync::OnceLock<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
+}
+
+impl<'a> Registry<'a> {
+    /// The registry over a config's declared rows.
+    pub(crate) fn merging(declared: &'a [crate::config_model::DeclaredVerdict]) -> Self {
+        Self {
+            declared,
+            merged: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Its rows, merged now if this is the first read.
+    pub(crate) fn rows(&self) -> &[crate::config_model::DeclaredVerdict] {
+        self.merged
+            .get_or_init(|| crate::policy::registry_merged(self.declared))
+    }
+}
+
+#[cfg(test)]
+impl Registry<'_> {
+    /// Exactly `rows`, merged with nothing: a unit fixture that builds no
+    /// bundle, so nothing resolves a class.
+    pub(crate) fn fixed(rows: &[crate::config_model::DeclaredVerdict]) -> Self {
+        Self {
+            declared: &[],
+            merged: std::sync::OnceLock::from(std::sync::Arc::from(rows)),
+        }
+    }
 }
 
 /// The per-run tables the reference kind and the traversal fact read.
@@ -7954,33 +3216,54 @@ pub(crate) struct RunTables<'a> {
     /// The `[[register]]` table a `reference` row resolves against.
     registers: &'a [crate::register::DeclaredRegister],
     /// The `[[pattern]]` table, compiled once for the run.
-    patterns: BTreeMap<String, regex::Regex>,
+    patterns: crate::pattern::CompiledPatterns,
     /// Each declared traversal's answer, keyed id -> seed.
-    traversals: serde_json::Value,
+    traversals: batten_facts::json::Value,
+    /// The spill threshold [`RunOptions::spill_bound`] carries, for the
+    /// `spills` fact.
+    spill_bound: u64,
+    /// The working tree the shell fact reads past a row's `line_sources`
+    /// (CLOUD-2628), shared by every row so the tree is probed once. `None`
+    /// where no tree is under judgement.
+    shell: Option<crate::census::TreeReader<'a>>,
 }
 
 impl<'a> RunTables<'a> {
-    /// Compile the patterns and walk every declared traversal.
+    /// Compile the patterns and walk every declared traversal, through the
+    /// run's filesystem and its unit stores, both read off its parse cache.
     fn new(
         vocabulary: crate::policy::Vocabulary<'a>,
-        root: &Path,
-        files: &[String],
+        (cache, root): (&'a crate::config::ParseCache, &'a Path),
+        files: &'a [String],
+        spill_bound: u64,
     ) -> anyhow::Result<Self> {
+        let (stores, fs) = (cache.stores(), cache.files());
         let patterns = crate::pattern::compiled(vocabulary.patterns);
-        let traversals = walk_traversals(vocabulary, root, files, &patterns)?;
+        let traversals = walk_traversals(
+            cache.rule_census(),
+            stores,
+            fs,
+            vocabulary,
+            root,
+            files,
+            &patterns,
+        )?;
         Ok(Self {
             registers: vocabulary.registers,
             patterns,
             traversals,
+            spill_bound,
+            shell: Some(crate::census::TreeReader::new(fs, root, files)),
         })
     }
 }
 
-fn run_rule(
+fn run_rule_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
     // See [`Scan::classes`]. Threaded because it is the same
     // kind and the same one place the fact exists (CLOUD-1120).
     classes: &mut BTreeMap<String, String>,
@@ -8006,7 +3289,7 @@ fn run_rule(
     // is what decides, and returning here would switch those off by a value
     // nobody aimed at them.
     if rule.kind == RuleKind::Policy {
-        return Ok(policy_rule(rule, inputs, findings, classes));
+        return policy_rule(rule, inputs, findings, classes);
     }
     // Before the glob gate for `Policy`'s reason: a row citing another
     // register's column has no glob, and its registers are declared paths, not
@@ -8016,7 +3299,7 @@ fn run_rule(
         if rule.severity() == RuleSeverity::Allow {
             return Ok(Some(NotObserved::RuleSkipped));
         }
-        return reference_rule(rule, root, inputs, findings);
+        return reference_rule_counted(stores, rule, root, inputs, (findings, reads));
     }
     let Some(glob) = rule.glob.as_deref() else {
         // Unreachable for a tree-scoped kind, whose census requires `glob`.
@@ -8063,7 +3346,15 @@ fn run_rule(
     // deletion this kind exists to catch. Skipping there would make the gate
     // silent in exactly its worst case.
     if rule.kind == RuleKind::Ratchet {
-        ratchet_rule(rule, root, glob, inputs.files, &matched, findings)?;
+        ratchet_rule(
+            (&inputs.cache.env(), inputs.fs),
+            rule,
+            root,
+            glob,
+            inputs.files,
+            &matched,
+            (findings, reads),
+        )?;
         return Ok(None);
     }
 
@@ -8076,15 +3367,32 @@ fn run_rule(
         return Ok(Some(NotObserved::RuleSkipped));
     }
     match rule.kind {
-        RuleKind::Forbid => forbid_in_files(rule, root, &matched, findings)?,
-        RuleKind::Command => command_rule(rule, root, &matched, findings)?,
+        RuleKind::Forbid => {
+            forbid_in_files_counted(inputs.fs, rule, root, &matched, (findings, reads))?;
+        }
+        RuleKind::Command => command_rule(inputs.cache, rule, root, &matched, findings)?,
         RuleKind::Document => {
             for path in matched {
-                document_in_file(rule, root, path, inputs.derived, findings)?;
+                document_in_file_counted(
+                    stores,
+                    inputs.fs,
+                    rule,
+                    root,
+                    path,
+                    inputs.derived,
+                    (findings, reads),
+                )?;
             }
         }
         RuleKind::Secrets => {
-            crate::secrets::scan(rule, inputs.provisions, root, &matched, findings)?;
+            crate::secrets::scan(
+                (inputs.cache, inputs.fs),
+                rule,
+                inputs.provisions,
+                root,
+                &matched,
+                findings,
+            )?;
         }
         // Unreachable: the shape, receipt, pipeline and policy kinds are
         // `mediated_call`-scoped and a ratchet
@@ -8211,6 +3519,9 @@ pub(crate) enum Want {
     Lines,
     /// Parsed as Rust, and reduced to its call sites (CLOUD-914).
     Invocations,
+    /// Parsed by its language's backend and reduced to D4 unit nodes
+    /// (CLOUD-1008).
+    Units,
     /// Parsed as Rust, and reduced to its `use` edges (CLOUD-762).
     Uses,
 }
@@ -8237,6 +3548,14 @@ pub(crate) enum Wanted {
     Lines,
     /// Parsed as Rust, reduced to call sites.
     Invocations,
+    /// Parsed by its language's backend, reduced to unit nodes.
+    Units,
+    /// A declared unit path read at the row's `base` rev (plan item 4). Keyed
+    /// `<rev>:<path>`, git's own spelling, since two rows may name two bases.
+    BaseUnits,
+    /// A declared `use` path read at the row's `base` rev, reduced to its edges
+    /// and resolved against the BASE root's table (plan step 3, 4b's input).
+    BaseUses,
     /// Parsed as Rust, reduced to `use` edges.
     Uses,
 }
@@ -8252,6 +3571,10 @@ pub(crate) enum Acquired {
     /// parsed and calls nothing — a real answer. A file the parser refused is
     /// [`NotAcquired::Unparsed`], never this.
     Invocations(Vec<crate::invocation::Invocation>),
+    /// The file's unit nodes (CLOUD-1008), already in their projected shape.
+    /// An EMPTY vector is a file that parsed and holds no unit; a file its
+    /// backend refused is [`NotAcquired::Unparsed`], never this.
+    Units(Vec<batten_facts::json::Value>),
     /// The file's `use` edges and its own export table (CLOUD-762). Both halves,
     /// because resolution is a post-pass across the declared set and the crate
     /// root's table is what it reads.
@@ -8260,104 +3583,110 @@ pub(crate) enum Acquired {
     No(NotAcquired),
 }
 
-/// How many documents this process has acquired (CLOUD-850).
+/// What one run's rules acquired and cost (CLOUD-850, CLOUD-1217): the run's,
+/// on its parse cache ([`crate::config::ParseCache::rule_census`]), never the
+/// process's (CLOUD-2904 AU30), so two runs in one process each read only
+/// their own.
 ///
-/// **A counter, because a clock cannot discriminate here** — the same argument
-/// [`crate::git::queries_spawned`] rests on. The claim it defends is that N rows
-/// declaring one path read and parse it ONCE, and a single small read is well
-/// inside the noise of a process start, so a timing assertion would see nothing.
+/// **Counts, because a clock cannot discriminate here** — the same argument
+/// [`crate::git::queries_spawned`] rests on. The claim the document count
+/// defends is that N rows declaring one path read and parse it ONCE, and a
+/// single small read is well inside the noise of a process start, so a timing
+/// assertion would see nothing. Sound because [`acquire_reading`] is the ONE
+/// place a document is read, kept one by `tests::one_document_acquisition_exists`.
 ///
-/// Sound because [`acquire_document`] is the ONE place a document is read, kept
-/// one by `tests::one_document_acquisition_exists`.
+/// **The cost table is a measurement ABOUT a run, not part of its value**:
+/// it was a `pub` field on [`Scan`] for one commit, and `batten semver check`
+/// refused it (`constructible_struct_adds_field`); keeping it there also forced
+/// a hand-written `PartialEq` skipping the clock. Cleared at the top of every
+/// [`run`], so reading it means "the run that just finished".
 ///
-/// Monotonic and process-global: a caller takes a delta, which is why the test
-/// asserting one lives in its own binary.
-static DOCUMENTS_ACQUIRED: AtomicUsize = AtomicUsize::new(0);
-
-/// How many documents this process has acquired.
-#[must_use]
-pub fn documents_acquired() -> usize {
-    DOCUMENTS_ACQUIRED.load(Ordering::Relaxed)
+/// An atomic and a lock because the rules of one run evaluate on worker
+/// threads side by side (#1276): sharing between them is the subject.
+#[derive(Debug, Default)]
+pub struct RuleCensus {
+    documents: AtomicUsize,
+    costs: Mutex<Vec<RuleCost>>,
 }
 
-/// How many working-tree files this process has read on a rule's behalf
-/// (CLOUD-1217), and how many bytes those reads returned.
-///
-/// **Two counters beside [`DOCUMENTS_ACQUIRED`] rather than one widened counter**,
-/// because they answer different questions. That one is bounded to the document
-/// cache and is what `document_read_count.rs` asserts; these cover every read a
-/// rule kind performs for itself — the `forbid` scan, both of a `ratchet`'s
-/// passes, and the two conservation walks — which is precisely the population the
-/// cache never covered.
-///
-/// **Monotonic and process-global, read as a DELTA around one rule**, which is
-/// what makes the per-rule attribution possible without threading an accumulator
-/// through nine call sites. Sound only because [`run`]'s loop is serial; a
-/// concurrent second run in the same process would interleave, which is why the
-/// test that reads them lives in its own binary, exactly as
-/// `document_read_count.rs` does and for the same reason.
-static FILES_READ: AtomicUsize = AtomicUsize::new(0);
-static BYTES_READ: AtomicUsize = AtomicUsize::new(0);
+impl RuleCensus {
+    /// A census of nothing yet, as a `const` initialiser can hold.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            documents: AtomicUsize::new(0),
+            costs: Mutex::new(Vec::new()),
+        }
+    }
 
-/// Record one read of `bytes` bytes against the counters above.
-///
-/// Called at each site that reads on a rule's behalf, after the read has
-/// succeeded — a read that failed spent an `open` and returned nothing, and
-/// counting it would make an absent file indistinguishable from an empty one.
-fn count_read(bytes: usize) {
-    FILES_READ.fetch_add(1, Ordering::Relaxed);
-    BYTES_READ.fetch_add(bytes, Ordering::Relaxed);
+    /// How many documents this run has acquired.
+    #[must_use]
+    pub fn documents_acquired(&self) -> usize {
+        self.documents.load(Ordering::Relaxed)
+    }
+
+    /// What each rule of this run's last [`run`] cost, in declaration order.
+    #[must_use]
+    pub fn costs(&self) -> Vec<RuleCost> {
+        self.costs_lock().clone()
+    }
+
+    /// Count one document acquired.
+    fn document(&self) {
+        self.documents.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Take the lock, treating a poisoned one as the data it still holds: a
+    /// panic in another rule's thread says nothing about whether this census
+    /// is readable, and the workspace lints refuse an `unwrap` here besides.
+    fn costs_lock(&self) -> std::sync::MutexGuard<'_, Vec<RuleCost>> {
+        self.costs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
-/// How many files this process has read on a rule's behalf.
-#[must_use]
-pub fn files_read() -> usize {
-    FILES_READ.load(Ordering::Relaxed)
+/// What one read site counts into: the files and bytes it read, its own, and
+/// the documents it acquired, in its run's [`RuleCensus`] where it has one.
+///
+/// A rule's census once rules run side by side (#1276), carried as a value so
+/// the count follows the rule, not the thread it happens to run on
+/// (CLOUD-3135). Counted after a read has succeeded — a read that failed spent
+/// an `open` and returned nothing, and counting it would make an absent file
+/// indistinguishable from an empty one. `Default` counts into no run: a
+/// caller outside one, whose reads nothing reports.
+#[derive(Debug, Default)]
+pub(crate) struct Reads<'run> {
+    own: std::cell::Cell<(usize, usize)>,
+    run: Option<&'run RuleCensus>,
 }
 
-/// How many bytes those reads returned.
-#[must_use]
-pub fn bytes_read() -> usize {
-    BYTES_READ.load(Ordering::Relaxed)
-}
+impl<'run> Reads<'run> {
+    /// Reads counting their documents into `run`.
+    pub(crate) const fn counting(run: &'run RuleCensus) -> Self {
+        Self {
+            own: std::cell::Cell::new((0, 0)),
+            run: Some(run),
+        }
+    }
 
-/// What each rule of the LAST run cost (CLOUD-1217), in declaration order.
-///
-/// **Out of [`Scan`] deliberately, and the gate is what settled it.** It was a
-/// `pub` field on that struct for one commit; `batten semver check` refused the
-/// branch with `constructible_struct_adds_field`, because a consumer
-/// constructing `Scan { .. }` cannot keep compiling across the addition. The
-/// refusal was right on the API, and reading it also settled the design
-/// question: a census is a MEASUREMENT ABOUT a run, not part of the run's value,
-/// and the tell was that keeping it on `Scan` forced a hand-written `PartialEq`
-/// that skipped the clock so scan equality would not become timing-dependent. A
-/// value type that has to lie about one of its fields to stay comparable is
-/// carrying something that is not its own.
-///
-/// **Cleared at the top of every [`run`], not appended to forever**, which is the
-/// one thing this owes over the two counters above: they are monotonic and read
-/// as a delta, and a per-rule LIST read that way would hand a caller the previous
-/// run's rows as well. Reading it therefore means "the run that just finished",
-/// and a caller reads it immediately after the runner returns.
-///
-/// Process-global for the counters' reason, with the counters' consequence: the
-/// test that reads it lives in its own binary.
-static RULE_COSTS: Mutex<Vec<RuleCost>> = Mutex::new(Vec::new());
+    /// Count one read of `bytes` bytes.
+    fn count(&self, bytes: usize) {
+        let (files, total) = self.own.get();
+        self.own.set((files + 1, total + bytes));
+    }
 
-/// Take the lock, treating a poisoned one as the data it still holds.
-///
-/// A panic in another thread says nothing about whether this census is readable,
-/// and the workspace lints refuse an `unwrap` on a reachable path besides.
-fn costs_lock() -> std::sync::MutexGuard<'static, Vec<RuleCost>> {
-    RULE_COSTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+    /// Count one document acquired, in the run's census.
+    fn document(&self) {
+        if let Some(run) = self.run {
+            run.document();
+        }
+    }
 
-/// What each rule of the last [`run`] cost, in declaration order.
-#[must_use]
-pub fn rule_costs() -> Vec<RuleCost> {
-    costs_lock().clone()
+    /// The files and bytes these reads have read.
+    fn get(&self) -> (usize, usize) {
+        self.own.get()
+    }
 }
 
 /// **The one function that acquires a document** (CLOUD-849).
@@ -8377,8 +3706,47 @@ pub fn rule_costs() -> Vec<RuleCost> {
 /// and a missing one identically.
 ///
 /// `format` is `None` when the caller could not classify the extension; that is
-/// [`NotAcquired::UnknownFormat`] and costs no I/O.
-pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquired {
+/// [`NotAcquired::UnknownFormat`] and costs no I/O. The document counts in
+/// `census`, the run's.
+pub(crate) fn acquire(
+    census: &RuleCensus,
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rel_path: &str,
+    want: Option<Want>,
+) -> Acquired {
+    let mut read = None;
+    let reads = Reads::counting(census);
+    acquire_reading(stores, fs, root, rel_path, want, (&mut read, &reads))
+}
+
+/// [`acquire`], counted in `reads` where a rule is judged: a read a rule
+/// makes, in its own census.
+fn acquire_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rel_path: &str,
+    want: Option<Want>,
+    reads: &Reads,
+) -> Acquired {
+    let mut read = None;
+    acquire_reading(stores, fs, root, rel_path, want, (&mut read, reads))
+}
+
+/// [`acquire`], reading the file into `read` only where it holds nothing yet,
+/// so one file wanted in several forms is read once (CLOUD-2830). The counters
+/// still count each form: each is an acquisition, and the census's numbers do
+/// not move with the read's reuse.
+fn acquire_reading(
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    rel_path: &str,
+    want: Option<Want>,
+    (read, reads): (&mut Option<Result<Vec<u8>, std::io::ErrorKind>>, &Reads),
+) -> Acquired {
     let Some(want) = want else {
         // Before any I/O, deliberately: an extension this build cannot parse is
         // a config fault, and opening the file first would spend a read to
@@ -8388,10 +3756,38 @@ pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquir
     // Counted here rather than at the call sites: this is the point past which
     // work is actually spent, and the `UnknownFormat` arm above deliberately
     // costs nothing and is deliberately not counted.
-    DOCUMENTS_ACQUIRED.fetch_add(1, Ordering::Relaxed);
-    let bytes = match fs::read(root.join(rel_path)) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+    reads.document();
+    // A MARKDOWN DOCUMENT IS READ TO ITS CLOSING FENCE AND NO FURTHER
+    // (CLOUD-3135): its frontmatter is the document and its body is prose, so a
+    // whole-file read buffers what no answer needs. Only when nothing has read
+    // the file yet; bytes another want already holds are parsed in place.
+    if matches!(want, Want::Parsed(crate::facts::Format::Markdown)) && read.is_none() {
+        let opened = match fs.open(&root.join(rel_path)) {
+            Ok(opened) => opened,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Acquired::No(NotAcquired::Absent);
+            }
+            Err(_) => return Acquired::No(NotAcquired::Unreadable),
+        };
+        let mut reader = std::io::BufReader::new(crate::fsio::stream::Tally::new(opened));
+        let looked = crate::facts::Format::Markdown.read_stream(&mut reader);
+        let consumed = reader.get_ref().consumed();
+        reads.count(consumed);
+        return match looked {
+            Ok(crate::facts::Look::Is(node)) => Acquired::Parsed(node),
+            Ok(crate::facts::Look::IsNot) => Acquired::No(NotAcquired::NoDocument),
+            Ok(crate::facts::Look::CouldNotLook) => Acquired::No(NotAcquired::Unparsed),
+            Err(_) => Acquired::No(NotAcquired::Unreadable),
+        };
+    }
+    let read = read.get_or_insert_with(|| {
+        fs.open(&root.join(rel_path))
+            .and_then(crate::fsio::stream::whole_bytes_of)
+            .map_err(|err| err.kind())
+    });
+    let bytes = match read {
+        Ok(bytes) => bytes.clone(),
+        Err(std::io::ErrorKind::NotFound) => {
             return Acquired::No(NotAcquired::Absent);
         }
         // EACCES, EISDIR and every other I/O failure. A gate that cannot look
@@ -8424,7 +3820,7 @@ pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquir
     // `UnknownFormat` arm above stays uncounted for the reason stated there — it
     // is decided before any I/O — which is the same asymmetry `DOCUMENTS_ACQUIRED`
     // is placed for.
-    count_read(bytes.len());
+    reads.count(bytes.len());
     let Ok(text) = String::from_utf8(bytes) else {
         return Acquired::No(NotAcquired::Unreadable);
     };
@@ -8457,6 +3853,13 @@ pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquir
             crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
                 Acquired::No(NotAcquired::Unparsed)
             }
+        },
+        // The backend seam (CLOUD-1578): the extension routes to the one parser
+        // that answers for that language, and a refusal from any of them is
+        // `Unparsed`, never an empty node list.
+        Want::Units => match unit_nodes(stores, rel_path, &text) {
+            Some(nodes) => Acquired::Units(nodes),
+            None => Acquired::No(NotAcquired::Unparsed),
         },
         Want::Parsed(format) => match parse_node(format, &text) {
             Ok(node) => Acquired::Parsed(node),
@@ -8546,6 +3949,9 @@ pub(crate) fn want_for(path: &str, wanted: Wanted) -> Option<Want> {
         Wanted::Lines => Some(Want::Lines),
         Wanted::Invocations => Some(Want::Invocations),
         Wanted::Uses => Some(Want::Uses),
+        Wanted::Units => Some(Want::Units),
+        // Read from git objects by `acquire_declared`, never from the file.
+        Wanted::BaseUnits | Wanted::BaseUses => None,
         Wanted::Document => crate::facts::Format::for_path(path).map(Want::Parsed),
     }
 }
@@ -8623,6 +4029,158 @@ pub(crate) fn declared_lines(rule: &Rule, files: &[String]) -> anyhow::Result<Ve
 /// its two siblings rather than selecting nothing.
 pub(crate) fn declared_invocations(rule: &Rule, files: &[String]) -> anyhow::Result<Vec<String>> {
     select_declared(&rule.invocations, &rule.invocation_sources, files)
+}
+
+/// Everything a row's [`Rule::unit_sources`] globs select (CLOUD-1008).
+///
+/// # Errors
+///
+/// A [`UsageError`] for a pattern `globset` cannot parse, as its siblings.
+pub(crate) fn declared_units(rule: &Rule, files: &[String]) -> anyhow::Result<Vec<String>> {
+    select_declared(&[], &rule.unit_sources, files)
+}
+
+/// One file's unit nodes, through the backend its extension routes to
+/// (CLOUD-1578's seam): Rust through the one lossless parse, Rego through
+/// regorus. `None` when the backend refused the text or no backend owns the
+/// extension, which the caller reads as could-not-look.
+///
+/// A Rust `fn` node's counts gain `tokens`: `o200k_base` over exactly the slice
+/// the capture-view reader would serve, so a fact about a unit agrees with what
+/// a reader of that unit is handed. Comments and strings are not tokenized.
+fn unit_nodes(
+    stores: &dyn batten_facts::unit_store::Stores,
+    rel_path: &str,
+    text: &str,
+) -> Option<Vec<batten_facts::json::Value>> {
+    let extension = rel_path.rsplit_once('.')?.1;
+    // MEMOISED PER BLOB, across calls (plan item 4, CLOUD-1008's lazy half): a
+    // node list is a pure function of the language and the text, so an unchanged
+    // file is one cache read. Keyed by content and the running binary
+    // (`cache::key`), so an edit or a new engine is a miss, never a stale answer;
+    // a refusal (`None`) is not cached, so a file is never wrongly settled as
+    // could-not-look.
+    let entry = units_cache().map(|dir| {
+        let at = dir.join(
+            blake3::hash(&[extension.as_bytes(), b"\0", text.as_bytes()].concat())
+                .to_hex()
+                .as_str(),
+        );
+        let key = crate::cache::key(UNITS_FORMAT, &[extension.as_bytes(), text.as_bytes()]);
+        (at, key)
+    });
+    if let Some(nodes) = entry
+        .as_ref()
+        .and_then(|(at, key)| crate::cache::read(stores, at, key))
+        .and_then(|body| batten_facts::json::from_slice(&body).ok())
+    {
+        return Some(nodes);
+    }
+    let nodes = unit_nodes_uncached(extension, rel_path, text)?;
+    if let (Some((at, key)), Ok(body)) = (&entry, batten_facts::json::to_vec(&nodes)) {
+        crate::cache::write(stores, at, key, &body);
+    }
+    Some(nodes)
+}
+
+/// The `units` memo's entry format: bumped when the node shape changes, so an
+/// entry written by an older shape is a miss.
+const UNITS_FORMAT: &str = "units-v1";
+
+/// The directory the `units` memo writes under, resolved once per process.
+fn units_cache() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let state = crate::state::state_root().ok()?;
+        let dir = crate::cache::root_under(&state)?.join("units");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    })
+    .as_deref()
+}
+
+/// One parser behind the unit seam (CLOUD-1578): text in, unit nodes out.
+///
+/// The answer is a [`crate::facts::Look`], so a backend's three outcomes are
+/// three values: `Is(nodes)`, `IsNot` ("this path is not my language") and
+/// `CouldNotLook` ("it is mine and I could not parse it"). CLOUD-310 admits a
+/// backend to a VERDICT only if it can abstain, and this type is how that is
+/// held: a backend that cannot say `IsNot` cannot be written, and
+/// `every_unit_backend_abstains_off_its_language` checks that each one does.
+type UnitBackend = fn(&str, &str) -> crate::facts::Look<Vec<batten_facts::json::Value>>;
+
+/// The routing table: which parser serves which language, and why. Adding a
+/// language is a row, not a new architecture (CLOUD-1578's point, mined from
+/// `mehen`'s shape with no code taken). A path whose extension has no row has
+/// no unit fact: absent, never an empty node list.
+const UNIT_BACKENDS: &[(&str, UnitBackend, &str)] = &[
+    (
+        "rs",
+        rust_units,
+        "ra_ap_syntax, the one lossless Rust parse (CLOUD-1008 D4); tree-sitter is refused for verdicts (CLOUD-310)",
+    ),
+    (
+        "rego",
+        rego_units,
+        "regorus, the engine's own evaluator, so a unit is what the runtime itself parsed",
+    ),
+];
+
+/// The Rust backend: the D4 units from the one lossless parse, each `fn`
+/// carrying the o200k token count of the slice a reader would be served.
+fn rust_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<batten_facts::json::Value>> {
+    if !std::path::Path::new(rel_path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+    {
+        return crate::facts::Look::IsNot;
+    }
+    let crate::facts::Look::Is(units) = crate::units::units(text) else {
+        return crate::facts::Look::CouldNotLook;
+    };
+    crate::facts::Look::Is(
+        units
+            .into_iter()
+            .map(|unit| {
+                let slice = (unit.kind == "fn")
+                    .then(|| text.get(unit.offset..unit.offset + unit.bytes))
+                    .flatten();
+                let mut node = batten_facts::json::json!(unit);
+                if let Some(slice) = slice {
+                    node["counts"]["tokens"] =
+                        batten_facts::json::json!(crate::o200k::tokens(slice));
+                }
+                node
+            })
+            .collect(),
+    )
+}
+
+/// The Rego backend, over the module regorus parses.
+fn rego_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<batten_facts::json::Value>> {
+    if !std::path::Path::new(rel_path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rego"))
+    {
+        return crate::facts::Look::IsNot;
+    }
+    crate::rego_units::units(rel_path, text)
+        .map_or(crate::facts::Look::CouldNotLook, crate::facts::Look::Is)
+}
+
+/// Route a path to its backend by extension and read its answer. Both refusals
+/// are `None` here because the fact's contract is "absent, never empty"; the
+/// distinction matters to the type and to verdict admission, not to a row.
+fn unit_nodes_uncached(
+    extension: &str,
+    rel_path: &str,
+    text: &str,
+) -> Option<Vec<batten_facts::json::Value>> {
+    let (_, backend, _) = UNIT_BACKENDS.iter().find(|(owns, ..)| *owns == extension)?;
+    match backend(rel_path, text) {
+        crate::facts::Look::Is(nodes) => Some(nodes),
+        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
+    }
 }
 
 /// Every path a row hands its bundle as a **`use` graph** (CLOUD-762).
@@ -8704,31 +4262,58 @@ fn select_declared(
 /// measured it — silently, since a missing census row and a step that cost nothing
 /// read identically.
 fn acquire_declared_measured(
+    env: &batten_ambient::host::HostEnv,
+    census: &RuleCensus,
+    (stores, fs): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     rules: &[Rule],
     root: &Path,
     files: &[String],
+    line_files: &[String],
 ) -> anyhow::Result<BTreeMap<(String, Wanted), Acquired>> {
-    costs_lock().clear();
+    census.costs_lock().clear();
     let started = std::time::Instant::now();
-    let (files_before, bytes_before) = (files_read(), bytes_read());
-    let documents = acquire_declared(rules, root, files)?;
+    // The step's own reads, counted apart from any rule's: what it read is
+    // what its row reports, never a delta of a total other reads also move.
+    let step = Reads::counting(census);
+    let reads = &step;
+    let documents = acquire_declared(env, reads, (stores, fs), rules, root, files, line_files)?;
     if !documents.is_empty() {
-        costs_lock().push(RuleCost {
+        let (files_read, bytes_read) = reads.get();
+        census.costs_lock().push(RuleCost {
             rule: DECLARED_ACQUISITION.to_owned(),
             elapsed: started.elapsed(),
-            files_read: files_read().saturating_sub(files_before),
-            bytes_read: bytes_read().saturating_sub(bytes_before),
+            files_read,
+            bytes_read,
         });
     }
     Ok(documents)
 }
 
+///
+/// `line_files` is the list `line_sources` selects from: the run's scope, which
+/// is `files` itself unless `check --staged`/`--since` narrowed it (CLOUD-2789).
+/// Reading every tracked `.rs` file's lines to judge the one being committed is
+/// what made the commit-time cfg-gated-test step 4.4 s.
+///
+/// Every read counts in `reads`: the step's own, and its run's census.
 pub(crate) fn acquire_declared(
+    env: &batten_ambient::host::HostEnv,
+    reads: &Reads,
+    (stores, fs): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+    ),
     rules: &[Rule],
     root: &Path,
     files: &[String],
+    line_files: &[String],
 ) -> anyhow::Result<BTreeMap<(String, Wanted), Acquired>> {
     let mut cache: BTreeMap<(String, Wanted), Acquired> = BTreeMap::new();
+    let mut pending: std::collections::BTreeSet<(String, Wanted)> =
+        std::collections::BTreeSet::new();
     // THE THREE COLLECT-FIRST SETS ARE GONE, and their absence is the fix. They
     // existed so a path two rows wanted differently would not resolve by
     // whichever row the loop reached first — a hazard that only exists while one
@@ -8750,42 +4335,107 @@ pub(crate) fn acquire_declared(
         // A path a row wants as lines and another row wants as call sites is two
         // entries, and both rows get their own fact — which is the whole of the
         // defect this shape fixes.
-        let wanted: [(Wanted, Vec<String>); 4] = [
+        let wanted: [(Wanted, Vec<String>); 5] = [
             (Wanted::Document, declared),
             (
                 Wanted::Lines,
-                declared_lines(rule, files).unwrap_or_default(),
+                declared_lines(rule, line_files).unwrap_or_default(),
             ),
             (
                 Wanted::Invocations,
                 declared_invocations(rule, files).unwrap_or_default(),
             ),
             (Wanted::Uses, declared_uses(rule, files).unwrap_or_default()),
+            (
+                Wanted::Units,
+                declared_units(rule, files).unwrap_or_default(),
+            ),
         ];
         for (form, paths) in wanted {
-            for path in paths {
-                let key = (path, form);
+            pending.extend(paths.into_iter().map(|path| (path, form)));
+        }
+        // THE BASE SIDE (plan item 4): each declared unit path read at the row's
+        // `base` rev, from git OBJECTS, so an edit in flight cannot change it.
+        // Keyed `<rev>:<path>`, and memoised by content through `unit_nodes`,
+        // so a base every branch shares is parsed once across sessions.
+        if let Some(base) = rule.base.as_deref() {
+            for path in declared_units(rule, files).unwrap_or_default() {
+                let key = (format!("{base}:{path}"), Wanted::BaseUnits);
                 if cache.contains_key(&key) {
-                    // THE CACHE, and the assertion `documents_acquired` makes: N
-                    // rows over one path IN ONE FORM is one read and one parse.
-                    // Two rows wanting two forms is two, which is honest — they
-                    // are two different parses of the same bytes.
                     continue;
                 }
-                // THE BUDGET, checked before the read rather than after it, so
-                // the refusal is a bound and not a report of one already
-                // exceeded. It now counts (path, form) pairs: a file wanted
-                // three ways costs three, because it IS three parses.
-                //
-                // POINTER-ONLY, and here that means less than a pointer (§5): a
-                // count and a limit, never the path list. The list is exactly
-                // the consumer's file names, and a refusal that printed it would
-                // put the shape of a private tree into an error message.
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
-                let acquired = acquire(root, &key.0, want_for(&key.0, form));
+                let acquired = match crate::git::read_at(env, root, base, &path) {
+                    Ok(crate::git::BaseBlob::Found { text, .. }) => {
+                        unit_nodes(stores, &path, &text)
+                            .map_or(Acquired::No(NotAcquired::Unparsed), Acquired::Units)
+                    }
+                    Ok(_) => Acquired::No(NotAcquired::Absent),
+                    Err(_) => Acquired::No(NotAcquired::Unreadable),
+                };
+                cache.insert(key, acquired);
+            }
+            // The `use` family at the base, by the same read: the ratchet over
+            // module edges (plan step 3) compares head and base graphs, and both
+            // must be resolved by one function, so the base keeps the head's
+            // shape (`Acquired::Uses`) and `project_uses` reads either.
+            for path in declared_uses(rule, files).unwrap_or_default() {
+                let key = (format!("{base}:{path}"), Wanted::BaseUses);
+                if cache.contains_key(&key) {
+                    continue;
+                }
+                refuse_over_budget(cache.len(), READ_BUDGET)?;
+                let acquired = match crate::git::read_at(env, root, base, &path) {
+                    Ok(crate::git::BaseBlob::Found { text, .. }) => {
+                        match crate::uses::use_facts(&text) {
+                            crate::facts::Look::Is(facts) => Acquired::Uses(facts),
+                            crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+                                Acquired::No(NotAcquired::Unparsed)
+                            }
+                        }
+                    }
+                    Ok(_) => Acquired::No(NotAcquired::Absent),
+                    Err(_) => Acquired::No(NotAcquired::Unreadable),
+                };
                 cache.insert(key, acquired);
             }
         }
+    }
+    // PATH-MAJOR, EVERY ROW'S WANTS TOGETHER (CLOUD-2830): one file's forms are
+    // acquired back to back, so the Rust tree its call sites, `use` edges and
+    // units are each read from is parsed once ([`batten_facts::source::rust_tree`]
+    // answers the repeat of the text it parsed last). Acquired row by row and
+    // form by form, a file wanted two ways was parsed twice: measured 14% of
+    // `policy test`'s samples.
+    // The file the last key read, reused by the next key on the same path.
+    let mut read: (String, Option<Result<Vec<u8>, std::io::ErrorKind>>) = (String::new(), None);
+    for key in pending {
+        if cache.contains_key(&key) {
+            // THE CACHE, and the assertion `documents_acquired` makes: N rows
+            // over one path IN ONE FORM is one read and one parse.
+            continue;
+        }
+        if read.0 != key.0 {
+            read = (key.0.clone(), None);
+        }
+        // THE BUDGET, checked before the read rather than after it, so the
+        // refusal is a bound and not a report of one already exceeded. It
+        // counts (path, form) pairs: a file wanted three ways costs three.
+        //
+        // POINTER-ONLY, and here that means less than a pointer (§5): a count
+        // and a limit, never the path list. The list is exactly the consumer's
+        // file names, and a refusal that printed it would put the shape of a
+        // private tree into an error message.
+        refuse_over_budget(cache.len(), READ_BUDGET)?;
+        let acquired = acquire_reading(
+            stores,
+            fs,
+            root,
+            &key.0,
+            want_for(&key.0, key.1),
+            (&mut read.1, reads),
+        );
+        cache.insert(key, acquired);
     }
     Ok(cache)
 }
@@ -8841,7 +4491,24 @@ pub(crate) fn acquire_declared(
 /// A read that fails leaves its member `None` — could-not-look, projected as
 /// `null`. Outside a checkout there is no answer to give, and the alternative is
 /// a fabricated one that a module cannot tell from a real answer.
-fn git_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
+#[cfg(test)]
+fn git_facts(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+) -> crate::git::GitFacts {
+    git_facts_within(env, rules, root, None)
+}
+
+/// [`git_facts`] for a run narrowed to a change-set: the base delta compares
+/// only `within`'s paths on the working side (CLOUD-2789,
+/// [`crate::git::base_delta_within`]).
+fn git_facts_within(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+    within: Option<&BTreeSet<String>>,
+) -> crate::git::GitFacts {
     let mut declared_reads: BTreeSet<GitRead> = BTreeSet::new();
     let mut declared_refs: BTreeSet<String> = BTreeSet::new();
     let mut declared_ranges: BTreeSet<String> = BTreeSet::new();
@@ -8852,7 +4519,7 @@ fn git_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
     // CLOUD-843's three members, acquired on their own declarations first and
     // carried into whichever value this returns — including the early one below,
     // which would otherwise drop them for a rule set declaring nothing else.
-    let state = repository_state_facts(rules, root);
+    let state = repository_state_facts(env, rules, root);
     // The delta is ONE object, so the rows declaring it must agree on the rev it
     // is against. Collected as a set rather than taking the first: two rows
     // naming different bases is a question with two answers, and silently
@@ -8902,49 +4569,49 @@ fn git_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
     crate::git::GitFacts {
         head: declared_reads
             .contains(&GitRead::Head)
-            .then(|| crate::git::head_fact(root).ok())
+            .then(|| crate::git::head_fact(env, root).ok())
             .flatten(),
         status: declared_reads
             .contains(&GitRead::Status)
-            .then(|| crate::git::status_fact(root).ok())
+            .then(|| crate::git::status_fact(env, root).ok())
             .flatten(),
         remote: declared_reads
             .contains(&GitRead::Remote)
-            .then(|| crate::git::remote_fact(root).ok())
+            .then(|| crate::git::remote_fact(env, root).ok())
             .flatten(),
         // CLOUD-1424. Guarded on the declaration like the rest: a run whose rows
         // ask nothing about the registry never opens the common dir's
         // `worktrees/` directory.
         worktrees: declared_reads
             .contains(&GitRead::Worktrees)
-            .then(|| crate::git::worktree_fact(root).ok())
+            .then(|| crate::git::worktree_fact(env, root).ok())
             .flatten(),
         refs: (!refs.is_empty())
-            .then(|| crate::git::ref_facts(root, &refs).ok())
+            .then(|| crate::git::ref_facts(env, root, &refs).ok())
             .flatten(),
         ranges: (!ranges.is_empty())
-            .then(|| crate::git::range_facts(root, &ranges).ok())
+            .then(|| crate::git::range_facts(env, root, &ranges).ok())
             .flatten(),
         // CLOUD-1187, on its own declaration for the reason `Rule::commits`
         // states: this peels an object per commit where `ranges` reads a
         // subject, so a row wanting subjects must not pay for it.
         metadata: (!metadata.is_empty())
-            .then(|| crate::git::metadata_facts(root, &metadata).ok())
+            .then(|| crate::git::metadata_facts(env, root, &metadata).ok())
             .flatten(),
         // CLOUD-1203 unit A. Guarded on the declaration like the rest: a run
         // whose rows name no staged path opens no index.
         staged: (!staged.is_empty())
-            .then(|| crate::git::staged_facts(root, &staged).ok())
+            .then(|| crate::git::staged_facts(env, root, &staged).ok())
             .flatten(),
         // CLOUD-1200. `.ok().flatten()` is what turns a shallow clone into
         // `null` — `history_facts` raises for it deliberately, so the
         // could-not-look reaches the projection through the shape every other
         // git fact already uses rather than through a second channel.
         history: (!declared_history.is_empty())
-            .then(|| crate::git::history_facts(root, &declared_history).ok())
+            .then(|| crate::git::history_facts(env, root, &declared_history).ok())
             .flatten(),
         landing: (!landings.is_empty())
-            .then(|| crate::git::landing_facts(root, &landings).ok())
+            .then(|| crate::git::landing_facts(env, root, &landings).ok())
             .flatten(),
         base_delta: match (delta_bases.len(), deltas.is_empty()) {
             (1, false) => delta_bases
@@ -8968,7 +4635,9 @@ fn git_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
                 // `check` declaring any `delta_sources`. Gating it honestly needs a
                 // column that says WHICH FACTS a row reads, which is a bigger
                 // change than this row and does not belong inside it.
-                .and_then(|base| crate::git::base_delta(root, base, &deltas, true).ok())
+                .and_then(|base| {
+                    crate::git::base_delta_within(env, root, base, &deltas, true, within).ok()
+                })
                 .flatten(),
             _ => None,
         },
@@ -8989,7 +4658,11 @@ fn git_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
 /// hashes no file.
 ///
 /// [`GitFacts`]: crate::git::GitFacts
-fn repository_state_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
+fn repository_state_facts(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+) -> crate::git::GitFacts {
     // Sets, like every other declared read: two rows naming one glob, key or
     // pathspec ask one question and read one answer.
     let mut tags: BTreeSet<String> = BTreeSet::new();
@@ -9005,13 +4678,13 @@ fn repository_state_facts(rules: &[Rule], root: &Path) -> crate::git::GitFacts {
     let index: Vec<String> = index.into_iter().collect();
     crate::git::GitFacts {
         tags: (!tags.is_empty())
-            .then(|| crate::git::tag_facts(root, &tags).ok())
+            .then(|| crate::git::tag_facts(env, root, &tags).ok())
             .flatten(),
         config: (!config.is_empty())
-            .then(|| crate::git::config_facts(root, &config).ok())
+            .then(|| crate::git::config_facts(env, root, &config).ok())
             .flatten(),
         index: (!index.is_empty())
-            .then(|| crate::git::index_facts(root, &index).ok())
+            .then(|| crate::git::index_facts(env, root, &index).ok())
             .flatten(),
         ..crate::git::GitFacts::default()
     }
@@ -9034,17 +4707,24 @@ fn project_declared(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     path: &str,
     wanted: Wanted,
-) -> Result<serde_json::Value, NotAcquired> {
+) -> Result<batten_facts::json::Value, NotAcquired> {
     match cache.get(&(path.to_owned(), wanted)) {
         Some(Acquired::Parsed(node)) if wanted == Wanted::Document => Ok(node.to_json()),
-        Some(Acquired::Lines(text)) if wanted == Wanted::Lines => Ok(serde_json::json!(text)),
+        Some(Acquired::Lines(text)) if wanted == Wanted::Lines => {
+            Ok(batten_facts::json::json!(text))
+        }
         // COULD NOT LOOK, NEVER AN EMPTY ARRAY, and for call sites the parser is
         // the one that can say so: `NotAcquired::Unparsed` is a file whose bytes
         // read fine and whose grammar did not. CLOUD-310 measured a matcher
         // emitting zero nodes and zero errors over a partially-parsed file, and
         // made a parse-coverage assertion the price of embedding one.
         Some(Acquired::Invocations(sites)) if wanted == Wanted::Invocations => {
-            Ok(serde_json::json!(sites))
+            Ok(batten_facts::json::json!(sites))
+        }
+        // The same contract for units (CLOUD-1008): a refused parse arrived
+        // as `Acquired::No(Unparsed)`, so a present path is always a real answer.
+        Some(Acquired::Units(nodes)) if wanted == Wanted::Units => {
+            Ok(batten_facts::json::json!({"nodes": nodes}))
         }
         // The `use` family is handled by its caller rather than here, because an
         // edge set is completed against the crate root's re-export table and that
@@ -9085,7 +4765,7 @@ pub(crate) struct Resolved<'a> {
     pub produced: &'a BTreeMap<String, String>,
     /// Each declared traversal's answer per seed (CLOUD-1868), computed once
     /// for the run. `null` where none is declared.
-    pub traversals: &'a serde_json::Value,
+    pub traversals: &'a batten_facts::json::Value,
     /// The recorder records this branch accumulated (CLOUD-1051).
     pub records: &'a BTreeMap<String, Vec<String>>,
     /// [`crate::facts::Fact::RecordsBlocked`] — recorder id -> reason class.
@@ -9114,35 +4794,14 @@ pub(crate) struct Resolved<'a> {
     pub minted: Option<&'a BTreeMap<String, BTreeMap<String, String>>>,
     /// The declared reductions over the capture store (CLOUD-1188) — the answers
     /// a row asked for, never the responses they came from.
-    pub captured: Option<&'a BTreeMap<String, serde_json::Value>>,
-}
-
-pub(crate) struct Declared<'a> {
-    /// Files a row declared as parsed documents.
-    pub documents: &'a [String],
-    /// Files a row declared as line sets.
-    pub lines: &'a [String],
-    /// Rust files a row declared as call sites.
-    pub invocations: &'a [String],
-    /// Rust files a row declared as a `use` graph.
-    pub uses: &'a [String],
-    /// The paths this row declared a STAGED read of (CLOUD-1203).
-    ///
-    /// The ROW's own list rather than the run's, which is what scopes the read to
-    /// the declaration: another row's staged path is not in this document.
-    pub staged: &'a [String],
-    /// The `[[rule.external]]` rows this row declared (CLOUD-1167).
-    ///
-    /// The ROW's own rows rather than the run's, which is what scopes the read
-    /// to the declaration: another row's `external` id is not in this document,
-    /// so a module cannot reach a file its own row did not name.
-    pub external: &'a [crate::facts::Rooted],
-    /// The format to read a STAGED path with when its extension names none.
-    ///
-    /// `None` is the ordinary case and means the extension is the only authority.
-    /// See the `format` column's own note on why this is a fallback rather than
-    /// an override.
-    pub staged_format: Option<crate::facts::Format>,
+    pub captured: Option<&'a BTreeMap<String, batten_facts::json::Value>>,
+    /// How far the shell fact reads past the row's `line_sources`
+    /// (CLOUD-2628). `None` reads the declared lines alone, which is what a
+    /// module's own suite and a fabricated tree want.
+    pub shell: Option<crate::census::Reach<'a, 'a>>,
+    /// The spill threshold, in `o200k` tokens, the `spills` fact judges each
+    /// declared lines file against.
+    pub spill_bound: u64,
 }
 
 /// Project the `use` family, resolving every edge against ONE re-export table.
@@ -9156,7 +4815,8 @@ pub(crate) struct Declared<'a> {
 fn project_uses(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     uses: &[String],
-    out: &mut serde_json::Map<String, serde_json::Value>,
+    key: &dyn Fn(&str) -> (String, Wanted),
+    out: &mut batten_facts::json::Map<String, batten_facts::json::Value>,
     missing: &mut Vec<String>,
     causes: &mut Vec<(String, NotAcquired)>,
 ) {
@@ -9184,18 +4844,18 @@ fn project_uses(
         std::path::Path::new(path.as_str()).file_name() == Some(std::ffi::OsStr::new("lib.rs"))
     });
     let root_table = match (roots.next(), roots.next()) {
-        (Some(path), None) => match cache.get(&(path.clone(), Wanted::Uses)) {
+        (Some(path), None) => match cache.get(&key(path)) {
             Some(Acquired::Uses(facts)) => facts.exports.clone(),
             _ => crate::uses::RootExports::default(),
         },
         _ => crate::uses::RootExports::default(),
     };
     for path in uses {
-        match cache.get(&(path.clone(), Wanted::Uses)) {
+        match cache.get(&key(path)) {
             Some(Acquired::Uses(facts)) => {
                 let mut edges = facts.edges.clone();
                 crate::uses::resolve(&mut edges, &root_table);
-                out.insert(path.clone(), serde_json::json!(edges));
+                out.insert(path.clone(), batten_facts::json::json!(edges));
             }
             // COULD NOT LOOK, NEVER AN EMPTY EDGE SET. A layering gate whose
             // corpus failed to parse would otherwise report clean, which is
@@ -9204,7 +4864,13 @@ fn project_uses(
                 missing.push(path.clone());
                 causes.push((path.clone(), *why));
             }
-            Some(Acquired::Parsed(_) | Acquired::Lines(_) | Acquired::Invocations(_)) | None => {
+            Some(
+                Acquired::Parsed(_)
+                | Acquired::Lines(_)
+                | Acquired::Invocations(_)
+                | Acquired::Units(_),
+            )
+            | None => {
                 missing.push(path.clone());
                 causes.push((path.clone(), NotAcquired::Absent));
             }
@@ -9249,7 +4915,14 @@ fn project_uses(
 /// `tests::one_document_acquisition_exists` stays true and this family inherits
 /// the read budget, the counter and the error mapping the document family
 /// already has.
-fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
+fn external_facts(
+    cache: &crate::config::ParseCache,
+    census: &RuleCensus,
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    budget: usize,
+) -> BTreeMap<String, Acquired> {
     let mut acquired: BTreeMap<String, Acquired> = BTreeMap::new();
     for rule in rules
         .iter()
@@ -9275,12 +4948,20 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
             // path against the process's working directory, which is a different
             // file on every invocation and exactly the ambient read this fact
             // exists to refuse.
-            let Some(dir) = std::env::var_os(&row.root).filter(|value| !value.is_empty()) else {
+            let Some(dir) = cache
+                .env()
+                .var(&row.root)
+                .map(std::ffi::OsString::from)
+                .filter(|value| !value.is_empty())
+            else {
                 acquired.insert(row.id.clone(), Acquired::No(NotAcquired::RootUnset));
                 continue;
             };
             let want = want_for(&row.path, Wanted::Document);
-            acquired.insert(row.id.clone(), acquire(Path::new(&dir), &row.path, want));
+            acquired.insert(
+                row.id.clone(),
+                acquire(census, stores, fs, Path::new(&dir), &row.path, want),
+            );
         }
     }
     acquired
@@ -9293,23 +4974,41 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
 /// tenth `let mut` in a function already at its line ceiling.
 pub(crate) struct Projected {
     /// [`crate::facts::Fact::Document`] — path -> parsed node.
-    pub parsed: serde_json::Map<String, serde_json::Value>,
+    pub parsed: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Lines`] — path -> the file's lines.
-    pub read_lines: serde_json::Map<String, serde_json::Value>,
+    pub read_lines: batten_facts::json::Map<String, batten_facts::json::Value>,
+    /// [`crate::facts::Fact::Spills`] — path -> whether a tool read of it
+    /// would spill. Filled from [`Self::read_lines`] only when a module reads
+    /// it, before that map is moved out.
+    pub spills: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Invocations`] — path -> its call sites.
-    pub call_sites: serde_json::Map<String, serde_json::Value>,
+    pub call_sites: batten_facts::json::Map<String, batten_facts::json::Value>,
+    /// [`crate::facts::Fact::Units`] — path -> its D4 unit nodes (CLOUD-1008).
+    pub units: batten_facts::json::Map<String, batten_facts::json::Value>,
+    /// The base side of the unit family (plan item 4): path -> `{nodes}` at the
+    /// row's `base` rev. A path the base does not hold, or whose blob its parser
+    /// refused, is absent, and is NOT a missing path of the row: a file new on
+    /// this branch is the ordinary case.
+    pub base_units: batten_facts::json::Map<String, batten_facts::json::Value>,
+    /// The base side of the `use` family: path -> its edges at the row's
+    /// `base` rev, resolved against the base root's table. Absent like
+    /// [`Self::base_units`] for a path the base does not hold.
+    pub base_uses: batten_facts::json::Map<String, batten_facts::json::Value>,
+    /// [`crate::facts::Fact::Coupling`] — the measures over the head and base
+    /// `use` graphs, computed once from the two maps above.
+    pub coupling: batten_facts::json::Value,
     /// [`crate::facts::Fact::Uses`] — path -> its resolved `use` edges.
-    pub use_edges: serde_json::Map<String, serde_json::Value>,
+    pub use_edges: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::External`] — declared id -> parsed node.
-    pub external_files: serde_json::Map<String, serde_json::Value>,
+    pub external_files: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Staged`] — declared path -> its staged node.
-    pub staged_nodes: serde_json::Map<String, serde_json::Value>,
+    pub staged_nodes: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Produced`] — sink key -> an earlier run's record.
-    pub produced_records: serde_json::Map<String, serde_json::Value>,
+    pub produced_records: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Records`] — record name -> this branch's lines.
-    pub recorder_lines: serde_json::Map<String, serde_json::Value>,
+    pub recorder_lines: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::RecordsBlocked`] — recorder id -> reason class.
-    pub recorder_blocked: serde_json::Map<String, serde_json::Value>,
+    pub recorder_blocked: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// What could not be looked at, as the bare names the SKIP guard counts.
     ///
     /// Not what the document carries: since CLOUD-1309 the projection builds
@@ -9327,6 +5026,53 @@ pub(crate) struct Projected {
     pub causes: Vec<(String, NotAcquired)>,
 }
 
+/// [`project_paths`]'s base side and the measures over both sides: each
+/// declared unit file's base nodes, the base's `use` edges by the SAME
+/// [`project_uses`] over the base's own blobs (so head and base resolve
+/// identically, each against its own root table), and the coupling measures of
+/// head and base, one graph per side.
+fn project_base_side(
+    cache: &BTreeMap<(String, Wanted), Acquired>,
+    declared: &Declared<'_>,
+    out: &mut Projected,
+) {
+    if let Some(base) = declared.base {
+        for path in declared.units {
+            if let Some(Acquired::Units(nodes)) =
+                cache.get(&(format!("{base}:{path}"), Wanted::BaseUnits))
+            {
+                out.base_units
+                    .insert(path.clone(), batten_facts::json::json!({"nodes": nodes}));
+            }
+        }
+    }
+    // A path the base lacks is a new file, not a missing input of the
+    // row, so its could-not-look is dropped rather than reported.
+    if let Some(base) = declared.base {
+        let (mut absent, mut why) = (Vec::new(), Vec::new());
+        project_uses(
+            cache,
+            declared.uses,
+            &|path| (format!("{base}:{path}"), Wanted::BaseUses),
+            &mut out.base_uses,
+            &mut absent,
+            &mut why,
+        );
+    }
+    // The measures, from the two edge maps just projected: one graph per side,
+    // so head and base are measured by the same function over the same shape.
+    if !declared.uses.is_empty() {
+        let measure = |uses: &batten_facts::json::Map<String, batten_facts::json::Value>| {
+            batten_facts::json::json!(crate::coupling::measure(&crate::coupling::file_graph(uses)))
+        };
+        let mut coupling = batten_facts::json::json!({"head": measure(&out.use_edges)});
+        if declared.base.is_some() {
+            coupling["base"] = measure(&out.base_uses);
+        }
+        out.coupling = coupling;
+    }
+}
+
 /// Project every per-path family a row declared.
 ///
 /// Split out of [`tree_document`] so that function stays under its line ceiling
@@ -9338,26 +5084,31 @@ fn project_paths(
     resolved: &Resolved<'_>,
 ) -> Projected {
     let mut out = Projected {
-        parsed: serde_json::Map::new(),
-        read_lines: serde_json::Map::new(),
-        call_sites: serde_json::Map::new(),
-        use_edges: serde_json::Map::new(),
-        external_files: serde_json::Map::new(),
-        staged_nodes: serde_json::Map::new(),
+        parsed: batten_facts::json::Map::new(),
+        read_lines: batten_facts::json::Map::new(),
+        spills: batten_facts::json::Map::new(),
+        call_sites: batten_facts::json::Map::new(),
+        units: batten_facts::json::Map::new(),
+        base_units: batten_facts::json::Map::new(),
+        base_uses: batten_facts::json::Map::new(),
+        coupling: batten_facts::json::Value::Null,
+        use_edges: batten_facts::json::Map::new(),
+        external_files: batten_facts::json::Map::new(),
+        staged_nodes: batten_facts::json::Map::new(),
         produced_records: resolved
             .produced
             .iter()
-            .map(|(key, record)| (key.clone(), serde_json::json!(record)))
+            .map(|(key, record)| (key.clone(), batten_facts::json::json!(record)))
             .collect(),
         recorder_lines: resolved
             .records
             .iter()
-            .map(|(name, lines)| (name.clone(), serde_json::json!(lines)))
+            .map(|(name, lines)| (name.clone(), batten_facts::json::json!(lines)))
             .collect(),
         recorder_blocked: resolved
             .records_blocked
             .iter()
-            .map(|(recorder, reason)| (recorder.clone(), serde_json::json!(reason)))
+            .map(|(recorder, reason)| (recorder.clone(), batten_facts::json::json!(reason)))
             .collect(),
         missing: Vec::new(),
         causes: Vec::new(),
@@ -9378,6 +5129,7 @@ fn project_paths(
             Wanted::Invocations,
             &mut out.call_sites,
         ),
+        (declared.units, Wanted::Units, &mut out.units),
     ] {
         for path in paths {
             match project_declared(cache, path, wanted) {
@@ -9396,10 +5148,12 @@ fn project_paths(
     project_uses(
         cache,
         declared.uses,
+        &|path| (path.to_owned(), Wanted::Uses),
         &mut out.use_edges,
         &mut out.missing,
         &mut out.causes,
     );
+    project_base_side(cache, declared, &mut out);
     // The out-of-root family, keyed by a declared ID rather than by a path — see
     // `project_external` (CLOUD-1167).
     project_external(
@@ -9479,7 +5233,7 @@ fn project_paths(
 fn project_external(
     external: &BTreeMap<String, Acquired>,
     declared: &[crate::facts::Rooted],
-    out: &mut serde_json::Map<String, serde_json::Value>,
+    out: &mut batten_facts::json::Map<String, batten_facts::json::Value>,
     missing: &mut Vec<String>,
     causes: &mut Vec<(String, NotAcquired)>,
 ) {
@@ -9495,7 +5249,13 @@ fn project_external(
             // Acquired under another projection, or never reached because the
             // run's read budget was already spent. Neither is this family's
             // answer and neither is an empty one.
-            Some(Acquired::Lines(_) | Acquired::Invocations(_) | Acquired::Uses(_)) | None => {
+            Some(
+                Acquired::Lines(_)
+                | Acquired::Invocations(_)
+                | Acquired::Units(_)
+                | Acquired::Uses(_),
+            )
+            | None => {
                 missing.push(row.id.clone());
                 causes.push((row.id.clone(), NotAcquired::Absent));
             }
@@ -9515,7 +5275,12 @@ fn project_external(
 /// git directory is resolvable — and the projection writes `null`. An empty MAP
 /// would be a third claim ("records were read and none exist"), which a landing
 /// gate must not infer from a directory nobody opened.
-fn forge_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
+fn forge_facts(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
     let declared: Vec<String> = {
         let mut shas: BTreeSet<String> = BTreeSet::new();
         for rule in rules {
@@ -9536,12 +5301,12 @@ fn forge_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<
     // and what it reads back — while the RECORD is looked up under the resolved
     // sha. The anti-forgery property is unchanged: a record written against a
     // different commit lives under a different filename and does not answer.
-    let resolved = crate::git::ref_facts(root, &declared).unwrap_or_default();
-    let git_dir = crate::git::git_dir(root).ok()?;
+    let resolved = crate::git::ref_facts(env, root, &declared).unwrap_or_default();
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     let mut found = BTreeMap::new();
     for token in &declared {
         let sha = resolved.get(token).unwrap_or(token);
-        let mut one = crate::forge::verdicts(&git_dir, std::slice::from_ref(sha));
+        let mut one = crate::forge::verdicts(files, &git_dir, std::slice::from_ref(sha));
         if let Some(checks) = one.remove(sha) {
             found.insert(token.clone(), checks);
         }
@@ -9583,8 +5348,14 @@ fn forge_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<
 /// unwritable: the id nobody could acquire is exactly the id the module needs to
 /// name. A plan nobody could read and a plan with nothing wrong are otherwise
 /// identical on the decision surface, which is what this row exists to prevent.
-fn plan_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, Option<crate::hk::Planned>>> {
-    plan_facts_from(rules, root, crate::hk::acquire)
+fn plan_facts(
+    env: &batten_ambient::host::HostEnv,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, Option<crate::hk::Planned>>> {
+    plan_facts_from(rules, root, |root, query| {
+        crate::hk::acquire(env, root, query)
+    })
 }
 
 /// [`plan_facts`] over an injected plan runner, so the arm that KEEPS a taken
@@ -9592,9 +5363,9 @@ fn plan_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, Option<cra
 fn plan_facts_from(
     rules: &[Rule],
     root: &Path,
-    acquire: impl Fn(&Path, &crate::hk::PlanQuery) -> crate::facts::Look<crate::hk::Planned>,
+    acquire: impl Fn(&Path, &crate::config_model::PlanQuery) -> crate::facts::Look<crate::hk::Planned>,
 ) -> Option<BTreeMap<String, Option<crate::hk::Planned>>> {
-    let declared: Vec<crate::hk::PlanQuery> = rules
+    let declared: Vec<crate::config_model::PlanQuery> = rules
         .iter()
         .flat_map(|rule| rule.plan.iter().cloned())
         .collect();
@@ -9612,7 +5383,12 @@ fn plan_facts_from(
     Some(acquired)
 }
 
-fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
+fn tool_facts(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, BTreeMap<String, String>>> {
     let declared: Vec<crate::facts::ToolQuery> = rules
         .iter()
         .flat_map(|rule| rule.tools.iter().cloned())
@@ -9620,8 +5396,8 @@ fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<S
     if declared.is_empty() {
         return None;
     }
-    let git_dir = crate::git::git_dir(root).ok()?;
-    Some(crate::tools::verdicts(&git_dir, root, &declared))
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
+    Some(crate::tools::verdicts(files, &git_dir, root, &declared))
 }
 
 /// Read one declared field of each already-minted receipt (CLOUD-1310).
@@ -9643,6 +5419,8 @@ fn tool_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, BTreeMap<S
 /// so a gate reading it as agreement would report clean exactly where it matters
 /// least.
 fn minted_facts(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     now: Option<u64>,
@@ -9654,11 +5432,16 @@ fn minted_facts(
     if declared.is_empty() {
         return None;
     }
-    let git_dir = crate::git::git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     // `0` where nobody supplied an instant: every reading then looks ancient and
     // the bound refuses rather than admits, which is the fail-closed direction
     // for a fact whose job is to stop a stale answer being trusted.
-    Some(crate::minted::fields(&git_dir, &declared, now.unwrap_or(0)))
+    Some(crate::minted::fields(
+        files,
+        &git_dir,
+        &declared,
+        now.unwrap_or(0),
+    ))
 }
 
 /// Reduce the capture store for each DECLARED row (CLOUD-1188).
@@ -9672,7 +5455,12 @@ fn minted_facts(
 /// reduction, and no store is readable. An empty MAP would be a third claim ("the
 /// store was read and answered nothing"), which is exactly what a board gate must
 /// not infer from a store nobody filled.
-fn captured_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, serde_json::Value>> {
+fn captured_facts(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, batten_facts::json::Value>> {
     let declared: Vec<crate::facts::CaptureQuery> = rules
         .iter()
         .flat_map(|rule| rule.captured.iter().cloned())
@@ -9683,7 +5471,7 @@ fn captured_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, serde_
     // `reduce`'s OWN `None` rides through rather than being flattened: a store
     // that could not be addressed is could-not-look, and turning it into an empty
     // map here would undo the distinction the function just made.
-    crate::captured::reduce(root, &declared)
+    crate::captured::reduce(cache, files, root, &declared)
 }
 
 /// Resolve the symbol fact, and ONLY when a row declared it (CLOUD-760).
@@ -9717,9 +5505,8 @@ fn captured_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, serde_
 /// ask, so [`crate::facts::Look::CouldNotLook`] is the arm. Both project `null`
 /// today, which is exactly why the distinction has to be right here rather than
 /// in whichever arm happens to render the same.
-//MUTANT-SUITE crates/batten/tests/it/hook_latency.rs
-//MUTANT mediated-spawn-permitted|s@^    let admitted = \x7cclass: crate::facts::Class\x7c class.resolvable_on(surface);$@    let admitted = \x7cclass: crate::facts::Class\x7c { let _ = (class, surface); true };@|the_mediated_verb_spawns_nothing_on_any_event
 fn effect_facts(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     root: &Path,
     surface: crate::facts::Surface,
@@ -9729,26 +5516,30 @@ fn effect_facts(
 ) {
     let admitted = |class: crate::facts::Class| class.resolvable_on(surface);
     let symbols = if admitted(crate::facts::Fact::Symbols.class()) {
-        symbols_fact(rules, root)
+        symbols_fact(cache, rules, root)
     } else {
         crate::facts::Look::CouldNotLook
     };
     let review = if admitted(crate::facts::Fact::Review.class()) {
-        review_fact(rules, root)
+        review_fact(cache, rules, root)
     } else {
         crate::facts::Look::CouldNotLook
     };
     (symbols, review)
 }
 
-fn symbols_fact(rules: &[Rule], root: &Path) -> crate::facts::Look<crate::symbols::Resolved> {
+fn symbols_fact(
+    cache: &crate::config::ParseCache,
+    rules: &[Rule],
+    root: &Path,
+) -> crate::facts::Look<crate::symbols::Resolved> {
     if !rules.iter().any(|rule| rule.symbols) {
         // Nothing asked, so nothing is spent — and the projection below emits
         // `null` rather than an empty census, which a module would read as
         // "resolved, found nothing".
         return crate::facts::Look::IsNot;
     }
-    crate::symbols::resolve(root, &symbols_launcher(root))
+    crate::symbols::resolve(root, &symbols_launcher(cache, root))
 }
 
 /// How to reach the analyser [`crate::symbols`] spawns, resolved through the
@@ -9781,7 +5572,10 @@ fn symbols_fact(rules: &[Rule], root: &Path) -> crate::facts::Look<crate::symbol
 /// So a READABLE pin is the condition, not membership in it. Could-not-look falls
 /// through to the bare program, which is what a project with no pin has anyway.
 #[must_use]
-pub fn symbols_launcher(root: &Path) -> crate::symbols::Launcher {
+pub fn symbols_launcher(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> crate::symbols::Launcher {
     // THE EAGER DOOR, AND THE LAZY ONE IS REFUSED HERE — measured, having tried
     // it (CLOUD-1371).
     //
@@ -9806,14 +5600,27 @@ pub fn symbols_launcher(root: &Path) -> crate::symbols::Launcher {
     // cheap; making every fixture pay two runner spawns is not.
     let read = crate::pinned::cached(root);
     let pinned = match read {
-        crate::facts::Look::CouldNotLook => crate::pinned::repaired(root),
+        crate::facts::Look::CouldNotLook => {
+            crate::pinned::repaired(&cache.env(), cache.pins_memo(), root)
+        }
         other => other,
     };
-    if matches!(pinned, crate::facts::Look::Is(_)) {
-        let (mediator, prefix) = crate::pinned::mediated(crate::symbols::ANALYSER);
-        return crate::symbols::Launcher::new(mediator, &prefix);
+    let installed = matches!(pinned, crate::facts::Look::Is(_))
+        .then(|| crate::pinned::installed_program(&cache.env(), crate::symbols::ANALYSER))
+        .flatten();
+    launcher_for(installed.as_deref())
+}
+
+/// The analyser's launcher, given where the pin's install store holds it
+/// (CLOUD-2904): that path where it does, the bare name otherwise, which is
+/// what a project with no pin runs. NEVER THROUGH THE PIN'S RUNNER: batten
+/// work is never routed through it, and asking it stat'ed its whole install
+/// store per spawn.
+fn launcher_for(installed: Option<&Path>) -> crate::symbols::Launcher {
+    match installed.and_then(Path::to_str) {
+        Some(path) => crate::symbols::Launcher::new(path, &[]),
+        None => crate::symbols::Launcher::new(crate::symbols::ANALYSER, &[]),
     }
-    crate::symbols::Launcher::new(crate::symbols::ANALYSER, &[])
 }
 
 /// The [`crate::facts::Fact::Symbols`] projection, split out of
@@ -9828,6 +5635,7 @@ pub fn symbols_launcher(root: &Path) -> crate::symbols::Launcher {
 /// `IsNot` when no row declares a review, which is what keeps the cost off every
 /// other consumer — the same gating `symbols_fact` applies one rung down.
 fn review_fact(
+    cache: &crate::config::ParseCache,
     rules: &[Rule],
     root: &Path,
 ) -> crate::facts::Look<std::collections::BTreeMap<String, crate::review::Record>> {
@@ -9835,7 +5643,7 @@ fn review_fact(
         .iter()
         .flat_map(|rule| rule.review.iter().cloned())
         .collect();
-    crate::review::resolve(root, &declared)
+    crate::review::resolve(cache, root, &declared)
 }
 
 /// The review fact as the tree document carries it.
@@ -9847,16 +5655,18 @@ fn review_fact(
 /// fact exists to prevent.
 fn review_value(
     review: &crate::facts::Look<std::collections::BTreeMap<String, crate::review::Record>>,
-) -> serde_json::Value {
+) -> batten_facts::json::Value {
     match review {
-        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => serde_json::Value::Null,
-        crate::facts::Look::Is(found) => serde_json::Value::Object(
+        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+            batten_facts::json::Value::Null
+        }
+        crate::facts::Look::Is(found) => batten_facts::json::Value::Object(
             found
                 .iter()
                 .map(|(id, record)| {
                     (
                         id.clone(),
-                        serde_json::json!({
+                        batten_facts::json::json!({
                             "provenance": {
                                 "tool": record.provenance.tool,
                                 "version": record.provenance.version,
@@ -9870,7 +5680,7 @@ fn review_value(
                             "findings": record
                                 .findings
                                 .iter()
-                                .map(|finding| serde_json::json!({
+                                .map(|finding| batten_facts::json::json!({
                                     "path": finding.path,
                                     "line": finding.line,
                                     "clause": finding.clause,
@@ -9884,10 +5694,14 @@ fn review_value(
     }
 }
 
-fn symbols_value(symbols: &crate::facts::Look<crate::symbols::Resolved>) -> serde_json::Value {
+fn symbols_value(
+    symbols: &crate::facts::Look<crate::symbols::Resolved>,
+) -> batten_facts::json::Value {
     match symbols {
-        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => serde_json::Value::Null,
-        crate::facts::Look::Is(resolved) => serde_json::json!({
+        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+            batten_facts::json::Value::Null
+        }
+        crate::facts::Look::Is(resolved) => batten_facts::json::json!({
             "provenance": {
                 "tool": resolved.provenance.tool,
                 "version": resolved.provenance.version,
@@ -9896,7 +5710,7 @@ fn symbols_value(symbols: &crate::facts::Look<crate::symbols::Resolved>) -> serd
             "sites": resolved
                 .sites
                 .iter()
-                .map(|site| serde_json::json!({
+                .map(|site| batten_facts::json::json!({
                     "path": site.path,
                     "line": site.line,
                     "lint": site.lint,
@@ -9906,7 +5720,211 @@ fn symbols_value(symbols: &crate::facts::Look<crate::symbols::Resolved>) -> serd
     }
 }
 
-pub(crate) fn tree_document(
+/// One tree-surface fact's value, moved out of the projection; `None` for a
+/// hook-surface fact the tree does not project. EXHAUSTIVE, NO
+/// WILDCARD ARM: a new `Surface::Check` fact fails to compile here rather than
+/// going silently unprojected.
+fn fact_value(
+    fact: crate::facts::Fact,
+    projected: &mut Projected,
+    shell: &mut batten_facts::json::Value,
+    tracked: &[String],
+    resolved: &Resolved<'_>,
+) -> Option<batten_facts::json::Value> {
+    Some(match fact {
+        crate::facts::Fact::Document => batten_facts::json::Value::Object(std::mem::take(&mut projected.parsed)),
+        crate::facts::Fact::Tracked => batten_facts::json::json!(tracked),
+        crate::facts::Fact::Traversals => resolved.traversals.clone(),
+        crate::facts::Fact::Lines => batten_facts::json::Value::Object(std::mem::take(&mut projected.read_lines)),
+        crate::facts::Fact::Spills => batten_facts::json::Value::Object(std::mem::take(&mut projected.spills)),
+        // A path the parser refused is in `missing` rather than here,
+        // carrying `unparsed` as its cause — so a module reads could-not-look
+        // exactly as it does for a document, and a path present with an
+        // empty array is a file that parsed and calls nothing. Those are the
+        // two answers CLOUD-310's parse-coverage obligation demands stay
+        // apart, and the projection is where they would have collapsed.
+        crate::facts::Fact::Invocations => {
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.call_sites))
+        }
+        crate::facts::Fact::Uses => batten_facts::json::Value::Object(std::mem::take(&mut projected.use_edges)),
+        crate::facts::Fact::Units => batten_facts::json::Value::Object(std::mem::take(&mut projected.units)),
+        crate::facts::Fact::Coupling => std::mem::take(&mut projected.coupling),
+        crate::facts::Fact::Base => {
+            batten_facts::json::json!({
+                "units": std::mem::take(&mut projected.base_units),
+                "uses": std::mem::take(&mut projected.base_uses),
+            })
+        }
+        // CLOUD-1167. Keyed by the row's declared id, so an id this row did
+        // not name is simply not here — the negative half that makes this a
+        // projection of a declared set rather than a filesystem scan.
+        crate::facts::Fact::External => {
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.external_files))
+        }
+        // Hook-surface facts, filtered above. Stated as an arm so a
+        // reclassification has to come through here.
+        crate::facts::Fact::Produced => {
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.produced_records))
+        }
+        // CLOUD-1051. Handed in for `produced`'s reason: the projection is
+        // pure, and the read that fills this is the caller's.
+        crate::facts::Fact::Records => {
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.recorder_lines))
+        }
+        // CLOUD-1126. An EMPTY object is an answer here and means no declared
+        // row was blocked on this branch, which is why this is not `null` when
+        // the store is missing: the store is written only when something is
+        // blocked, so its absence and its emptiness are the same fact.
+        crate::facts::Fact::RecordsBlocked => {
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.recorder_blocked))
+        }
+        // The git family (CLOUD-907). `null` rather than a skip when a
+        // member is `None`, which is the same invariant the mediated
+        // document holds: a key that comes and goes cannot be written
+        // against at all, and `not input.tree["git-head"]` is indist-
+        // inguishable from a predicate that simply does not hold.
+        crate::facts::Fact::GitHead => batten_facts::json::json!(resolved.git.head),
+        crate::facts::Fact::GitStatus => batten_facts::json::json!(resolved.git.status),
+        crate::facts::Fact::GitRemote => batten_facts::json::json!(resolved.git.remote),
+        // CLOUD-1424. `null` when nobody declared it AND when the registry
+        // could not be read; an empty `linked` list is the third answer and
+        // means the registry was read and holds nothing.
+        crate::facts::Fact::GitWorktrees => batten_facts::json::json!(resolved.git.worktrees),
+        crate::facts::Fact::GitRef => batten_facts::json::json!(resolved.git.refs),
+        crate::facts::Fact::GitRange => batten_facts::json::json!(resolved.git.ranges),
+        // CLOUD-1187. Identity fields only — the type carries no body, so
+        // there is nothing here for rule 4 to have to exclude.
+        crate::facts::Fact::CommitMeta => batten_facts::json::json!(resolved.git.metadata),
+        crate::facts::Fact::Landing => batten_facts::json::json!(resolved.git.landing),
+        // CLOUD-1200. `null` for both could-not-look conditions — nobody
+        // declared a pattern, and the clone is shallow.
+        crate::facts::Fact::GitHistory => batten_facts::json::json!(resolved.git.history),
+        // CLOUD-843. `null` for both could-not-look conditions — nobody
+        // declared one, and the read failed. One level down each keeps its
+        // own ANSWER apart from that: a glob that matched no tag is an empty
+        // list, a key no scope sets has a null `effective`, a pathspec that
+        // selects nothing has three empty lists.
+        crate::facts::Fact::GitTags => batten_facts::json::json!(resolved.git.tags),
+        crate::facts::Fact::GitConfig => batten_facts::json::json!(resolved.git.config),
+        crate::facts::Fact::GitIndex => batten_facts::json::json!(resolved.git.index),
+        // CLOUD-1203 unit A. The staged bytes, PARSED by each path's own
+        // format — so a module reads a node exactly as it does for
+        // `documents`, and the only difference is which side of the index
+        // the bytes came from. A path that could not be staged-read is in
+        // `missing` with its cause rather than here.
+        crate::facts::Fact::Staged => {
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.staged_nodes))
+        }
+        // CLOUD-1203 unit B. `null` for both could-not-look conditions —
+        // nobody declared a ref, and no store is bound — because an empty
+        // listing is a third answer and means the store was read and held
+        // nothing.
+        crate::facts::Fact::State => batten_facts::json::json!(resolved.state),
+        // CLOUD-1154. `null` for both could-not-look conditions — nobody
+        // declared a SHA, and no record store is readable. A declared SHA
+        // with no record is ABSENT from the map, which is a third answer.
+        crate::facts::Fact::Forge => batten_facts::json::json!(resolved.forge),
+        // CLOUD-1171. `null` for both could-not-look conditions — nobody
+        // declared a tool, and no record store is readable. A declared id
+        // whose KEY has no record is ABSENT from the map, which is the third
+        // answer and the one the whole keying exists to produce.
+        crate::facts::Fact::ToolVerdict => batten_facts::json::json!(resolved.tool_verdicts),
+        crate::facts::Fact::Plan => batten_facts::json::json!(resolved.plan),
+        crate::facts::Fact::Minted => batten_facts::json::json!(resolved.minted),
+        // CLOUD-1188. `null` for both could-not-look conditions — nobody
+        // declared a reduction, and no store is readable. A declared id no
+        // capture answered is ABSENT from the map, which is the third answer
+        // and the one a board gate must not read as a negative.
+        crate::facts::Fact::Captured => batten_facts::json::json!(resolved.captured),
+        // Hook-surface (CLOUD-856), filtered above by `tree_key`. Named as an
+        // arm rather than wildcarded so a reclassification has to come
+        // through here — the same discipline every hook-only fact in this
+        // match already keeps.
+        // Hook-surface, filtered above by `tree_key`, and named rather than
+        // wildcarded so a reclassification has to come through here. Two
+        // facts with one reason each: the task receipt exists so the
+        // MEDIATED call need not parse a manifest (CLOUD-856), and the
+        // extractor's subject is THIS session's transcript, which a tree run
+        // has no way to be inside of (CLOUD-1172).
+        // CLOUD-1170 joins them, and for a reason neither of those two has:
+        // the instant is CONSUMED AT THE BOUNDARY and reaches no module on
+        // any surface, so this arm is unreachable rather than merely filtered
+        // — `tree_key` answers `None`, and the loop above has already
+        // continued. Named anyway, because the whole value of this match
+        // having no wildcard is that a fact gaining a surface has to come
+        // through here rather than defaulting into a projection.
+        crate::facts::Fact::Tasks
+        | crate::facts::Fact::Extracted
+        | crate::facts::Fact::Instant => batten_facts::json::Value::Null,
+        // The `Cost::Effect` fact (CLOUD-760). THREE-VALUED, and the three
+        // answers get three different projections, because collapsing any
+        // pair of them is CLOUD-251's vacuous pass:
+        //
+        // * `IsNot` — no row declared it, so nothing ran.
+        // * `CouldNotLook` — the analyser ran and its stream did not parse,
+        //   or it could not be run at all.
+        //
+        //   Both project `null`, and the KEY IS ALWAYS PRESENT. That is the
+        //   git family's invariant (CLOUD-907) and it decides here too: a key
+        //   that comes and goes cannot be written against at all, because
+        //   `not input.tree.symbols` is indistinguishable from a predicate
+        //   that simply does not hold. What must never happen is either of
+        //   them reaching a module as an empty `sites` list — clean is never
+        //   inferred from a stream that failed to parse, and never from an
+        //   analyser nobody asked to run.
+        //
+        // * `Is` — the census, WITH its provenance. Tool, version and the
+        //   pinned invocation travel beside the sites because §6 byte-
+        //   stability is a claim about a named producer; a bare site list
+        //   is not attributable to anything. An EMPTY `sites` here is the
+        //   third answer and a real one: the analyser ran and resolved no
+        //   site. `null` and `[]` are the pair this projection keeps apart.
+        crate::facts::Fact::Symbols => symbols_value(resolved.symbols),
+        crate::facts::Fact::Review => review_value(resolved.review),
+        // CLOUD-1059, and `null` here carries BOTH could-not-look conditions
+        // the family already collapses: no row declared a delta, and a row
+        // declared one whose base did not resolve. A migration gate reads the
+        // second as "I could not read the base" rather than "this branch
+        // changed nothing", which is the distinction the whole fact exists
+        // to keep.
+        crate::facts::Fact::BaseDelta => batten_facts::json::json!(resolved.git.base_delta),
+        // CLOUD-2625. Computed before this loop takes `documents` and
+        // `lines`, because it is derived from both.
+        crate::facts::Fact::Shell => std::mem::take(shell),
+        crate::facts::Fact::Receipts
+        | crate::facts::Fact::Keys
+        | crate::facts::Fact::Stop
+        | crate::facts::Fact::AgentSourced
+        | crate::facts::Fact::Prospective
+        // Task #49: hook-surface; its question is about the call's writes.
+        | crate::facts::Fact::Written | crate::facts::Fact::SessionReads | crate::facts::Fact::Frontmatter
+        // CLOUD-1028: hook-surface, and its question is about a command the
+        // tree surface does not have.
+        | crate::facts::Fact::Pinned
+        // CLOUD-1978: hook-surface; its question is about a call's argument.
+        | crate::facts::Fact::DispatchBrief
+        | crate::facts::Fact::OwnerQuote
+        | crate::facts::Fact::DispatchRow
+        | crate::facts::Fact::DispatchRevision
+        | crate::facts::Fact::DispatchArchive
+        | crate::facts::Fact::RowRulings
+        // CLOUD-2270: hook-surface; its question is about a push.
+        | crate::facts::Fact::RedHead
+        | crate::facts::Fact::LandLive
+        | crate::facts::Fact::InstallPending
+        | crate::facts::Fact::SessionParent
+        | crate::facts::Fact::StateRepo
+        | crate::facts::Fact::PathspecStatus
+        | crate::facts::Fact::Budgeted
+        // CLOUD-2335: hook-surface; its question is about a write.
+        | crate::facts::Fact::ShellIntroduced => return None,
+    })
+}
+
+/// The input document a tree-scoped module is asked over, as a VALUE
+/// (CLOUD-2904): the evaluator converts it directly, where serialising it and
+/// parsing it back cost 2.1M of a 50M-Ir `ci_parity` case.
+pub(crate) fn tree_value(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     declared: &Declared<'_>,
     tracked: &[String],
@@ -9915,21 +5933,51 @@ pub(crate) fn tree_document(
     // each, for the reason `Resolved`'s own doc states: the projection is pure,
     // the reads are the caller's, and the model keeps growing families.
     resolved: &Resolved<'_>,
-) -> (String, Vec<(String, NotAcquired)>) {
+    // The tree keys the module reads (CLOUD-2904): only those facts project.
+    reads: &crate::policy::Reads,
+) -> (batten_facts::json::Value, Vec<(String, NotAcquired)>) {
     // Every per-path family, projected once (CLOUD-1167 split this out). The
     // extraction is not tidiness: `tree_document` reached clippy's line ceiling
     // the first time a family landed after the git one, and the fact model has
     // more coming. The prelude grows per family; the projection loop below does
     // not.
     let mut projected = project_paths(cache, declared, resolved);
+    // `input.tree.shell` (CLOUD-2625): the detector over the declared homes,
+    // read off the two maps the loop below moves out.
+    //
+    // ONLY FOR A MODULE THAT READS IT (CLOUD-3143): the detector walks every
+    // declared document and line, and ran for every policy row whether its
+    // module read `shell` or not — 2,398 ms of `job check other`'s 2,549, a
+    // module that never reads it (measured 15 Dec, this branch's build). A
+    // fact is computed on read (`rules/rust.md`, lazy evaluation everywhere).
+    let facts = tree_facts(reads);
+    // `input.tree.spills`: judged off the lines already acquired, by the
+    // spill's own counter, and only for a module that reads it — before the
+    // `Lines` arm moves the map out.
+    if facts.contains(&crate::facts::Fact::Spills) {
+        projected.spills = spills_of(&projected.read_lines, resolved.spill_bound);
+    }
+    let mut shell = if facts.contains(&crate::facts::Fact::Shell) {
+        crate::census::tree_fact(
+            &projected.parsed,
+            &projected.read_lines,
+            resolved.git.base_delta.as_ref(),
+            tracked,
+            resolved.shell,
+        )
+    } else {
+        batten_facts::json::Value::Null
+    };
 
     // THE PROJECTION (CLOUD-845), on `hook::call_document`'s shape. Iterating
     // `Fact::ALL` rather than writing keys means a fact the tree surface gains
     // cannot arrive unprojected, and a key the tree emits cannot fail to name a
     // fact — which is the pair of failures that let `input.tree.tracked` be
     // documented and never built.
-    let mut tree = serde_json::Map::new();
-    for fact in crate::facts::Fact::ALL {
+    let mut tree = batten_facts::json::Map::new();
+    // ONLY THE KEYS THE MODULE READS (CLOUD-2904), its recorded `reads`; an
+    // `Opaque` read set projects every fact the surface resolves.
+    for fact in &facts {
         // Only what this surface CAN resolve, and `resolvable_on` is the
         // predicate rather than an equality — which is the axis as
         // `facts::Surface` documents it: `Hook` is the NARROWEST surface a fact
@@ -9947,167 +5995,8 @@ pub(crate) fn tree_document(
         };
         // EXHAUSTIVE, NO WILDCARD ARM. A new `Surface::Check` fact fails to
         // compile here rather than going silently unprojected.
-        let value = match *fact {
-            crate::facts::Fact::Document => serde_json::Value::Object(std::mem::take(&mut projected.parsed)),
-            crate::facts::Fact::Tracked => serde_json::json!(tracked),
-            crate::facts::Fact::Traversals => resolved.traversals.clone(),
-            crate::facts::Fact::Lines => serde_json::Value::Object(std::mem::take(&mut projected.read_lines)),
-            // A path the parser refused is in `missing` rather than here,
-            // carrying `unparsed` as its cause — so a module reads could-not-look
-            // exactly as it does for a document, and a path present with an
-            // empty array is a file that parsed and calls nothing. Those are the
-            // two answers CLOUD-310's parse-coverage obligation demands stay
-            // apart, and the projection is where they would have collapsed.
-            crate::facts::Fact::Invocations => {
-                serde_json::Value::Object(std::mem::take(&mut projected.call_sites))
-            }
-            crate::facts::Fact::Uses => serde_json::Value::Object(std::mem::take(&mut projected.use_edges)),
-            // CLOUD-1167. Keyed by the row's declared id, so an id this row did
-            // not name is simply not here — the negative half that makes this a
-            // projection of a declared set rather than a filesystem scan.
-            crate::facts::Fact::External => {
-                serde_json::Value::Object(std::mem::take(&mut projected.external_files))
-            }
-            // Hook-surface facts, filtered above. Stated as an arm so a
-            // reclassification has to come through here.
-            crate::facts::Fact::Produced => {
-                serde_json::Value::Object(std::mem::take(&mut projected.produced_records))
-            }
-            // CLOUD-1051. Handed in for `produced`'s reason: the projection is
-            // pure, and the read that fills this is the caller's.
-            crate::facts::Fact::Records => {
-                serde_json::Value::Object(std::mem::take(&mut projected.recorder_lines))
-            }
-            // CLOUD-1126. An EMPTY object is an answer here and means no declared
-            // row was blocked on this branch, which is why this is not `null` when
-            // the store is missing: the store is written only when something is
-            // blocked, so its absence and its emptiness are the same fact.
-            crate::facts::Fact::RecordsBlocked => {
-                serde_json::Value::Object(std::mem::take(&mut projected.recorder_blocked))
-            }
-            // The git family (CLOUD-907). `null` rather than a skip when a
-            // member is `None`, which is the same invariant the mediated
-            // document holds: a key that comes and goes cannot be written
-            // against at all, and `not input.tree["git-head"]` is indist-
-            // inguishable from a predicate that simply does not hold.
-            crate::facts::Fact::GitHead => serde_json::json!(resolved.git.head),
-            crate::facts::Fact::GitStatus => serde_json::json!(resolved.git.status),
-            crate::facts::Fact::GitRemote => serde_json::json!(resolved.git.remote),
-            // CLOUD-1424. `null` when nobody declared it AND when the registry
-            // could not be read; an empty `linked` list is the third answer and
-            // means the registry was read and holds nothing.
-            crate::facts::Fact::GitWorktrees => serde_json::json!(resolved.git.worktrees),
-            crate::facts::Fact::GitRef => serde_json::json!(resolved.git.refs),
-            crate::facts::Fact::GitRange => serde_json::json!(resolved.git.ranges),
-            // CLOUD-1187. Identity fields only — the type carries no body, so
-            // there is nothing here for rule 4 to have to exclude.
-            crate::facts::Fact::CommitMeta => serde_json::json!(resolved.git.metadata),
-            crate::facts::Fact::Landing => serde_json::json!(resolved.git.landing),
-            // CLOUD-1200. `null` for both could-not-look conditions — nobody
-            // declared a pattern, and the clone is shallow.
-            crate::facts::Fact::GitHistory => serde_json::json!(resolved.git.history),
-            // CLOUD-843. `null` for both could-not-look conditions — nobody
-            // declared one, and the read failed. One level down each keeps its
-            // own ANSWER apart from that: a glob that matched no tag is an empty
-            // list, a key no scope sets has a null `effective`, a pathspec that
-            // selects nothing has three empty lists.
-            crate::facts::Fact::GitTags => serde_json::json!(resolved.git.tags),
-            crate::facts::Fact::GitConfig => serde_json::json!(resolved.git.config),
-            crate::facts::Fact::GitIndex => serde_json::json!(resolved.git.index),
-            // CLOUD-1203 unit A. The staged bytes, PARSED by each path's own
-            // format — so a module reads a node exactly as it does for
-            // `documents`, and the only difference is which side of the index
-            // the bytes came from. A path that could not be staged-read is in
-            // `missing` with its cause rather than here.
-            crate::facts::Fact::Staged => {
-                serde_json::Value::Object(std::mem::take(&mut projected.staged_nodes))
-            }
-            // CLOUD-1203 unit B. `null` for both could-not-look conditions —
-            // nobody declared a ref, and no store is bound — because an empty
-            // listing is a third answer and means the store was read and held
-            // nothing.
-            crate::facts::Fact::State => serde_json::json!(resolved.state),
-            // CLOUD-1154. `null` for both could-not-look conditions — nobody
-            // declared a SHA, and no record store is readable. A declared SHA
-            // with no record is ABSENT from the map, which is a third answer.
-            crate::facts::Fact::Forge => serde_json::json!(resolved.forge),
-            // CLOUD-1171. `null` for both could-not-look conditions — nobody
-            // declared a tool, and no record store is readable. A declared id
-            // whose KEY has no record is ABSENT from the map, which is the third
-            // answer and the one the whole keying exists to produce.
-            crate::facts::Fact::ToolVerdict => serde_json::json!(resolved.tool_verdicts),
-            crate::facts::Fact::Plan => serde_json::json!(resolved.plan),
-            crate::facts::Fact::Minted => serde_json::json!(resolved.minted),
-            // CLOUD-1188. `null` for both could-not-look conditions — nobody
-            // declared a reduction, and no store is readable. A declared id no
-            // capture answered is ABSENT from the map, which is the third answer
-            // and the one a board gate must not read as a negative.
-            crate::facts::Fact::Captured => serde_json::json!(resolved.captured),
-            // Hook-surface (CLOUD-856), filtered above by `tree_key`. Named as an
-            // arm rather than wildcarded so a reclassification has to come
-            // through here — the same discipline every hook-only fact in this
-            // match already keeps.
-            // Hook-surface, filtered above by `tree_key`, and named rather than
-            // wildcarded so a reclassification has to come through here. Two
-            // facts with one reason each: the task receipt exists so the
-            // MEDIATED call need not parse a manifest (CLOUD-856), and the
-            // extractor's subject is THIS session's transcript, which a tree run
-            // has no way to be inside of (CLOUD-1172).
-            // CLOUD-1170 joins them, and for a reason neither of those two has:
-            // the instant is CONSUMED AT THE BOUNDARY and reaches no module on
-            // any surface, so this arm is unreachable rather than merely filtered
-            // — `tree_key` answers `None`, and the loop above has already
-            // continued. Named anyway, because the whole value of this match
-            // having no wildcard is that a fact gaining a surface has to come
-            // through here rather than defaulting into a projection.
-            crate::facts::Fact::Tasks
-            | crate::facts::Fact::Extracted
-            | crate::facts::Fact::Instant => serde_json::Value::Null,
-            // The `Cost::Effect` fact (CLOUD-760). THREE-VALUED, and the three
-            // answers get three different projections, because collapsing any
-            // pair of them is CLOUD-251's vacuous pass:
-            //
-            // * `IsNot` — no row declared it, so nothing ran.
-            // * `CouldNotLook` — the analyser ran and its stream did not parse,
-            //   or it could not be run at all.
-            //
-            //   Both project `null`, and the KEY IS ALWAYS PRESENT. That is the
-            //   git family's invariant (CLOUD-907) and it decides here too: a key
-            //   that comes and goes cannot be written against at all, because
-            //   `not input.tree.symbols` is indistinguishable from a predicate
-            //   that simply does not hold. What must never happen is either of
-            //   them reaching a module as an empty `sites` list — clean is never
-            //   inferred from a stream that failed to parse, and never from an
-            //   analyser nobody asked to run.
-            //
-            // * `Is` — the census, WITH its provenance. Tool, version and the
-            //   pinned invocation travel beside the sites because §6 byte-
-            //   stability is a claim about a named producer; a bare site list
-            //   is not attributable to anything. An EMPTY `sites` here is the
-            //   third answer and a real one: the analyser ran and resolved no
-            //   site. `null` and `[]` are the pair this projection keeps apart.
-            crate::facts::Fact::Symbols => symbols_value(resolved.symbols),
-            crate::facts::Fact::Review => review_value(resolved.review),
-            // CLOUD-1059, and `null` here carries BOTH could-not-look conditions
-            // the family already collapses: no row declared a delta, and a row
-            // declared one whose base did not resolve. A migration gate reads the
-            // second as "I could not read the base" rather than "this branch
-            // changed nothing", which is the distinction the whole fact exists
-            // to keep.
-            crate::facts::Fact::BaseDelta => serde_json::json!(resolved.git.base_delta),
-            crate::facts::Fact::Receipts
-            | crate::facts::Fact::Keys
-            | crate::facts::Fact::Stop
-            | crate::facts::Fact::Waived
-            | crate::facts::Fact::AgentSourced
-            | crate::facts::Fact::Prospective
-            // CLOUD-1028: hook-surface, and its question is about a command the
-            // tree surface does not have.
-            | crate::facts::Fact::Pinned
-            // CLOUD-1978: hook-surface; its question is about a call's argument.
-            | crate::facts::Fact::DispatchCleared
-            // CLOUD-2270: hook-surface; its question is about a push.
-            | crate::facts::Fact::RedHead => continue,
+        let Some(value) = fact_value(*fact, &mut projected, &mut shell, tracked, resolved) else {
+            continue;
         };
         tree.insert(key.to_owned(), value);
     }
@@ -10128,24 +6017,89 @@ pub(crate) fn tree_document(
     // VALUES, so leaving one behind would silently rebind `path` to a cause
     // string and report a gate over a name no tree carries -- a wrong gate rather
     // than a broken one, which is the class this whole channel exists to prevent.
-    let missing: serde_json::Map<String, serde_json::Value> = projected
+    let missing: batten_facts::json::Map<String, batten_facts::json::Value> = projected
         .causes
         .iter()
         .map(|(name, why)| {
             (
                 name.clone(),
-                serde_json::Value::String(why.as_str().to_owned()),
+                batten_facts::json::Value::String(why.as_str().to_owned()),
             )
         })
         .collect();
-    tree.insert(String::from("missing"), serde_json::Value::Object(missing));
-    let document = serde_json::json!({ "tree": serde_json::Value::Object(tree) });
+    tree.insert(
+        String::from("missing"),
+        batten_facts::json::Value::Object(missing),
+    );
+    let document = batten_facts::json::json!({ "tree": batten_facts::json::Value::Object(tree) });
+    (document, projected.causes)
+}
+
+/// Each declared lines file's spill answer: whether its text, joined as a
+/// tool read returns it, counts past `bound` in `o200k` tokens. The count
+/// stops at `bound + 1`, so a long file costs no more than the threshold.
+fn spills_of(
+    lines: &batten_facts::json::Map<String, batten_facts::json::Value>,
+    bound: u64,
+) -> batten_facts::json::Map<String, batten_facts::json::Value> {
+    lines
+        .iter()
+        .map(|(path, value)| {
+            let text = value.as_array().map_or_else(String::new, |lines| {
+                lines
+                    .iter()
+                    .filter_map(batten_facts::json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            (
+                path.clone(),
+                batten_facts::json::Value::Bool(crate::capture::exceeds_o200k(
+                    &[text.as_str()],
+                    bound,
+                )),
+            )
+        })
+        .collect()
+}
+
+/// The facts a tree document projects for a module reading `reads`, in the
+/// model's order (CLOUD-2904): every one when the read set is `Opaque`.
+fn tree_facts(reads: &crate::policy::Reads) -> Vec<crate::facts::Fact> {
+    crate::facts::Fact::ALL
+        .iter()
+        .copied()
+        .filter(|fact| match reads {
+            crate::policy::Reads::Opaque => true,
+            crate::policy::Reads::Known(keys) => {
+                fact.tree_key().is_some_and(|key| keys.contains(key))
+            }
+        })
+        .collect()
+}
+
+/// [`tree_value`], serialised: the text a caller that keys or records the
+/// input needs.
+pub(crate) fn tree_document(
+    cache: &BTreeMap<(String, Wanted), Acquired>,
+    declared: &Declared<'_>,
+    tracked: &[String],
+    resolved: &Resolved<'_>,
+) -> (String, Vec<(String, NotAcquired)>) {
+    // EVERY FACT: a caller keying or recording the input names no reader.
+    let (document, causes) = tree_value(
+        cache,
+        declared,
+        tracked,
+        resolved,
+        &crate::policy::Reads::Opaque,
+    );
     // `to_string` on a value this function built cannot fail, and the fallback is
     // an input the evaluator will reject rather than a silent empty tree — which
     // the caller reads as could-not-look, the honest answer if it ever happened.
     (
-        serde_json::to_string(&document).unwrap_or_else(|_| String::from("{")),
-        projected.causes,
+        batten_facts::json::to_string(&document).unwrap_or_else(|_| String::from("{")),
+        causes,
     )
 }
 
@@ -10192,8 +6146,23 @@ fn resolved_of<'a>(inputs: &RunInputs<'a>) -> Resolved<'a> {
         plan: inputs.plan,
         minted: inputs.minted,
         captured: inputs.captured,
+        // Read past the line sources only where a `[census.shell]` table is
+        // handed over; `policy_rule` widens it for the preset's own row.
+        shell: inputs
+            .tables
+            .shell
+            .as_ref()
+            .map(|reader| crate::census::Reach {
+                reader,
+                always: false,
+            }),
+        spill_bound: inputs.tables.spill_bound,
     }
 }
+
+/// The preset whose ban judges shell's presence over the whole tree, a
+/// consumer declaring no `[census.shell]` included (CLOUD-2628).
+const SHELL_PRESET: &str = "shell-hygiene";
 
 /// The class a copy behind its preset raises (CLOUD-2290).
 pub const MODULE_PIN_STALE: &str = "module pin stale";
@@ -10203,12 +6172,7 @@ pub const MODULE_PIN_STALE: &str = "module pin stale";
 ///
 /// A pointer and two numbers, never a diff (rule 4): what changed upstream is
 /// the release notes' to say, and merging it is the consumer's call.
-fn ejected_behind(
-    rule: &Rule,
-    root: &Path,
-    registry: &[crate::verdict::DeclaredVerdict],
-    findings: &mut Vec<Finding>,
-) {
+fn ejected_behind(rule: &Rule, root: &Path, registry: &Registry<'_>, findings: &mut Vec<Finding>) {
     let paths: Vec<String> = match (rule.module.as_deref(), rule.bundle.as_deref()) {
         (Some(module), _) => vec![module.to_owned()],
         (None, Some(bundle)) => {
@@ -10231,16 +6195,18 @@ fn ejected_behind(
         (None, None) => return,
     };
     for path in paths {
-        let Ok(source) = std::fs::read_to_string(root.join(&path)) else {
+        let Ok(source) = crate::fsio::stream::source_text(root.join(&path)) else {
             continue;
         };
         let Some((preset, module, recorded)) = crate::preset::ejected_from(&source) else {
             continue;
         };
-        let Some(shipped) = crate::preset::find(&preset).map(|manifest| manifest.version) else {
+        let Some(shipped) =
+            crate::preset_catalog::find(&preset).map(|manifest| manifest.version.clone())
+        else {
             continue;
         };
-        if recorded >= shipped {
+        if crate::version::precedence(&recorded, &shipped).is_ge() {
             continue;
         }
         let Ok(default) = identity::code_fingerprint(
@@ -10257,15 +6223,39 @@ fn ejected_behind(
             )],
             owner: Some(rule.id.clone()),
             rule: MODULE_PIN_STALE.to_owned(),
-            severity: RuleSeverity::Warn,
+            severity: stale_severity(&recorded, &shipped),
             path,
             line: Some(1),
             identity: identity_of(rule, identity::FindingKind::Code, default),
             check: Check::Reevaluate,
-            remediation: policy_remediation(registry, MODULE_PIN_STALE),
+            remediation: policy_remediation(registry.rows(), MODULE_PIN_STALE),
             reason: None,
         });
     }
+}
+
+/// How loudly a copy behind its preset is reported (CLOUD-2822).
+///
+/// A major bump means the shipped preset refuses something the copy admits, so
+/// the copy is a gate the binary no longer agrees with: `deny`. A minor or patch
+/// bump only admits more or rewords, so the copy is stricter or equal: `advise`.
+fn stale_severity(recorded: &semver::Version, shipped: &semver::Version) -> RuleSeverity {
+    if recorded.major < shipped.major {
+        RuleSeverity::Deny
+    } else {
+        RuleSeverity::Advise
+    }
+}
+
+/// Whether `rule` declares any glob column or a delta, the selectors whose
+/// matching nothing means the row established nothing (CLOUD-359, CLOUD-1059).
+fn declares_a_selector(rule: &Rule) -> bool {
+    !rule.sources.is_empty()
+        || !rule.line_sources.is_empty()
+        || !rule.invocation_sources.is_empty()
+        || !rule.use_sources.is_empty()
+        || !rule.unit_sources.is_empty()
+        || !rule.delta_sources.is_empty()
 }
 
 fn policy_rule(
@@ -10275,12 +6265,13 @@ fn policy_rule(
     // And the class, for the same reason: `Violation` carries the token, and by
     // the time a `Finding` exists it is gone (CLOUD-1120).
     classes: &mut BTreeMap<String, String>,
-) -> Option<NotObserved> {
+) -> anyhow::Result<Option<NotObserved>> {
     // Only the three this function itself reads. Everything else the tree surface
     // needs goes through `resolved_of`, which is what keeps this destructure from
     // growing a line every time the fact model does.
     let &RunInputs {
         files: tracked,
+        scoped,
         documents,
         git,
         bundles,
@@ -10291,21 +6282,29 @@ fn policy_rule(
         // The row enabled a bundle the caller did not load. Not a pass: this
         // surface has nothing to decide with, and reporting clean would be a
         // gate that never ran reading as one that found nothing.
-        return Some(NotObserved::RuleSkipped);
+        return Ok(Some(NotObserved::RuleSkipped));
     };
     // The row's declared set: literal `documents` plus everything `sources`
     // selects out of the run's one walk (CLOUD-850). A malformed glob was
     // refused at load, so this cannot fail late.
     let Ok(declared) = declared_documents(rule, tracked) else {
-        return Some(NotObserved::RuleSkipped);
+        return Ok(Some(NotObserved::RuleSkipped));
     };
-    // `ok()?` rather than `?`: this function returns `Option<NotObserved>`, and a
-    // malformed glob is refused by `validate` before any rule evaluates — so a
-    // failure here is a row this surface does not own, treated the same way
-    // `declared_documents` is treated a few lines up.
-    let declared_line_paths = declared_lines(rule, tracked).ok()?;
-    let declared_invocation_paths = declared_invocations(rule, tracked).ok()?;
-    let declared_use_paths = declared_uses(rule, tracked).ok()?;
+    // `?`, and no longer `ok()?` (CLOUD-2789): that returned `None`, which is
+    // EVALUATED, so a selector failing here read as a pass. A malformed glob is
+    // refused by `validate` before any rule evaluates, so this is unreachable
+    // in a valid config; if it is ever reached, the row errors rather than passes.
+    // LINES FOLLOW THE RUN'S SCOPE (CLOUD-2789). Under `check --staged` a module
+    // reads the lines of the change-set's files only: the commit-time
+    // cfg-gated-test step read every tracked `.rs` file (4.4 s p50) to judge the
+    // one being committed, and refused the commit for an unstaged file beside it.
+    // Unnarrowed, `scoped` IS `tracked`, so a tree run reads what it always did.
+    // The other selectors stay on the full set, for the header's reason: a
+    // declared document or unit is a property of the repository.
+    let declared_line_paths = declared_lines(rule, scoped)?;
+    let declared_invocation_paths = declared_invocations(rule, tracked)?;
+    let declared_use_paths = declared_uses(rule, tracked)?;
+    let declared_unit_paths = declared_units(rule, tracked)?;
     // A row that declared a selector and matched nothing has not established
     // anything, and saying so is the point: a selector selecting nothing and a
     // tree satisfying the predicate are otherwise the same green.
@@ -10332,11 +6331,7 @@ fn policy_rule(
     // A resolved delta is what counts, not a non-empty one: an empty delta is
     // the row having looked and found nothing changed, which IS establishing
     // something. `None` is could-not-look and still skips.
-    let selectors_declared = !rule.sources.is_empty()
-        || !rule.line_sources.is_empty()
-        || !rule.invocation_sources.is_empty()
-        || !rule.use_sources.is_empty()
-        || !rule.delta_sources.is_empty();
+    let selectors_declared = declares_a_selector(rule);
     let delta_resolved = !rule.delta_sources.is_empty() && git.base_delta.is_some();
     // An `[[rule.external]]` row is a declaration like the rest, so a row whose
     // only input is an out-of-root file has established something the moment that
@@ -10348,27 +6343,51 @@ fn policy_rule(
         && declared_line_paths.is_empty()
         && declared_invocation_paths.is_empty()
         && declared_use_paths.is_empty()
+        && declared_unit_paths.is_empty()
         && !delta_resolved
         && !external_declared;
     if selected_nothing && selectors_declared {
-        return Some(NotObserved::RuleSkipped);
+        return Ok(Some(NotObserved::RuleSkipped));
     }
-    let (input, not_acquired) = tree_document(
+    let mut resolved = resolved_of(inputs);
+    if rule.preset.as_deref() == Some(SHELL_PRESET) {
+        resolved.shell = resolved.shell.map(|reach| crate::census::Reach {
+            always: true,
+            ..reach
+        });
+    }
+    let (mut input, not_acquired) = tree_value(
         documents,
         &Declared {
             documents: &declared,
             lines: &declared_line_paths,
             invocations: &declared_invocation_paths,
             uses: &declared_use_paths,
+            units: &declared_unit_paths,
+            base: rule.base.as_deref(),
             staged: &rule.staged,
             staged_format: rule.format,
             external: &rule.external,
         },
         tracked,
-        &resolved_of(inputs),
+        &resolved,
+        &bundle.tree_reads(),
     );
-    let crate::facts::Look::Is(violations) = crate::policy::deny(bundle, &input) else {
-        return Some(NotObserved::RuleSkipped);
+    if inputs.half == Some(Half::Tree) {
+        null_live_keys_in(&mut input);
+    }
+    // A MODULE THAT COULD NOT LOOK IS A GATE THAT DID NOT DECIDE, AND THAT IS AN
+    // ERROR, NEVER A SKIP (CLOUD-2789). It returned `RuleSkipped`, which folds to
+    // no exit code and prints nothing, so a module faulting on every input — an
+    // undefined helper, a runtime error, a shape it stopped emitting — read as
+    // a clean tree: three gates were dead for weeks that way. As an error it
+    // reaches `isolate`, which records the row in `Scan::errored` with this
+    // reason, prints `errored <rule> — internal — <reason>` and exits 3. The one
+    // deliberate abstention, a module with no clause for an input it was not
+    // handed, stays a skip below, after the module has been asked.
+    let violations = match crate::policy::deny_why_value(bundle, input) {
+        Ok(violations) => violations,
+        Err(why) => anyhow::bail!("could not look: {why}"),
     };
     // COULD NOT LOOK, and never an empty deny set (CLOUD-251) — BUT THE MODULE IS
     // ASKED FIRST (CLOUD-1049). This guard used to sit ABOVE `deny` and return on
@@ -10395,7 +6414,7 @@ fn policy_rule(
     // rather than reporting clean, and `RuleSkipped` remains the engine's own
     // record of the abstention.
     if !not_acquired.is_empty() && violations.is_empty() {
-        return Some(NotObserved::RuleSkipped);
+        return Ok(Some(NotObserved::RuleSkipped));
     }
     for violation in &violations {
         let id = bundle.attribute(violation);
@@ -10473,13 +6492,13 @@ fn policy_rule(
             // absent. No row's `fix` column is consulted for a policy finding — a
             // second spelling of a remedy the registry already carries is the
             // duplication that registry exists to remove.
-            remediation: policy_remediation(registry, &violation.verdict),
+            remediation: policy_remediation(registry.rows(), &violation.verdict),
             identity,
             reason: None,
             carried: carried_subjects(&violation.subjects),
         });
     }
-    None
+    Ok(None)
 }
 
 /// The remedy a raised class declares, as a [`Remediation`] (CLOUD-1220).
@@ -10511,7 +6530,7 @@ fn policy_rule(
 /// registry narrower than the one the module was compiled against rather than a
 /// state a loaded config can reach.
 fn policy_remediation(
-    registry: &[crate::verdict::DeclaredVerdict],
+    registry: &[crate::config_model::DeclaredVerdict],
     token: &str,
 ) -> Option<Remediation> {
     if let Some(command) = crate::verdict::first_command_route(registry, token) {
@@ -10581,7 +6600,6 @@ fn first_pointer(subjects: &[crate::verdict::Subject]) -> (Option<String>, Optio
 }
 
 /// Every subject but the one [`first_pointer`] chose, rendered (CLOUD-2213).
-//MUTANT carried-subjects-dropped|s@^        .filter(\x7c(index, _)\x7c Some(\*index) != skip)$@        .filter(\x7c(index, _)\x7c Some(*index) != skip \&\& false)@|a_policy_findings_other_subjects_ride_its_line
 fn carried_subjects(subjects: &[crate::verdict::Subject]) -> Vec<String> {
     let skip = pointer_index(subjects);
     subjects
@@ -10622,6 +6640,655 @@ fn fingerprint_of(violation: &crate::policy::Violation) -> String {
     }
 }
 
+/// What one file counts under a ratchet row.
+///
+/// # Errors
+///
+/// Returns an error when `regex` does not compile; `validate` has refused that
+/// at load, so this is the belt to its suspenders.
+fn ratchet_tally(rule: &Rule) -> anyhow::Result<impl Fn(&str) -> usize + Sync + '_> {
+    // THE COUNTED TOKEN: a literal, or an expression for one a literal cannot spell
+    // (CLOUD-2059). `validate` admits exactly one and has compiled the expression,
+    // so the `None` arm is unreachable and counts nothing.
+    let expression = rule.regex.as_deref().map(Regex::new).transpose()?;
+    // Or the token measure `policy budget` takes per file (CLOUD-2663): the same
+    // function over the same loaded text, so the ratchet and the budget cannot
+    // disagree about one file.
+    // NEITHER A LITERAL NOR AN EXPRESSION IS THE TOKEN MEASURE: `validate`
+    // admits exactly one of the three, and refuses any ratchet `counts` but
+    // `tokens` (`validate_ratchet_measure`).
+    // Or a lint's escapes, read off the parsed syntax (#1276): `pattern` names
+    // the lint, and the count is of attributes, never of text.
+    let lint = rule
+        .pattern
+        .as_deref()
+        .filter(|_| rule.counts == Some(CeilingUnit::LintEscapes));
+    // Or the regex over the file's PRODUCTION code (CLOUD-3134): every item
+    // compiled only under test blanked first, so a site moved out of a test
+    // module into production raises the count.
+    let production = rule.counts == Some(CeilingUnit::ProductionMatches);
+    Ok(move |text: &str| {
+        if let Some(lint) = lint {
+            return crate::codemod::lint_escapes(text, crate::codemod::Edition::E2024, lint);
+        }
+        if production && let Some(expression) = &expression {
+            let kept = crate::codemod::production_text(text, crate::codemod::Edition::E2024);
+            return expression.find_iter(&kept).count();
+        }
+        match (&expression, rule.pattern.as_deref()) {
+            (Some(expression), _) => expression.find_iter(text).count(),
+            (None, Some(pattern)) => text.matches(pattern).count(),
+            (None, None) => crate::token_estimate::estimate_tokens(&crate::budget::loaded(text)),
+        }
+    })
+}
+
+/// One ratchet row a mediated write would move the banned way (CLOUD-2692).
+///
+/// `was` and `now` are the written file's own count before and after the write:
+/// the pointer a reader needs to find what moved. The row is the subject, so a
+/// waiver keyed on its id answers it at the call as it does in `check`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct CallRatchet {
+    /// The row's id.
+    pub rule: String,
+    /// The written path.
+    pub path: String,
+    /// The path's count before the write.
+    pub was: usize,
+    /// The path's count after it.
+    pub now: usize,
+}
+
+/// Whether `rule` is a ratchet a mediated write can be judged against
+/// (CLOUD-2692).
+///
+/// Every ratchet but the two whose admission reads subject facts: `retires_with`
+/// asks whether a declared subject died, and `conserves` maps case names across
+/// the whole set, and neither is a single-file question. Those stay `check`'s.
+#[must_use]
+pub fn judged_at_call(rule: &Rule) -> bool {
+    rule.kind == RuleKind::Ratchet
+        && rule.severity() != RuleSeverity::Allow
+        && rule.direction.is_some()
+        && rule.base.is_some()
+        && rule.glob.is_some()
+        && rule.retires_with.is_none()
+        && rule.conserves.is_none()
+}
+
+/// The cache format; bump when [`BlobCounts`], [`FileCounts`] or a key's
+/// inputs change.
+const CALL_RATCHET_FORMAT: &str = "batten-call-ratchet-4";
+
+/// What a row counts, as cache-key bytes: two rows with the same counter share
+/// their counts, and a row whose counter changed reads none of its old ones.
+fn counter_key(rule: &Rule) -> Vec<u8> {
+    format!(
+        "{}\0{}\0{:?}",
+        rule.pattern.as_deref().unwrap_or_default(),
+        rule.regex.as_deref().unwrap_or_default(),
+        rule.counts
+    )
+    .into_bytes()
+}
+
+/// One persisted count table under the cache's `ratchet-counts` directory,
+/// keyed by `name` within this repository and counter.
+fn count_entry(
+    cache: Option<&Path>,
+    root: &Path,
+    counter: &[u8],
+    name: &str,
+) -> Option<(std::path::PathBuf, String)> {
+    cache.map(|dir| {
+        let at = dir.join("ratchet-counts").join(
+            blake3::hash(
+                &[
+                    root.display().to_string().as_bytes(),
+                    b"\0",
+                    name.as_bytes(),
+                    b"\0",
+                    counter,
+                ]
+                .concat(),
+            )
+            .to_hex()
+            .as_str(),
+        );
+        (
+            at,
+            crate::cache::key(CALL_RATCHET_FORMAT, &[name.as_bytes(), counter]),
+        )
+    })
+}
+
+/// Each committed blob's count under one counter, by blob id, persisted
+/// (CLOUD-2692).
+///
+/// **A count is a pure function of a blob's content and the counter**, so it is
+/// cached by content: a blob is read and counted once, ever. The blobs asked
+/// for are the merge base's, which every branch and session shares, so after
+/// the first call on a base they are all held.
+struct BlobCounts {
+    entry: Option<(std::path::PathBuf, String)>,
+    counts: BTreeMap<String, usize>,
+    added: bool,
+}
+
+impl BlobCounts {
+    fn load(
+        stores: &dyn batten_facts::unit_store::Stores,
+        counter: &[u8],
+        root: &Path,
+        cache: Option<&Path>,
+    ) -> Self {
+        let entry = count_entry(cache, root, counter, "blobs");
+        let counts = entry
+            .as_ref()
+            .and_then(|(at, key)| crate::cache::read(stores, at, key))
+            .and_then(|body| batten_facts::json::from_slice(&body).ok())
+            .unwrap_or_default();
+        Self {
+            entry,
+            counts,
+            added: false,
+        }
+    }
+
+    fn missing<'a>(&self, ids: &[&'a str]) -> Vec<&'a str> {
+        ids.iter()
+            .copied()
+            .filter(|id| !self.counts.contains_key(*id))
+            .collect()
+    }
+
+    fn get(&self, id: Option<&str>) -> usize {
+        id.and_then(|id| self.counts.get(id)).copied().unwrap_or(0)
+    }
+
+    fn save(&self, stores: &dyn batten_facts::unit_store::Stores) {
+        if let (true, Some((at, key))) = (self.added, &self.entry)
+            && let Ok(body) = batten_facts::json::to_vec(&self.counts)
+        {
+            crate::cache::write(stores, at, key, &body);
+        }
+    }
+}
+
+/// What a working file's count is keyed by: the file's identity and the stat
+/// fields any write moves, git's index heuristic. A file whose key is unchanged
+/// is not read again.
+type Stamp = (u64, u64, u64, i128);
+
+/// Each working file's count under one counter, by path, keyed by its
+/// [`Stamp`], persisted (CLOUD-2692).
+///
+/// **The working side is read from the files, never from HEAD's blobs**: the
+/// sum the row asks about is the tree as it stands, which a file read answers
+/// directly, uncompressed, and an uncommitted edit to a changed path is counted
+/// where a HEAD read would have missed it. A file is re-read only when its
+/// stamp moved.
+struct FileCounts {
+    entry: Option<(std::path::PathBuf, String)>,
+    counts: BTreeMap<String, (Stamp, usize)>,
+    added: bool,
+}
+
+impl FileCounts {
+    fn load(
+        stores: &dyn batten_facts::unit_store::Stores,
+        counter: &[u8],
+        root: &Path,
+        cache: Option<&Path>,
+    ) -> Self {
+        let entry = count_entry(cache, root, counter, "files");
+        let counts = entry
+            .as_ref()
+            .and_then(|(at, key)| crate::cache::read(stores, at, key))
+            .and_then(|body| batten_facts::json::from_slice(&body).ok())
+            .unwrap_or_default();
+        Self {
+            entry,
+            counts,
+            added: false,
+        }
+    }
+
+    /// The held count of `path`, when it was taken at `stamp`.
+    fn fresh(&self, path: &str, stamp: Stamp) -> Option<usize> {
+        self.counts
+            .get(path)
+            .filter(|(held, _)| *held == stamp)
+            .map(|(_, count)| *count)
+    }
+
+    fn put(&mut self, path: &str, stamp: Stamp, count: usize) {
+        self.counts.insert(path.to_owned(), (stamp, count));
+        self.added = true;
+    }
+
+    fn save(&self, stores: &dyn batten_facts::unit_store::Stores) {
+        if let (true, Some((at, key))) = (self.added, &self.entry)
+            && let Ok(body) = batten_facts::json::to_vec(&self.counts)
+        {
+            crate::cache::write(stores, at, key, &body);
+        }
+    }
+}
+
+/// A file's [`Stamp`]: device, inode, size and modification time in
+/// nanoseconds. Off unix the identity half is zero and size and time decide.
+fn stamp(meta: &fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (0, 0);
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            i128::try_from(since.as_nanos()).unwrap_or(i128::MAX)
+        });
+    (dev, ino, meta.len(), modified)
+}
+
+/// A count as a signed quantity, for the movement arithmetic.
+fn signed(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
+/// Judge the ratchet rows a mediated write to `target` selects (CLOUD-2692):
+/// each row the write moves the banned way past its base.
+///
+/// `current` is the target's text now (`None` for a new file) and `projected`
+/// its text after the write. Cheapest first:
+///
+/// * **The write's own move**, with no read at all: a write that holds or
+///   moves the file's count the allowed way is never refused, so a repair of a
+///   standing breach goes through, and a rise the row's `admits_with` token
+///   declares in the written text is admitted, as `check` admits it.
+/// * **`per_file`**: the projected file against its own count at the merge
+///   base. A path absent at the base has no ceiling and is not judged.
+/// * **Aggregate**: the sum's movement from the merge base, over the paths the
+///   branch changed, plus the target: each path's count in the WORKING TREE
+///   (the target's projected) less its count at the base. A path the tree diff
+///   does not name holds the same count on both sides, so it cannot move the
+///   sum, and is never read.
+///
+/// **Every read is put in flight before any is made**: readahead is submitted
+/// for every changed working file, and for the packs when a base count is not
+/// yet held, so a cold page cache returns all the bytes at the device's queue
+/// depth rather than one fault at a time. Working counts are keyed by each
+/// file's stat and base counts by blob id, so a warm call reads nothing but the
+/// target.
+///
+/// **Uncommitted edits to files no commit changed are not read**: the one
+/// primitive that sees them, the worktree status, measured 91 ms here. `check`
+/// still judges the whole tree.
+///
+/// # Errors
+///
+/// When a row's counter does not compile, or git cannot read the repository.
+pub fn ratchets_at_call(
+    (env, stores): (
+        &batten_ambient::host::HostEnv,
+        &dyn batten_facts::unit_store::Stores,
+    ),
+    rules: &[&Rule],
+    root: &Path,
+    target: &str,
+    current: Option<&str>,
+    projected: &str,
+    cache: Option<&Path>,
+) -> anyhow::Result<Vec<CallRatchet>> {
+    let moving = moving_rows(rules, target, current, projected)?;
+    if moving.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut counters = counter_states(stores, &moving, root, cache)?;
+    let sets = changed_sets(env, stores, &moving, root, target, cache)?;
+    let stamps = working_stamps(&sets, root, target);
+    count_base(env, &sets, &mut counters, root)?;
+    count_working(&stamps, &mut counters, root);
+    let found = moving
+        .into_iter()
+        .filter_map(|row| judge(row, &sets, &counters, &stamps, target))
+        .collect();
+    for state in counters.values() {
+        state.blobs.save(stores);
+        state.files.save(stores);
+    }
+    Ok(found)
+}
+
+/// A row this write moves in its banned direction: the row, its direction, base
+/// and glob, and the target's count before and after the write.
+type Moving<'a> = (&'a Rule, Direction, &'a str, &'a str, usize, usize);
+
+/// The rows the write's own move breaches, with no IO: everything later reads
+/// only for these.
+fn moving_rows<'a>(
+    rules: &[&'a Rule],
+    target: &str,
+    current: Option<&str>,
+    projected: &str,
+) -> anyhow::Result<Vec<Moving<'a>>> {
+    let mut moving = Vec::new();
+    for rule in rules {
+        let (Some(direction), Some(base), Some(glob)) =
+            (rule.direction, rule.base.as_deref(), rule.glob.as_deref())
+        else {
+            continue;
+        };
+        if !judged_at_call(rule) || !glob_match(glob, target) {
+            continue;
+        }
+        let tally = ratchet_tally(rule)?;
+        let was = current.map_or(0, &tally);
+        let now = tally(projected);
+        if !direction.violated(was, now) {
+            continue;
+        }
+        // A RISE, said by the direction: a violated row moved, so a
+        // non-increasing one rose and a non-decreasing one fell.
+        if direction == Direction::NonIncreasing
+            && let Some(token) = rule.admits_with.as_deref()
+            && !declared_subject(projected, token).is_empty()
+        {
+            continue;
+        }
+        moving.push((*rule, direction, base, glob, was, now));
+    }
+    Ok(moving)
+}
+
+/// ONE COUNTER PER DISTINCT DEFINITION, each with its own persisted tables, so
+/// every blob and file is read once and counted for all of them.
+fn counter_states<'a>(
+    stores: &dyn batten_facts::unit_store::Stores,
+    moving: &[Moving<'a>],
+    root: &Path,
+    cache: Option<&Path>,
+) -> anyhow::Result<BTreeMap<Vec<u8>, CounterState<'a>>> {
+    let mut counters: BTreeMap<Vec<u8>, CounterState<'a>> = BTreeMap::new();
+    for (rule, ..) in moving {
+        if let std::collections::btree_map::Entry::Vacant(slot) = counters.entry(counter_key(rule))
+        {
+            let key = slot.key().clone();
+            slot.insert(CounterState {
+                tally: Box::new(ratchet_tally(rule)?),
+                blobs: BlobCounts::load(stores, &key, root, cache),
+                files: FileCounts::load(stores, &key, root, cache),
+            });
+        }
+    }
+    Ok(counters)
+}
+
+/// THE CHANGED SET per (base, glob), keyed by (HEAD, base, glob): two id
+/// lookups through one open, so a warm call walks no commit graph and diffs no
+/// tree.
+fn changed_sets<'a>(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    moving: &[Moving<'a>],
+    root: &Path,
+    target: &str,
+    cache: Option<&Path>,
+) -> anyhow::Result<BTreeMap<(&'a str, &'a str), Changed>> {
+    let refs: Vec<&str> = std::iter::once("HEAD")
+        .chain(moving.iter().map(|(_, _, base, ..)| *base))
+        .collect();
+    let ids = crate::git::rev_ids(env, root, &refs)?;
+    let head = ids.first().cloned().flatten().unwrap_or_default();
+    let mut sets: BTreeMap<(&str, &str), Changed> = BTreeMap::new();
+    for (index, (_, _, base, glob, ..)) in moving.iter().enumerate() {
+        if sets.contains_key(&(*base, *glob)) {
+            continue;
+        }
+        let base_id = ids.get(index + 1).cloned().flatten().unwrap_or_default();
+        let changed = changed_set(
+            (env, root),
+            &head,
+            base,
+            &base_id,
+            glob,
+            target,
+            (stores, cache),
+        )?;
+        sets.insert((*base, *glob), changed);
+    }
+    Ok(sets)
+}
+
+/// Each changed working file's stat, the target excepted (its count is the
+/// projected one).
+fn working_stamps<'s>(
+    sets: &'s BTreeMap<(&str, &str), Changed>,
+    root: &Path,
+    target: &str,
+) -> BTreeMap<&'s str, Option<Stamp>> {
+    let mut stamps: BTreeMap<&str, Option<Stamp>> = BTreeMap::new();
+    for changed in sets.values() {
+        for (path, _) in &changed.paths {
+            if path != target {
+                stamps
+                    .entry(path.as_str())
+                    .or_insert_with(|| fs::metadata(root.join(path)).ok().map(|meta| stamp(&meta)));
+            }
+        }
+    }
+    stamps
+}
+
+/// The base side: each blob no counter holds, inflated once and in parallel,
+/// counted for every counter inside its reader. EVERY READ IN FLIGHT BEFORE
+/// ANY IS MADE (operator ruling, 2026-11-11): the packs are prefetched first.
+fn count_base(
+    env: &batten_ambient::host::HostEnv,
+    sets: &BTreeMap<(&str, &str), Changed>,
+    counters: &mut BTreeMap<Vec<u8>, CounterState<'_>>,
+    root: &Path,
+) -> anyhow::Result<()> {
+    let base_ids: BTreeSet<&str> = sets
+        .values()
+        .flat_map(|changed| changed.paths.iter().filter_map(|(_, id)| id.as_deref()))
+        .collect();
+    let base_ids: Vec<&str> = base_ids.into_iter().collect();
+    let unread: BTreeSet<&str> = counters
+        .values()
+        .flat_map(|state| state.blobs.missing(&base_ids))
+        .collect();
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let _ = crate::git::prefetch_packs(env, root);
+    let tallies: Vec<&(dyn Fn(&str) -> usize + Sync)> =
+        counters.values().map(|state| &*state.tally).collect();
+    let unread: Vec<&str> = unread.into_iter().collect();
+    let counted = crate::git::map_blobs(env, root, &unread, &|text: &str| {
+        tallies
+            .iter()
+            .map(|tally| tally(text))
+            .collect::<Vec<usize>>()
+    })?;
+    for (index, state) in counters.values_mut().enumerate() {
+        for id in &unread {
+            let count = counted.get(*id).map_or(0, |counts| counts[index]);
+            state.blobs.counts.insert((*id).to_owned(), count);
+        }
+        state.blobs.added = true;
+    }
+    Ok(())
+}
+
+/// The working side: every file a counter does not hold at its stamp, read in
+/// one completion batch and counted once for every counter.
+fn count_working(
+    stamps: &BTreeMap<&str, Option<Stamp>>,
+    counters: &mut BTreeMap<Vec<u8>, CounterState<'_>>,
+    root: &Path,
+) {
+    let stale: Vec<&str> = stamps
+        .iter()
+        .filter_map(|(path, stamped)| {
+            let stamped = (*stamped)?;
+            counters
+                .values()
+                .any(|state| state.files.fresh(path, stamped).is_none())
+                .then_some(*path)
+        })
+        .collect();
+    let sized: Vec<(std::path::PathBuf, u64)> = stale
+        .iter()
+        .map(|path| {
+            let size = stamps
+                .get(path)
+                .copied()
+                .flatten()
+                .map_or(0, |(_, _, size, _)| size);
+            (root.join(path), size)
+        })
+        .collect();
+    let texts: Vec<Option<String>> = crate::fsio::stream::read_many(&sized)
+        .into_iter()
+        .map(|bytes| bytes.and_then(|bytes| String::from_utf8(bytes).ok()))
+        .collect();
+    for (path, text) in stale.iter().zip(texts) {
+        let Some(Some(stamped)) = stamps.get(path) else {
+            continue;
+        };
+        let text = text.unwrap_or_default();
+        for state in counters.values_mut() {
+            state.files.put(path, *stamped, (state.tally)(&text));
+        }
+    }
+}
+
+/// One moving row's verdict: a per-file row against the target's base blob, an
+/// aggregate as the summed movement over every changed path.
+fn judge(
+    (rule, direction, base, glob, was, now): Moving<'_>,
+    sets: &BTreeMap<(&str, &str), Changed>,
+    counters: &BTreeMap<Vec<u8>, CounterState<'_>>,
+    stamps: &BTreeMap<&str, Option<Stamp>>,
+    target: &str,
+) -> Option<CallRatchet> {
+    let changed = &sets[&(base, glob)];
+    let state = counters.get(&counter_key(rule))?;
+    let breached = if rule.per_file {
+        changed
+            .paths
+            .iter()
+            .find(|(path, _)| path == target)
+            .and_then(|(_, id)| id.as_deref())
+            .is_some_and(|id| direction.violated(state.blobs.get(Some(id)), now))
+    } else {
+        let mut movement = 0_i64;
+        for (path, id) in &changed.paths {
+            let working = if path == target {
+                now
+            } else {
+                stamps
+                    .get(path.as_str())
+                    .copied()
+                    .flatten()
+                    .map_or(0, |stamped| state.files.fresh(path, stamped).unwrap_or(0))
+            };
+            movement += signed(working) - signed(state.blobs.get(id.as_deref()));
+        }
+        match direction {
+            Direction::NonDecreasing => movement < 0,
+            Direction::NonIncreasing => movement > 0,
+        }
+    };
+    breached.then(|| CallRatchet {
+        rule: rule.id.clone(),
+        path: target.to_owned(),
+        was,
+        now,
+    })
+}
+
+/// One counter's tally and its two persisted tables, for one call.
+struct CounterState<'a> {
+    tally: Box<dyn Fn(&str) -> usize + Sync + 'a>,
+    blobs: BlobCounts,
+    files: FileCounts,
+}
+
+/// The paths a branch changed under one glob since its merge base, each with
+/// its blob id at the base (`None` where it is absent there), the target always
+/// among them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Changed {
+    paths: Vec<(String, Option<String>)>,
+}
+
+/// [`Changed`] for (`head`, `base_id`, `glob`), from the cache when this HEAD
+/// was diffed against this base before: the merge base and the tree diff are
+/// taken only when HEAD or the base ref moved.
+fn changed_set(
+    (env, root): (&batten_ambient::host::HostEnv, &Path),
+    head: &str,
+    base: &str,
+    base_id: &str,
+    glob: &str,
+    target: &str,
+    (stores, cache): (&dyn batten_facts::unit_store::Stores, Option<&Path>),
+) -> anyhow::Result<Changed> {
+    let entry = cache.map(|dir| {
+        let at = dir.join("ratchet-changed").join(
+            blake3::hash(format!("{}\0{base}\0{glob}", root.display()).as_bytes())
+                .to_hex()
+                .as_str(),
+        );
+        let key = crate::cache::key(
+            CALL_RATCHET_FORMAT,
+            &[head.as_bytes(), base_id.as_bytes(), glob.as_bytes()],
+        );
+        (at, key)
+    });
+    let cached = entry
+        .as_ref()
+        .and_then(|(at, key)| crate::cache::read(stores, at, key))
+        .and_then(|body| batten_facts::json::from_slice::<(String, Changed)>(&body).ok());
+    let (merge_base, mut set) = if let Some(cached) = cached {
+        cached
+    } else {
+        // As `ratchet_rule` reads it (CLOUD-405), falling back to the
+        // declared ref exactly where it does.
+        let merge_base = crate::git::merge_base(env, root, base)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| base.to_owned());
+        let set = Changed {
+            paths: crate::git::blobs_changed_between(env, root, &merge_base, head, glob)?
+                .into_iter()
+                .map(|(path, at_base, _)| (path, at_base))
+                .collect(),
+        };
+        if let Some((at, key)) = &entry
+            && let Ok(body) = batten_facts::json::to_vec(&(&merge_base, &set))
+        {
+            crate::cache::write(stores, at, key, &body);
+        }
+        (merge_base, set)
+    };
+    // The target is always judged, committed or not.
+    if !set.paths.iter().any(|(path, _)| path == target) {
+        let at_base = crate::git::blob_ids_at(env, root, &merge_base, &[target])?.remove(target);
+        set.paths.push((target.to_owned(), at_base));
+    }
+    Ok(set)
+}
+
 /// Evaluate a [`RuleKind::Ratchet`]: count at the base rev, count in the working
 /// tree, and report if the aggregate moved the banned way.
 ///
@@ -10634,14 +7301,17 @@ fn fingerprint_of(violation: &crate::policy::Violation) -> String {
 /// Returns a [`UsageError`] (→ exit `1`) when `base` names a rev git cannot
 /// resolve — never a pass. A ratchet that cannot see its own baseline has not
 /// established that the count held.
-//MUTANT ratchet-regex-uncounted|s@^        (Some(expression), _) => expression.find_iter(text).count(),$@        (Some(_), _) => 0,@|a_ratchet_regex_counts_every_spelling_of_the_token
 fn ratchet_rule(
+    (env, fs): (
+        &batten_ambient::host::HostEnv,
+        &dyn crate::fsio::files::Files,
+    ),
     rule: &Rule,
     root: &Path,
     glob: &str,
     files: &[String],
     matched: &[&String],
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
     // An `allow` row is configured off. Checked here rather than inherited from
     // the caller's guard, because the ratchet path returns before it.
@@ -10652,15 +7322,7 @@ fn ratchet_rule(
         // Unreachable: the census requires both for this kind.
         return Ok(());
     };
-    // THE COUNTED TOKEN: a literal, or an expression for one a literal cannot spell
-    // (CLOUD-2059). `validate` admits exactly one and has compiled the expression,
-    // so the `None` arm is unreachable and counts nothing.
-    let expression = rule.regex.as_deref().map(Regex::new).transpose()?;
-    let tally = |text: &str| match (&expression, rule.pattern.as_deref()) {
-        (Some(expression), _) => expression.find_iter(text).count(),
-        (None, Some(pattern)) => text.matches(pattern).count(),
-        (None, None) => 0,
-    };
+    let tally = ratchet_tally(rule)?;
 
     // THE COUNT IS TAKEN AT THE MERGE BASE, NOT AT THE DECLARED REF'S TIP
     // (CLOUD-405). The question a ratchet asks is "did THIS change move the
@@ -10692,7 +7354,7 @@ fn ratchet_rule(
     // intact — `for_each_blob_at_rev` still raises a `UsageError` for a rev git
     // cannot resolve, so a ratchet that cannot see its baseline still refuses
     // rather than passing.
-    let resolved = crate::git::merge_base(root, base)
+    let resolved = crate::git::merge_base(env, root, base)
         .ok()
         .flatten()
         .unwrap_or_else(|| base.to_owned());
@@ -10706,13 +7368,13 @@ fn ratchet_rule(
     let mut base_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut base_text: BTreeMap<String, String> = BTreeMap::new();
     let retires_with = rule.retires_with.as_deref();
-    crate::git::for_each_blob_at_rev(root, base, glob, |path, text| {
+    crate::git::for_each_blob_at_rev(env, root, base, glob, |path, text| {
         // Counted here rather than inside the walker: a blob decompressed out of
         // the object store is a read this rule caused, and the census must not
         // report a ratchet as cheaper than a forbid merely because its bytes came
         // from git. Counting it in `git.rs` would also point that module at this
         // one, which the layering table declares the wrong way round.
-        count_read(text.len());
+        reads.count(text.len());
         base_counts.insert(path.to_owned(), tally(text));
         // Held only for the columns that read it: a ratchet with neither
         // `retires_with` nor `conserves` must not start buffering the base
@@ -10734,8 +7396,8 @@ fn ratchet_rule(
     let admits_with = rule.admits_with.as_deref();
     let mut working_declared: BTreeSet<&str> = BTreeSet::new();
     for path in matched {
-        let text = fs::read_to_string(root.join(path)).unwrap_or_default();
-        count_read(text.len());
+        let text = fs.source_text(&root.join(path)).unwrap_or_default();
+        reads.count(text.len());
         let count = tally(&text);
         working_count += count;
         working_counts.insert(path.as_str(), count);
@@ -10770,7 +7432,7 @@ fn ratchet_rule(
     // elsewhere; the round trip is skipped entirely when nothing decreased.
     let subjects = match retires_with {
         Some(token) => subject_facts(
-            root,
+            (env, root),
             base,
             token,
             &base_counts,
@@ -10783,13 +7445,28 @@ fn ratchet_rule(
 
     let fully_mapped = conserve_case_names(
         rule,
-        root,
+        (fs, root),
         files,
         &base_counts,
         &base_text,
         &subjects,
-        findings,
+        (findings, reads),
     );
+
+    // PER FILE, NO AGGREGATE (CLOUD-2663): each path is judged on its own base
+    // count, and the sum is never asked, so one file shrinking cannot pay for
+    // another growing.
+    if rule.per_file {
+        per_file_findings(
+            rule,
+            direction,
+            &base_counts,
+            &working_counts,
+            &working_declared,
+            findings,
+        );
+        return Ok(());
+    }
 
     if !direction.violated(base_count, working_count) {
         return Ok(());
@@ -10899,7 +7576,7 @@ impl SubjectFacts {
 /// Without it a header naming a path that never existed reports "absent from the
 /// working tree" and admits the very deletion it was supposed to justify.
 fn subject_facts(
-    root: &Path,
+    (env, root): (&batten_ambient::host::HostEnv, &Path),
     base: &str,
     token: &str,
     base_counts: &BTreeMap<String, usize>,
@@ -10915,8 +7592,7 @@ fn subject_facts(
         }
         let subject = base_text
             .get(path)
-            .map(|text| declared_subject(text, token))
-            .unwrap_or_default();
+            .map_or_default(|text| declared_subject(text, token));
         if !files.iter().any(|have| have == path) {
             facts.gone.insert(path.clone());
         }
@@ -10931,7 +7607,7 @@ fn subject_facts(
     // above the aggregate guard, so a ratchet moving in the permitted direction
     // must not start paying for a git read it never used to make.
     if !declared.is_empty() {
-        facts.alive_at_base = crate::git::paths_present_at_rev(root, base, &declared)?;
+        facts.alive_at_base = crate::git::paths_present_at_rev(env, root, base, &declared)?;
         facts.still_present = files
             .iter()
             .filter(|path| declared.contains(path.as_str()))
@@ -11092,6 +7768,46 @@ fn ratchet_finding(
         ),
         reason: None,
     });
+}
+
+/// One finding per path whose own count moved the banned way (CLOUD-2663).
+///
+/// Judged over the union of base and working paths. A path absent at base has
+/// no ceiling and is skipped; a path absent now counts `0`, so a deletion is a
+/// fall exactly as the aggregate reads it. A rising path that declares the
+/// `admits_with` token is admitted, and one that does not is refused with the
+/// same blocker an aggregate row prints.
+fn per_file_findings(
+    rule: &Rule,
+    direction: Direction,
+    base_counts: &BTreeMap<String, usize>,
+    working_counts: &BTreeMap<&str, usize>,
+    working_declared: &BTreeSet<&str>,
+    findings: &mut Vec<Finding>,
+) {
+    let paths: BTreeSet<&str> = base_counts
+        .keys()
+        .map(String::as_str)
+        .chain(working_counts.keys().copied())
+        .collect();
+    for path in paths {
+        let Some(&was) = base_counts.get(path) else {
+            continue;
+        };
+        let now = working_counts.get(path).copied().unwrap_or(0);
+        if !direction.violated(was, now) {
+            continue;
+        }
+        let mut blockers = BTreeSet::new();
+        // A RISE, said by the direction: the row was violated, so it moved.
+        if rule.admits_with.is_some() && direction == Direction::NonIncreasing {
+            if working_declared.contains(path) {
+                continue;
+            }
+            blockers.insert(format!("{GROWTH_UNDECLARED} {path}"));
+        }
+        ratchet_finding(rule, path, was, now, &blockers, findings);
+    }
 }
 
 /// Which files grew without declaring a reason (CLOUD-929).
@@ -11276,7 +7992,12 @@ struct Mapping<'a> {
 /// nothing rather than failing the scan: it cannot be a successor a mapping
 /// names, and a mapping that could not be read reports through the unmapped
 /// cases it fails to claim — which is the refusing direction.
-fn claimed_cases(root: &Path, conserves: &Conserves, files: &[String]) -> ClaimedCases {
+fn claimed_cases_counted(
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    conserves: &Conserves,
+    (files, reads): (&[String], &Reads),
+) -> ClaimedCases {
     let Ok(selector) = Selector::new(&conserves.declared_in) else {
         // Unreachable: `validate_conserves` compiled this at load. Reached only
         // by a caller that skipped validation, and the safe reading is "no arms",
@@ -11298,10 +8019,10 @@ fn claimed_cases(root: &Path, conserves: &Conserves, files: &[String]) -> Claime
     }
     let mut claimed = ClaimedCases::default();
     for path in files.iter().filter(|path| selector.matches(path)) {
-        let Ok(text) = fs::read_to_string(root.join(path)) else {
+        let Ok(text) = fs.source_text(&root.join(path)) else {
             continue;
         };
-        count_read(text.len());
+        reads.count(text.len());
         for (index, line) in text.lines().enumerate() {
             let trimmed = line.trim_start();
             for &(arm, token) in &arms {
@@ -11680,12 +8401,14 @@ fn ported_subject_finding(
 /// named.
 fn conserve_case_names(
     rule: &Rule,
-    root: &Path,
+    // The tree is read through the run's filesystem, paired with its root
+    // under clippy's argument limit.
+    (fs, root): (&dyn crate::fsio::files::Files, &Path),
     files: &[String],
     base_counts: &BTreeMap<String, usize>,
     base_text: &BTreeMap<String, String>,
     subjects: &SubjectFacts,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> MappedLedger {
     let mut fully_mapped = MappedLedger::default();
     let Some(conserves) = rule.conserves.as_ref() else {
@@ -11700,13 +8423,13 @@ fn conserve_case_names(
         };
         let claimed = match arms.as_ref() {
             Some(claimed) => claimed,
-            None => arms.insert(claimed_cases(root, conserves, files)),
+            None => arms.insert(claimed_cases_counted(fs, root, conserves, (files, reads))),
         };
         // The head copy, if the file survived. A PARTIAL deletion owes a mapping
         // for the cases it dropped and nothing for the ones still standing, so
         // the surviving names have to be read rather than assumed absent.
-        let survivors = fs::read_to_string(root.join(path)).unwrap_or_default();
-        count_read(survivors.len());
+        let survivors = fs.source_text(&root.join(path)).unwrap_or_default();
+        reads.count(survivors.len());
         let mapping = Mapping {
             conserves,
             claimed,
@@ -12003,6 +8726,7 @@ pub const MAX_FILES_BYTES: usize = 16_384;
 /// that position, batched under [`MAX_FILES_BYTES`]; otherwise the command runs
 /// once and self-discovers its own inputs (the glob still gated it).
 fn command_rule(
+    cache: &crate::config::ParseCache,
     rule: &Rule,
     root: &Path,
     matched: &[&String],
@@ -12024,12 +8748,12 @@ fn command_rule(
 
     if !args.contains(&FILES_PLACEHOLDER) {
         // Self-discovering form: one invocation, no paths passed.
-        run_once(rule, root, program, args, &[], findings)?;
+        run_once(cache, rule, root, program, args, &[], findings)?;
         return Ok(());
     }
 
     for batch in batches(matched) {
-        run_once(rule, root, program, args, &batch, findings)?;
+        run_once(cache, rule, root, program, args, &batch, findings)?;
     }
     Ok(())
 }
@@ -12125,8 +8849,15 @@ pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
 /// A `program` carrying a separator is not a PATH lookup at all and is left
 /// alone. `None` leaves the caller reporting the original spawn error, the
 /// one-way discipline the shebang fallback keeps.
-pub(crate) fn on_path_verbatim(program: &str) -> Option<std::path::PathBuf> {
-    lookup_verbatim(program, &std::env::var_os("PATH")?)
+pub(crate) fn on_path_verbatim(
+    cache: &crate::config::ParseCache,
+    program: &str,
+) -> Option<std::path::PathBuf> {
+    lookup_verbatim(
+        cache,
+        program,
+        &cache.env().var("PATH").map(std::ffi::OsString::from)?,
+    )
 }
 
 /// The executable extensions to try after the bare name, parsed from a
@@ -12157,11 +8888,21 @@ fn executable_extensions(pathext: Option<&std::ffi::OsStr>) -> Vec<String> {
 /// that reached for the real variable could not be written at all. This is the
 /// `markers::scannable` shape the Rust rules prescribe — test the decision, not
 /// a conclusion drawn over a precondition the suite cannot create.
-fn lookup_verbatim(program: &str, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+fn lookup_verbatim(
+    cache: &crate::config::ParseCache,
+    program: &str,
+    path: &std::ffi::OsStr,
+) -> Option<std::path::PathBuf> {
     lookup_on(
         program,
         path,
-        &executable_extensions(std::env::var_os("PATHEXT").as_deref()),
+        &executable_extensions(
+            cache
+                .env()
+                .var("PATHEXT")
+                .map(std::ffi::OsString::from)
+                .as_deref(),
+        ),
     )
 }
 
@@ -12208,6 +8949,45 @@ fn lookup_on(
 pub(crate) fn is_not_an_executable_image(err: &std::io::Error) -> bool {
     // 193 = ERROR_BAD_EXE_FORMAT (Windows), 8 = ENOEXEC (Unix).
     matches!(err.raw_os_error(), Some(193 | 8))
+}
+
+/// `pr watch --progress`'s recorder, run as a program the CALLER names
+/// (CLOUD-2789): resolved through [`spawn_resolving`], the engine's one way to
+/// find a program, and handed to `pr_watch` as its `spawn`, so that module names
+/// nothing above it. Every failure is ignored: progress is a signal, never a
+/// verdict.
+pub fn record_progress(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    program: &str,
+    args: &[String],
+) {
+    let _ = spawn_resolving(cache, Some(root), program, |program, extra| {
+        quiet_status(root, program, extra, args)
+    });
+}
+
+/// Run `program` with `extra` then `args` at `root`, both of its outputs
+/// discarded, and answer its exit status: the one spawn a `command` rule's
+/// checker and `pr watch --progress`'s recorder share. Both are a program the
+/// CALLER names, so neither has an in-process form, and the verdict is the
+/// exit code alone, never what the program said (CLOUD-93).
+///
+/// ONE ESCAPE FOR BOTH (CLOUD-2789): the recorder's own copy, moved here from
+/// the crate root, was a second census row for the same spawn.
+fn quiet_status(
+    root: &Path,
+    program: &str,
+    extra: &[&str],
+    args: &[impl AsRef<std::ffi::OsStr>],
+) -> std::io::Result<std::process::ExitStatus> {
+    batten_ambient::process::declared(program)
+        .args(extra)
+        .args(args)
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
 }
 
 /// Spawn `program`, resolving the two ways Windows refuses a program a shell
@@ -12264,11 +9044,20 @@ pub(crate) fn is_not_an_executable_image(err: &std::io::Error) -> bool {
 /// "not an executable image" is a truer account of that path than "not found on
 /// PATH", which is now false.
 pub(crate) fn spawn_resolving<T>(
+    cache: &crate::config::ParseCache,
     root: Option<&Path>,
     program: &str,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    spawn_resolving_pinned(&TOOLCHAIN, root, program, spawn)
+    let memo = cache.pins_memo();
+    let toolchain = Toolchain {
+        cached: crate::pinned::cached,
+        repaired: &|root| crate::pinned::repaired(&cache.env(), memo, root),
+        re_resolved: &|root| crate::pinned::re_resolved(&cache.env(), memo, root),
+        outside: crate::pinned::outside,
+        routed: crate::pinned::routed,
+    };
+    spawn_resolving_pinned(cache, &toolchain, root, program, spawn)
 }
 
 /// Where [`spawn_resolving`] asks the toolchain pin: the cheap reading, the
@@ -12278,22 +9067,39 @@ pub(crate) fn spawn_resolving<T>(
 /// that answers each rung as it needs, which a real pin cannot be made to do on
 /// demand: a record that stops answering mid-session is the case both repairs
 /// exist for.
-struct Toolchain {
+///
+/// The two repairs are borrowed closures, so the real ones bind the run's pin
+/// memo ([`crate::config::ParseCache::pins_memo`], AU30).
+struct Toolchain<'memo> {
     cached: fn(&Path) -> crate::pinned::PinnedFacts,
-    repaired: fn(&Path) -> crate::pinned::PinnedFacts,
-    re_resolved: fn(&Path) -> crate::pinned::PinnedFacts,
+    repaired: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
+    re_resolved: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
+    /// Whether this process stands outside the pinned toolchain
+    /// ([`crate::pinned::outside`]).
+    outside: fn(&batten_ambient::host::HostEnv, &Path) -> bool,
+    /// The argv that runs a program under the pinned toolchain from outside
+    /// it ([`crate::pinned::routed`]).
+    routed: fn(&Path, &str) -> Option<crate::pinned::Route>,
 }
 
-/// The pin [`spawn_resolving`] asks outside a case.
-const TOOLCHAIN: Toolchain = Toolchain {
-    cached: crate::pinned::cached,
-    repaired: crate::pinned::repaired,
-    re_resolved: crate::pinned::re_resolved,
-};
+/// The refusal of a pinned `program` no `PATH` entry holds (CLOUD-2904): a
+/// pointer naming the program and where the pin installs it, never a spawn
+/// through the pin's runner.
+fn pinned_off_path(env: &batten_ambient::host::HostEnv, program: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!(
+            "{program} is pinned but on no PATH entry; the pin installs it under {}: \
+             put that install's bin directory on PATH",
+            crate::pinned::install_store(env).display()
+        ),
+    )
+}
 
 /// [`spawn_resolving`] over the pin `toolchain` answers.
 fn spawn_resolving_pinned<T>(
-    toolchain: &Toolchain,
+    cache: &crate::config::ParseCache,
+    toolchain: &Toolchain<'_>,
     root: Option<&Path>,
     program: &str,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
@@ -12327,18 +9133,30 @@ fn spawn_resolving_pinned<T>(
     //
     // Bounded to ONCE PER ROOT PER PROCESS by `pinned::repaired`, and that bound
     // is not an optimisation — see its own doc for what an unbounded repair costs.
-    let read = root.map_or(crate::facts::Look::CouldNotLook, toolchain.cached);
+    // A PROGRAM NAMED BY ITS PATH ASKS NO PIN (CLOUD-3129): the pin decides
+    // which bare NAMES run through the mediator and where a name resolves, and
+    // a path is neither. Reading it opened the repository a hundred-odd times
+    // per spawn, and a path that was not found re-asked it with a `mise env`.
+    let by_path = program.contains(['/', '\\']);
+    let pin_root = root.filter(|_| !by_path);
+    let read = pin_root.map_or(crate::facts::Look::CouldNotLook, toolchain.cached);
     // Kept as a bool rather than by cloning the set: the retry below asks only
     // whether the CHEAP reading could answer, and a clone here would copy every
     // pinned program's name on the ordinary path to serve one branch that rarely
     // runs.
-    let unread = matches!(read, crate::facts::Look::CouldNotLook);
-    let pinned = match (&read, root) {
+    let unread = !by_path && matches!(read, crate::facts::Look::CouldNotLook);
+    let pinned = match (&read, pin_root) {
         (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
         _ => read,
     };
-    let path = std::env::var_os("PATH");
-    let extensions = executable_extensions(std::env::var_os("PATHEXT").as_deref());
+    let path = cache.env().var("PATH").map(std::ffi::OsString::from);
+    let extensions = executable_extensions(
+        cache
+            .env()
+            .var("PATHEXT")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    );
     // THE IMAGE THAT ASKS, for rung -1 (CLOUD-2386). `ok()` rather than a
     // refusal: an unreadable `/proc` is a fact about this process, not about the
     // row, and the ladder then decides exactly as it did before the rung existed.
@@ -12348,17 +9166,33 @@ fn spawn_resolving_pinned<T>(
     // judge stub, a sweep row — never `batten` — and a readlink of
     // `/proc/self/exe` plus its allocation on every one of them buys a branch
     // that rarely runs.
+    // The image an in-process case named ([`crate::own_image::run_as`]), never the
+    // test harness `current_exe` would name there.
     let running = is_own_image(program)
-        .then(std::env::current_exe)
+        .then(crate::own_image::running_image)
         .and_then(Result::ok);
     let mut spawn = spawn;
+    // OUTSIDE THE PINNED TOOLCHAIN, A TOOLCHAIN PROGRAM RUNS UNDER IT
+    // (CLOUD-2904), even where the ambient `PATH` finds it: rustup's proxy,
+    // chosen by `RUSTUP_TOOLCHAIN`, is found bare and runs another release.
+    // Through rustup's own `run`, never the pin's runner: batten work is never
+    // routed through it.
+    if let Some(root) = root
+        && (toolchain.outside)(&cache.env(), root)
+        && let Some((runner, prefix)) = (toolchain.routed)(root, program)
+    {
+        let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
+        if let Ok(ok) = spawn(runner, &prefix) {
+            return Ok(ok);
+        }
+    }
     let first = spawn_resolving_on_image(
+        (&cache.env(), &pinned),
         path.as_deref(),
         root,
         running.as_deref(),
         program,
         &extensions,
-        &pinned,
         &mut spawn,
     );
 
@@ -12395,6 +9229,7 @@ fn spawn_resolving_pinned<T>(
             // re-offering the image would spawn a file that just declined to
             // run (CLOUD-2386).
             return spawn_resolving_on(
+                &cache.env(),
                 path.as_deref(),
                 root.into(),
                 program,
@@ -12423,6 +9258,7 @@ fn spawn_resolving_pinned<T>(
 /// rung -1 has already had its turn by then. Keeping this arity also keeps every
 /// case written against it running unmodified.
 fn spawn_resolving_on<T>(
+    env: &batten_ambient::host::HostEnv,
     path: Option<&std::ffi::OsStr>,
     root: Option<&Path>,
     program: &str,
@@ -12430,7 +9266,7 @@ fn spawn_resolving_on<T>(
     pinned: &crate::pinned::PinnedFacts,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    spawn_resolving_on_image(path, root, None, program, extensions, pinned, spawn)
+    spawn_resolving_on_image((env, pinned), path, root, None, program, extensions, spawn)
 }
 
 /// Whether a declared program names this engine, and so resolves to the running
@@ -12465,12 +9301,12 @@ fn image_unusable(error: &std::io::Error) -> bool {
 /// [`spawn_resolving_on`], plus the image that asked — the full ladder, rung -1
 /// included.
 fn spawn_resolving_on_image<T>(
+    (env, pinned): (&batten_ambient::host::HostEnv, &crate::pinned::PinnedFacts),
     path: Option<&std::ffi::OsStr>,
     root: Option<&Path>,
     running: Option<&Path>,
     program: &str,
     extensions: &[String],
-    pinned: &crate::pinned::PinnedFacts,
     mut spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     // RUNG -1: A DECLARED `batten` IS THE ENGINE ASKING ITSELF, SO THE ENGINE
@@ -12550,11 +9386,12 @@ fn spawn_resolving_on_image<T>(
     // launch and contributed nothing. A merge-conflict gate that silently never
     // ran, and `doctor` could say only that SOME declared program was missing.
     //
-    // REWRITTEN RATHER THAN REFUSED, which is the whole point: a config row names
-    // the tool it means, the boundary resolves how to reach it, and no author has
-    // to know that the answer is spelled through a runner. A gate refusing the
-    // direct spelling would put that knowledge back on every author and every
-    // consumer, for a problem the engine can simply solve.
+    // REFUSED WITH A POINTER, NEVER ROUTED THROUGH THE PIN'S RUNNER (CLOUD-2904,
+    // the owner's ruling: batten work is never routed through it). It was once
+    // rewritten to the runner so no author need know how to reach the tool; that
+    // spawn stat'ed the runner's whole install store per process, and a gate's
+    // program is now found on `PATH` or named missing, with where the pin keeps
+    // it, so the fix is the caller's environment and never a hidden detour.
     //
     // Could-not-look falls straight through to the ladder below. A pin that
     // cannot be read is not evidence the program is unpinned, and refusing on it
@@ -12578,20 +9415,16 @@ fn spawn_resolving_on_image<T>(
     // like contention. A gate cannot be stubbed if the boundary refuses to be
     // told what to run.
     //
-    // Nothing the rung was built for is given up. A pinned program `PATH` cannot
-    // see still reaches the mediator here; a pinned program `PATH` CAN see is
-    // found by the next rung, which is either the pin's own shim or the override
-    // the caller composed — and both are the answer that caller asked for.
+    // A pinned program `PATH` cannot see is refused here, naming it and the
+    // pin's install store; a pinned program `PATH` CAN see is found by the next
+    // rung, which is either the pin's own shim or the override the caller
+    // composed — and both are the answer that caller asked for.
     if matches!(pinned, crate::facts::Look::Is(programs) if programs.contains(program))
         && path
             .and_then(|path| lookup_on(program, path, extensions))
             .is_none()
     {
-        let (mediator, prefix) = crate::pinned::mediated(program);
-        let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
-        if let Ok(ok) = spawn(mediator, &prefix) {
-            return Ok(ok);
-        }
+        return Err(pinned_off_path(env, program));
     }
 
     let first = match spawn(program, &[]) {
@@ -12673,6 +9506,7 @@ fn spawn_resolving_on_image<T>(
 /// *config* error (exit `1`), never a silent pass — the failure mode that would
 /// turn a broken gate into a false green.
 fn run_once(
+    cache: &crate::config::ParseCache,
     rule: &Rule,
     root: &Path,
     program: &str,
@@ -12692,24 +9526,13 @@ fn run_once(
     // The predicate is the exit code alone; the command's own streams are not
     // parsed for meaning (CLOUD-93) and are not surfaced here — a bounded,
     // pointer-only drain is the advisory subsystem's job (CLOUD-82).
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: a `command` rule IS a consumer's checker program, which is why the kind carries ambient authority and `RuleKind::scopes` keeps it off the mediated call entirely (CLOUD-763)"
-    )]
-    let spawn = |program: &str, args: &[&str], extra: &[&str]| {
-        std::process::Command::new(program)
-            .args(extra)
-            .args(args)
-            .current_dir(root)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-    };
+    let spawn =
+        |program: &str, args: &[&str], extra: &[&str]| quiet_status(root, program, extra, args);
 
     // CLOUD-617's whole resolution, shared with `secrets` and `judge` rather
     // than restated here — the two Windows refusals and the order they compose
     // in are one decision, and this kind is not the one that gets to own it.
-    let status = spawn_resolving(Some(root), program, |program, extra| {
+    let status = spawn_resolving(cache, Some(root), program, |program, extra| {
         spawn(program, &expanded, extra)
     });
 
@@ -12781,10 +9604,7 @@ fn run_once(
 pub fn any_blocking(findings: &[Finding], fail_on_warning: bool, rules: &[Rule]) -> bool {
     findings.iter().any(|finding| {
         decidability_of(finding, rules).may_block()
-            && severity::promote(
-                severity::row_for_rule(finding.severity).report,
-                fail_on_warning,
-            ) == ReportLevel::Fail
+            && severity::report_for(finding.severity, fail_on_warning) == ReportLevel::Fail
     })
 }
 
@@ -12890,11 +9710,12 @@ impl Matcher {
 /// the *line* loop because "`Regex::new` is the expensive half". It was right
 /// about the cost and stopped one loop short; the expression is a property of the
 /// ROW, so it is compiled where the row is.
-fn forbid_in_files(
+fn forbid_in_files_counted(
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     paths: &[&String],
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
     // Compiled once per RULE, never per file and never per line.
     //
@@ -12908,7 +9729,10 @@ fn forbid_in_files(
     let mode = span_mode(rule);
     for rel_path in paths {
         let rel_path = rel_path.as_str();
-        let contents = match fs::read(root.join(rel_path)) {
+        let contents = match fs
+            .open(&root.join(rel_path))
+            .and_then(crate::fsio::stream::whole_bytes_of)
+        {
             Ok(bytes) => bytes,
             // A path the walk listed and the read cannot find is a tree that
             // moved under us, not a finding — the same silence as before, per
@@ -12916,7 +9740,7 @@ fn forbid_in_files(
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err.into()),
         };
-        count_read(contents.len());
+        reads.count(contents.len());
         let Ok(text) = String::from_utf8(contents) else {
             continue;
         };
@@ -12972,12 +9796,14 @@ fn forbid_in_files(
 /// so the value read is compared and discarded, never reported. The node path is
 /// the consumer's own config text and is what a reader needs to find the row
 /// again; the value at it is the thing that must not travel.
-fn document_in_file(
+fn document_in_file_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
     rel_path: &str,
     derived: &BTreeMap<String, crate::facts::Look<String>>,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
     // `validate` has already refused a row missing either column, so both are
     // defence in depth on the same reading `forbid_in_file` applies.
@@ -13009,7 +9835,14 @@ fn document_in_file(
     // `Ok(())`, but EACCES/EISDIR is now a could-not-look FINDING rather than
     // `Err` → exit 3. A gate that cannot look reports; it does not abort the
     // run it was one row of.
-    let outcome = acquire(root, rel_path, Some(Want::Parsed(format)));
+    let outcome = acquire_counted(
+        stores,
+        fs,
+        root,
+        rel_path,
+        Some(Want::Parsed(format)),
+        reads,
+    );
     // One arm per acquisition outcome, wildcard-free, so a new `NotAcquired`
     // cause or a new `Acquired` shape has to be decided here rather than
     // defaulting to silence. Two of the arms report the same reason today for
@@ -13050,7 +9883,7 @@ fn document_in_file(
         // Unreachable: this site always asks for `Want::Parsed`. Arms rather
         // than a wildcard so a caller that ever asks for lines or call sites
         // here has to decide what a node path means over them.
-        Acquired::Lines(_) | Acquired::Invocations(_) | Acquired::Uses(_) => {
+        Acquired::Lines(_) | Acquired::Invocations(_) | Acquired::Units(_) | Acquired::Uses(_) => {
             Some(DOCUMENT_UNREADABLE)
         }
         Acquired::Parsed(document) => match document.at(node_path) {
@@ -13123,11 +9956,12 @@ const REGISTER_MALFORMED: &str = "register-cell-malformed";
 /// Could-not-look is reported, never read as an empty set: a register whose
 /// declared paths match nothing, or whose witness will not parse, is one
 /// finding under [`DOCUMENT_UNREADABLE`] at the path that could not be read.
-fn reference_rule(
+fn reference_rule_counted(
+    stores: &dyn batten_facts::unit_store::Stores,
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<Option<NotObserved>> {
     use crate::register::{self, Built, Refusal, Witness};
     let Some(cites) = rule.cites.as_ref() else {
@@ -13135,7 +9969,9 @@ fn reference_rule(
     };
     let register_inputs = RegisterInputs {
         files: inputs.files,
+        fs: inputs.fs,
         patterns: &inputs.tables.patterns,
+        reads,
     };
     let build = |id: &str| -> anyhow::Result<Built> {
         let declared = inputs
@@ -13149,7 +9985,7 @@ fn reference_rule(
                     rule.id
                 ))
             })?;
-        build_register(declared, root, &register_inputs)
+        build_register(stores, declared, root, &register_inputs)
     };
     let target = build(&cites.register)?;
     let within = cites.within.as_deref().map(build).transpose()?;
@@ -13165,7 +10001,15 @@ fn reference_rule(
         })?),
     };
 
-    let Some(citations) = gather_citations(rule, cites, root, inputs, &register_inputs, findings)?
+    let Some(citations) = gather_citations(
+        stores,
+        rule,
+        cites,
+        root,
+        inputs,
+        &register_inputs,
+        findings,
+    )?
     else {
         return Ok(Some(NotObserved::RuleSkipped));
     };
@@ -13225,6 +10069,7 @@ fn reference_rule(
 /// document the frontmatter citer cannot parse is a could-not-look finding
 /// pushed onto `findings`, beside whatever else resolves.
 fn gather_citations(
+    stores: &dyn batten_facts::unit_store::Stores,
     rule: &Rule,
     cites: &crate::register::Cites,
     root: &Path,
@@ -13250,7 +10095,14 @@ fn gather_citations(
             })?;
         let column = cites.column.unwrap_or(1).saturating_sub(1);
         for path in register_paths(declared, register_inputs)? {
-            let Acquired::Lines(lines) = acquire(root, &path, Some(Want::Lines)) else {
+            let Acquired::Lines(lines) = acquire_counted(
+                stores,
+                inputs.fs,
+                root,
+                &path,
+                Some(Want::Lines),
+                register_inputs.reads,
+            ) else {
                 continue;
             };
             for (line, row) in register::keyed_rows(&declared.source, &lines) {
@@ -13273,7 +10125,14 @@ fn gather_citations(
         if let Some(pattern) = rule.regex.as_deref() {
             let re = regex::Regex::new(pattern)?;
             for path in matched {
-                let Acquired::Lines(lines) = acquire(root, path, Some(Want::Lines)) else {
+                let Acquired::Lines(lines) = acquire_counted(
+                    stores,
+                    inputs.fs,
+                    root,
+                    path,
+                    Some(Want::Lines),
+                    register_inputs.reads,
+                ) else {
                     continue;
                 };
                 for (index, text) in lines.iter().enumerate() {
@@ -13287,7 +10146,14 @@ fn gather_citations(
             }
         } else if let (Some(format), Some(node)) = (rule.format, rule.node.as_deref()) {
             for path in matched {
-                match acquire(root, path, Some(Want::Parsed(format))) {
+                match acquire_counted(
+                    stores,
+                    inputs.fs,
+                    root,
+                    path,
+                    Some(Want::Parsed(format)),
+                    register_inputs.reads,
+                ) {
                     Acquired::Parsed(doc) => {
                         for value in register::scalars(&doc, node) {
                             push_tokens(&mut citations, cites, path, None, &value);
@@ -13342,7 +10208,11 @@ fn push_tokens(
 /// registers before a run's [`RunInputs`] exists.
 struct RegisterInputs<'a> {
     files: &'a [String],
-    patterns: &'a BTreeMap<String, regex::Regex>,
+    /// The run's filesystem, which every register document is acquired through.
+    fs: &'a dyn crate::fsio::files::Files,
+    patterns: &'a crate::pattern::CompiledPatterns,
+    /// What these reads count into: the judged rule's, else the walk's own.
+    reads: &'a Reads<'a>,
 }
 
 /// Every tracked path one of `declared`'s globs selects, unioned, in order.
@@ -13364,6 +10234,7 @@ fn register_paths(
 
 /// Build one declared register from the tracked tree.
 fn build_register(
+    stores: &dyn batten_facts::unit_store::Stores,
     declared: &crate::register::DeclaredRegister,
     root: &Path,
     inputs: &RegisterInputs<'_>,
@@ -13374,17 +10245,29 @@ fn build_register(
     let mut docs: Vec<(String, Option<crate::facts::Node>)> = Vec::new();
     for path in &paths {
         match &declared.source {
-            Source::Table { .. } => match acquire(root, path, Some(Want::Lines)) {
-                Acquired::Lines(text) => lines.push((path.clone(), text)),
-                _ => {
-                    return Ok(crate::register::Built::CouldNotLook { at: path.clone() });
+            Source::Table { .. } => {
+                match acquire_counted(
+                    stores,
+                    inputs.fs,
+                    root,
+                    path,
+                    Some(Want::Lines),
+                    inputs.reads,
+                ) {
+                    Acquired::Lines(text) => lines.push((path.clone(), text)),
+                    _ => {
+                        return Ok(crate::register::Built::CouldNotLook { at: path.clone() });
+                    }
                 }
-            },
+            }
             Source::Documents { .. } => {
-                let parsed = match acquire(
+                let parsed = match acquire_counted(
+                    stores,
+                    inputs.fs,
                     root,
                     path,
                     Some(Want::Parsed(crate::facts::Format::Markdown)),
+                    inputs.reads,
                 ) {
                     Acquired::Parsed(node) => Some(node),
                     _ => None,
@@ -13422,15 +10305,25 @@ fn build_register(
 /// document for one. Each walk reads frontmatter through [`acquire`], the one
 /// acquisition, and only for the nodes it visits.
 fn walk_traversals(
+    census: &RuleCensus,
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
     vocabulary: crate::policy::Vocabulary<'_>,
     root: &Path,
     files: &[String],
-    patterns: &BTreeMap<String, regex::Regex>,
-) -> anyhow::Result<serde_json::Value> {
+    patterns: &crate::pattern::CompiledPatterns,
+) -> anyhow::Result<batten_facts::json::Value> {
     if vocabulary.traversals.is_empty() {
-        return Ok(serde_json::Value::Null);
+        return Ok(batten_facts::json::Value::Null);
     }
-    let inputs_for_registers = RegisterInputs { files, patterns };
+    // The walk's own reads: no rule is judged yet, so they count in the run.
+    let reads = Reads::counting(census);
+    let inputs_for_registers = RegisterInputs {
+        files,
+        fs,
+        patterns,
+        reads: &reads,
+    };
     // Every register a walk names, as a terminal or as an edge target, built
     // ONCE. One set rather than two branches: cargo-mutants showed each
     // branch could be broken while the other covered for it.
@@ -13457,11 +10350,14 @@ fn walk_traversals(
             })?;
         registers.insert(
             id.to_owned(),
-            build_register(declared, root, &inputs_for_registers)?,
+            build_register(stores, declared, root, &inputs_for_registers)?,
         );
     }
     let read = |path: &str, field: &str| -> crate::traversal::Read {
         match acquire(
+            census,
+            stores,
+            fs,
             root,
             path,
             Some(Want::Parsed(crate::facts::Format::Markdown)),
@@ -13477,7 +10373,7 @@ fn walk_traversals(
     };
     let is_key =
         |register: &str, key: &str| -> Option<bool> { registers.get(register)?.contains(key) };
-    let mut out = serde_json::Map::new();
+    let mut out = batten_facts::json::Map::new();
     for row in vocabulary.traversals {
         let select = |glob: &str| -> anyhow::Result<Vec<String>> {
             let set = PathSet::selecting(&row.id, glob, &[])?;
@@ -13499,14 +10395,14 @@ fn walk_traversals(
             }
             None => vec![row.seed.clone()],
         };
-        let mut answers = serde_json::Map::new();
+        let mut answers = batten_facts::json::Map::new();
         for seed in seeds {
             let outcome = row.compiled_from(&seed).run(&graph);
             answers.insert(seed, crate::traversal::answer(&outcome));
         }
-        out.insert(row.id.clone(), serde_json::Value::Object(answers));
+        out.insert(row.id.clone(), batten_facts::json::Value::Object(answers));
     }
-    Ok(serde_json::Value::Object(out))
+    Ok(batten_facts::json::Value::Object(out))
 }
 
 fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::Result<Finding> {
@@ -13548,6 +10444,9 @@ fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::
 /// node is absent, or whose own input could not be resolved yields
 /// [`crate::facts::Look::CouldNotLook`] — never a value that reads as agreement.
 fn resolve_derived(
+    census: &RuleCensus,
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     files: &[String],
@@ -13570,7 +10469,10 @@ fn resolve_derived(
             {
                 continue;
             }
-            resolved.insert(name.to_owned(), derive_one(rule, root, files));
+            resolved.insert(
+                name.to_owned(),
+                derive_one(census, stores, fs, rule, root, files),
+            );
             advanced = true;
         }
         if !advanced {
@@ -13581,7 +10483,14 @@ fn resolve_derived(
 }
 
 /// The value one deriving row publishes: the scalar at its node, three-valued.
-fn derive_one(rule: &Rule, root: &Path, files: &[String]) -> crate::facts::Look<String> {
+fn derive_one(
+    census: &RuleCensus,
+    stores: &dyn batten_facts::unit_store::Stores,
+    fs: &dyn crate::fsio::files::Files,
+    rule: &Rule,
+    root: &Path,
+    files: &[String],
+) -> crate::facts::Look<String> {
     use crate::facts::Look;
     let (Some(format), Some(node_path), Some(glob)) =
         (rule.format, rule.node.as_deref(), rule.glob.as_deref())
@@ -13611,13 +10520,15 @@ fn derive_one(rule: &Rule, root: &Path, files: &[String]) -> crate::facts::Look<
     // fail to acquire was already `CouldNotLook` here, and still is. What moves
     // is that the four causes are now *stated* in one place rather than three
     // `let ... else` arms that happened to agree.
-    match acquire(root, path, Some(Want::Parsed(format))) {
+    match acquire(census, stores, fs, root, path, Some(Want::Parsed(format))) {
         // Unreachable: this site always asks for `Want::Parsed`. An arm rather
         // than a wildcard, so a caller that ever asks for lines here has to
         // decide what a node path means over them.
-        Acquired::No(_) | Acquired::Lines(_) | Acquired::Invocations(_) | Acquired::Uses(_) => {
-            Look::CouldNotLook
-        }
+        Acquired::No(_)
+        | Acquired::Lines(_)
+        | Acquired::Invocations(_)
+        | Acquired::Units(_)
+        | Acquired::Uses(_) => Look::CouldNotLook,
         Acquired::Parsed(document) => match document.at(node_path) {
             Look::Is(node) => match node.scalar() {
                 Some(value) => Look::Is(value),
@@ -13661,354 +10572,13 @@ pub const DECLARED_ACQUISITION: &str = "(declared documents)";
 /// on.
 const DOCUMENT_NO_DOCUMENT: &str = "no-document";
 
-/// The entry whose presence makes a directory a repository of its own — git's
-/// own boundary marker, and therefore the one this crate reads.
-///
-/// It is a *directory* in a plain clone and a *file* in a submodule or a linked
-/// worktree, which is why presence is what is tested and never the kind.
-pub const NESTED_REPOSITORY_MARKER: &str = ".git";
-
-/// Every file under `root`, as sorted repo-relative `/`-separated paths — the
-/// one tree walk the crate has.
-///
-/// Sorted, so any pass over it is deterministic (§6), and `.git` is skipped:
-/// the object store is never policy input. A second walker would be a second
-/// answer to "what does Batten look at", which is the divergence
-/// [`crate::markers`] reuses this to avoid.
-///
-/// # Ignored files are not policy input (CLOUD-214)
-///
-/// The walk is the [`ignore`] crate's — ripgrep's — so "which files does this
-/// repository consider its own" is answered by the `.gitignore` the contributors
-/// already maintain rather than by a second list here. Adopted, not rebuilt:
-/// nested `.gitignore` files, negations, and `.git/info/exclude` all come with
-/// it, and none of them is this crate's to re-implement.
-///
-/// The measurement that decided it, on this repository after one `cargo build`:
-/// the hand-rolled walk yielded **9221** paths, of which **8891 (96%)** were
-/// ignored build output under `target/` and only 330 were the repository's own.
-/// A `forbid` rule was one broad glob away from reporting findings against
-/// compiler artifacts, and every rule paid to walk them.
-///
-/// Two settings are load-bearing and pinned by tests rather than left to the
-/// crate's defaults:
-///
-/// * **Hidden entries are walked** (`hidden(false)`). `ignore` skips dotfiles by
-///   default, which would silently drop `.github/`, `.serena/` and `.claude/` —
-///   three directories this repository's committed rules select outright, so the
-///   default would turn live gates into dead ones with no diagnostic.
-/// * **Ignore files are honoured, `require_git` off.** A fixture that is not a
-///   git repository still reads its own `.gitignore`, so the selection does not
-///   change shape depending on whether git happens to be initialised.
-///
-/// # The selection stops at a nested repository (CLOUD-328)
-///
-/// A directory carrying [`NESTED_REPOSITORY_MARKER`] is a repository of its
-/// own, and this walk does not enter it. **This is the single statement of
-/// which files a glob selects, and the base-rev half of a ratchet
-/// ([`crate::git::count_at_rev`]) reads the same rule** — it skips gitlink
-/// entries — so the two halves select the same set by construction rather than
-/// by a consumer's care with globs.
-///
-/// Without it the two disagree, and the direction is the dangerous one: a
-/// `non_decreasing` row whose glob spans a submodule sits permanently above a
-/// base that counted one gitlink, so no deletion could ever pull it back under
-/// and **the gate cannot fail**. Measured on this repository at the commit that
-/// raised CLOUD-328: base 637 against working 1404, a fixed `+767` in a tree
-/// where nothing had been added.
-///
-/// It is not a ratchet-only property, because this is not a ratchet-only
-/// walker: it is also what stops a `forbid` rule reporting findings against
-/// vendored third-party code, and a `budget` or a marker scan from measuring a
-/// checkout that is not this one. The rule is stated in git's terms rather than
-/// as a submodule list precisely so a linked worktree — `.claude/worktrees/`,
-/// where agents work — is bounded by the same reading.
-///
-/// `root` itself is never a boundary: it carries the marker by definition, and
-/// only *descended* directories are tested.
-///
-/// # Errors
-///
-/// An I/O failure while walking propagates as an internal error (→ exit `3`).
-pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
-    let root = root.to_path_buf();
-    let mut walker = ignore::WalkBuilder::new(&root);
-    walker
-        // Dotfiles are ordinary policy input here; see the doc comment.
-        .hidden(false)
-        // A `.gitignore` means what it says whether or not `git init` has run,
-        // so the selection does not change shape under a fixture.
-        .require_git(false)
-        // The repository's own ignore surface, and only it. A developer's global
-        // excludes are a property of their machine, not of this repository, and
-        // a gate whose file set varies per workstation is not one gate.
-        .git_global(false)
-        .git_ignore(true)
-        .git_exclude(true)
-        .parents(false)
-        // One filesystem: a walk that follows a mount out of the repository is
-        // measuring somebody else's disk.
-        .same_file_system(true)
-        .follow_links(false);
-    // The CLOUD-328 boundary, restated on the adopted walker. `ignore` skips the
-    // root's own `.git` but knows nothing about a nested repository, so the rule
-    // this crate states has to be applied here or it would be silently dropped
-    // by the very change that adopts a better walk. `tests/submodule.rs` is what
-    // catches that, and it is why those assertions landed first.
-    let boundary = root.clone();
-    walker.filter_entry(move |entry| {
-        if entry.file_type().is_some_and(|kind| !kind.is_dir()) {
-            return true;
-        }
-        // The object store is never policy input, and this skip cannot be left
-        // to the walker: `ignore` excludes `.git` as a *hidden* entry, and
-        // `hidden(false)` above — which this repository's own rules require, to
-        // reach `.github/` and `.serena/` — switches that off along with it.
-        // Dropping it would put every blob, ref and hook body into the file set.
-        if entry.file_name() == std::ffi::OsStr::new(NESTED_REPOSITORY_MARKER) {
-            return false;
-        }
-        // `root` carries the marker by definition; testing it would empty every
-        // walk, so only descended directories are judged.
-        if entry.path() == boundary {
-            return true;
-        }
-        !entry.path().join(NESTED_REPOSITORY_MARKER).exists()
-    });
-
-    let mut files = Vec::new();
-    for entry in walker.build() {
-        let entry = entry?;
-        // Directories, and the root itself, are not files; a symlink is not
-        // followed, so it never contributes a path outside the tree.
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        if let Ok(rel) = entry.path().strip_prefix(&root) {
-            files.push(rel_to_slash(rel));
-        }
-    }
-    // `ignore` yields in directory order; §6 byte-stability is this sort.
-    files.sort();
-    Ok(files)
-}
-
-/// Render a relative path with `/` separators, so globbing and output are
-/// identical across platforms (§6 byte-stability spans OSes).
-fn rel_to_slash(rel: &Path) -> String {
-    rel.components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// The marker that turns a glob into an exclude inside an ordered
-/// include/exclude list: gitignore's `!` prefix, so a reader who knows one knows
-/// the other.
-const EXCLUDE_PREFIX: char = '!';
-
-/// One glob evaluator over repo-relative, `/`-separated paths.
-///
-/// A set answers exactly one question — *is this path a member?* — from its own
-/// list and nothing else. Two sets built from two lists share no state, so
-/// membership in each is computed independently (CLOUD-37). That independence is
-/// the whole point: `scope`, `protected` and `unlanded` overlap in practice but
-/// are not the same set, and collapsing them changes policy silently.
-///
-/// **An exclude beats an include.** Membership is `any include matches AND no
-/// exclude matches`, so the outcome does not depend on the order the patterns
-/// were written in — the strongest reading of "excludes win", and the one that
-/// makes evaluation deterministic and order-stable for identical config (§6).
-///
-/// An empty include list makes the set empty. Absent config is *not* read as
-/// "everything": a set that silently defaults to universal membership is a
-/// widening, and widening is the one direction a policy engine may never drift.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathSet {
-    includes: Vec<Selector>,
-    excludes: Vec<Selector>,
-}
-
-impl PathSet {
-    /// The set that contains nothing.
-    ///
-    /// Spelled out rather than derived as `Default`, because the safe empty value
-    /// and the *obvious* one point in opposite directions here: an absent list
-    /// must mean "no paths", never "all paths", and a `Default` impl is exactly
-    /// the thing a future caller reaches for without reading which way it went
-    /// (see the type's own doc comment). [`PathSet::contains`] needs at least one
-    /// matching include, so this matches nothing by construction.
-    #[must_use]
-    pub const fn empty() -> Self {
-        PathSet {
-            includes: Vec::new(),
-            excludes: Vec::new(),
-        }
-    }
-
-    /// Whether this set can match anything.
-    ///
-    /// A set with no includes contains nothing, so a caller can skip the work of
-    /// even asking. Excludes alone cannot make a set non-empty — they only
-    /// subtract.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.includes.is_empty()
-    }
-}
-
-impl PathSet {
-    /// Build the ordered include/exclude set the `scope` key declares: a plain
-    /// glob includes, a `!`-prefixed glob excludes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a `!` with no glob after it —
-    /// an exclude that excludes nothing is a typo, not an empty instruction —
-    /// and for a glob that does not compile, which is refused here rather than
-    /// silently narrowing the set to nothing.
-    pub fn scope(patterns: &[String]) -> anyhow::Result<Self> {
-        let mut set = PathSet {
-            includes: Vec::new(),
-            excludes: Vec::new(),
-        };
-        for pattern in patterns {
-            match pattern.strip_prefix(EXCLUDE_PREFIX) {
-                Some("") => {
-                    return Err(UsageError::raise(
-                        "scope: `!` must be followed by a glob".to_owned(),
-                    ));
-                }
-                Some(rest) => set.excludes.push(Selector::new(rest)?),
-                None => set.includes.push(Selector::new(pattern)?),
-            }
-        }
-        Ok(set)
-    }
-
-    /// The set one tree-scoped rule selects: its `glob` as the sole include, its
-    /// `exclude_paths` as excludes (CLOUD-883).
-    ///
-    /// Built here rather than as a bare [`Selector`] so a rule's selection gets
-    /// this type's stated semantics for free — an exclude beats an include, and
-    /// the answer does not depend on the order the author wrote the patterns in.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a glob that does not compile, and
-    /// for a `!`-prefixed exclusion. The second is the load-bearing refusal: this
-    /// column is ALREADY the negative half, so a `!` here is a double negative
-    /// that reads as re-inclusion — the one direction that would widen the
-    /// selection past what `glob` names, which is what this type's own doc says a
-    /// policy engine may never drift towards.
-    pub fn selecting(rule: &str, glob: &str, exclude_paths: &[String]) -> anyhow::Result<Self> {
-        let mut set = PathSet {
-            includes: vec![Selector::new(glob)?],
-            excludes: Vec::with_capacity(exclude_paths.len()),
-        };
-        for pattern in exclude_paths {
-            if pattern.starts_with(EXCLUDE_PREFIX) {
-                return Err(UsageError::raise(format!(
-                    "rule {rule}: `exclude_paths` entry `{pattern}` starts with `!`, and this \
-                     column is already the exclusion — a `!` here reads as re-including what \
-                     `glob` selected, which widens the rule past what its author wrote"
-                )));
-            }
-            if pattern.trim().is_empty() {
-                return Err(UsageError::raise(format!(
-                    "rule {rule}: `exclude_paths` carries an empty entry, which excludes nothing \
-                     while reading as a narrowing"
-                )));
-            }
-            set.excludes.push(
-                Selector::new(pattern)
-                    .map_err(|err| UsageError::raise(format!("rule {rule}: {err}")))?,
-            );
-        }
-        Ok(set)
-    }
-
-    /// Build a plain include set from `key`'s list.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a `!`-prefixed entry. Only
-    /// `scope` carries exclude semantics, so a `!` here would either be read as
-    /// a literal glob or silently dropped — and a pattern the author believes
-    /// excludes a path while the engine treats it as an include is precisely the
-    /// silent policy change this issue exists to prevent. Refuse instead. A glob
-    /// that does not compile is refused here too, for the same reason.
-    pub fn includes(key: &str, patterns: &[String]) -> anyhow::Result<Self> {
-        let mut includes = Vec::with_capacity(patterns.len());
-        for pattern in patterns {
-            if pattern.starts_with(EXCLUDE_PREFIX) {
-                return Err(UsageError::raise(format!(
-                    "{key}: `{pattern}` — only `scope` takes `!` excludes; {key} is a plain \
-                     include set"
-                )));
-            }
-            includes.push(
-                Selector::new(pattern).map_err(|err| UsageError::raise(format!("{key}: {err}")))?,
-            );
-        }
-        Ok(PathSet {
-            includes,
-            excludes: Vec::new(),
-        })
-    }
-
-    /// Whether `path` is a member of this set, computed from this set's lists
-    /// alone.
-    #[must_use]
-    pub fn contains(&self, path: &str) -> bool {
-        self.includes.iter().any(|selector| selector.matches(path))
-            && !self.excludes.iter().any(|selector| selector.matches(path))
-    }
-
-    /// Whether `directory` is a member, **or encloses one** (CLOUD-609).
-    ///
-    /// # A second question over the same lists, and it gets its own name
-    ///
-    /// `dir/**` requires at least one component after the separator, so `dir` is
-    /// not a member of it. Every mutating verb aimed at a guarded DIRECTORY was
-    /// therefore allowed while the same verb naming a file inside it denied:
-    /// `cp /tmp/draft.md .serena/memories/` passed, which is the exact shape the
-    /// retiring `memory-guard-check` existed for — it matched by substring, so
-    /// the CLOUD-312 port lost the coverage rather than the gate being designed
-    /// without it.
-    ///
-    /// **[`PathSet::contains`] is deliberately untouched.** `scope` and
-    /// `unlanded` are answers about FILES, and a rule selecting a directory
-    /// would select nothing to inspect, so widening membership would change two
-    /// callers that never asked this question — and it would look like nothing
-    /// in the diff. That is why this is a named method rather than a quiet
-    /// broadening, and why the only caller is `hook::protects`.
-    ///
-    /// # Decided over the declared PATTERNS, never over a probe path
-    ///
-    /// A synthetic path under `directory` matched against the set would answer
-    /// for `dir/**` and get `dir/*.md` wrong, and any sentinel component can
-    /// collide with an exclude. The exact question is a string one: does a
-    /// protected pattern's literal head sit inside this directory? `dir/**`,
-    /// `dir/*.md` and `dir/sub/x` all begin `dir/`; `dirty/**` does not, which is
-    /// what the separator in the comparison buys.
-    ///
-    /// Excludes subtract from membership, as always, and cannot manufacture
-    /// enclosure: a set whose only include is excluded still encloses whatever
-    /// its include names, because the exclude speaks about a path rather than
-    /// about the directory above it. That is the under-denying direction and the
-    /// sanctioned one.
-    #[must_use]
-    pub fn encloses(&self, directory: &str) -> bool {
-        if self.contains(directory) {
-            return true;
-        }
-        let prefix = format!("{}/", directory.trim_end_matches('/'));
-        self.includes
-            .iter()
-            .any(|selector| selector.pattern().starts_with(&prefix))
-    }
-}
+// The tree walk and its boundary marker live in `git`, and the glob in the
+// `selector` leaf (CLOUD-2789), so `git` reads the tree without reaching up
+// into `rules`.
+#[cfg(test)]
+use crate::git::tree_files;
+use crate::path_set::PathSet;
+use crate::selector::Selector;
 
 /// The three sets Batten's policy is defined over, each parsed from its own list
 /// in `batten.toml` (CLOUD-37).
@@ -14033,132 +10603,204 @@ impl Sets {
     ///
     /// Returns a [`UsageError`] (→ exit `1`) when a list is malformed — a bare
     /// `!` in `scope`, or a `!` entry in an include-only key.
-    pub fn from_config(config: &crate::config::Config) -> anyhow::Result<Self> {
+    pub fn from_config(config: &crate::config_model::Config) -> anyhow::Result<Self> {
         Ok(Sets {
-            scope: PathSet::scope(&config.scope)?,
-            protected: PathSet::includes("protected", &config.protected)?,
-            unlanded: PathSet::includes("unlanded", &config.unlanded)?,
+            scope: PathSet::scope(config.scope())?,
+            protected: PathSet::includes("protected", config.protected())?,
+            unlanded: PathSet::includes("unlanded", config.unlanded())?,
         })
     }
 }
 
-/// One compiled glob, matched against repo-relative `/`-separated paths
-/// (CLOUD-214).
-///
-/// [`globset`] rather than a hand-rolled matcher: the replaced one backtracked
-/// over every `**` split point — exponential on a pattern with several — and
-/// knew only `*`, `?` and `**`, so a consumer had no character classes, no
-/// braces and no way to say "not this". Adopting the matcher ripgrep already
-/// ships is the wrap-don't-rebuild directive applied to the one thing every rule
-/// runs through.
-///
-/// **Compiled once, matched many.** A pattern is parsed when the rule loads, not
-/// once per candidate path, which is what keeps the selection linear in the size
-/// of the tree rather than in tree × pattern-length.
-///
-/// # Semantics, pinned rather than inherited
-///
-/// `literal_separator(true)` is the one non-default setting and it is
-/// load-bearing: without it `*` crosses `/`, so `*.rs` would select every Rust
-/// file at every depth and a rule scoped to one directory would silently widen.
-/// Widening is the single direction a policy engine may never drift, and
-/// [`tests::glob_semantics_are_pinned_at_the_shipped_patterns`] is what holds it.
-///
-/// **Parsed at load, compiled at first match** (CLOUD-2315). A malformed glob is
-/// still refused when the rule loads, because parsing is what refuses it; the
-/// regex a match runs is built the first time something asks. The hook loads
-/// ~108 selectors per call and matches a handful, and compiling every one was
-/// 14% of the instructions a warm call ran.
-#[derive(Debug, Clone)]
-pub struct Selector {
-    /// Carries the pattern as written too (`Glob::glob`), so there is no
-    /// second copy of it here.
-    glob: globset::Glob,
-    matcher: std::sync::OnceLock<globset::GlobMatcher>,
+/// `main`'s signatures over a fresh tally (#1276): the counted forms above
+/// take the rule's [`Reads`]; a replayed base case calls these.
+#[cfg(test)]
+fn run_rule(
+    rule: &Rule,
+    root: &Path,
+    inputs: &RunInputs<'_>,
+    findings: &mut Vec<Finding>,
+    classes: &mut BTreeMap<String, String>,
+) -> anyhow::Result<Option<NotObserved>> {
+    run_rule_counted(
+        &batten_facts::unit_store::OnDisk,
+        rule,
+        root,
+        inputs,
+        (findings, &Reads::default()),
+        classes,
+    )
 }
 
-impl Selector {
-    /// Compile `pattern`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for a pattern `globset` cannot
-    /// parse — an unclosed character class, a stray `**` inside a component.
-    /// A malformed glob is bad config, and refusing it at load is what stops it
-    /// reaching a run as a rule that quietly selects nothing.
-    pub fn new(pattern: &str) -> anyhow::Result<Self> {
-        let glob = globset::GlobBuilder::new(pattern)
-            // See the type's doc comment: without this, `*` crosses `/` and
-            // every rule's scope widens.
-            .literal_separator(true)
-            .build()
-            .map_err(|err| UsageError::raise(format!("glob `{pattern}` is not valid: {err}")))?;
-        Ok(Selector {
-            glob,
-            matcher: std::sync::OnceLock::new(),
-        })
-    }
-
-    /// Whether `path` — repo-relative, `/`-separated — is selected.
-    #[must_use]
-    pub fn matches(&self, path: &str) -> bool {
-        self.matcher
-            .get_or_init(|| self.glob.compile_matcher())
-            .is_match(path)
-    }
-
-    /// The pattern this was compiled from, as the consumer wrote it.
-    #[must_use]
-    pub fn pattern(&self) -> &str {
-        self.glob.glob()
-    }
+#[cfg(test)]
+fn claimed_cases(
+    fs: &dyn crate::fsio::files::Files,
+    root: &Path,
+    conserves: &Conserves,
+    files: &[String],
+) -> ClaimedCases {
+    claimed_cases_counted(fs, root, conserves, (files, &Reads::default()))
 }
 
-/// Two selectors are the same selector when they came from the same pattern.
-///
-/// Hand-written because a compiled matcher has no equality of its own, and
-/// stated over the pattern rather than derived so the compiled form stays an
-/// implementation detail: a [`PathSet`] comparison is a comparison of the
-/// config that built it.
-impl PartialEq for Selector {
-    fn eq(&self, other: &Self) -> bool {
-        self.pattern() == other.pattern()
-    }
+#[cfg(test)]
+fn forbid_in_files(
+    fs: &dyn crate::fsio::files::Files,
+    rule: &Rule,
+    root: &Path,
+    paths: &[&String],
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<()> {
+    forbid_in_files_counted(fs, rule, root, paths, (findings, &Reads::default()))
 }
 
-impl Eq for Selector {}
+#[cfg(test)]
+fn document_in_file(
+    fs: &dyn crate::fsio::files::Files,
+    rule: &Rule,
+    root: &Path,
+    rel_path: &str,
+    derived: &BTreeMap<String, crate::facts::Look<String>>,
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<()> {
+    document_in_file_counted(
+        &batten_facts::unit_store::OnDisk,
+        fs,
+        rule,
+        root,
+        rel_path,
+        derived,
+        (findings, &Reads::default()),
+    )
+}
 
-/// Match a `/`-separated glob against a `/`-separated path, compiling the
-/// pattern for this one call.
-///
-/// The convenience form, for a caller holding a single pattern and a single
-/// path. A caller testing many paths against one pattern must build a
-/// [`Selector`] instead — compiling per call is the cost this type exists to
-/// avoid.
-///
-/// A pattern that does not compile matches **nothing**, which is the safe
-/// direction: it can only ever produce fewer findings than the consumer asked
-/// for, never more. It is also unreachable for a rule, because [`Rule::validate`]
-/// refuses a malformed `glob` at load, where the diagnostic names the row.
-#[must_use]
-pub fn glob_match(pattern: &str, path: &str) -> bool {
-    Selector::new(pattern).is_ok_and(|selector| selector.matches(path))
+#[cfg(test)]
+fn reference_rule(
+    rule: &Rule,
+    root: &Path,
+    inputs: &RunInputs<'_>,
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<Option<NotObserved>> {
+    reference_rule_counted(
+        &batten_facts::unit_store::OnDisk,
+        rule,
+        root,
+        inputs,
+        (findings, &Reads::default()),
+    )
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::PathSet;
+    use crate::fsio::files::FilesAt as _;
+    use crate::path_set::PathSet;
+    #[cfg(test)]
+    #[cfg(test)]
+    use crate::rules::RuleExt as _;
+    #[cfg(test)]
+    use crate::rules::RuleKindExt as _;
+
+    /// Fails by: a function's token count read from a slice that does not end
+    /// at `offset + bytes` (`*` for `+`), so a unit past the first byte counts
+    /// another span's tokens or none.
+    #[test]
+    fn a_function_counts_the_tokens_of_its_own_span() {
+        let text = "struct Pad;\n\n\
+                    fn f() {\n    let alpha = 1;\n}\n\
+                    fn g() {\n    let beta = vec![1, 2, 3];\n    let gamma = beta.len();\n}\n";
+        let crate::facts::Look::Is(nodes) = super::rust_units("src/x.rs", text) else {
+            panic!("a rust file is read");
+        };
+        let functions: Vec<&batten_facts::json::Value> =
+            nodes.iter().filter(|node| node["kind"] == "fn").collect();
+        assert_eq!(functions.len(), 2, "{nodes:?}");
+        for node in functions {
+            let offset = usize::try_from(node["offset"].as_u64().unwrap()).unwrap();
+            let bytes = usize::try_from(node["bytes"].as_u64().unwrap()).unwrap();
+            assert!(offset > 1, "the premise: a span past the first byte");
+            assert_eq!(
+                node["counts"]["tokens"],
+                batten_facts::json::json!(crate::o200k::tokens(&text[offset..offset + bytes])),
+                "{node}"
+            );
+        }
+    }
+
+    /// CLOUD-1578 / CLOUD-310: a backend admitted to a verdict must abstain on a
+    /// language it does not own, with `IsNot`, rather than parse it and answer
+    /// (or fail and read as could-not-look). Every routed backend is handed every
+    /// OTHER route's path and must say `IsNot`, and each answers its own.
+    #[test]
+    fn every_unit_backend_abstains_off_its_language() {
+        let samples = [("rs", "pub fn f() {}\n"), ("rego", "package p\n\nx := 1\n")];
+        assert_eq!(
+            UNIT_BACKENDS.len(),
+            samples.len(),
+            "a new route brings its sample"
+        );
+        for (owns, backend, why) in UNIT_BACKENDS {
+            assert!(!why.is_empty(), "the `{owns}` route names its reason");
+            for (extension, text) in samples {
+                let answer = backend(&format!("m.{extension}"), text);
+                if extension == *owns {
+                    assert!(
+                        matches!(answer, crate::facts::Look::Is(_)),
+                        "the `{owns}` backend answers its own language"
+                    );
+                } else {
+                    assert!(
+                        matches!(answer, crate::facts::Look::IsNot),
+                        "the `{owns}` backend abstains on a `.{extension}` path"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The `units` memo round-trips: after one acquisition the entry exists at
+    /// its content address and reads back as the same node list, and a second
+    /// acquisition returns it. Fails by: the memo never written, written under a
+    /// key the read does not use, or the read returning another shape.
+    #[test]
+    fn a_unit_list_is_read_back_from_its_memo() {
+        // ITS OWN STATE ROOT (CLOUD-2936): against the developer's store, the
+        // entry one recording wrote was the one the next read, and ran nothing
+        // that writes it.
+        crate::testing::contain_state(&crate::scratch::scratch("rules-units-memo").join("state"));
+        let text = "pub fn memo_probe(x: u8) -> u8 { x.saturating_add(1) }\n";
+        let first = super::unit_nodes(&batten_facts::unit_store::OnDisk, "memo_probe.rs", text)
+            .expect("a parsed file");
+        // FAILS rather than skips without a state root: a suite host always has
+        // one, and a case that could pass without asserting proves nothing
+        // (`silent_skip.rs`).
+        let dir = super::units_cache().expect("the suite resolves a state root");
+        let at = dir.join(
+            blake3::hash(&[b"rs".as_slice(), b"\0", text.as_bytes()].concat())
+                .to_hex()
+                .as_str(),
+        );
+        let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
+        let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
+            &crate::cache::read(&batten_facts::unit_store::OnDisk, &at, &key)
+                .expect("the entry was written"),
+        )
+        .expect("the entry is the node list");
+        assert_eq!(held, first);
+        assert_eq!(
+            super::unit_nodes(&batten_facts::unit_store::OnDisk, "memo_probe.rs", text),
+            Some(first)
+        );
+    }
 
     /// CLOUD-2075 §7 case 21: a `check` finding labels its rule.
     #[test]
     fn a_check_finding_line_labels_its_rule() {
         use crate::output::Line as _;
-        let finding = super::Finding {
+        let finding = crate::findings::Finding {
             carried: Vec::new(),
             owner: None,
             rule: "r".to_owned(),
-            severity: super::RuleSeverity::Deny,
+            severity: crate::severity::RuleSeverity::Deny,
             path: "src/a.rs".to_owned(),
             line: Some(3),
             identity: crate::identity::StoredIdentity::new(
@@ -14185,7 +10827,7 @@ mod tests {
                 artifact: "CLOUD-1".to_owned(),
             },
         ];
-        let finding = super::Finding {
+        let finding = crate::findings::Finding {
             owner: None,
             rule: "issue file same".to_owned(),
             severity: RuleSeverity::Deny,
@@ -14245,22 +10887,40 @@ mod tests {
 
     // --- one document acquisition (CLOUD-849) --------------------------------
 
-    /// Every `.rs` under `src/`, so the scan is over the crate rather than over
-    /// the file that happens to hold the assertion.
+    /// Every `.rs` under EVERY workspace crate's `src/`, so the scan is over the
+    /// product rather than over the file that happens to hold the assertion.
     ///
-    /// A near-copy of `git.rs`'s own `crate_sources`, which is `#[cfg(test)]`
-    /// and private to that module. Copied rather than hoisted deliberately:
-    /// making it shared would put a test helper on the crate's real surface to
-    /// save fifteen lines, and the two gates it serves are independent.
+    /// The crates are ENUMERATED from the workspace root (CLOUD-2789): this
+    /// walked `crates/batten/src` when that was the whole product, and a second
+    /// document acquisition cut into `batten-base` would have left it silently.
+    ///
+    /// A near-copy of `batten-core` `git.rs`'s own `workspace_sources`, which is
+    /// `#[cfg(test)]` and private to that module. Copied rather than hoisted
+    /// deliberately: making it shared would put a test helper on the crate's
+    /// real surface to save fifteen lines, and the two gates it serves are
+    /// independent.
     fn crate_sources() -> Vec<(std::path::PathBuf, String)> {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("a workspace member sits under `crates/`");
         let mut sources = Vec::new();
         // WALKS THE SUBTREE, not one directory. `read_dir` does not descend, so
         // a `.rs` file under a future `src/<module>/` would never be scanned and
         // the gate would stop holding SILENTLY — the failure mode of every
         // scanner gate. The crate is flat today, which is exactly when this is
         // cheap to get right.
-        let mut pending = vec![src];
+        let mut pending: Vec<std::path::PathBuf> = std::fs::read_dir(crates)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|member| member.join("Cargo.toml").is_file())
+            .map(|member| member.join("src"))
+            .filter(|src| src.is_dir())
+            .collect();
+        assert!(
+            pending.len() > 1,
+            "the workspace walk found {} crate(s); the product is more than one",
+            pending.len()
+        );
         while let Some(dir) = pending.pop() {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -14271,13 +10931,31 @@ mod tests {
                 if path.extension() != Some(std::ffi::OsStr::new("rs")) {
                     continue;
                 }
-                let source = std::fs::read_to_string(&path).unwrap();
+                let source = crate::fsio::stream::source_text(&path).unwrap();
                 sources.push((path, source));
             }
         }
         // `read_dir` order is filesystem-defined; a gate's failure message must
         // not depend on it.
         sources.sort_by(|a, b| a.0.cmp(&b.0));
+        // EVERY MEMBER CONTRIBUTES (CLOUD-2789): `pending.len() > 1` passes a
+        // walk that dropped all but two crates. The expected members are read
+        // again, independently of the walk above, so a filter introduced there
+        // is caught here rather than agreed with.
+        let silent: Vec<std::path::PathBuf> = std::fs::read_dir(crates)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|member| member.join("Cargo.toml").is_file() && member.join("src").is_dir())
+            .filter(|member| {
+                !sources
+                    .iter()
+                    .any(|(path, _)| path.starts_with(member.join("src")))
+            })
+            .collect();
+        assert!(
+            silent.is_empty(),
+            "the workspace walk read no `src/` file of {silent:?}"
+        );
         sources
     }
 
@@ -14353,6 +11031,9 @@ mod tests {
 
     #[test]
     fn a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         // CLOUD-908's grammar has two readers — this ratchet and `replay.sh` — and
         // for a while only one of them knew the qualified form. Measured retiring
         // CLOUD-312's row 2: thirteen conserved cases read as unmapped because
@@ -14377,7 +11058,7 @@ mod tests {
             "// carried: \"two.bats::the shared title\" ledger.rs\n",
         );
         let files = vec!["ledger.rs".to_owned()];
-        let claimed = claimed_cases(&root, &conserves, &files);
+        let claimed = claimed_cases(&memory, &root, &conserves, &files);
         let mapping = Mapping {
             conserves: &conserves,
             claimed: &claimed,
@@ -14465,7 +11146,7 @@ mod tests {
             declared_in: "crates/batten/tests/**/*.rs".to_owned(),
         };
         let files = crate_paths();
-        let claimed = claimed_cases(root, &conserves, &files);
+        let claimed = claimed_cases(&crate::fsio::files::Disk, root, &conserves, &files);
 
         for case in RETIRED_CONTRACT_DRIFT_CASES {
             let claims = claimed.claims.get(case).map_or(&[][..], Vec::as_slice);
@@ -14567,8 +11248,16 @@ mod tests {
         // empty document either.
         std::fs::write(dir.join("prose.md"), "# heading\n").unwrap();
 
-        let acquire =
-            |name: &str| super::acquire(&dir, name, super::want_for(name, super::Wanted::Document));
+        let acquire = |name: &str| {
+            super::acquire(
+                &super::RuleCensus::default(),
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &dir,
+                name,
+                super::want_for(name, super::Wanted::Document),
+            )
+        };
 
         assert!(
             matches!(acquire("good.toml"), super::Acquired::Parsed(_)),
@@ -14638,18 +11327,21 @@ mod tests {
         let empty: BTreeMap<(String, super::Wanted), super::Acquired> = BTreeMap::new();
         let (input, _) = super::tree_document(
             &empty,
-            &super::Declared {
+            &crate::config_check::rules::Declared {
                 documents: &[],
                 lines: &[],
                 invocations: &[],
                 uses: &[],
+                units: &[],
+                base: None,
                 staged: &[],
                 staged_format: None,
                 external: &[],
             },
             &[],
             &super::Resolved {
-                traversals: &serde_json::Value::Null,
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+                traversals: &batten_facts::json::Value::Null,
                 review: &crate::facts::Look::IsNot,
                 produced: &BTreeMap::new(),
                 records: &BTreeMap::new(),
@@ -14663,12 +11355,14 @@ mod tests {
                 plan: None,
                 minted: None,
                 captured: None,
+                shell: None,
             },
         );
-        let parsed: serde_json::Value = serde_json::from_str(&input).expect("the input is JSON");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&input).expect("the input is JSON");
         let tree = parsed
             .get("tree")
-            .and_then(serde_json::Value::as_object)
+            .and_then(batten_facts::json::Value::as_object)
             .expect("the document has a `tree` object");
         let mut keys: Vec<String> = tree.keys().cloned().collect();
         keys.sort();
@@ -14755,7 +11449,7 @@ mod tests {
         let root = std::env::temp_dir();
         let emitted = emitted_tree_keys(&root);
 
-        let source = std::fs::read_to_string(
+        let source = crate::fsio::stream::source_text(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("src")
                 .join("policy.rs"),
@@ -14856,14 +11550,60 @@ mod tests {
         for direction in Direction::ALL {
             let json = format!("\"{}\"", direction.as_str());
             assert_eq!(
-                serde_json::from_str::<Direction>(&json).unwrap(),
+                batten_facts::json::from_str::<Direction>(&json).unwrap(),
                 *direction
             );
         }
         // The two vocabularies do not overlap: a severity token in `direction`
         // is a usage error, never a reinterpretation.
-        assert!(serde_json::from_str::<Direction>("\"deny\"").is_err());
-        assert!(serde_json::from_str::<Direction>("\"decreasing\"").is_err());
+        assert!(batten_facts::json::from_str::<Direction>("\"deny\"").is_err());
+        assert!(batten_facts::json::from_str::<Direction>("\"decreasing\"").is_err());
+    }
+
+    /// A mediated write is judged against a denying ratchet that names its
+    /// direction, base and glob, and against nothing else (CLOUD-2692).
+    ///
+    /// Fails by: an allowed ratchet judged at the call, or a row of another
+    /// kind carrying a ratchet's columns judged as one (an `&&` read as `||`).
+    #[test]
+    fn only_a_denying_ratchet_with_its_columns_is_judged_at_the_call() {
+        let ratchet = Rule {
+            glob: Some("**/*.rs".to_owned()),
+            pattern: Some("#[test]".to_owned()),
+            direction: Some(Direction::NonDecreasing),
+            base: Some("origin/main".to_owned()),
+            severity: Some(RuleSeverity::Deny),
+            ..blank("r", RuleKind::Ratchet)
+        };
+        assert!(judged_at_call(&ratchet));
+        for unjudged in [
+            Rule {
+                severity: None,
+                ..ratchet.clone()
+            },
+            Rule {
+                severity: Some(RuleSeverity::Allow),
+                ..ratchet.clone()
+            },
+            Rule {
+                kind: RuleKind::Command,
+                ..ratchet.clone()
+            },
+            Rule {
+                direction: None,
+                ..ratchet.clone()
+            },
+            Rule {
+                base: None,
+                ..ratchet.clone()
+            },
+            Rule {
+                glob: None,
+                ..ratchet.clone()
+            },
+        ] {
+            assert!(!judged_at_call(&unjudged), "{unjudged:?}");
+        }
     }
 
     #[test]
@@ -14920,6 +11660,43 @@ mod tests {
             }
             .validate()
             .is_err()
+        );
+        // CLOUD-2663: `counts = "tokens"` stands in for the literal, alone.
+        let tokens = Rule {
+            pattern: None,
+            counts: Some(CeilingUnit::Tokens),
+            ..base.clone()
+        };
+        assert!(tokens.validate().is_ok());
+        for refused in [
+            Rule {
+                pattern: Some("#[test]".to_owned()),
+                ..tokens.clone()
+            },
+            Rule {
+                counts: Some(CeilingUnit::TrackedArtifacts),
+                ..tokens.clone()
+            },
+            Rule {
+                per_file: true,
+                retires_with: Some("# subject:".to_owned()),
+                ..base.clone()
+            },
+            Rule {
+                per_file: true,
+                conserves: Some(ledger_vocabulary()),
+                ..base.clone()
+            },
+        ] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
+        assert!(
+            Rule {
+                per_file: true,
+                ..base.clone()
+            }
+            .validate()
+            .is_ok()
         );
         // Same for the other half of §9's duality: a ratchet runs nothing.
         assert!(
@@ -15165,6 +11942,57 @@ mod tests {
         fs::write(path, contents).unwrap();
     }
 
+    /// [`write`], into a case's own filesystem: its parent made first.
+    fn write_in(files: &dyn crate::fsio::files::Files, dir: &Path, rel: &str, contents: &str) {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            files.create_dir_all(parent).unwrap();
+        }
+        files.replace(&path, contents.as_bytes()).unwrap();
+    }
+
+    /// A case's in-memory tree as the rule run sees it: its fixture written
+    /// into the store, and every run reading through a parse cache over that
+    /// same store, so nothing the case asserts can come from the disk.
+    trait Fixture {
+        fn put(&self, dir: &Path, rel: &str, contents: &str);
+        fn cache(&self) -> crate::config::ParseCache;
+        fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
+        fn run_all(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
+    }
+
+    impl Fixture for crate::fsio::files::Memory {
+        fn put(&self, dir: &Path, rel: &str, contents: &str) {
+            write_in(self, dir, rel, contents);
+        }
+
+        fn cache(&self) -> crate::config::ParseCache {
+            crate::config::ParseCache::off().with_files(std::sync::Arc::new(self.clone()))
+        }
+
+        fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
+            super::run_static(
+                &self.cache(),
+                rules,
+                &[],
+                crate::policy::Vocabulary::EMPTY,
+                root,
+            )
+            .map(|scan| scan.findings)
+        }
+
+        fn run_all(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
+            super::run_all(
+                &self.cache(),
+                rules,
+                &[],
+                crate::policy::Vocabulary::EMPTY,
+                root,
+            )
+            .map(|scan| scan.findings)
+        }
+    }
+
     /// TWO ROWS, ONE GLOB, TWO FORMS — each gets its own fact.
     ///
     /// The regression for the defect the `(path, form)` key exists to fix, and
@@ -15197,8 +12025,16 @@ mod tests {
             ..blank("wants-calls", RuleKind::Policy)
         };
         let files = vec!["subject.rs".to_owned()];
-        let cache = super::acquire_declared(&[as_lines.clone(), as_calls.clone()], &dir, &files)
-            .expect("acquisition succeeds");
+        let cache = super::acquire_declared(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &super::Reads::default(),
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
+            &[as_lines.clone(), as_calls.clone()],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquisition succeeds");
 
         // BOTH entries exist, under the same path. That is the whole property:
         // one file, two parses, neither displacing the other.
@@ -15222,18 +12058,21 @@ mod tests {
         // files missing if a lookup asked for the wrong form.
         let (_, not_acquired) = super::tree_document(
             &cache,
-            &super::Declared {
+            &crate::config_check::rules::Declared {
                 documents: &[],
                 lines: &["subject.rs".to_owned()],
                 invocations: &["subject.rs".to_owned()],
                 uses: &[],
+                units: &[],
+                base: None,
                 staged: &[],
                 staged_format: None,
                 external: &[],
             },
             &files,
             &super::Resolved {
-                traversals: &serde_json::Value::Null,
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+                traversals: &batten_facts::json::Value::Null,
                 review: &crate::facts::Look::IsNot,
                 produced: &BTreeMap::new(),
                 records: &BTreeMap::new(),
@@ -15247,6 +12086,7 @@ mod tests {
                 plan: None,
                 minted: None,
                 captured: None,
+                shell: None,
             },
         );
         assert!(
@@ -15302,17 +12142,24 @@ mod tests {
             "b/lib.rs".to_owned(),
             "a/consumer.rs".to_owned(),
         ];
-        let mut out = serde_json::Map::new();
+        let mut out = batten_facts::json::Map::new();
         let (mut missing, mut causes) = (Vec::new(), Vec::new());
-        project_uses(&cache, &both, &mut out, &mut missing, &mut causes);
+        project_uses(
+            &cache,
+            &both,
+            &|path| (path.to_owned(), Wanted::Uses),
+            &mut out,
+            &mut missing,
+            &mut causes,
+        );
         let edges = out
             .get("a/consumer.rs")
             .and_then(|value| value.as_array())
             .expect("the consumer was projected");
         assert!(
-            edges
-                .iter()
-                .all(|edge| { edge.get("to").and_then(serde_json::Value::as_str) == Some("") }),
+            edges.iter().all(|edge| {
+                edge.get("to").and_then(batten_facts::json::Value::as_str) == Some("")
+            }),
             "two roots must leave every root-item edge unresolved: {edges:?}"
         );
 
@@ -15320,16 +12167,23 @@ mod tests {
         // assertion above discriminates the root count rather than a projection
         // that never resolves anything.
         let one = ["a/lib.rs".to_owned(), "a/consumer.rs".to_owned()];
-        let mut out = serde_json::Map::new();
+        let mut out = batten_facts::json::Map::new();
         let (mut missing, mut causes) = (Vec::new(), Vec::new());
-        project_uses(&cache, &one, &mut out, &mut missing, &mut causes);
+        project_uses(
+            &cache,
+            &one,
+            &|path| (path.to_owned(), Wanted::Uses),
+            &mut out,
+            &mut missing,
+            &mut causes,
+        );
         let edges = out
             .get("a/consumer.rs")
             .and_then(|value| value.as_array())
             .expect("the consumer was projected");
         assert!(
             edges.iter().any(|edge| {
-                edge.get("to").and_then(serde_json::Value::as_str) == Some("right")
+                edge.get("to").and_then(batten_facts::json::Value::as_str) == Some("right")
             }),
             "one root resolves the edge through its own table: {edges:?}"
         );
@@ -15354,6 +12208,11 @@ mod tests {
         records_blocked: BTreeMap<String, String>,
         git: crate::git::GitFacts,
         symbols: crate::facts::Look<crate::symbols::Resolved>,
+        /// No registry at all, not even the shipped one: the harness builds no
+        /// bundle, so nothing resolves a class.
+        registry: Registry<'static>,
+        /// The case's own parse cache, fresh per harness.
+        cache: crate::config::ParseCache,
     }
 
     impl BareFacts {
@@ -15367,13 +12226,19 @@ mod tests {
                 records_blocked: BTreeMap::new(),
                 git: crate::git::GitFacts::default(),
                 symbols: crate::facts::Look::IsNot,
+                registry: Registry::fixed(&[]),
+                cache: crate::config::ParseCache::off(),
             }
         }
 
         fn inputs<'a>(&'a self, files: &'a [String]) -> RunInputs<'a> {
             RunInputs {
+                half: None,
                 provisions: &[],
                 files,
+                fs: &crate::fsio::files::Disk,
+                stores: &batten_facts::unit_store::OnDisk,
+                cache: &self.cache,
                 scoped: files,
                 // The TREE surface, which is what these unit cases exercise: the
                 // mediated arm is driven through the compiled binary in
@@ -15403,7 +12268,7 @@ mod tests {
                 // how a deny case passes for the wrong reason
                 // (`rules/policy-modules.md`), and the tier that DOES
                 // drive a module is the compiled-binary one.
-                verdicts: &[],
+                verdicts: &self.registry,
                 tables: &NO_TABLES,
             }
         }
@@ -15411,125 +12276,61 @@ mod tests {
 
     static NO_TABLES: super::RunTables<'static> = super::RunTables {
         registers: &[],
-        patterns: BTreeMap::new(),
-        traversals: serde_json::Value::Null,
+        patterns: crate::pattern::CompiledPatterns::empty(),
+        traversals: batten_facts::json::Value::Null,
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+        shell: None,
     };
 
-    // One line per `Rule` column, and `Rule` has no `Default` on purpose — a
-    // fixture that spreads one would stop naming the columns it leaves empty,
-    // which is the census this literal is. The three columns whose blank value
-    // depends on the kind are filled by [`per_kind`], which keeps this literal
-    // under the length ceiling without an escape.
-    fn blank(id: &str, kind: RuleKind) -> Rule {
-        per_kind(Rule {
-            review: Vec::new(),
-            id: id.to_owned(),
-            kind,
-            glob: None,
-            // Filled by `per_kind`.
-            severity: None,
-            scope: kind.scopes()[0],
-            pattern: None,
-            regex: None,
-            exclude: None,
-            content: None,
-            tool: None,
-            measures: None,
-            counts: None,
-            max: None,
-            resolves: Vec::new(),
-            when_absent: None,
-            when_present: None,
-            when_value: None,
-            while_marker: None,
-            while_unpushed: false,
-            key_from: None,
-            key_base: None,
-            key_shape: None,
-            max_age: None,
-            requires_field: None,
-            contains: None,
-            unless_contains: None,
-            require_via: None,
-            requires_key: None,
-            reason: None,
-            policy_url: None,
-            bypass_env: None,
-            check: None,
-            fix: None,
-            produces: None,
-            exclude_paths: Vec::new(),
-            symbols: false,
-            run: None,
-            verbatim: None,
-            identity_key: None,
-            direction: None,
+    /// Fails by: a row that is not a ratchet, or one configured off, judged at
+    /// the call because it carries a glob (CLOUD-2789).
+    #[test]
+    fn only_a_live_single_file_ratchet_is_judged_at_the_call() {
+        let ratchet = Rule {
+            glob: Some("src/**/*.rs".to_owned()),
+            pattern: Some("unwrap(".to_owned()),
+            direction: Some(Direction::NonIncreasing),
+            base: Some("origin/main".to_owned()),
+            ..blank("r", RuleKind::Ratchet)
+        };
+        assert!(judged_at_call(&ratchet), "premise: the whole row is judged");
+        let shape = Rule {
+            kind: RuleKind::Shape,
+            ..ratchet.clone()
+        };
+        assert!(!judged_at_call(&shape), "a shape row is not a ratchet");
+        let off = Rule {
+            severity: Some(RuleSeverity::Allow),
+            ..ratchet.clone()
+        };
+        assert!(!judged_at_call(&off), "an allow row is configured off");
+        let unbased = Rule {
             base: None,
-            retires_with: None,
-            conserves: None,
-            admits_with: None,
-            format: None,
-            node: None,
-            derives: None,
-            cites: None,
-            reads: None,
-            module: None,
-            bundle: None,
-            preset: None,
-            // No preset, so nothing here reads a CI provider (CLOUD-1625).
-            provider: None,
-            except: Vec::new(),
-            gate: None,
-            documents: Vec::new(),
-            requires_path: Vec::new(),
-            sources: Vec::new(),
-            lines: Vec::new(),
-            line_sources: Vec::new(),
-            invocations: Vec::new(),
-            invocation_sources: Vec::new(),
-            uses: Vec::new(),
-            use_sources: Vec::new(),
-            git: Vec::new(),
-            refs: Vec::new(),
-            ranges: Vec::new(),
-            commits: Vec::new(),
-            staged: Vec::new(),
-            history: Vec::new(),
-            tags: Vec::new(),
-            git_config: Vec::new(),
-            index: Vec::new(),
-            state: Vec::new(),
-            forge: Vec::new(),
-            tools: Vec::new(),
-            plan: Vec::new(),
-            minted: Vec::new(),
-            captured: Vec::new(),
-            tasks: Vec::new(),
-            extract: Vec::new(),
-            landing: Vec::new(),
-            delta_sources: Vec::new(),
-            external: Vec::new(),
-            predicate_severity: None,
-            criteria: None,
-            tier: None,
-            // Both filled by `per_kind`.
-            no_fix_reason: None,
-            checks: None,
-            // Left `None` even where the kind permits it, unlike `checks` above:
-            // a receipt fixture needs SOME receipt named to be valid, and
-            // `checks` above already supplies one. Filling both would make every
-            // blank receipt row carry an alternation no case asked for, and a
-            // fixture that quietly exercises a column is how a test passes for a
-            // reason its author did not choose.
-            checks_any: None,
-            key: None,
-            trigger: None,
-            verdict: None,
-            filters: None,
-            substitutes: None,
-            interprets: None,
-            no_retry_reason: None,
-        })
+            ..ratchet.clone()
+        };
+        assert!(!judged_at_call(&unbased), "no base, no count to hold");
+        let retiring = Rule {
+            retires_with: Some("# subject:".to_owned()),
+            ..ratchet
+        };
+        assert!(!judged_at_call(&retiring), "a subject read stays `check`'s");
+    }
+
+    // The row a config would carry with only `id` and `kind` written: every
+    // other column at its serde default, exactly as a consumer's blank row
+    // loads. Built through serde rather than a literal listing every column,
+    // which had outgrown the function-length lint; the census a new column owes
+    // is `Rule::columns` and its classification test, not this fixture. The
+    // three columns whose blank value depends on the kind are filled by
+    // [`per_kind`].
+    fn blank(id: &str, kind: RuleKind) -> Rule {
+        let row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
+            "id": id,
+            "kind": kind,
+            "scope": kind.scopes()[0],
+        }))
+        .expect("an id, a kind and a scope are a whole blank row");
+        per_kind(row)
     }
 
     /// The columns whose blank value depends on `rule.kind`, each filled only for
@@ -15559,12 +12360,25 @@ mod tests {
     /// found; [`Scan::not_evaluated`] has its own tests, so shadowing keeps the
     /// suite reading as it did before that half existed.
     fn run_static(rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
-        super::run_static(rules, &[], crate::policy::Vocabulary::EMPTY, root)
-            .map(|scan| scan.findings)
+        super::run_static(
+            &crate::config::ParseCache::off(),
+            rules,
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            root,
+        )
+        .map(|scan| scan.findings)
     }
 
     fn run_all(rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
-        super::run_all(rules, &[], crate::policy::Vocabulary::EMPTY, root).map(|scan| scan.findings)
+        super::run_all(
+            &crate::config::ParseCache::off(),
+            rules,
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            root,
+        )
+        .map(|scan| scan.findings)
     }
 
     fn forbid(id: &str, glob: &str, pattern: &str) -> Rule {
@@ -15593,6 +12407,8 @@ mod tests {
 
     #[test]
     fn an_unset_root_is_a_different_cause_from_an_absent_file() {
+        let cache = crate::config::ParseCache::off();
+        let files = crate::fsio::files::Memory::new();
         // THE CAUSE DISTINCTION (CLOUD-1167), asserted here because it is not
         // observable through the binary: `tree_document`'s causes are the
         // caller's, and `check` reports a skipped rule without them. The
@@ -15609,7 +12425,7 @@ mod tests {
         // SAFETY-EQUIVALENT REASONING: this is a single-threaded assertion about
         // a name no other test uses, and it is removed rather than set.
         assert!(
-            std::env::var_os(root).is_none(),
+            batten_ambient::host::var(root).is_none(),
             "the fixture variable must be unset for this case to mean anything"
         );
 
@@ -15632,7 +12448,14 @@ mod tests {
             },
         ];
 
-        let acquired = super::external_facts(std::slice::from_ref(&rule), READ_BUDGET);
+        let acquired = super::external_facts(
+            &cache,
+            &super::RuleCensus::default(),
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            std::slice::from_ref(&rule),
+            READ_BUDGET,
+        );
 
         assert!(
             matches!(
@@ -15654,6 +12477,8 @@ mod tests {
 
     #[test]
     fn an_undeclared_external_row_acquires_nothing() {
+        let cache = crate::config::ParseCache::off();
+        let files = crate::fsio::files::Memory::new();
         // THE ANTI-SCANNER HALF, one level below the compiled-binary tier: a run
         // whose rows declare no `[[rule.external]]` reads no environment variable
         // and opens no file. That guard is what keeps `crate::facts::EXTERNAL`'s
@@ -15662,7 +12487,15 @@ mod tests {
         let mut rule = blank("no-external", RuleKind::Policy);
         rule.scope = RuleScope::Tree;
         assert!(
-            super::external_facts(std::slice::from_ref(&rule), READ_BUDGET).is_empty(),
+            super::external_facts(
+                &cache,
+                &super::RuleCensus::default(),
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                std::slice::from_ref(&rule),
+                READ_BUDGET
+            )
+            .is_empty(),
             "a row declaring no out-of-root file must acquire nothing"
         );
     }
@@ -15732,7 +12565,8 @@ mod tests {
 
     /// Every `Rule` column, read off the struct's own source.
     fn rule_fields() -> Vec<&'static str> {
-        let source = include_str!("rules.rs");
+        // `Rule` moved to `config_model` (CLOUD-2789 phase 2).
+        let source = include_str!("config_model.rs");
         let start = source
             .find("pub struct Rule {")
             .expect("Rule is declared here");
@@ -16025,14 +12859,16 @@ mod tests {
 
     #[test]
     fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
+        let files = crate::fsio::files::Memory::new();
         // The producer side of CLOUD-81's fail-closed law. A rule whose glob
         // matched no file emits exactly what a clean rule emits — nothing — so
         // the findings list alone cannot tell the two apart. `Scan` carries the
         // difference, and the store holds on it rather than resolving.
-        let dir = temp_dir("scan-skipped");
-        write(&dir, "src/a.rs", "fine\n");
+        let dir = files.scratch("scan-skipped");
+        files.put(&dir, "src/a.rs", "fine\n");
 
         let clean = super::run_static(
+            &files.cache(),
             &[forbid("looked", "**/*.rs", "TODO")],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -16046,6 +12882,7 @@ mod tests {
         );
 
         let skipped = super::run_static(
+            &files.cache(),
             &[forbid("never-looked", "**/*.md", "TODO")],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -16062,6 +12899,7 @@ mod tests {
         // An `allow` row is configured off, which is also not an evaluation: it
         // must not clear the findings it covered while it was on.
         let off = super::run_static(
+            &files.cache(),
             &[Rule {
                 severity: Some(RuleSeverity::Allow),
                 ..forbid("switched-off", "**/*.rs", "TODO")
@@ -16159,11 +12997,14 @@ mod tests {
 
     #[test]
     fn forbid_reports_pointer_only_findings() {
-        let dir = temp_dir("rules-forbid-hit");
-        write(&dir, "src/a.rs", "ok line\nTODO here\nanother TODO\n");
-        write(&dir, "README.md", "TODO in docs is ignored by the glob\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-forbid-hit");
+        files.put(&dir, "src/a.rs", "ok line\nTODO here\nanother TODO\n");
+        files.put(&dir, "README.md", "TODO in docs is ignored by the glob\n");
 
-        let findings = run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).unwrap();
+        let findings = files
+            .run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
 
         // Projected rather than compared whole: a finding now carries a
         // fingerprint, and rebuilding the expected one here would be the
@@ -16193,21 +13034,25 @@ mod tests {
 
     #[test]
     fn clean_tree_yields_no_findings() {
-        let dir = temp_dir("rules-forbid-clean");
-        write(&dir, "src/a.rs", "all clear\n");
-        let findings = run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-forbid-clean");
+        files.put(&dir, "src/a.rs", "all clear\n");
+        let findings = files
+            .run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
         assert!(findings.is_empty());
     }
 
     #[test]
     fn results_are_byte_stable_across_runs() {
-        let dir = temp_dir("rules-stable");
-        write(&dir, "b.rs", "TODO\n");
-        write(&dir, "a.rs", "TODO\n");
-        write(&dir, "src/c.rs", "TODO\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-stable");
+        files.put(&dir, "b.rs", "TODO\n");
+        files.put(&dir, "a.rs", "TODO\n");
+        files.put(&dir, "src/c.rs", "TODO\n");
         let rule = forbid("no-todo", "**/*.rs", "TODO");
-        let first = run_static(std::slice::from_ref(&rule), &dir).unwrap();
-        let second = run_static(std::slice::from_ref(&rule), &dir).unwrap();
+        let first = files.run_static(std::slice::from_ref(&rule), &dir).unwrap();
+        let second = files.run_static(std::slice::from_ref(&rule), &dir).unwrap();
         assert_eq!(first, second);
         // Sorted by path: a.rs, b.rs, src/c.rs.
         let paths: Vec<&str> = first.iter().map(|f| f.path.as_str()).collect();
@@ -16216,19 +13061,33 @@ mod tests {
 
     #[test]
     fn git_directory_is_never_inspected() {
-        let dir = temp_dir("rules-skip-git");
-        write(&dir, ".git/config", "TODO must not be read\n");
-        write(&dir, "a.rs", "clean\n");
-        let findings = run_static(&[forbid("no-todo", "**", "TODO")], &dir).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-skip-git");
+        files.put(&dir, ".git/config", "TODO must not be read\n");
+        files.put(&dir, "a.rs", "clean\n");
+        let findings = files
+            .run_static(&[forbid("no-todo", "**", "TODO")], &dir)
+            .unwrap();
         assert!(findings.is_empty(), "the .git dir must be skipped");
     }
 
     #[test]
     fn non_utf8_file_never_matches() {
-        let dir = temp_dir("rules-binary");
-        fs::write(dir.join("blob.rs"), [0xff, 0xfe, 0x00]).unwrap();
-        let findings = run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).unwrap();
-        assert!(findings.is_empty());
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-binary");
+        files
+            .replace_at(dir.join("blob.rs"), [0xff_u8, 0xfe, 0x00])
+            .unwrap();
+        files.put(&dir, "text.rs", "TODO\n");
+        let findings = files
+            .run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
+        let paths: Vec<&str> = findings.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["text.rs"],
+            "the binary file never matches; its text neighbour does"
+        );
     }
 
     #[test]
@@ -16277,7 +13136,7 @@ mod tests {
             Isolated::Propagate(_)
         ));
         assert!(matches!(
-            isolate(|| Err(crate::error::Denial::raise(
+            isolate(|| Err(crate::refusal::Denial::raise(
                 &crate::refusal::Refusal::new("r", "refused", crate::refusal::Fix::None),
                 crate::refusal::Arm::Full,
             ))),
@@ -16350,10 +13209,9 @@ mod tests {
     fn a_declared_precondition_skips_before_the_body_and_names_what_it_wanted() {
         // CLOUD-125 at the loop. The rule's glob matches a file that WOULD fire,
         // so the absence of a finding is the precondition and nothing else.
-        let root = std::env::temp_dir().join("batten-precondition-loop");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create root");
-        fs::write(root.join("lib.rs"), "TODO fix\n").expect("write source");
+        let store = crate::fsio::files::Memory::new();
+        let root = store.scratch("batten-precondition-loop");
+        store.put(&root, "lib.rs", "TODO fix\n");
 
         let mut rule = blank("needs-an-input", RuleKind::Forbid);
         rule.glob = Some("**/*.rs".to_owned());
@@ -16362,7 +13220,11 @@ mod tests {
 
         let files = vec!["lib.rs".to_owned()];
         let facts = BareFacts::new();
-        let inputs = facts.inputs(&files);
+        let inputs = RunInputs {
+            fs: &store,
+            stores: &batten_facts::unit_store::InMemory::default(),
+            ..facts.inputs(&files)
+        };
         let mut scan = Scan::default();
         evaluate_rules(std::slice::from_ref(&rule), &root, &inputs, &mut scan).expect("no unwind");
 
@@ -16384,13 +13246,12 @@ mod tests {
 
         // And the same rule with its input present fires normally — the
         // compatibility half, and what proves the fixture would otherwise match.
-        fs::create_dir_all(root.join("absent")).expect("create the declared dir");
-        fs::write(root.join("absent/input.json"), "{}\n").expect("write the declared input");
+        store.put(&root, "absent/input.json", "{}\n");
         let mut met = Scan::default();
         evaluate_rules(std::slice::from_ref(&rule), &root, &inputs, &mut met).expect("no unwind");
         assert_eq!(met.findings.len(), 1, "a met precondition is not a filter");
         assert!(met.unmet.is_empty());
-        let _ = fs::remove_dir_all(&root);
+        assert!(!root.exists(), "the precondition is met in the store alone");
     }
 
     #[test]
@@ -16398,9 +13259,8 @@ mod tests {
         // Byte-stability (§6): which requirement a skip names must be a function
         // of the config, never of the filesystem's ordering or of how many
         // entries happen to be missing.
-        let root = std::env::temp_dir().join("batten-precondition-order");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create root");
+        let files = crate::fsio::files::Memory::new();
+        let root = files.scratch("batten-precondition-order");
 
         let mut rule = blank("wants-three", RuleKind::Forbid);
         rule.glob = Some("**/*.rs".to_owned());
@@ -16410,29 +13270,32 @@ mod tests {
             "second.json".to_owned(),
             "third.json".to_owned(),
         ];
-        assert_eq!(rule.unmet_requirement(&root), Some("first.json"));
+        assert_eq!(rule.unmet_requirement(&files, &root), Some("first.json"));
 
-        fs::write(root.join("first.json"), "{}").expect("write the first");
+        files.put(&root, "first.json", "{}");
         assert_eq!(
-            rule.unmet_requirement(&root),
+            rule.unmet_requirement(&files, &root),
             Some("second.json"),
             "satisfying one entry advances to the next in DECLARATION order"
         );
         for name in ["second.json", "third.json"] {
-            fs::write(root.join(name), "{}").expect("write");
+            files.put(&root, name, "{}");
         }
         assert_eq!(
-            rule.unmet_requirement(&root),
+            rule.unmet_requirement(&files, &root),
             None,
             "a rule whose declared inputs are all present is unconditional"
         );
         // Totality: a row declaring nothing answers `None` rather than needing
         // the caller to test the column first.
         assert_eq!(
-            blank("declares-none", RuleKind::Forbid).unmet_requirement(&root),
+            blank("declares-none", RuleKind::Forbid).unmet_requirement(&files, &root),
             None
         );
-        let _ = fs::remove_dir_all(&root);
+        assert!(
+            !root.exists(),
+            "every requirement was met in the store alone"
+        );
     }
 
     #[test]
@@ -17093,14 +13956,15 @@ mod tests {
 
     #[test]
     fn the_tree_engine_skips_a_mediated_call_rule_without_running_it() {
+        let files = crate::fsio::files::Memory::new();
         // Routing, from the tree side: a shape row contributes no finding and no
         // error to `check`. It must not be refused either — `check` refusing a
         // rule another surface owns would make every hook-using repo unable to
         // run `check` at all.
-        let dir = temp_dir("rules-skip-mediated");
-        write(&dir, "a.rs", "gh pr merge\n");
+        let dir = files.scratch("rules-skip-mediated");
+        files.put(&dir, "a.rs", "gh pr merge\n");
         let rule = shape("no-hand-merge", "gh pr merge", "use the landing path");
-        let findings = run_static(std::slice::from_ref(&rule), &dir).unwrap();
+        let findings = files.run_static(std::slice::from_ref(&rule), &dir).unwrap();
         assert!(findings.is_empty(), "a shape rule is not a file rule");
     }
 
@@ -17317,12 +14181,13 @@ mod tests {
     #[test]
     fn native_gate_all_is_every_gate_and_as_str_is_its_token() {
         for gate in NativeGate::ALL {
-            let expected = serde_json::json!(gate.as_str());
-            let token = serde_json::to_value(gate).expect("a gate serializes");
+            let expected = batten_facts::json::json!(gate.as_str());
+            let token = batten_facts::json::to_value(gate).expect("a gate serializes");
             assert_eq!(token, expected);
             // PARSES, not only renders: a deserialize-side rename would leave
             // the line above green while a `gate = "..."` row read differently.
-            let parsed: NativeGate = serde_json::from_value(expected).expect("its token parses");
+            let parsed: NativeGate =
+                batten_facts::json::from_value(expected).expect("its token parses");
             assert_eq!(parsed, *gate);
         }
     }
@@ -17532,7 +14397,7 @@ mod tests {
         // The premise, asserted rather than assumed: this match set really does
         // split. Without it a fixture that stopped splitting would report one
         // finding for the trivial reason and still pass.
-        let files = tree_files(&dir).unwrap();
+        let files = tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         let matched: Vec<&String> = files.iter().collect();
         assert!(
             batches(&matched).len() > 1,
@@ -17571,13 +14436,16 @@ mod tests {
 
     #[test]
     fn dedup_leaves_span_findings_at_two_lines_alone() {
+        let files = crate::fsio::files::Memory::new();
         // The exclusion the dedup rests on. A `forbid` rule reports a pointer
         // per line, and its identity is not the scope kind — so two matches of
         // the same text are two findings, and collapsing them would delete a
         // location nothing else reports.
-        let dir = temp_dir("dedup-spans-survive");
-        write(&dir, "a.rs", "TODO\nfine\nTODO\n");
-        let findings = run_static(&[forbid("todo", "**/*.rs", "TODO")], &dir).unwrap();
+        let dir = files.scratch("dedup-spans-survive");
+        files.put(&dir, "a.rs", "TODO\nfine\nTODO\n");
+        let findings = files
+            .run_static(&[forbid("todo", "**/*.rs", "TODO")], &dir)
+            .unwrap();
         assert_eq!(findings.len(), 2, "each matched line keeps its own pointer");
         let lines: Vec<Option<usize>> = findings.iter().map(|f| f.line).collect();
         assert_eq!(lines, [Some(1), Some(3)]);
@@ -17674,9 +14542,12 @@ mod tests {
 
     #[test]
     fn empty_glob_is_a_usage_error() {
-        let dir = temp_dir("rules-empty-glob");
-        write(&dir, "a.rs", "TODO\n");
-        let err = run_static(&[forbid("bad", "", "TODO")], &dir).unwrap_err();
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-empty-glob");
+        files.put(&dir, "a.rs", "TODO\n");
+        let err = files
+            .run_static(&[forbid("bad", "", "TODO")], &dir)
+            .unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
     }
 
@@ -17689,9 +14560,12 @@ mod tests {
         assert_eq!(RuleScope::default(), RuleScope::Tree);
         assert_eq!(RuleScope::default().as_str(), "tree");
         for &scope in RuleScope::ALL {
-            let json = serde_json::to_string(&scope).unwrap();
+            let json = batten_facts::json::to_string(&scope).unwrap();
             assert_eq!(json, format!("\"{}\"", scope.as_str()));
-            assert_eq!(serde_json::from_str::<RuleScope>(&json).unwrap(), scope);
+            assert_eq!(
+                batten_facts::json::from_str::<RuleScope>(&json).unwrap(),
+                scope
+            );
         }
         // `ALL` stays total: a new variant must extend it or this stops compiling.
         for scope in RuleScope::ALL {
@@ -17711,14 +14585,14 @@ mod tests {
         for &severity in RuleSeverity::ALL {
             let token = format!("\"{}\"", severity.as_str());
             assert!(
-                serde_json::from_str::<RuleScope>(&token).is_err(),
+                batten_facts::json::from_str::<RuleScope>(&token).is_err(),
                 "severity token {token} must not parse as a scope"
             );
         }
         for &scope in RuleScope::ALL {
             let token = format!("\"{}\"", scope.as_str());
             assert!(
-                serde_json::from_str::<RuleSeverity>(&token).is_err(),
+                batten_facts::json::from_str::<RuleSeverity>(&token).is_err(),
                 "scope token {token} must not parse as a severity"
             );
         }
@@ -17726,18 +14600,21 @@ mod tests {
 
     #[test]
     fn an_allow_rule_is_configured_off() {
+        let files = crate::fsio::files::Memory::new();
         // `allow` means off: a match is not a finding at all, on both surfaces.
-        let dir = temp_dir("rules-allow-off");
-        write(&dir, "a.rs", "TODO\n");
+        let dir = files.scratch("rules-allow-off");
+        files.put(&dir, "a.rs", "TODO\n");
         let mut rule = forbid("no-todo", "**/*.rs", "TODO");
         rule.severity = Some(RuleSeverity::Allow);
         assert!(
-            run_static(std::slice::from_ref(&rule), &dir)
+            files
+                .run_static(std::slice::from_ref(&rule), &dir)
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            run_all(std::slice::from_ref(&rule), &dir)
+            files
+                .run_all(std::slice::from_ref(&rule), &dir)
                 .unwrap()
                 .is_empty()
         );
@@ -17834,15 +14711,18 @@ mod tests {
 
     #[test]
     fn an_allow_rule_is_still_validated() {
+        let files = crate::fsio::files::Memory::new();
         // "Off" must never double as "unreadable": a malformed rule is a config
         // error even at severity `allow`, so flipping a broken rule on can
         // never be the moment its config first fails to parse.
-        let dir = temp_dir("rules-allow-validated");
-        write(&dir, "a.rs", "x\n");
+        let dir = files.scratch("rules-allow-validated");
+        files.put(&dir, "a.rs", "x\n");
         let mut rule = forbid("broken", "**/*.rs", "x");
         rule.severity = Some(RuleSeverity::Allow);
         rule.pattern = None;
-        let err = run_static(std::slice::from_ref(&rule), &dir).unwrap_err();
+        let err = files
+            .run_static(std::slice::from_ref(&rule), &dir)
+            .unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
     }
 
@@ -17883,6 +14763,7 @@ mod tests {
 
     #[test]
     fn an_approximating_row_cannot_block_through_any_flag() {
+        let files = crate::fsio::files::Memory::new();
         // CLOUD-331's bound, composed where it can actually be reached.
         //
         // NOT an end-to-end case, and that is a property of the one
@@ -17896,10 +14777,12 @@ mod tests {
         // only in the row's `kind`. That is what isolates the bound: severity,
         // content, identity and the promotion flag are all held fixed, so a
         // difference in verdict can only come from the classification.
-        let dir = temp_dir("rules-approximating-cannot-block");
-        write(&dir, "a.rs", "TODO\n");
+        let dir = files.scratch("rules-approximating-cannot-block");
+        files.put(&dir, "a.rs", "TODO\n");
         let deciding = forbid("no-todo", "**/*.rs", "TODO");
-        let findings = run_static(std::slice::from_ref(&deciding), &dir).unwrap();
+        let findings = files
+            .run_static(std::slice::from_ref(&deciding), &dir)
+            .unwrap();
         assert_eq!(findings.len(), 1, "the fixture must produce a finding");
 
         let mut approximating = blank("no-todo", RuleKind::Judge);
@@ -17931,10 +14814,10 @@ mod tests {
         let dir = temp_dir("rules-warn-reports");
         write(&dir, "a.rs", "TODO\n");
         let mut rule = forbid("no-todo", "**/*.rs", "TODO");
-        rule.severity = Some(RuleSeverity::Warn);
+        rule.severity = Some(RuleSeverity::Advise);
         let findings = run_static(std::slice::from_ref(&rule), &dir).unwrap();
         assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].severity, RuleSeverity::Warn);
+        assert_eq!(findings[0].severity, RuleSeverity::Advise);
         // THE TABLE IS PASSED, not `&[]`. `any_blocking` resolves each finding's
         // owning row to classify it (CLOUD-331), so a fixture that supplied no
         // table would be asserting over a classification path this test does not
@@ -17992,7 +14875,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 ";
 
     fn sets(text: &str) -> Sets {
-        let config = crate::config::parse(text, "test").unwrap();
+        let config = crate::config::parse(&crate::config::ParseCache::off(), text, "test").unwrap();
         Sets::from_config(&config).unwrap()
     }
 
@@ -18099,7 +14982,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // refused rather than reinterpreted.
         for key in ["protected", "unlanded"] {
             let text = format!("version = 1\n{key} = [\"!src/**\"]\n");
-            let config = crate::config::parse(&text, "test").unwrap();
+            let config =
+                crate::config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
             let err = Sets::from_config(&config).unwrap_err();
             assert!(err.downcast_ref::<UsageError>().is_some());
             assert!(
@@ -18111,7 +14995,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     #[test]
     fn a_bare_exclude_marker_is_a_usage_error() {
-        let config = crate::config::parse("version = 1\nscope = [\"!\"]\n", "test").unwrap();
+        let config = crate::config::parse(
+            &crate::config::ParseCache::off(),
+            "version = 1\nscope = [\"!\"]\n",
+            "test",
+        )
+        .unwrap();
         let err = Sets::from_config(&config).unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
     }
@@ -18309,10 +15198,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             if !resolved.is_file() {
                 return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
             }
-            if !std::fs::read(&resolved)
-                .unwrap_or_default()
-                .starts_with(b"MZ")
-            {
+            if !crate::fsio::stream::begins_with(&resolved, b"MZ") {
                 return Err(std::io::Error::from_raw_os_error(193));
             }
             Ok("ran")
@@ -18342,6 +15228,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(path.as_os_str()),
             Some(Path::new("/nowhere")),
             "judge-stub",
@@ -18380,6 +15267,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let err = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(path.as_os_str()),
             None,
             "stub",
@@ -18398,6 +15286,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // A program that is genuinely absent keeps reporting as absent: the
         // lookup finds nothing, so the error never advances past rung 1.
         let absent = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(path.as_os_str()),
             None,
             "no-such-program-anywhere",
@@ -18426,6 +15315,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(std::ffi::OsStr::new("")),
             None,
             &scanner.display().to_string(),
@@ -18458,6 +15348,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(std::ffi::OsStr::new("")),
             Some(root.as_path()),
             "bin/checker",
@@ -18489,6 +15380,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let attempts = |pinned: &crate::pinned::PinnedFacts| {
             let log = std::cell::RefCell::new(Vec::new());
             let _out = spawn_resolving_on(
+                &batten_ambient::host::HostEnv::default().sealed(),
                 Some(std::ffi::OsStr::new("")),
                 None,
                 "hk",
@@ -18513,13 +15405,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>(),
         );
+        // REFUSED, NEVER ROUTED THROUGH THE PIN'S RUNNER (CLOUD-2904): rung 0
+        // stops a pinned program no `PATH` entry holds before any spawn.
         assert_eq!(
-            attempts(&provided).first().cloned(),
-            Some((
-                crate::pinned::MEDIATOR.to_owned(),
-                vec!["exec".to_owned(), "--".to_owned(), "hk".to_owned()]
-            )),
-            "the pin is rung 0, not a fallback"
+            attempts(&provided),
+            Vec::<(String, Vec<String>)>::new(),
+            "the pin is rung 0, and it refuses rather than spawning its runner"
         );
 
         assert_eq!(
@@ -18563,6 +15454,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let log = std::cell::RefCell::new(Vec::new());
         let _out = spawn_resolving_on(
+            &batten_ambient::host::HostEnv::default().sealed(),
             Some(dir.as_os_str()),
             None,
             "hk",
@@ -18587,7 +15479,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "and the mediator is not reached at all on this path: {attempts:?}"
         );
 
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir).expect("remove the case's scratch directory");
     }
 
     /// A program only the pin provides, named so no `PATH` resolves it.
@@ -18603,73 +15495,245 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         crate::facts::Look::CouldNotLook
     }
 
-    /// Every program `spawn_resolving_pinned` tried, under a spawn that only
-    /// the mediator answers.
-    fn attempts_under(toolchain: &Toolchain) -> (bool, Vec<String>) {
+    /// This process carries the pin's environment.
+    fn inside(_: &batten_ambient::host::HostEnv, _: &Path) -> bool {
+        false
+    }
+
+    /// This process lacks a variable the pin composes.
+    fn outside(_: &batten_ambient::host::HostEnv, _: &Path) -> bool {
+        true
+    }
+
+    /// A pinned toolchain that selects every program, by rustup's `run`.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "stands in for `Toolchain::routed`, whose fn-pointer type is an Option"
+    )]
+    fn routes_by_rustup(_: &Path, program: &str) -> Option<crate::pinned::Route> {
+        Some((
+            "rustup",
+            vec!["run".to_owned(), "9.9.9".to_owned(), program.to_owned()],
+        ))
+    }
+
+    /// No pinned toolchain selects the program.
+    fn routes_none(_: &Path, _: &str) -> Option<crate::pinned::Route> {
+        None
+    }
+
+    /// The pin's answer naming `sh`, which every `PATH` here resolves.
+    fn pins_sh(_: &Path) -> crate::pinned::PinnedFacts {
+        crate::facts::Look::Is(std::iter::once(String::from("sh")).collect())
+    }
+
+    /// The first program the ladder tried for `sh` under `toolchain`, with a
+    /// spawn that accepts anything.
+    fn first_attempt_for_sh(cache: &crate::config::ParseCache, toolchain: &Toolchain) -> String {
         let mut attempts = Vec::new();
-        let ran =
-            spawn_resolving_pinned(toolchain, Some(Path::new(".")), PIN_ONLY, |program, _| {
+        let _ = spawn_resolving_pinned(
+            cache,
+            toolchain,
+            Some(Path::new(".")),
+            "sh",
+            |program, _| {
+                attempts.push(program.to_owned());
+                Ok::<(), std::io::Error>(())
+            },
+        );
+        attempts.first().cloned().unwrap_or_default()
+    }
+
+    /// OUTSIDE THE PINNED TOOLCHAIN, A TOOLCHAIN PROGRAM THE AMBIENT `PATH`
+    /// FINDS STILL RUNS UNDER IT (CLOUD-2904): rustup's proxy is on every
+    /// `PATH`, so a `batten` started outside the pin ran `cargo` and `rustc`
+    /// bare and got rustup's default release, and a step's key and compile both
+    /// followed it. Reached through rustup's own `run`, never the pin's runner.
+    ///
+    /// Fails by: the outside rung dropped (the bare `sh` is tried first), the
+    /// route taken through the pin's runner, or firing inside the pin.
+    #[test]
+    fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
+        let cache = crate::config::ParseCache::off();
+        let outside_pin = Toolchain {
+            cached: pins_sh,
+            repaired: &pins_sh,
+            re_resolved: &pins_sh,
+            outside,
+            routed: routes_by_rustup,
+        };
+        assert_eq!(
+            first_attempt_for_sh(&cache, &outside_pin),
+            "rustup",
+            "outside the pin, the found program runs under the pinned toolchain"
+        );
+        let inside_pin = Toolchain {
+            outside: inside,
+            ..outside_pin
+        };
+        assert_eq!(
+            first_attempt_for_sh(&cache, &inside_pin),
+            "sh",
+            "inside the pin, the found program is spawned as found"
+        );
+    }
+
+    /// A PROGRAM NAMED BY ITS PATH ASKS NO PIN (CLOUD-3129): it is spawned as
+    /// written, and neither the cheap reading, the repair nor the re-ask runs,
+    /// found or not. Fails by: the pin read for a path, which opened the
+    /// repository on every spawn and, for a path not found, re-asked it with a
+    /// `mise env`.
+    #[test]
+    fn a_program_named_by_its_path_asks_no_pin() {
+        fn refuses(_: &Path) -> crate::pinned::PinnedFacts {
+            panic!("a path-named program read the pin")
+        }
+        let cache = crate::config::ParseCache::off();
+        let no_pin = Toolchain {
+            cached: refuses,
+            repaired: &refuses,
+            re_resolved: &refuses,
+            outside,
+            routed: routes_none,
+        };
+        let root = crate::fixture_root::fixture_root("a_program_named_by_its_path_asks_no_pin");
+        for found in [true, false] {
+            let mut tried = Vec::new();
+            let _ =
+                spawn_resolving_pinned(&cache, &no_pin, Some(&root), "/bin/sh", |program, _| {
+                    tried.push(program.to_owned());
+                    if found {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                    }
+                });
+            assert_eq!(
+                tried.first().map(String::as_str),
+                Some("/bin/sh"),
+                "{tried:?}"
+            );
+        }
+    }
+
+    /// Every program `spawn_resolving_pinned` tried, under a spawn that only
+    /// the pin's runner would answer, and the refusal it ended with, if any.
+    fn attempts_under(
+        cache: &crate::config::ParseCache,
+        toolchain: &Toolchain,
+    ) -> (Option<String>, Vec<String>) {
+        let mut attempts = Vec::new();
+        let ran = spawn_resolving_pinned(
+            cache,
+            toolchain,
+            Some(Path::new(".")),
+            PIN_ONLY,
+            |program, _| {
                 attempts.push(program.to_owned());
                 if program == crate::pinned::MEDIATOR {
                     Ok(())
                 } else {
                     Err(std::io::Error::from(std::io::ErrorKind::NotFound))
                 }
-            });
-        (ran.is_ok(), attempts)
+            },
+        );
+        (ran.err().map(|error| error.to_string()), attempts)
     }
 
-    /// A pin record that stopped answering is repaired BEFORE the ladder, so the
-    /// pinned program reaches the mediator on the first spawn (CLOUD-1324).
+    /// A pin record that stopped answering is repaired BEFORE the ladder
+    /// (CLOUD-1324), and a pinned program no `PATH` entry holds is then REFUSED
+    /// with a pointer naming it, never spawned through the pin's runner
+    /// (CLOUD-2904: batten work is never routed through it).
     ///
-    /// Fails by: the could-not-look-with-a-root arm dropped, which leaves the
-    /// unread record standing and spawns the bare name first.
+    /// Fails by: the runner spawned for it, the refusal naming neither the
+    /// program nor the pin, or the repair dropped (the bare name spawned first).
     #[test]
-    fn an_unread_pin_is_repaired_before_the_first_spawn() {
-        let (ran, attempts) = attempts_under(&Toolchain {
-            cached: unread,
-            repaired: pins_it,
-            re_resolved: unread,
-        });
-        assert!(ran, "{attempts:?}");
-        assert_eq!(attempts, [crate::pinned::MEDIATOR], "{attempts:?}");
+    fn an_unread_pin_is_repaired_and_its_off_path_program_refused() {
+        let cache = crate::config::ParseCache::off();
+        let (refused, attempts) = attempts_under(
+            &cache,
+            &Toolchain {
+                cached: unread,
+                repaired: &pins_it,
+                re_resolved: &unread,
+                outside: inside,
+                routed: routes_none,
+            },
+        );
+        assert!(attempts.is_empty(), "nothing is spawned: {attempts:?}");
+        let refused = refused.expect("a refusal");
+        assert!(
+            refused.contains(PIN_ONLY) && refused.contains("pinned"),
+            "{refused}"
+        );
     }
 
-    /// A pin that only the LAZY re-ask finds is spawned through the mediator
-    /// once the ladder has failed `NotFound` (CLOUD-1371).
+    /// A pin that only the LAZY re-ask finds (CLOUD-1371) turns the ladder's
+    /// `NotFound` into the pointer refusal, once the ladder has failed, and
+    /// still never spawns the pin's runner (CLOUD-2904).
     ///
-    /// Fails by: the retry taken on any error but `NotFound`, which skips the
-    /// re-ask on exactly the failure it exists for.
+    /// Fails by: the re-ask skipped (the bare `NotFound` stands, naming no
+    /// pin), or the runner spawned for the program.
     #[test]
-    fn a_pin_only_the_re_ask_finds_is_spawned_once_the_ladder_fails() {
-        let (ran, attempts) = attempts_under(&Toolchain {
-            cached: unread,
-            repaired: unread,
-            re_resolved: pins_it,
-        });
-        assert!(ran, "{attempts:?}");
-        assert_eq!(
-            attempts.first().map(String::as_str),
-            Some(PIN_ONLY),
-            "{attempts:?}"
+    fn a_pin_only_the_re_ask_finds_refuses_once_the_ladder_fails() {
+        let cache = crate::config::ParseCache::off();
+        let (refused, attempts) = attempts_under(
+            &cache,
+            &Toolchain {
+                cached: unread,
+                repaired: &unread,
+                re_resolved: &pins_it,
+                outside: inside,
+                routed: routes_none,
+            },
         );
+        assert_eq!(attempts, [PIN_ONLY], "the bare name only: {attempts:?}");
+        let refused = refused.expect("a refusal");
+        assert!(refused.contains("pinned"), "{refused}");
+    }
+
+    /// The analyser launches from the pin's install store, never through the
+    /// pin's runner (CLOUD-2904); with nothing installed it is spawned bare,
+    /// as for a project with no pin.
+    ///
+    /// Fails by: the runner named as the program, or an installed analyser
+    /// passed over for the bare name.
+    #[test]
+    fn the_analyser_launches_from_the_install_store_never_the_runner() {
+        let installed = Path::new("/store/rust/1.0/bin/rust-analyzer");
+        let from_store = launcher_for(Some(installed));
+        let bare = launcher_for(None);
         assert_eq!(
-            attempts.last().map(String::as_str),
-            Some(crate::pinned::MEDIATOR),
-            "{attempts:?}"
+            (
+                from_store.program.as_str(),
+                from_store.prefix.is_empty(),
+                bare.program.as_str(),
+            ),
+            (
+                "/store/rust/1.0/bin/rust-analyzer",
+                true,
+                crate::symbols::ANALYSER,
+            )
         );
+        assert_ne!(from_store.program, crate::pinned::MEDIATOR);
     }
 
     /// An unread pin with no re-ask that finds the program leaves the ladder's
     /// own `NotFound` standing.
     #[test]
     fn a_pin_nothing_finds_leaves_not_found_standing() {
-        let (ran, attempts) = attempts_under(&Toolchain {
-            cached: unread,
-            repaired: unread,
-            re_resolved: unread,
-        });
-        assert!(!ran, "{attempts:?}");
+        let cache = crate::config::ParseCache::off();
+        let (refused, attempts) = attempts_under(
+            &cache,
+            &Toolchain {
+                cached: unread,
+                repaired: &unread,
+                re_resolved: &unread,
+                outside: inside,
+                routed: routes_none,
+            },
+        );
+        assert!(refused.is_some(), "{attempts:?}");
         assert!(
             !attempts
                 .iter()
@@ -18719,12 +15783,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let log = std::cell::RefCell::new(Vec::new());
         let out = spawn_resolving_on_image(
+            (&batten_ambient::host::HostEnv::default().sealed(), &pinned),
             Some(std::ffi::OsStr::new(path)),
             None,
             running,
             program,
             &[".EXE".to_owned()],
-            &pinned,
             |program: &str, _extra: &[&str]| {
                 log.borrow_mut().push(program.to_owned());
                 if runnable == Some(program) {
@@ -18773,9 +15837,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // 2. ANY OTHER PROGRAM resolves exactly as it does today. A rung that
         //    matched on more than the binary name fails here.
         let (_, walked) = attempts(on_path, Some(image.as_path()), "hk", None);
-        assert_eq!(
-            walked.first().map(String::as_str),
-            Some(crate::pinned::MEDIATOR),
+        // The pin's, refused off `PATH` (CLOUD-2904), so nothing is spawned.
+        assert!(
+            walked.is_empty(),
             "`hk` is still the pin's, never the image's: {walked:?}"
         );
         assert!(
@@ -18817,9 +15881,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             Some(image_name.as_str()),
             "the image is still tried first: {walked:?}"
         );
+        // Then the ladder does what it does today: a pinned program off `PATH`
+        // is refused (CLOUD-2904), so nothing past the image is spawned.
         assert_eq!(
-            walked.get(1).map(String::as_str),
-            Some(crate::pinned::MEDIATOR),
+            walked.get(1),
+            None,
             "and the ladder then picks what it would have picked today: {walked:?}"
         );
         assert_eq!(
@@ -18831,7 +15897,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "the image is tried once and never retried: {walked:?}"
         );
 
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir).expect("remove the case's scratch directory");
     }
 
     /// Rung -1 spawns only an image named `batten`, and answers with any spawn
@@ -18873,12 +15939,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let walk = |kind: std::io::ErrorKind| {
             let mut tried = Vec::new();
             let out = spawn_resolving_on_image(
+                (&batten_ambient::host::HostEnv::default().sealed(), &pinned),
                 Some(std::ffi::OsStr::new(on_path)),
                 None,
                 Some(image.as_path()),
                 crate::surface::BINARY,
                 &[".EXE".to_owned()],
-                &pinned,
                 |program: &str, _extra: &[&str]| -> std::io::Result<()> {
                     tried.push(program.to_owned());
                     Err(std::io::Error::from(kind))
@@ -18905,7 +15971,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert!(tried.len() > 1, "and the ladder is walked on it: {tried:?}");
 
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir).expect("remove the case's scratch directory");
     }
 
     /// An unparseable `key_shape` is a LOAD error, never a per-call discard.
@@ -18921,7 +15987,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         rule.tool = Some("save_issue".to_owned());
         rule.checks = Some(vec!["c".to_owned()]);
         rule.key = Some(ReceiptKey::Named);
-        rule.key_from = Some(crate::hook::Field::InputId);
+        rule.key_from = Some(crate::config_model::Field::InputId);
         rule.reason = Some("re-read the row before editing it".to_owned());
         rule.key_shape = Some("[unclosed".to_owned());
         let err = rule
@@ -19005,7 +16071,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 let mut rule = blank("r", kind);
                 rule.tool = Some("save_issue".to_owned());
                 rule.checks = Some(vec!["c".to_owned()]);
-                rule.when_present = Some(crate::hook::Field::InputState);
+                rule.when_present = Some(crate::config_model::Field::InputState);
                 rule.when_value = Some(folds_to_nothing.to_owned());
                 let err = rule
                     .validate()
@@ -19025,7 +16091,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// The text of a refusal, or empty for a pass.
     fn refusal(result: anyhow::Result<()>) -> String {
-        result.err().map(|err| err.to_string()).unwrap_or_default()
+        result.err().map_or_default(|err| err.to_string())
     }
 
     /// Only a `native` row grades a native gate.
@@ -19148,7 +16214,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_ceiling_is_whole_and_its_rewrites_belong_to_the_artifact_unit() {
         let partial = Rule {
-            measures: Some(crate::hook::Field::Prompt),
+            measures: Some(crate::config_model::Field::Prompt),
             ..blank("c", RuleKind::Shape)
         };
         assert!(
@@ -19156,7 +16222,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let ceiling = |counts| Rule {
             tool: Some(String::from("Task")),
-            measures: Some(crate::hook::Field::Prompt),
+            measures: Some(crate::config_model::Field::Prompt),
             counts: Some(counts),
             max: Some(3),
             resolves: vec![Rewrite {
@@ -19225,8 +16291,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert!(
             refusal(
-                keyed(ReceiptKey::Head, Some(crate::hook::Field::SessionId))
-                    .validate_receipt_columns()
+                keyed(
+                    ReceiptKey::Head,
+                    Some(crate::config_model::Field::SessionId)
+                )
+                .validate_receipt_columns()
             )
             .contains("belongs to `key = \"named\"`")
         );
@@ -19246,7 +16315,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 .contains("names no branch-keyed receipt family")
         );
         assert_eq!(
-            refusal(marked(crate::land::BRANCH_KEYED_RECEIPTS[0]).validate_marker()),
+            refusal(marked(crate::config_model::BRANCH_KEYED_RECEIPTS[0]).validate_marker()),
             ""
         );
     }
@@ -19308,6 +16377,30 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         assert!(refusal(row.validate_policy_source()).contains("requires one of `module`"));
+    }
+
+    /// `environments` and `install_env` each qualify `preset`, so either one
+    /// alone on a row naming no preset is a dead column.
+    ///
+    /// Fails by: the two read as one conjunction (`&&`), which refuses only a
+    /// row declaring both and loads one declaring either alone (CLOUD-2789).
+    #[test]
+    fn either_install_column_without_a_preset_is_refused() {
+        for row in [
+            Rule {
+                environments: Some(vec!["agent".to_owned()]),
+                ..blank("p", RuleKind::Policy)
+            },
+            Rule {
+                install_env: vec!["MISE_ENV=agent".to_owned()],
+                ..blank("p", RuleKind::Policy)
+            },
+        ] {
+            assert!(
+                refusal(row.validate_policy_source()).contains("names no preset"),
+                "{row:?}"
+            );
+        }
     }
 
     /// A declared format must agree with the glob's extension.
@@ -19532,9 +16625,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let schema = preset_name_schema(&mut schemars::SchemaGenerator::default());
         let names = schema
             .get("enum")
-            .and_then(serde_json::Value::as_array)
+            .and_then(batten_facts::json::Value::as_array)
             .expect("an enum of names");
-        assert_eq!(names.len(), crate::policy::preset_names().len());
+        assert_eq!(names.len(), crate::config_model::preset_names().len());
         assert!(!names.is_empty());
     }
 
@@ -19564,6 +16657,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     fn tree_options(scope: &Scope) -> RunOptions<'_> {
         RunOptions {
+            half: None,
+            keyed_bases: &[],
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             checks: crate::policy::ModuleChecks::Run,
             scope,
             surface: crate::facts::Surface::Check,
@@ -19585,6 +16681,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let tree = Scope::Tree;
         assert_eq!(
             found(run_static_over(
+                &crate::config::ParseCache::off(),
                 &rows,
                 &[],
                 crate::policy::Vocabulary::EMPTY,
@@ -19595,6 +16692,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             found(run_all_over(
+                &crate::config::ParseCache::off(),
                 &rows,
                 &[],
                 crate::policy::Vocabulary::EMPTY,
@@ -19605,6 +16703,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let recorded = [rows[0].clone(), command("spawns", "**/*.rs", "false")];
         let scan = run_recorded(
+            &crate::config::ParseCache::off(),
             &recorded,
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -19625,21 +16724,29 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// A scan counts the files and bytes it read, and records a cost row per
     /// rule.
     ///
-    /// Fails by: a counter answering a constant, `count_read` counting
-    /// nothing, or an empty cost census.
+    /// Fails by: a rule's reads counting nothing, or an empty cost census.
     #[test]
     fn a_scan_counts_what_it_read_and_what_each_rule_cost() {
         let dir = temp_dir("rules-read-counters");
         write(&dir, "src/a.rs", "TODO one\n");
         write(&dir, "src/b.rs", "TODO two\n");
-        let (files, bytes) = (files_read(), bytes_read());
-        run_static(&[forbid("no-todo", "**/*.rs", "TODO")], &dir).expect("runs");
-        assert!(files_read() >= files + 2, "two files read");
-        assert!(bytes_read() >= bytes + 18, "eighteen bytes read");
-        let costs: Vec<String> = rule_costs().into_iter().map(|cost| cost.rule).collect();
-        // Exact, because the census is cleared per run and this case is the only
-        // run in its process: nextest forks per case, which `test:cargo` uses.
-        assert_eq!(costs, ["no-todo"]);
+        // The run's own census (AU30): exact, whatever else runs beside it.
+        let cache = crate::config::ParseCache::off();
+        super::run_static(
+            &cache,
+            &[forbid("no-todo", "**/*.rs", "TODO")],
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            &dir,
+        )
+        .expect("runs");
+        let costs: Vec<(String, usize, usize)> = cache
+            .rule_census()
+            .costs()
+            .into_iter()
+            .map(|cost| (cost.rule, cost.files_read, cost.bytes_read))
+            .collect();
+        assert_eq!(costs, [(String::from("no-todo"), 2, 18)]);
     }
 
     /// Each acquisition is counted, and a target that is not a readable file
@@ -19648,19 +16755,24 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: a constant counter, or reading every failure as absent.
     #[test]
     fn an_acquisition_is_counted_and_a_directory_is_unreadable() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
         let dir = temp_dir("rules-acquire");
-        fs::create_dir_all(dir.join("dir.json")).expect("a directory");
+        memory
+            .create_dir_all_at(dir.join("dir.json"))
+            .expect("a directory");
         let want = want_for("dir.json", Wanted::Document);
-        let before = documents_acquired();
+        let stores = batten_facts::unit_store::InMemory::default();
+        let census = super::RuleCensus::default();
         assert!(matches!(
-            acquire(&dir, "dir.json", want),
+            acquire(&census, &stores, &memory, &dir, "dir.json", want),
             Acquired::No(NotAcquired::Unreadable)
         ));
         assert!(matches!(
-            acquire(&dir, "absent.json", want),
+            acquire(&census, &stores, &memory, &dir, "absent.json", want),
             Acquired::No(NotAcquired::Absent)
         ));
-        assert!(documents_acquired() >= before + 2);
+        assert_eq!(census.documents_acquired(), 2);
     }
 
     /// A row's declared documents and uses are its literals plus what its
@@ -19694,6 +16806,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// recording a cost row for an empty acquisition.
     #[test]
     fn only_a_tree_policy_rows_documents_are_acquired_and_costed() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-acquire-declared");
         write(&dir, "a.json", "{}");
         let files = vec![String::from("a.json")];
@@ -19702,19 +16817,35 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             documents: vec![String::from("a.json")],
             ..blank("p", RuleKind::Policy)
         };
-        let tree =
-            acquire_declared_measured(&[row(RuleScope::Tree)], &dir, &files).expect("acquires");
+        let census = super::RuleCensus::default();
+        let tree = acquire_declared_measured(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &census,
+            (&batten_facts::unit_store::OnDisk, &memory),
+            &[row(RuleScope::Tree)],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquires");
         assert_eq!(tree.len(), 1);
-        // Exact, for `a_scan_counts_what_it_read_and_what_each_rule_cost`'s reason:
-        // one run per process under nextest, which `test:cargo` uses.
-        let rows = || -> Vec<String> { rule_costs().into_iter().map(|cost| cost.rule).collect() };
+        // Exact: the census is this case's own (AU30).
+        let rows = || -> Vec<String> { census.costs().into_iter().map(|cost| cost.rule).collect() };
         assert_eq!(
             rows(),
             [DECLARED_ACQUISITION],
             "the acquisition is its own cost row"
         );
-        let mediated = acquire_declared_measured(&[row(RuleScope::MediatedCall)], &dir, &files)
-            .expect("acquires");
+        let mediated = acquire_declared_measured(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &census,
+            (&batten_facts::unit_store::OnDisk, &memory),
+            &[row(RuleScope::MediatedCall)],
+            &dir,
+            &files,
+            &files,
+        )
+        .expect("acquires");
         assert!(mediated.is_empty());
         assert!(rows().is_empty(), "nothing read, no row");
     }
@@ -19739,9 +16870,16 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             git: vec![GitRead::Head],
             ..blank("p", RuleKind::Policy)
         };
-        let facts = git_facts(&[row], &dir);
+        let facts = git_facts(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &[row],
+            &dir,
+        );
         assert!(facts.head.is_some(), "{facts:?}");
-        assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
+        assert_eq!(
+            facts.head,
+            crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir).ok()
+        );
     }
 
     /// History queries are deduplicated by id, and only by id.
@@ -19768,8 +16906,17 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 ..blank("q", RuleKind::Policy)
             },
         ];
-        let facts = git_facts(&rows, &dir);
-        let expected = crate::git::history_facts(&dir, &distinct).ok();
+        let facts = git_facts(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &rows,
+            &dir,
+        );
+        let expected = crate::git::history_facts(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &distinct,
+        )
+        .ok();
         assert!(expected.is_some());
         assert_eq!(facts.history, expected);
     }
@@ -19780,6 +16927,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// any member's declaration test.
     #[test]
     fn every_declared_git_member_is_read() {
+        let env = batten_ambient::host::HostEnv::default().sealed();
         let dir = seeded("rules-git-every-member");
         let refs = vec![String::from("HEAD")];
         let row = Rule {
@@ -19807,35 +16955,50 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             index: vec![String::from("a.txt")],
             ..blank("p", RuleKind::Policy)
         };
-        let facts = git_facts(std::slice::from_ref(&row), &dir);
-        assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
-        assert_eq!(facts.status, crate::git::status_fact(&dir).ok());
-        assert_eq!(facts.remote, crate::git::remote_fact(&dir).ok());
-        assert_eq!(facts.worktrees, crate::git::worktree_fact(&dir).ok());
-        assert_eq!(facts.refs, crate::git::ref_facts(&dir, &refs).ok());
-        assert_eq!(facts.ranges, crate::git::range_facts(&dir, &refs).ok());
-        assert_eq!(facts.metadata, crate::git::metadata_facts(&dir, &refs).ok());
+        let facts = git_facts(&env, std::slice::from_ref(&row), &dir);
+        assert_eq!(facts.head, crate::git::head_fact(&env, &dir).ok());
+        assert_eq!(facts.status, crate::git::status_fact(&env, &dir).ok());
+        assert_eq!(facts.remote, crate::git::remote_fact(&env, &dir).ok());
+        assert_eq!(facts.worktrees, crate::git::worktree_fact(&env, &dir).ok());
+        assert_eq!(facts.refs, crate::git::ref_facts(&env, &dir, &refs).ok());
+        assert_eq!(
+            facts.ranges,
+            crate::git::range_facts(&env, &dir, &refs).ok()
+        );
+        assert_eq!(
+            facts.metadata,
+            crate::git::metadata_facts(&env, &dir, &refs).ok()
+        );
         assert_eq!(
             facts.staged,
-            crate::git::staged_facts(&dir, &row.staged).ok()
+            crate::git::staged_facts(&env, &dir, &row.staged).ok()
         );
         assert_eq!(
             facts.history,
-            crate::git::history_facts(&dir, &row.history).ok()
+            crate::git::history_facts(&env, &dir, &row.history).ok()
         );
-        assert_eq!(facts.landing, crate::git::landing_facts(&dir, &refs).ok());
+        assert_eq!(
+            facts.landing,
+            crate::git::landing_facts(&env, &dir, &refs).ok()
+        );
         assert_eq!(
             facts.base_delta,
-            crate::git::base_delta(&dir, "HEAD", &row.delta_sources, true)
+            crate::git::base_delta(&env, &dir, "HEAD", &row.delta_sources, true)
                 .ok()
                 .flatten()
         );
-        assert_eq!(facts.tags, crate::git::tag_facts(&dir, &row.tags).ok());
+        assert_eq!(
+            facts.tags,
+            crate::git::tag_facts(&env, &dir, &row.tags).ok()
+        );
         assert_eq!(
             facts.config,
-            crate::git::config_facts(&dir, &row.git_config).ok()
+            crate::git::config_facts(&env, &dir, &row.git_config).ok()
         );
-        assert_eq!(facts.index, crate::git::index_facts(&dir, &row.index).ok());
+        assert_eq!(
+            facts.index,
+            crate::git::index_facts(&env, &dir, &row.index).ok()
+        );
         let missing: Vec<&str> = [
             ("head", facts.head.is_some()),
             ("status", facts.status.is_some()),
@@ -19858,7 +17021,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         .collect();
         assert_eq!(missing, Vec::<&str>::new(), "declared and readable here");
         assert_eq!(
-            git_facts(&[blank("p", RuleKind::Policy)], &dir),
+            git_facts(&env, &[blank("p", RuleKind::Policy)], &dir),
             crate::git::GitFacts::default()
         );
     }
@@ -19878,25 +17041,49 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_forge_verdict_is_read_for_its_declared_ref() {
         let dir = seeded("rules-forge-facts");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
-        let head =
-            crate::git::ref_facts(&dir, &[String::from("HEAD")]).expect("HEAD resolves")["HEAD"]
-                .clone();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
+        let head = crate::git::ref_facts(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &[String::from("HEAD")],
+        )
+        .expect("HEAD resolves")["HEAD"]
+            .clone();
+        let files = crate::fsio::files::Memory::new();
         let record = crate::forge::record_path(&git_dir, &head);
-        fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
-        fs::write(&record, "ci success\n").expect("write record");
+        files
+            .create_dir_all_at(record.parent().expect("a directory"))
+            .expect("mkdir");
+        files
+            .replace_at(&record, "ci success\n")
+            .expect("write record");
         let row = Rule {
             forge: vec![String::from("HEAD")],
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            forge_facts(&[row], &dir),
+            forge_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[row],
+                &dir
+            ),
             Some(BTreeMap::from([(
                 String::from("HEAD"),
                 checks(&[("ci", "success")])
             )]))
         );
-        assert_eq!(forge_facts(&[blank("p", RuleKind::Policy)], &dir), None);
+        assert_eq!(
+            forge_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
+            None
+        );
     }
 
     /// A declared tool row is answered from the record keyed on its input's
@@ -19907,24 +17094,80 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_tool_verdict_is_read_for_its_declared_row() {
         let dir = seeded("rules-tool-facts");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
         let query = tool_query("probe", "validator", "1.0", "a.txt");
         let key = crate::tools::record_key(&query, &crate::tools::digest(b"a\n"));
+        let files = crate::fsio::files::Memory::new();
         let record = crate::tools::record_path(&git_dir, &key);
-        fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
-        fs::write(&record, "lint pass\n").expect("write record");
+        files
+            .create_dir_all_at(record.parent().expect("a directory"))
+            .expect("mkdir");
+        files
+            .replace_at(&record, "lint pass\n")
+            .expect("write record");
+        files
+            .replace_at(dir.join("a.txt"), "a\n")
+            .expect("the subject");
         let row = Rule {
             tools: vec![query],
             ..blank("p", RuleKind::Policy)
         };
         assert_eq!(
-            tool_facts(&[row], &dir),
+            tool_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[row],
+                &dir
+            ),
             Some(BTreeMap::from([(
                 String::from("probe"),
                 checks(&[("lint", "pass")])
             )]))
         );
-        assert_eq!(tool_facts(&[blank("p", RuleKind::Policy)], &dir), None);
+        assert_eq!(
+            tool_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
+            None
+        );
+    }
+
+    /// A TOOL FACT IS READ UNDER THE RUN'S CEILING (26 Dec, ring R1,
+    /// CLOUD-2904): the store a declared tool row's records live in is found
+    /// by the run's own environment, whatever the process's environment holds.
+    ///
+    /// Fails by: `tool_facts` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then walks past its ceiling
+    /// and answers from a store its run cannot see.
+    #[test]
+    fn a_tool_fact_is_read_under_the_runs_ceiling() {
+        let dir = seeded("rules-tool-ceiling");
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let row = Rule {
+            tools: vec![tool_query("probe", "validator", "1.0", "a.txt")],
+            ..blank("p", RuleKind::Policy)
+        };
+        let files = crate::fsio::files::Memory::new();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        assert!(
+            tool_facts(&open, &files, std::slice::from_ref(&row), &nested).is_some(),
+            "the premise: an unfenced run finds the store"
+        );
+        assert_eq!(
+            tool_facts(&fenced, &files, &[row], &nested),
+            None,
+            "the run's own ceiling fences the store"
+        );
     }
 
     /// A declared minted row is answered from its mint's receipts at the
@@ -19935,23 +17178,54 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_minted_field_is_read_for_its_declared_row() {
         let dir = seeded("rules-minted-facts");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
+        let files = crate::fsio::files::Memory::new();
         let store = crate::minted::store_path(&git_dir);
-        fs::create_dir_all(&store).expect("mkdir");
-        fs::write(store.join("issue-read.CLOUD-1"), "1000 Todo\n").expect("write receipt");
-        let row = Rule {
+        files.create_dir_all_at(&store).expect("mkdir");
+        files
+            .replace_at(store.join("issue-read.CLOUD-1"), "1000 Todo\n")
+            .expect("write receipt");
+        let row = || Rule {
             minted: vec![minted_query("status", "issue-read", 1, 0, 1)],
             ..blank("p", RuleKind::Policy)
         };
+        assert_ne!(
+            minted_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &crate::fsio::files::Disk,
+                &[row()],
+                &dir,
+                Some(1000)
+            ),
+            Some(BTreeMap::from([(
+                String::from("status"),
+                checks(&[("CLOUD-1", "Todo")])
+            )])),
+            "the receipt lives only in the run's filesystem"
+        );
         assert_eq!(
-            minted_facts(&[row], &dir, Some(1000)),
+            minted_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[row()],
+                &dir,
+                Some(1000)
+            ),
             Some(BTreeMap::from([(
                 String::from("status"),
                 checks(&[("CLOUD-1", "Todo")])
             )]))
         );
         assert_eq!(
-            minted_facts(&[blank("p", RuleKind::Policy)], &dir, Some(1000)),
+            minted_facts(
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &files,
+                &[blank("p", RuleKind::Policy)],
+                &dir,
+                Some(1000)
+            ),
             None
         );
     }
@@ -19972,6 +17246,25 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             .map(|column| column.field)
             .collect();
         assert_eq!(declaring, Vec::<&str>::new());
+    }
+
+    /// `base` acquires the base fact on a `policy` row alone: on a ratchet it
+    /// names the rev a count is read since, and acquires nothing.
+    ///
+    /// Fails by: the kind test negated (`==` for `!=`), so a ratchet's `base`
+    /// declares the fact and a policy row's does not (CLOUD-2789).
+    #[test]
+    fn only_a_policy_rows_base_declares_the_base_fact() {
+        let declares_base = |kind| {
+            Rule {
+                base: Some(String::from("origin/main")),
+                ..blank("p", kind)
+            }
+            .census_facts()
+            .any(|fact| fact == crate::facts::Fact::Base)
+        };
+        assert!(declares_base(RuleKind::Policy));
+        assert!(!declares_base(RuleKind::Ratchet));
     }
 
     /// A pipeline row carrying `verdict` without `filters` is half a family and
@@ -20010,13 +17303,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         };
         let could_not_look = crate::facts::Look::CouldNotLook;
         let inputs = RunInputs {
+            half: None,
             review: &could_not_look,
             ..blind.inputs(&files)
         };
-        let review: crate::facts::ReviewQuery = serde_json::from_value(serde_json::json!({
-            "id": "r", "prompt": "p", "runner": "x", "version": "1", "subject": "document"
-        }))
-        .expect("a review row");
+        let review: crate::facts::ReviewQuery =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": "r", "prompt": "p", "runner": "x", "version": "1", "subject": "document"
+            }))
+            .expect("a review row");
         let symbols = Rule {
             symbols: true,
             ..blank("s", RuleKind::Policy)
@@ -20048,8 +17343,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// The first manifest a preset ships, and a module header copied from it at
     /// `version`.
-    fn ejected_header(version: u32) -> String {
-        let manifest = &crate::preset::MANIFESTS[0];
+    fn ejected_header(version: &str) -> String {
+        let manifest = &crate::preset_catalog::MANIFESTS[0];
         format!(
             "# batten-ejected: {}/m version {version}\npackage batten.x\n",
             manifest.name
@@ -20062,19 +17357,19 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: emitting nothing, or the version comparison inverted.
     #[test]
     fn a_copy_behind_its_preset_warns() {
-        let shipped = crate::preset::MANIFESTS[0].version;
+        let shipped = crate::preset_catalog::MANIFESTS[0].version.to_string();
         assert!(
-            shipped > 0,
+            crate::preset_catalog::MANIFESTS[0].version > semver::Version::new(0, 0, 0),
             "a stale copy needs a version below the shipped one"
         );
         let dir = temp_dir("rules-ejected-behind");
-        write(&dir, "old.rego", &ejected_header(shipped - 1));
-        write(&dir, "current.rego", &ejected_header(shipped));
-        write(&dir, "pol/old.rego", &ejected_header(shipped - 1));
-        write(&dir, "pol/notes.txt", &ejected_header(shipped - 1));
+        write(&dir, "old.rego", &ejected_header("0.0.0"));
+        write(&dir, "current.rego", &ejected_header(&shipped));
+        write(&dir, "pol/old.rego", &ejected_header("0.0.0"));
+        write(&dir, "pol/notes.txt", &ejected_header("0.0.0"));
         let warned = |rule: Rule| {
             let mut findings = Vec::new();
-            ejected_behind(&rule, &dir, &[], &mut findings);
+            ejected_behind(&rule, &dir, &Registry::fixed(&[]), &mut findings);
             findings
                 .into_iter()
                 .map(|finding| (finding.rule, finding.path))
@@ -20102,6 +17397,31 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
     }
 
+    /// A copy a major version behind is refused; a minor or patch behind is
+    /// advice (CLOUD-2822).
+    ///
+    /// Fails by: the major comparison inverted, or reading minor as major.
+    #[test]
+    fn a_copy_a_major_behind_is_refused_and_a_minor_behind_advises() {
+        let at = |major, minor, patch| semver::Version::new(major, minor, patch);
+        assert_eq!(
+            stale_severity(&at(1, 4, 0), &at(2, 0, 0)),
+            RuleSeverity::Deny
+        );
+        assert_eq!(
+            stale_severity(&at(2, 0, 0), &at(2, 1, 0)),
+            RuleSeverity::Advise
+        );
+        assert_eq!(
+            stale_severity(&at(2, 1, 0), &at(2, 1, 3)),
+            RuleSeverity::Advise
+        );
+        assert_eq!(
+            stale_severity(&at(0, 0, 1), &at(0, 0, 2)),
+            RuleSeverity::Advise
+        );
+    }
+
     /// Only a policy row is checked for a stale copy, and only off the hook.
     ///
     /// Fails by: the kind test inverted, the conjunction disjoined, or the
@@ -20109,8 +17429,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn only_a_policy_row_off_the_hook_is_checked_for_a_stale_copy() {
         let dir = temp_dir("rules-evaluate-ejected");
-        let shipped = crate::preset::MANIFESTS[0].version;
-        write(&dir, "old.rego", &ejected_header(shipped - 1));
+        write(&dir, "old.rego", &ejected_header("0.0.0"));
         // Held back by an unmet requirement, so only the stale-copy check runs.
         let held = |id: &str, kind| Rule {
             module: Some(String::from("old.rego")),
@@ -20129,6 +17448,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let facts = BareFacts::new();
         let owners = |surface| {
             let inputs = RunInputs {
+                half: None,
                 surface,
                 ..facts.inputs(&files)
             };
@@ -20157,9 +17477,10 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// inverted.
     #[test]
     fn a_sink_is_requested_over_the_findings_its_row_owns() {
-        let dir = temp_dir("rules-requested-sinks");
-        write(&dir, "a.rs", "TODO\nTODO\n");
-        write(&dir, "c.rs", "TODO\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-requested-sinks");
+        files.put(&dir, "a.rs", "TODO\nTODO\n");
+        files.put(&dir, "c.rs", "TODO\n");
         let producing = |id: &str, glob: &str, kind| Rule {
             produces: Some(Sink {
                 kind,
@@ -20176,8 +17497,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             producing("c", "c.rs", crate::facts::Production::Marker),
             forbid("d", "c.rs", "TODO"),
         ];
-        let scan =
-            super::run_static(&rules, &[], crate::policy::Vocabulary::EMPTY, &dir).expect("runs");
+        let scan = super::run_static(
+            &files.cache(),
+            &rules,
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            &dir,
+        )
+        .expect("runs");
         let subject: String = scan
             .findings
             .iter()
@@ -20191,7 +17518,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                     rule: String::from("a"),
                     key: SinkKey::Rule,
                     kind: crate::facts::Production::Journal,
-                    digest: crate::receipt::hex_sha256(subject.as_bytes()),
+                    digest: crate::digest::sha256_hex(subject.as_bytes()),
                     count: 2,
                 },
                 crate::sink::Requested {
@@ -20205,6 +17532,58 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
     }
 
+    /// A tree document is acquired through the run's filesystem, by both reads:
+    /// the streamed Markdown parse and the whole read every other want takes.
+    ///
+    /// Fails by: either read reaching the disk instead of the seam (the
+    /// document exists only in memory, so the disk answers `Absent`).
+    #[test]
+    fn a_tree_document_is_acquired_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        // THE TREE IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/rules-acquire-tree");
+        files.create_dir_all(&root).expect("mkdir");
+        files
+            .replace(&root.join("doc.md"), b"---\nid: omega\n---\nbody\n")
+            .expect("write");
+        let markdown = Some(Want::Parsed(crate::facts::Format::Markdown));
+        let stores = batten_facts::unit_store::InMemory::default();
+        assert!(matches!(
+            acquire(
+                &super::RuleCensus::default(),
+                &stores,
+                &files,
+                &root,
+                "doc.md",
+                markdown
+            ),
+            Acquired::Parsed(_)
+        ));
+        match acquire(
+            &super::RuleCensus::default(),
+            &stores,
+            &files,
+            &root,
+            "doc.md",
+            Some(Want::Lines),
+        ) {
+            Acquired::Lines(lines) => assert_eq!(lines, ["---", "id: omega", "---", "body"]),
+            _ => panic!("the lines of the in-memory document"),
+        }
+        assert!(matches!(
+            acquire(
+                &super::RuleCensus::default(),
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &root,
+                "doc.md",
+                markdown
+            ),
+            Acquired::No(NotAcquired::Absent)
+        ));
+    }
+
     /// The recorder's could-not-look lines are read last-write-wins, and a
     /// line missing either half is skipped.
     ///
@@ -20212,12 +17591,24 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// or disjoined.
     #[test]
     fn a_blocked_recorder_line_needs_both_halves() {
-        let git_dir = temp_dir("rules-recorder-blocked");
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/rules-recorder-blocked/.git");
         let path = crate::recorder::blocked_path(&git_dir, "feature/x", None);
-        fs::create_dir_all(path.parent().expect("a directory")).expect("mkdir");
-        fs::write(&path, "one first\nhalf \n alone\nbare\none second\n").expect("write");
+        files
+            .create_dir_all(path.parent().expect("a directory"))
+            .expect("mkdir");
+        files
+            .replace(&path, b"one first\nhalf \n alone\nbare\none second\n")
+            .expect("write");
         assert_eq!(
-            recorder_blocked(&git_dir, "feature/x"),
+            crate::recorder::recorder_blocked(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &git_dir,
+                "feature/x"
+            ),
             BTreeMap::from([(String::from("one"), String::from("second"))])
         );
     }
@@ -20228,15 +17619,33 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: any placeholder map, or the claim exception inverted.
     #[test]
     fn the_claim_record_is_read_unpartitioned_and_the_rest_under_the_claim() {
-        let git_dir = temp_dir("rules-recorder-records");
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): the claim the
+        // partition is read from is in it too.
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/rules-recorder-records/.git");
         let receipts = git_dir.join("batten-receipts");
-        fs::create_dir_all(&receipts).expect("mkdir");
-        fs::write(receipts.join("claim.b"), "CLOUD-1\n").expect("claim");
-        fs::write(receipts.join("plan.b.CLOUD-1"), "x\ny\n").expect("partitioned");
-        fs::write(receipts.join("plan.b"), "stale\n").expect("unpartitioned");
-        fs::write(receipts.join("claim.b.CLOUD-1"), "wrong\n").expect("decoy");
+        files.create_dir_all(&receipts).expect("mkdir");
+        for (name, body) in [
+            ("claim.b", "CLOUD-1\n"),
+            ("plan.b.CLOUD-1", "x\ny\n"),
+            ("plan.b", "stale\n"),
+            ("claim.b.CLOUD-1", "wrong\n"),
+        ] {
+            files
+                .replace(&receipts.join(name), body.as_bytes())
+                .expect("write");
+        }
         assert_eq!(
-            recorder_records(&git_dir, "b", &[], &[], &["claim", "plan", "absent"]),
+            crate::recorder::recorder_records(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &git_dir,
+                "b",
+                &[],
+                &[],
+                &["claim", "plan", "absent"]
+            ),
             BTreeMap::from([
                 (String::from("claim"), vec![String::from("CLOUD-1")]),
                 (
@@ -20254,9 +17663,22 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// could-not-look arm dropped.
     #[test]
     fn a_projection_answers_only_from_its_own_form() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-declared");
         write(&dir, "d.json", "{\"a\": 1}");
-        let parsed = || acquire(&dir, "d.json", want_for("d.json", Wanted::Document));
+        let stores = batten_facts::unit_store::InMemory::default();
+        let parsed = || {
+            acquire(
+                &super::RuleCensus::default(),
+                &stores,
+                &memory,
+                &dir,
+                "d.json",
+                want_for("d.json", Wanted::Document),
+            )
+        };
         assert!(matches!(parsed(), Acquired::Parsed(_)));
         let key = |path: &str, wanted| (path.to_owned(), wanted);
         let cache: BTreeMap<(String, Wanted), Acquired> = BTreeMap::from([
@@ -20279,16 +17701,27 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 Acquired::Lines(vec![String::from("y")]),
             ),
             (key("m", Wanted::Uses), Acquired::Invocations(Vec::new())),
+            (key("n.rs", Wanted::Units), Acquired::Units(Vec::new())),
+            (key("n.rs", Wanted::Lines), Acquired::Units(Vec::new())),
         ]);
+        assert_eq!(
+            project_declared(&cache, "n.rs", Wanted::Units),
+            Ok(batten_facts::json::json!({"nodes": []}))
+        );
+        assert_eq!(
+            project_declared(&cache, "n.rs", Wanted::Lines),
+            Err(NotAcquired::Absent),
+            "units held under another projection are not its answer"
+        );
         let document = project_declared(&cache, "d.json", Wanted::Document).expect("parsed");
-        assert_eq!(document["a"], serde_json::json!(1), "{document}");
+        assert_eq!(document["a"], batten_facts::json::json!(1), "{document}");
         assert_eq!(
             project_declared(&cache, "l.txt", Wanted::Lines),
-            Ok(serde_json::json!(["x"]))
+            Ok(batten_facts::json::json!(["x"]))
         );
         assert_eq!(
             project_declared(&cache, "i.rs", Wanted::Invocations),
-            Ok(serde_json::json!([]))
+            Ok(batten_facts::json::json!([]))
         );
         assert_eq!(
             project_declared(&cache, "u.json", Wanted::Document),
@@ -20308,6 +17741,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: the kind-and-scope conjunction disjoined.
     #[test]
     fn only_a_tree_policy_rows_external_rows_are_acquired() {
+        let cache = crate::config::ParseCache::off();
+        let files = crate::fsio::files::Memory::new();
         let external = vec![crate::facts::Rooted {
             id: String::from("e"),
             root: String::from("BATTEN_RULES_TEST_ROOT_NEVER_SET"),
@@ -20319,10 +17754,17 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("r", kind)
         };
         let acquired = |rule: Rule| {
-            external_facts(&[rule], usize::MAX)
-                .into_iter()
-                .map(|(id, outcome)| (id, matches!(outcome, Acquired::No(NotAcquired::RootUnset))))
-                .collect::<Vec<_>>()
+            external_facts(
+                &cache,
+                &super::RuleCensus::default(),
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &[rule],
+                usize::MAX,
+            )
+            .into_iter()
+            .map(|(id, outcome)| (id, matches!(outcome, Acquired::No(NotAcquired::RootUnset))))
+            .collect::<Vec<_>>()
         };
         assert_eq!(
             acquired(row(RuleKind::Policy, RuleScope::Tree)),
@@ -20342,8 +17784,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: projecting nothing.
     #[test]
     fn an_external_file_is_projected_or_named_missing() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-external");
         write(&dir, "x.json", "{\"k\": 2}");
+        let stores = batten_facts::unit_store::InMemory::default();
         let rooted = |id: &str| crate::facts::Rooted {
             id: id.to_owned(),
             root: String::from("R"),
@@ -20352,12 +17798,19 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let external = BTreeMap::from([
             (
                 String::from("p"),
-                acquire(&dir, "x.json", want_for("x.json", Wanted::Document)),
+                acquire(
+                    &super::RuleCensus::default(),
+                    &stores,
+                    &memory,
+                    &dir,
+                    "x.json",
+                    want_for("x.json", Wanted::Document),
+                ),
             ),
             (String::from("n"), Acquired::No(NotAcquired::RootUnset)),
             (String::from("l"), Acquired::Lines(Vec::new())),
         ]);
-        let mut out = serde_json::Map::new();
+        let mut out = batten_facts::json::Map::new();
         let (mut missing, mut causes) = (Vec::new(), Vec::new());
         project_external(
             &external,
@@ -20368,7 +17821,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             out.get("p").map(|node| node["k"].clone()),
-            Some(serde_json::json!(2))
+            Some(batten_facts::json::json!(2))
         );
         assert_eq!(missing, ["n", "l", "gone"]);
         assert_eq!(
@@ -20389,7 +17842,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_declared_plan_that_could_not_be_taken_is_present_and_empty() {
         let dir = temp_dir("rules-plan-facts");
         let row = Rule {
-            plan: vec![crate::hk::PlanQuery {
+            plan: vec![crate::config_model::PlanQuery {
                 id: String::from("q"),
                 hook: String::from("no-such-hook"),
                 required: Vec::new(),
@@ -20398,14 +17851,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             }],
             ..blank("p", RuleKind::Policy)
         };
-        let taken = plan_facts(&[row], &dir).map(|plans| {
+        let sealed = batten_ambient::host::HostEnv::default().sealed();
+        let taken = plan_facts(&sealed, &[row], &dir).map(|plans| {
             plans
                 .into_iter()
                 .map(|(id, plan)| (id, plan.is_some()))
                 .collect::<Vec<_>>()
         });
         assert_eq!(taken, Some(vec![(String::from("q"), false)]));
-        assert!(plan_facts(&[blank("p", RuleKind::Policy)], &dir).is_none());
+        assert!(plan_facts(&sealed, &[blank("p", RuleKind::Policy)], &dir).is_none());
     }
 
     /// A plan the runner DID take is kept under its id, whatever the runner
@@ -20416,7 +17870,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_declared_plan_the_runner_took_is_kept() {
         let dir = temp_dir("rules-plan-taken");
-        let query = |id: &str| crate::hk::PlanQuery {
+        let query = |id: &str| crate::config_model::PlanQuery {
             id: String::from(id),
             hook: String::from(id),
             required: Vec::new(),
@@ -20458,6 +17912,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: any placeholder map.
     #[test]
     fn a_declared_capture_reduction_is_the_reducers_answer() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
         let dir = temp_dir("rules-captured-facts");
         let declared = vec![crate::facts::CaptureQuery {
             id: String::from("c"),
@@ -20470,10 +17926,22 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             captured: declared.clone(),
             ..blank("p", RuleKind::Policy)
         };
-        let answer = captured_facts(&[row], &dir);
+        let disk = memory;
+        let answer = captured_facts(&crate::config::ParseCache::off(), &disk, &[row], &dir);
         assert!(answer.is_some(), "the store is addressable here");
-        assert_eq!(answer, crate::captured::reduce(&dir, &declared));
-        assert_eq!(captured_facts(&[blank("p", RuleKind::Policy)], &dir), None);
+        assert_eq!(
+            answer,
+            crate::captured::reduce(&crate::config::ParseCache::off(), &disk, &dir, &declared)
+        );
+        assert_eq!(
+            captured_facts(
+                &crate::config::ParseCache::off(),
+                &disk,
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
+            None
+        );
     }
 
     /// A rule set declaring no symbols spends nothing and answers "not asked".
@@ -20484,7 +17952,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn an_undeclared_symbol_census_is_not_taken() {
         let dir = temp_dir("rules-symbols-undeclared");
         assert!(matches!(
-            symbols_fact(&[blank("p", RuleKind::Policy)], &dir),
+            symbols_fact(
+                &crate::config::ParseCache::off(),
+                &[blank("p", RuleKind::Policy)],
+                &dir
+            ),
             crate::facts::Look::IsNot
         ));
     }
@@ -20515,7 +17987,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let review = crate::facts::Look::Is(BTreeMap::from([(String::from("r"), record)]));
         assert_eq!(
             review_value(&review),
-            serde_json::json!({"r": {
+            batten_facts::json::json!({"r": {
                 "provenance": {"tool": "agent", "version": "1", "invocation": ["--x"], "prompt": "d1"},
                 "subject": {"kind": "document", "digest": "d2"},
                 "findings": [{"path": "a.md", "line": 3, "clause": "§7"}],
@@ -20523,7 +17995,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             review_value(&crate::facts::Look::IsNot),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
         let resolved = crate::symbols::Resolved {
             provenance: crate::symbols::Provenance {
@@ -20539,14 +18011,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         };
         assert_eq!(
             symbols_value(&crate::facts::Look::Is(resolved)),
-            serde_json::json!({
+            batten_facts::json::json!({
                 "provenance": {"tool": "lint", "version": "2", "invocation": ["--y"]},
                 "sites": [{"path": "a.rs", "line": 4, "lint": "clippy::x"}],
             })
         );
         assert_eq!(
             symbols_value(&crate::facts::Look::CouldNotLook),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -20677,12 +18149,14 @@ violation contains {
                     ..BareFacts::new()
                 };
                 let inputs = RunInputs {
+                    half: None,
                     bundles: bundle.map_or(&[][..], std::slice::from_ref),
                     ..facts.inputs(&files)
                 };
                 let (mut findings, mut classes) = (Vec::new(), BTreeMap::new());
                 let skipped = matches!(
-                    policy_rule(&rule, &inputs, &mut findings, &mut classes),
+                    policy_rule(&rule, &inputs, &mut findings, &mut classes)
+                        .expect("no row here faults"),
                     Some(NotObserved::RuleSkipped)
                 );
                 let pointers: Vec<(String, Option<usize>, Option<String>)> = findings
@@ -20757,8 +18231,12 @@ violation contains {
     #[test]
     fn a_policy_row_sees_this_branchs_records_and_blocked_lines() {
         let dir = seeded("rules-run-records");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
-        let branch = crate::git::record_key(&dir).expect("a record key");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
+        let branch =
+            crate::git::record_key(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a record key");
         let record = crate::recorder::record_path(&git_dir, "plan", &branch, None);
         fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
         fs::write(&record, "planned\n").expect("record");
@@ -20802,11 +18280,15 @@ violation contains {
         };
         let tree = Scope::Tree;
         let scan = run_static_over(
+            &crate::config::ParseCache::off(),
             &[row],
             &[],
             crate::policy::Vocabulary::EMPTY,
             &dir,
             RunOptions {
+                half: None,
+                keyed_bases: &[],
+                spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
                 checks: crate::policy::ModuleChecks::SkipOnHotPath,
                 ..tree_options(&tree)
             },
@@ -20840,6 +18322,150 @@ violation contains {
         dir
     }
 
+    /// Two rows count the same only when their counters match: pattern,
+    /// regex and what is counted all key the persisted tables.
+    ///
+    /// Fails by: a constant key, which shares one row's counts with another's.
+    #[test]
+    fn rows_share_counts_only_when_their_counters_match() {
+        let row = |pattern: Option<&str>, regex: Option<&str>| Rule {
+            pattern: pattern.map(String::from),
+            regex: regex.map(String::from),
+            ..ratchet_row(Direction::NonIncreasing)
+        };
+        let base = counter_key(&row(Some("x"), None));
+        assert_eq!(base, counter_key(&row(Some("x"), None)));
+        assert_ne!(base, counter_key(&row(Some("y"), None)));
+        assert_ne!(base, counter_key(&row(None, Some("x"))));
+    }
+
+    /// A write moves only the rows judged at the call whose glob holds the
+    /// target: a row `check` alone judges, or one over other paths, is not
+    /// read.
+    ///
+    /// Fails by: a row admitted when either condition holds rather than both.
+    #[test]
+    fn only_a_call_judged_row_over_the_target_moves() {
+        let judged = Rule {
+            base: Some(String::from("origin/main")),
+            ..ratchet_row(Direction::NonIncreasing)
+        };
+        let retiring = Rule {
+            retires_with: Some(String::from("# subject:")),
+            ..judged.clone()
+        };
+        let elsewhere = Rule {
+            glob: Some(String::from("*.md")),
+            ..judged.clone()
+        };
+        let rows = [&judged, &retiring, &elsewhere];
+        let moving = moving_rows(&rows, "t.bats", Some(""), ONE_CASE).expect("counts");
+        assert_eq!(moving.len(), 1, "only the judged row over *.bats moves");
+        assert!(std::ptr::eq(moving[0].0, std::ptr::from_ref(&judged)));
+    }
+
+    /// A RATCHET AT THE CALL READS ITS BASE UNDER THE RUN'S CEILING (26 Dec,
+    /// CLOUD-2904): the changed set is diffed in the repository the run's own
+    /// environment finds.
+    ///
+    /// Fails by: `changed_sets` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and diffs a repository its run cannot see. Red only with both of its
+    /// reads planted (`rev_ids` and the set's own diff): either one alone
+    /// still errors, the other read fenced.
+    #[test]
+    fn a_changed_set_is_read_under_the_runs_ceiling() {
+        let dir = ratchet_repo("rules-changed-ceiling", &[("a.bats", ONE_CASE)], &[]);
+        let nested = dir.join("a").join("b");
+        fs::create_dir_all(&nested).expect("nested");
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let row = ratchet_row(Direction::NonIncreasing);
+        let moving = [(&row, Direction::NonIncreasing, "HEAD", "*.bats", 0, 1)];
+        let cache = temp_dir("rules-changed-ceiling-cache");
+        let sets = |env: &batten_ambient::host::HostEnv| {
+            changed_sets(
+                env,
+                &batten_facts::unit_store::InMemory::default(),
+                &moving,
+                &nested,
+                "t.bats",
+                Some(&cache),
+            )
+        };
+        assert!(
+            sets(&open).is_ok(),
+            "the premise: an unfenced run diffs the base"
+        );
+        assert!(
+            sets(&fenced).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
+    /// The changed set follows its base ref: moving the base while HEAD stays
+    /// put is a different set, not the cached one.
+    ///
+    /// Fails by: the set's cache keyed on another row's ref (HEAD's id), which
+    /// answers the old set after the base moved.
+    #[test]
+    fn a_moved_base_is_a_new_changed_set_with_head_unmoved() {
+        let dir = ratchet_repo("rules-changed-base-moved", &[("a.bats", ONE_CASE)], &[]);
+        let head = || {
+            crate::git::rev_ids(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                &["HEAD"],
+            )
+            .expect("ids")[0]
+                .clone()
+                .expect("HEAD resolves")
+        };
+        let point_base = |id: String| {
+            fs::write(dir.join(".git/refs/heads/base"), format!("{id}\n")).expect("ref");
+        };
+        point_base(head());
+        write(&dir, "b.bats", ONE_CASE);
+        // A commit's tree is the paths it is handed, so `a.bats` is carried.
+        let both = [String::from("a.bats"), String::from("b.bats")];
+        crate::gitwrite::commit_paths(&dir, &both, "second").expect("commit");
+        let cache = temp_dir("rules-changed-base-moved-cache");
+        let row = Rule {
+            base: Some(String::from("base")),
+            ..ratchet_row(Direction::NonIncreasing)
+        };
+        let moving = [(&row, Direction::NonIncreasing, "base", "*.bats", 0, 1)];
+        let paths = |sets: BTreeMap<(&str, &str), Changed>| {
+            sets.into_values()
+                .flat_map(|set| set.paths.into_iter().map(|(path, _)| path))
+                .collect::<Vec<_>>()
+        };
+        let before = changed_sets(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_facts::unit_store::OnDisk,
+            &moving,
+            &dir,
+            "t.bats",
+            Some(&cache),
+        )
+        .expect("diffed");
+        assert_eq!(paths(before), ["b.bats", "t.bats"]);
+        point_base(head());
+        let after = changed_sets(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_facts::unit_store::OnDisk,
+            &moving,
+            &dir,
+            "t.bats",
+            Some(&cache),
+        )
+        .expect("diffed");
+        assert_eq!(paths(after), ["t.bats"], "the base now carries b.bats");
+    }
+
     fn ratchet_row(direction: Direction) -> Rule {
         Rule {
             glob: Some(String::from("*.bats")),
@@ -20853,8 +18479,14 @@ violation contains {
     /// What a run of `rule` over `dir` found, by path, and the rows it did not
     /// evaluate.
     fn ratchet_run(rule: Rule, dir: &Path) -> (Vec<String>, Vec<String>) {
-        let scan =
-            super::run_static(&[rule], &[], crate::policy::Vocabulary::EMPTY, dir).expect("runs");
+        let scan = super::run_static(
+            &crate::config::ParseCache::off(),
+            &[rule],
+            &[],
+            crate::policy::Vocabulary::EMPTY,
+            dir,
+        )
+        .expect("runs");
         (
             scan.findings
                 .into_iter()
@@ -20887,6 +18519,125 @@ violation contains {
         assert_eq!(
             ratchet_run(ratchet_row(Direction::NonDecreasing), &held),
             (Vec::new(), Vec::new())
+        );
+    }
+
+    fn md_row(per_file: bool) -> Rule {
+        Rule {
+            glob: Some(String::from("docs/*.md")),
+            counts: Some(CeilingUnit::Tokens),
+            direction: Some(Direction::NonIncreasing),
+            base: Some(String::from("HEAD")),
+            per_file,
+            ..blank("r", RuleKind::Ratchet)
+        }
+    }
+
+    /// A token ratchet counts exactly what `policy budget` counts per file, over
+    /// loaded text: growth inside an HTML comment is not growth.
+    ///
+    /// Fails by: the tokens arm counting nothing.
+    #[test]
+    fn a_token_ratchet_counts_what_the_budget_counts() {
+        let base_text = "# Title\n\nSome body text here.\n";
+        let n = crate::token_estimate::estimate_tokens(&crate::budget::loaded(base_text));
+        assert!(n > 0);
+        let grown = format!("{base_text}12345678");
+        let dir = ratchet_repo(
+            "rules-ratchet-tokens-grew",
+            &[("docs/a.md", base_text)],
+            &[("docs/a.md", &grown)],
+        );
+        assert_eq!(
+            ratchet_run(md_row(false), &dir),
+            (vec![format!("docs/*.md {n}->{}", n + 2)], Vec::new())
+        );
+        let commented = format!("{base_text}<!-- a long comment the loader drops -->\n");
+        let dir = ratchet_repo(
+            "rules-ratchet-tokens-comment",
+            &[("docs/a.md", base_text)],
+            &[("docs/a.md", &commented)],
+        );
+        assert_eq!(ratchet_run(md_row(false), &dir), (Vec::new(), Vec::new()));
+    }
+
+    /// One file shrinking does not pay for another growing on a per-file row.
+    ///
+    /// Fails by: the per-file branch skipped, judging the sum.
+    #[test]
+    fn a_per_file_ratchet_refuses_growth_another_file_paid_for() {
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbb";
+        let dir = ratchet_repo(
+            "rules-ratchet-per-file",
+            &[("docs/a.md", a), ("docs/b.md", b)],
+            &[("docs/a.md", &a[..16]), ("docs/b.md", &format!("{b}bbbb"))],
+        );
+        assert_eq!(ratchet_run(md_row(false), &dir), (Vec::new(), Vec::new()));
+        assert_eq!(
+            ratchet_run(md_row(true), &dir),
+            (vec![String::from("docs/b.md 4->5")], Vec::new())
+        );
+    }
+
+    /// A file the branch creates has no ceiling on a per-file row.
+    ///
+    /// Fails by: judging a new path against a base count of zero.
+    #[test]
+    fn a_per_file_ratchet_does_not_judge_a_path_new_at_base() {
+        let dir = ratchet_repo(
+            "rules-ratchet-per-file-new",
+            &[("docs/a.md", "aaaaaaaa")],
+            &[("docs/new.md", "nnnnnnnnnnnnnnnn")],
+        );
+        assert_eq!(ratchet_run(md_row(true), &dir), (Vec::new(), Vec::new()));
+    }
+
+    /// A deleted file is a fall to zero on a per-file row.
+    ///
+    /// Fails by: skipping a path absent from the working tree.
+    #[test]
+    fn a_per_file_non_decreasing_ratchet_refuses_a_deleted_file() {
+        let dir = ratchet_repo(
+            "rules-ratchet-per-file-deleted",
+            &[("t.bats", TWO_CASES), ("u.bats", ONE_CASE)],
+            &[("t.bats", "")],
+        );
+        let rule = Rule {
+            per_file: true,
+            ..ratchet_row(Direction::NonDecreasing)
+        };
+        assert_eq!(
+            ratchet_run(rule, &dir),
+            (vec![String::from("t.bats 2->0")], Vec::new())
+        );
+    }
+
+    /// A per-file rise that declares the `admits_with` token is admitted; a silent
+    /// one is refused with the aggregate's blocker.
+    #[test]
+    fn a_per_file_ratchet_admits_a_declared_rise_only() {
+        let declared = ratchet_repo(
+            "rules-ratchet-per-file-declared",
+            &[("docs/a.md", "aaaaaaaa")],
+            &[("docs/a.md", "aaaaaaaa\nadmits: x\n")],
+        );
+        let rule = || Rule {
+            admits_with: Some(String::from("admits:")),
+            ..md_row(true)
+        };
+        assert_eq!(ratchet_run(rule(), &declared), (Vec::new(), Vec::new()));
+        let silent = ratchet_repo(
+            "rules-ratchet-per-file-silent",
+            &[("docs/a.md", "aaaaaaaa")],
+            &[("docs/a.md", "aaaaaaaa\nmore text\n")],
+        );
+        assert_eq!(
+            ratchet_run(rule(), &silent),
+            (
+                vec![format!("docs/a.md 2->4 [{GROWTH_UNDECLARED} docs/a.md]")],
+                Vec::new()
+            )
         );
     }
 
@@ -20985,7 +18736,7 @@ violation contains {
         ]);
         let files = vec![String::from("a"), String::from("b"), String::from("a.txt")];
         let facts = subject_facts(
-            &dir,
+            (&batten_ambient::host::HostEnv::default().sealed(), &dir),
             "HEAD",
             "# subject:",
             &base_counts,
@@ -21145,10 +18896,11 @@ violation contains {
     /// Fails by: a zero-based line, or any placeholder name set.
     #[test]
     fn claims_and_cases_are_read_with_their_lines_and_names() {
-        let dir = temp_dir("rules-claimed-cases");
-        write(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("rules-claimed-cases");
+        files.put(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
         let conserves = ledger_vocabulary();
-        let claimed = claimed_cases(&dir, &conserves, &[String::from("ledger.rs")]);
+        let claimed = claimed_cases(&files, &dir, &conserves, &[String::from("ledger.rs")]);
         let lines: Vec<usize> = claimed.claims["one"]
             .iter()
             .map(|claim| claim.line)
@@ -21311,7 +19063,14 @@ violation contains {
     fn a_self_discovering_check_runs_once() {
         let dir = temp_dir("rules-command-once");
         let mut findings = Vec::new();
-        command_rule(&command("c", "*.none", "false"), &dir, &[], &mut findings).expect("runs");
+        command_rule(
+            &crate::config::ParseCache::off(),
+            &command("c", "*.none", "false"),
+            &dir,
+            &[],
+            &mut findings,
+        )
+        .expect("runs");
         assert_eq!(findings.len(), 1);
     }
 
@@ -21345,16 +19104,17 @@ violation contains {
     /// Fails by: answering `None`.
     #[test]
     fn a_program_on_path_is_found() {
+        let cache = crate::config::ParseCache::off();
         if cfg!(unix) {
             assert!(
-                on_path_verbatim("sh").is_some(),
+                on_path_verbatim(&cache, "sh").is_some(),
                 "`sh` is on every Unix PATH"
             );
         }
         let dir = temp_dir("rules-lookup-verbatim");
         write(&dir, "tool", "");
         assert_eq!(
-            lookup_verbatim("tool", dir.as_os_str()),
+            lookup_verbatim(&cache, "tool", dir.as_os_str()),
             Some(dir.join("tool"))
         );
     }
@@ -21368,9 +19128,17 @@ violation contains {
         let dir = temp_dir("rules-run-once");
         let rule = command("c", "*", "x");
         let refused = |program: &str| {
-            run_once(&rule, &dir, program, &[], &[], &mut Vec::new())
-                .expect_err("refused")
-                .to_string()
+            run_once(
+                &crate::config::ParseCache::off(),
+                &rule,
+                &dir,
+                program,
+                &[],
+                &[],
+                &mut Vec::new(),
+            )
+            .expect_err("refused")
+            .to_string()
         };
         assert!(refused("batten-rules-no-such-program").contains("not found on PATH"));
         // An interior NUL is refused by the standard library before any OS
@@ -21408,12 +19176,56 @@ violation contains {
     /// Fails by: the not-found guard forced false.
     #[test]
     fn a_vanished_path_is_skipped_by_forbid() {
+        let files = crate::fsio::files::Memory::new();
         let dir = temp_dir("rules-forbid-vanished");
         let absent = String::from("absent.rs");
         let mut findings = Vec::new();
-        forbid_in_files(&forbid("f", "*.rs", "x"), &dir, &[&absent], &mut findings)
-            .expect("a vanished path is not an error");
+        forbid_in_files(
+            &files,
+            &forbid("f", "*.rs", "x"),
+            &dir,
+            &[&absent],
+            &mut findings,
+        )
+        .expect("a vanished path is not an error");
         assert!(findings.is_empty());
+    }
+
+    /// A forbid row reads each matched file through the run's filesystem.
+    ///
+    /// Fails by: the read reaching the disk instead of the seam (the file
+    /// exists only in memory, so the disk finds no forbidden text).
+    #[test]
+    fn forbid_reads_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        // THE TREE IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let root = std::path::PathBuf::from("/rules-forbid-memory");
+        files.create_dir_all(&root).expect("mkdir");
+        files
+            .replace(&root.join("a.rs"), b"let x = 1;\n")
+            .expect("write");
+        let path = String::from("a.rs");
+        let mut found = Vec::new();
+        forbid_in_files(
+            &files,
+            &forbid("f", "*.rs", "x"),
+            &root,
+            &[&path],
+            &mut found,
+        )
+        .expect("the in-memory file is read");
+        assert_eq!(found.len(), 1, "the forbidden text in memory is found");
+        let mut on_disk = Vec::new();
+        forbid_in_files(
+            &crate::fsio::files::Disk,
+            &forbid("f", "*.rs", "x"),
+            &root,
+            &[&path],
+            &mut on_disk,
+        )
+        .expect("a path the disk lacks is skipped");
+        assert!(on_disk.is_empty());
     }
 
     /// A document row passes a node holding its literal and refuses one that
@@ -21422,6 +19234,9 @@ violation contains {
     /// Fails by: passing every file, or the comparison inverted.
     #[test]
     fn a_document_row_compares_its_node() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-document-in-file");
         write(&dir, "same.json", "{\"a\": \"1\"}");
         write(&dir, "other.json", "{\"a\": \"2\"}");
@@ -21434,7 +19249,8 @@ violation contains {
         };
         let found = |path: &str| {
             let mut findings = Vec::new();
-            document_in_file(&rule, &dir, path, &BTreeMap::new(), &mut findings).expect("reads");
+            document_in_file(&memory, &rule, &dir, path, &BTreeMap::new(), &mut findings)
+                .expect("reads");
             findings.len()
         };
         assert_eq!(found("same.json"), 0);
@@ -21514,17 +19330,20 @@ violation contains {
         let registers = register_tables();
         let tables = RunTables {
             registers: &registers,
-            patterns: BTreeMap::new(),
-            traversals: serde_json::Value::Null,
+            patterns: crate::pattern::CompiledPatterns::default(),
+            traversals: batten_facts::json::Value::Null,
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+            shell: None,
         };
         let facts = BareFacts::new();
         let inputs = RunInputs {
+            half: None,
             tables: &tables,
             ..facts.inputs(&files)
         };
         let mut findings = Vec::new();
         assert!(matches!(
-            reference_rule(&regex_reference(), &dir, &inputs, &mut findings),
+            reference_rule(&regex_reference(), &dir, &inputs, &mut findings,),
             Ok(None)
         ));
         let at: Vec<(String, Option<usize>)> = findings
@@ -21537,13 +19356,13 @@ violation contains {
             ..regex_reference()
         };
         assert!(matches!(
-            reference_rule(&uncited, &dir, &inputs, &mut Vec::new()),
+            reference_rule(&uncited, &dir, &inputs, &mut Vec::new(),),
             Ok(Some(NotObserved::RuleSkipped))
         ));
         // `run_rule` reaches it for a deny row and skips an `allow` one.
         let (mut found, mut classes) = (Vec::new(), BTreeMap::new());
         assert!(matches!(
-            run_rule(&regex_reference(), &dir, &inputs, &mut found, &mut classes),
+            run_rule(&regex_reference(), &dir, &inputs, &mut found, &mut classes,),
             Ok(None)
         ));
         let allowed = Rule {
@@ -21551,7 +19370,7 @@ violation contains {
             ..regex_reference()
         };
         assert!(matches!(
-            run_rule(&allowed, &dir, &inputs, &mut Vec::new(), &mut classes),
+            run_rule(&allowed, &dir, &inputs, &mut Vec::new(), &mut classes,),
             Ok(Some(NotObserved::RuleSkipped))
         ));
     }
@@ -21564,6 +19383,7 @@ violation contains {
     /// inverted, or either document arm dropped.
     #[test]
     fn every_citer_shape_gathers_its_tokens() {
+        let memory = crate::fsio::files::Memory::new();
         let dir = reference_fixture("rules-gather-citations");
         let files = vec![
             String::from("bad.json"),
@@ -21576,21 +19396,27 @@ violation contains {
         let registers = register_tables();
         let tables = RunTables {
             registers: &registers,
-            patterns: BTreeMap::new(),
-            traversals: serde_json::Value::Null,
+            patterns: crate::pattern::CompiledPatterns::default(),
+            traversals: batten_facts::json::Value::Null,
+            spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+            shell: None,
         };
         let facts = BareFacts::new();
         let inputs = RunInputs {
+            half: None,
             tables: &tables,
             ..facts.inputs(&files)
         };
         let register_inputs = RegisterInputs {
             files: &files,
+            fs: &memory,
             patterns: &tables.patterns,
+            reads: &Reads::default(),
         };
         let gather = |rule: &Rule| {
             let mut findings = Vec::new();
             let citations = gather_citations(
+                &batten_facts::unit_store::OnDisk,
                 rule,
                 rule.cites.as_ref().expect("cites"),
                 &dir,
@@ -21644,6 +19470,9 @@ violation contains {
     /// Fails by: any placeholder path list, or either acquisition arm dropped.
     #[test]
     fn a_register_is_built_from_the_paths_it_selects() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-build-register");
         write(&dir, "reg.md", KEYS);
         write(&dir, "d.md", "---\nid: omega\n---\nbody\n");
@@ -21652,10 +19481,12 @@ violation contains {
             String::from("b.txt"),
             String::from("reg.md"),
         ];
-        let patterns = BTreeMap::new();
+        let patterns = crate::pattern::CompiledPatterns::default();
         let inputs = RegisterInputs {
             files: &files,
+            fs: &memory,
             patterns: &patterns,
+            reads: &Reads::default(),
         };
         let globbed = crate::register::DeclaredRegister {
             paths: vec![String::from("*.md")],
@@ -21666,7 +19497,8 @@ violation contains {
             ["a.md", "reg.md"]
         );
         let table = table_register("keys", "reg.md", 2);
-        let built = build_register(&table, &dir, &inputs).expect("builds");
+        let built = build_register(&batten_facts::unit_store::OnDisk, &table, &dir, &inputs)
+            .expect("builds");
         assert_eq!(built.contains("alpha"), Some(true));
         let doc_files = vec![String::from("d.md")];
         let documents = crate::register::DeclaredRegister {
@@ -21678,11 +19510,14 @@ violation contains {
             },
         };
         let built = build_register(
+            &batten_facts::unit_store::OnDisk,
             &documents,
             &dir,
             &RegisterInputs {
                 files: &doc_files,
+                fs: &memory,
                 patterns: &patterns,
+                reads: &Reads::default(),
             },
         )
         .expect("builds");
@@ -21696,6 +19531,9 @@ violation contains {
     /// first pass that advanced.
     #[test]
     fn derived_values_resolve_through_a_chain() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-resolve-derived");
         write(&dir, "a.json", "{\"v\": \"1\"}");
         write(&dir, "b.json", "{\"v\": \"2\"}");
@@ -21713,16 +19551,23 @@ violation contains {
             producer("c", "c", Some("nothing"), "a.json"),
             producer("a", "a", None, "a.json"),
         ];
-        let resolved: Vec<(String, Option<String>)> = resolve_derived(&rules, &dir, &files)
-            .into_iter()
-            .map(|(name, look)| {
-                let value = match look {
-                    crate::facts::Look::Is(value) => Some(value),
-                    crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
-                };
-                (name, value)
-            })
-            .collect();
+        let resolved: Vec<(String, Option<String>)> = resolve_derived(
+            &super::RuleCensus::default(),
+            &batten_facts::unit_store::InMemory::default(),
+            &memory,
+            &rules,
+            &dir,
+            &files,
+        )
+        .into_iter()
+        .map(|(name, look)| {
+            let value = match look {
+                crate::facts::Look::Is(value) => Some(value),
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => None,
+            };
+            (name, value)
+        })
+        .collect();
         assert_eq!(
             resolved,
             [
@@ -21742,7 +19587,10 @@ violation contains {
         write(&dir, "a.txt", "a\n");
         write(&dir, "sub/.git/HEAD", "ref\n");
         write(&dir, "sub/b.txt", "b\n");
-        assert_eq!(tree_files(&dir).expect("walks"), ["a.txt"]);
+        assert_eq!(
+            tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir).expect("walks"),
+            ["a.txt"]
+        );
     }
 
     /// The empty set is empty, and two selectors are equal only over one
@@ -21795,6 +19643,9 @@ violation contains {
     /// register lookup inverted, or either document arm dropped.
     #[test]
     fn a_declared_walk_is_answered_per_seed() {
+        let memory = crate::fsio::files::Memory::new();
+        let temp_dir = |name: &str| memory.scratch(name);
+        let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-walk-traversals");
         write(&dir, "reg.md", KEYS);
         write(&dir, "s1.md", "---\nspec: alpha\n---\nbody\n");
@@ -21805,7 +19656,7 @@ violation contains {
         ];
         let registers = vec![table_register("keys", "reg.md", 2)];
         let traversals: Vec<crate::traversal::DeclaredTraversal> = vec![
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "id": "t",
                 "seeds": "s*.md",
                 "edge": [{"label": "spec", "field": "spec", "to": {"register": "keys"}}],
@@ -21820,13 +19671,30 @@ violation contains {
             traversals: &traversals,
             ..crate::policy::Vocabulary::EMPTY
         };
-        let walked = walk_traversals(vocabulary, &dir, &files, &BTreeMap::new()).expect("walks");
+        let walked = walk_traversals(
+            &super::RuleCensus::default(),
+            &batten_facts::unit_store::OnDisk,
+            &memory,
+            vocabulary,
+            &dir,
+            &files,
+            &crate::pattern::CompiledPatterns::default(),
+        )
+        .expect("walks");
         let outcome = |seed: &str| walked["t"][seed]["outcome"].clone();
-        assert_eq!(outcome("s1.md"), serde_json::json!("exhausted"), "{walked}");
-        assert_eq!(outcome("s2.md"), serde_json::json!("exhausted"), "{walked}");
+        assert_eq!(
+            outcome("s1.md"),
+            batten_facts::json::json!("exhausted"),
+            "{walked}"
+        );
+        assert_eq!(
+            outcome("s2.md"),
+            batten_facts::json::json!("exhausted"),
+            "{walked}"
+        );
         assert_eq!(
             walked["t"]["s1.md"]["visited"],
-            serde_json::json!(2),
+            batten_facts::json::json!(2),
             "the seed and the register node it names: {walked}"
         );
     }
@@ -21837,9 +19705,10 @@ violation contains {
     /// Fails by: dropping the edge targets from the registers the walk builds.
     #[test]
     fn an_edge_naming_an_undeclared_register_is_refused() {
+        let files = crate::fsio::files::Memory::new();
         let dir = temp_dir("rules-walk-undeclared-register");
         let traversals: Vec<crate::traversal::DeclaredTraversal> = vec![
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "id": "t",
                 "seeds": "s*.md",
                 "edge": [{"label": "spec", "field": "spec", "to": {"register": "missing"}}],
@@ -21853,8 +19722,342 @@ violation contains {
             traversals: &traversals,
             ..crate::policy::Vocabulary::EMPTY
         };
-        let refused = walk_traversals(vocabulary, &dir, &[], &BTreeMap::new())
-            .expect_err("an undeclared register is refused");
+        let refused = walk_traversals(
+            &super::RuleCensus::default(),
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            vocabulary,
+            &dir,
+            &[],
+            &crate::pattern::CompiledPatterns::default(),
+        )
+        .expect_err("an undeclared register is refused");
         assert!(refused.to_string().contains("`missing`"), "{refused}");
+    }
+}
+
+/// Step 13a: the split `enforce`'s classifier, partition and backstop.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod half_tests {
+    use super::null_live_keys;
+    #[cfg(test)]
+    use crate::config_check::rules::RuleExt as _;
+    use crate::config_model::{Rule, RuleKind};
+    #[cfg(test)]
+    use crate::facts::{Fact, Subject};
+    use crate::preset_catalog::RuleScope;
+    #[cfg(test)]
+    use crate::rules::RuleExt as _;
+    #[cfg(test)]
+    use crate::rules::RuleKindExt as _;
+    use crate::surface_table::Half;
+
+    /// A blank row of `kind` on its first permitted scope, plus `extra`.
+    fn row(kind: RuleKind, extra: &batten_facts::json::Value) -> Rule {
+        let mut value = batten_facts::json::json!({
+            "id": "r",
+            "kind": kind,
+            "scope": kind.scopes()[0],
+        });
+        if let (Some(object), Some(more)) = (value.as_object_mut(), extra.as_object()) {
+            object.extend(more.clone());
+        }
+        batten_facts::json::from_value(value).expect("a blank row deserialises")
+    }
+
+    const KEYED: &[String] = &[];
+
+    #[test]
+    fn the_tree_subjects_are_exactly_the_indexed_facts() {
+        let tree: Vec<Fact> = Fact::ALL
+            .iter()
+            .copied()
+            .filter(|fact| fact.subject() == Subject::Tree)
+            .collect();
+        assert_eq!(
+            tree,
+            vec![
+                Fact::Document,
+                Fact::Tracked,
+                Fact::Traversals,
+                Fact::Lines,
+                Fact::Spills,
+                Fact::GitIndex,
+                Fact::Staged,
+                Fact::Invocations,
+                Fact::Units,
+                Fact::Base,
+                Fact::Coupling,
+                Fact::Uses,
+                Fact::Shell,
+            ],
+            "a fact joins the tree half only by an edit here, never by default"
+        );
+        for fact in tree {
+            let key = fact
+                .tree_key()
+                .expect("a tree subject is projected on the tree surface");
+            assert_eq!(Fact::from_tree_key(key), Some(fact), "{key} round-trips");
+        }
+        assert_eq!(Fact::from_tree_key("missing"), None);
+    }
+
+    #[test]
+    fn each_kind_falls_on_its_half() {
+        for kind in RuleKind::ALL {
+            let blank = row(*kind, &batten_facts::json::json!({}));
+            let expected = match kind {
+                RuleKind::Forbid | RuleKind::Document | RuleKind::Secrets | RuleKind::Reference => {
+                    Half::Tree
+                }
+                // A ratchet with no keyed base, and a policy row with no bundle,
+                // cannot be shown to be tree.
+                RuleKind::Ratchet
+                | RuleKind::Policy
+                | RuleKind::Command
+                | RuleKind::Judge
+                | RuleKind::Receipt
+                | RuleKind::Shape
+                | RuleKind::Pipeline
+                | RuleKind::Native => Half::Live,
+            };
+            let got = if blank.scope == RuleScope::MediatedCall {
+                Half::Live
+            } else {
+                expected
+            };
+            assert_eq!(blank.half(None, KEYED), got, "{}", kind.as_str());
+        }
+    }
+
+    /// Fails by: a tree fact read as live (a tree row re-run every lap), a
+    /// live fact read as tree (a receipt standing in for a live verdict), or
+    /// the row's declared facts not read at all.
+    #[test]
+    fn a_rows_declared_facts_decide_its_half() {
+        let lines = row(
+            RuleKind::Forbid,
+            &batten_facts::json::json!({"lines": ["x"]}),
+        );
+        assert_eq!(lines.half(None, KEYED), Half::Tree);
+        let symbols = row(
+            RuleKind::Forbid,
+            &batten_facts::json::json!({"symbols": true}),
+        );
+        assert_eq!(symbols.half(None, KEYED), Half::Live);
+        assert_eq!((Half::Tree.as_str(), Half::Live.as_str()), ("tree", "live"));
+    }
+
+    /// Fails by: a lint count taking a `regex` beside its lint, or one naming
+    /// no lint.
+    #[test]
+    fn a_lint_count_names_its_lint_and_nothing_else() {
+        let count = |extra: batten_facts::json::Value| {
+            let mut fields = batten_facts::json::json!({"counts": "lint_escapes"});
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            row(RuleKind::Ratchet, &fields).validate_ratchet_measure()
+        };
+        assert!(count(batten_facts::json::json!({"pattern": "clippy::x"})).is_ok());
+        assert!(count(batten_facts::json::json!({})).is_err(), "no lint");
+        assert!(
+            count(batten_facts::json::json!({"pattern": "clippy::x", "regex": "y"})).is_err(),
+            "a regex beside the lint"
+        );
+    }
+
+    /// Fails by: the hook evaluating on more than one thread, or another
+    /// surface on one.
+    #[test]
+    fn only_the_hook_evaluates_on_one_thread() {
+        assert_eq!(super::workers_for(crate::facts::Surface::Hook), 1);
+        assert_eq!(
+            super::workers_for(crate::facts::Surface::Check),
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        );
+    }
+
+    #[test]
+    fn a_ratchet_is_tree_only_against_a_keyed_base() {
+        let ratchet = row(
+            RuleKind::Ratchet,
+            &batten_facts::json::json!({"base": "origin/main"}),
+        );
+        assert_eq!(ratchet.half(None, &[]), Half::Live);
+        assert_eq!(ratchet.half(None, &["origin/other".to_owned()]), Half::Live);
+        assert_eq!(ratchet.half(None, &["origin/main".to_owned()]), Half::Tree);
+    }
+
+    #[test]
+    fn a_base_delta_row_is_tree_only_against_a_keyed_base() {
+        // CLOUD-2329: `base-delta` is the diff against the row's own `base`, so
+        // it is keyed exactly as a ratchet is, by the base's commit.
+        let delta = row(
+            RuleKind::Forbid,
+            &batten_facts::json::json!({"base": "origin/main", "delta_sources": ["**"]}),
+        );
+        assert_eq!(delta.half(None, &[]), Half::Live);
+        assert_eq!(delta.half(None, &["origin/other".to_owned()]), Half::Live);
+        assert_eq!(delta.half(None, &["origin/main".to_owned()]), Half::Tree);
+    }
+
+    #[test]
+    fn a_live_fact_or_an_existence_test_moves_a_tree_kind_live() {
+        let forbid = row(RuleKind::Forbid, &batten_facts::json::json!({}));
+        assert_eq!(forbid.half(None, KEYED), Half::Tree, "the premise");
+        let required = Rule {
+            requires_path: vec!["target/x".to_owned()],
+            ..forbid.clone()
+        };
+        assert_eq!(required.half(None, KEYED), Half::Live);
+        let mediated = Rule {
+            scope: RuleScope::MediatedCall,
+            ..forbid
+        };
+        assert_eq!(mediated.half(None, KEYED), Half::Live);
+    }
+
+    #[test]
+    fn a_policy_row_is_tree_only_when_its_bundle_reads_tree_keys() {
+        let policy = row(
+            RuleKind::Policy,
+            &batten_facts::json::json!({"scope": "tree"}),
+        );
+        let module = |body: &str| {
+            format!(
+                "package batten.r\n\nimport rego.v1\n\nrules contains \"x probe probex\"\n\n\
+                 violation contains {{\"rule\": \"x probe probex\", \"verdict\": \"x probe probex\", \
+                 \"subjects\": []}} if {{\n{body}\n}}\n"
+            )
+        };
+        let bundle = |body: &str| {
+            crate::policy::compile(
+                "r",
+                &[("policy/r.rego".to_owned(), module(body))],
+                &batten_facts::json::json!({}),
+            )
+            .expect("the fixture compiles")
+        };
+        let tree = bundle("\tinput.tree.documents.x != null\n\tinput.tree.missing != null");
+        assert_eq!(policy.half(Some(&tree), KEYED), Half::Tree);
+        // `records` is out-of-tree state with a digest: the tree half's inputs
+        // digest folds in exactly the records a run reads (CLOUD-2329).
+        let records = bundle("\tinput.tree.records.x != null");
+        assert_eq!(policy.half(Some(&records), KEYED), Half::Tree);
+        let forge = bundle("\tinput.tree.forge.x != null");
+        assert_eq!(policy.half(Some(&forge), KEYED), Half::Live);
+        let aliased = bundle("\tt := input.tree\n\tt.documents != null");
+        assert_eq!(policy.half(Some(&aliased), KEYED), Half::Live);
+    }
+
+    #[test]
+    fn the_backstop_nulls_every_live_key_and_keeps_the_tree() {
+        let document = batten_facts::json::json!({"tree": {
+            "documents": {"a": 1},
+            "staged": {"b": 2},
+            "missing": {"c": "unparsed"},
+            "records": {"runs": ["row\tx"]},
+            "git-head": "abc",
+            "forge": {},
+            "unheard-of": 1,
+        }});
+        let nulled: batten_facts::json::Value =
+            batten_facts::json::from_str(&null_live_keys(&document.to_string())).expect("json");
+        let tree = &nulled["tree"];
+        assert_eq!(tree["documents"], batten_facts::json::json!({"a": 1}));
+        assert_eq!(tree["staged"], batten_facts::json::json!({"b": 2}));
+        assert_eq!(
+            tree["missing"],
+            batten_facts::json::json!({"c": "unparsed"})
+        );
+        assert_eq!(
+            tree["records"],
+            batten_facts::json::json!({"runs": ["row\tx"]})
+        );
+        for live in ["git-head", "forge", "unheard-of"] {
+            assert!(tree[live].is_null(), "{live} is nulled");
+        }
+    }
+
+    #[test]
+    fn the_committed_rules_partition_by_what_they_read() {
+        // THE PROPERTY OVER THE ROWS THAT SHIP. Every committed row lands on one
+        // half; a tree row declares only tree facts and is a kind that cannot
+        // spawn; and the split buys something — some rows are tree.
+        let text = crate::config::committed_config_view();
+        let table: toml::Table = toml::from_str(&text).expect("the committed authority parses");
+        let rows: Vec<Rule> = table
+            .get("rule")
+            .and_then(toml::Value::as_array)
+            .expect("the authority declares rows")
+            .iter()
+            .map(|value| {
+                value
+                    .clone()
+                    .try_into()
+                    .expect("a committed row deserialises")
+            })
+            .collect();
+        let keyed = ["origin/main".to_owned()];
+        let mut tree = 0;
+        for rule in &rows {
+            match rule.half(None, &keyed) {
+                Half::Tree => {
+                    tree += 1;
+                    // The one spawning kind a tree row may be: the secrets
+                    // scanner, pinned by a checksum the authority itself keys.
+                    assert!(
+                        !rule.kind.carries_ambient_authority() || rule.kind == RuleKind::Secrets,
+                        "{}",
+                        rule.id
+                    );
+                    assert_ne!(
+                        rule.kind,
+                        RuleKind::Policy,
+                        "{}: no bundle is live",
+                        rule.id
+                    );
+                    assert!(
+                        rule.census_facts()
+                            .all(|fact| fact.subject() == Subject::Tree),
+                        "{}",
+                        rule.id
+                    );
+                }
+                Half::Live => {}
+            }
+        }
+        assert!(
+            tree > 0,
+            "no committed row is tree, so the split would buy nothing"
+        );
+    }
+
+    /// Fails by: a token count carried on a comment or string span, or missed
+    /// on the `fn` a reader would be served.
+    #[test]
+    fn only_a_rust_fn_unit_carries_its_token_count() {
+        let crate::facts::Look::Is(nodes) =
+            super::rust_units("a.rs", "// lead\nfn f() { let s = \"hi\"; }\n")
+        else {
+            panic!("parses");
+        };
+        let (fns, spans): (Vec<_>, Vec<_>) = nodes.iter().partition(|node| node["kind"] == "fn");
+        assert_eq!(fns.len(), 1);
+        assert!(
+            fns[0]["counts"]["tokens"].as_u64().is_some_and(|n| n > 0),
+            "{}",
+            fns[0]
+        );
+        assert!(
+            !spans.is_empty(),
+            "the premise: a comment and a string span"
+        );
+        for span in spans {
+            assert!(span["counts"]["tokens"].is_null(), "{span}");
+        }
     }
 }

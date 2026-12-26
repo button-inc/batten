@@ -1,0 +1,41 @@
+requires = "^1.18"
+summary = "The seventh ring of the mutation sweep's unit-store callers takes where the run keeps its unit stores (AU31): the held-case reading (`held_cases`), the flaky-suspect report and the step that says it; the replay's dependency keys bind them from the run's parse cache (the resume selection binds them by hand: `select` names another function in `replay.rs`)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "held_cases",
+    "crate::mutate::resume::held_cases",
+    "flaky_suspects",
+    "crate::mutate::resume::flaky_suspects",
+    "report_flaky",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "bind-at-entry", within = [
+    "dependency_keys",
+  ], statement = "let stores = cache.stores();" },
+]
+
+[[fixtures]]
+before = """
+fn dependency_keys(cache: &ParseCache, root: &Path) -> usize {
+    let note = "held_cases(root)"; // a decoy in a string
+    held_cases(root).len()
+}
+pub fn held_cases(root: &Path) -> Vec<Case> {
+    held_census(stores, root).0
+}
+"""
+after = """
+fn dependency_keys(cache: &ParseCache, root: &Path) -> usize {
+    let stores = cache.stores();
+    let note = "held_cases(root)"; // a decoy in a string
+    held_cases(stores, root).len()
+}
+pub fn held_cases(stores: &dyn batten_facts::unit_store::Stores, root: &Path) -> Vec<Case> {
+    held_census(stores, root).0
+}
+"""

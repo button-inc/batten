@@ -1,0 +1,69 @@
+requires = "^1.15"
+summary = "every or-pattern that decides `Fact::Written` decides `Fact::SessionReads` the same way: both are hook-surface facts about the call's session, absent from the tree (task #49)"
+edition = "2024"
+roots = ["crates/batten-facts/src/facts.rs", "crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-pattern-alternative", after = "Fact::Written", add = "Fact::SessionReads" },
+  { primitive = "add-pattern-alternative", after = "crate::facts::Fact::Written", add = "crate::facts::Fact::SessionReads" },
+]
+fixtures = [
+  { before = """
+// Fact::Prospective | Fact::Written
+fn f(fact: Fact) -> bool {
+    let s = "Fact::Prospective | Fact::Written";
+    match fact {
+        Fact::Written => true,
+        Fact::Prospective
+        | Fact::Written
+        | Fact::Produced => false,
+        crate::facts::Fact::Stop
+        | crate::facts::Fact::Written => false,
+        Fact::Writtenish | Fact::Keys => true,
+    }
+}
+""", after = """
+// Fact::Prospective | Fact::Written
+fn f(fact: Fact) -> bool {
+    let s = "Fact::Prospective | Fact::Written";
+    match fact {
+        Fact::Written => true,
+        Fact::Prospective
+        | Fact::Written | Fact::SessionReads
+        | Fact::Produced => false,
+        crate::facts::Fact::Stop
+        | crate::facts::Fact::Written | crate::facts::Fact::SessionReads => false,
+        Fact::Writtenish | Fact::Keys => true,
+    }
+}
+""" },
+  { before = """
+fn h(fact: Fact) -> bool {
+    match fact {
+        Fact::Stop | Fact::Written | Fact::SessionReads => false,
+        _ => true,
+    }
+}
+""", after = """
+fn h(fact: Fact) -> bool {
+    match fact {
+        Fact::Stop | Fact::Written | Fact::SessionReads => false,
+        _ => true,
+    }
+}
+""" },
+  { before = """
+fn g(fact: Fact) -> u8 {
+    match fact {
+        Fact::Keys | Fact::Written => 1,
+        Fact::SessionReads => 2,
+    }
+}
+""", after = """
+fn g(fact: Fact) -> u8 {
+    match fact {
+        Fact::Keys | Fact::Written => 1,
+        Fact::SessionReads => 2,
+    }
+}
+""" },
+]

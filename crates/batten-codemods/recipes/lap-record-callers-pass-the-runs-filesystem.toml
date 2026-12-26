@@ -1,0 +1,25 @@
+requires = "^1.16"
+summary = "Callers of the lap-record writers and land's push and race chain hand them the run's filesystem from the run's parse cache (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::recorder::record_lap_line",
+    "crate::recorder::record_wait_entry",
+    "land::publish_at_entry",
+    "land::push",
+    "land::push_verified",
+    "land::record_disk",
+    "land::record_line",
+    "land::record_lines",
+    "land::record_wait",
+    "land::replay_proposing",
+    "land::verify_raced",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

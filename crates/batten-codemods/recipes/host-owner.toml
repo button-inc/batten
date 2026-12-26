@@ -1,0 +1,13 @@
+requires = "^1.2"
+summary = "host reads move to `batten_ambient::host`, the one owner of ambient authority (CLOUD-3135)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-ambient/"]
+roots = ["crates/"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "batten_base::host", to = "batten_ambient::host" },
+  { primitive = "rewrite-token-paths", from = "batten_facts::host", to = "batten_ambient::host" },
+  { primitive = "rewrite-token-paths", from = "crate::host", to = "batten_ambient::host" },
+]
+fixtures = [
+  { before = "fn f() { crate::host::var(\"X\"); }\n", after = "fn f() { batten_ambient::host::var(\"X\"); }\n" },
+]

@@ -89,12 +89,13 @@
 //! and the reading carries none of them either: a claim is its key and column,
 //! a citation its token or path.
 
+use crate::preset::ManifestExt as _;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
+use batten_facts::json::Value;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::Result;
 use crate::board::Board;
@@ -185,6 +186,9 @@ pub struct Declared<'a> {
     pub patterns: &'a [NamedPattern],
     /// The Ready grammar, already built from those rows.
     pub grammar: &'a Grammar,
+    /// The run's parse cache, whose filesystem the Ready lint reads review
+    /// records through.
+    pub cache: &'a crate::config::ParseCache,
     /// The checkout whose tree is read — the workspace version for the Ready
     /// gate's §6 arrows, the tracked paths for the citations.
     pub root: &'a Path,
@@ -217,10 +221,15 @@ pub fn run(
     let mut unjudged = false;
     if ask.cites {
         let cites = Cites::resolve(declared)?;
-        match cites
-            .read(&set, declared)
-            .and_then(|reading| decide(CITES, &reading.lines).map(|decided| (reading, decided)))
-        {
+        match cites.read(&set, declared).and_then(|reading| {
+            decide(
+                declared.cache.stores(),
+                declared.root,
+                CITES,
+                &reading.lines,
+            )
+            .map(|decided| (reading, decided))
+        }) {
             Ok((reading, decided)) => match render_cites(&reading, &decided, out, err)? {
                 Some(proven) => refused |= proven,
                 None => unjudged = true,
@@ -233,10 +242,10 @@ pub fn run(
     }
     if ask.refs {
         let refs = Refs::resolve(declared)?;
-        match refs
-            .read(&set, declared)
-            .and_then(|reading| decide(REFS, &reading.lines).map(|decided| (reading, decided)))
-        {
+        match refs.read(&set, declared).and_then(|reading| {
+            decide(declared.cache.stores(), declared.root, REFS, &reading.lines)
+                .map(|decided| (reading, decided))
+        }) {
             Ok((reading, decided)) => match render_refs(&reading, &decided, out, err)? {
                 Some((proven, gaps)) => {
                     refused |= proven;
@@ -268,7 +277,7 @@ pub fn run(
 #[must_use]
 pub fn payload_set(text: &str) -> Option<Vec<Value>> {
     let mut values = Vec::new();
-    for value in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
+    for value in batten_facts::json::Deserializer::from_str(text).into_iter::<Value>() {
         values.push(value.ok()?);
     }
     if let [Value::Array(items)] = values.as_slice() {
@@ -349,20 +358,21 @@ fn undeclared(key: &str) -> anyhow::Error {
 }
 
 /// A list of globs, compiled.
-fn selectors(globs: &[String]) -> Result<Vec<crate::rules::Selector>> {
+fn selectors(globs: &[String]) -> Result<Vec<crate::selector::Selector>> {
     globs
         .iter()
-        .map(|glob| crate::rules::Selector::new(glob.as_str()))
+        .map(|glob| crate::selector::Selector::new(glob.as_str()))
         .collect()
 }
 
 /// Every tracked path one of `keep` selects and none of `drop` does.
 fn corpus_paths(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
-    keep: &[crate::rules::Selector],
-    drop: &[crate::rules::Selector],
+    keep: &[crate::selector::Selector],
+    drop: &[crate::selector::Selector],
 ) -> std::result::Result<Vec<String>, String> {
-    let tracked = crate::git::tracked_paths(root).map_err(|_| {
+    let tracked = crate::git::tracked_paths(env, root).map_err(|_| {
         "no repository root to scan — this reads the tree and must not guess".to_owned()
     })?;
     Ok(tracked
@@ -384,6 +394,12 @@ pub struct Decided {
     pub notes: Vec<String>,
     /// The ready frontier, `board_frontier`, in byte-stable order.
     pub frontier: Vec<String>,
+    /// The evaluators built for this decision's bundle ([`crate::policy::Bundle::engines`]):
+    /// `0` when the preset was read whole from the cache.
+    pub engines: usize,
+    /// The evaluations this decision's bundle ran, by evaluator
+    /// ([`crate::policy::Census::counts`]): its own count, never the process's.
+    pub executions: Vec<(String, crate::policy::Execution, usize)>,
 }
 
 impl Decided {
@@ -420,6 +436,63 @@ fn sort_lines(lines: &mut [String]) {
     });
 }
 
+/// What the `tracker-hygiene` preset decides over one record of `family`, in
+/// process: the refusals `batten check --rule` prints for it, each a
+/// [`crate::policy::Violation`]. Empty is the check's `0`.
+///
+/// Compiled from this build's own manifest, as [`decide`] is, but only the
+/// modules that read `family`'s record: every other module in the bundle reads
+/// another family and decides nothing here, and compiling them all is most of
+/// the cost of one decision (CLOUD-2904).
+///
+/// # Errors
+///
+/// Could-not-look: the preset ships no module reading `family`, will not
+/// compile, or faulted over the record.
+pub fn record_refusals(family: &str, record: &str) -> Result<Vec<crate::policy::Violation>> {
+    let manifest = crate::preset_catalog::MANIFESTS
+        .iter()
+        .find(|manifest| manifest.name == PRESET)
+        .ok_or_else(|| UsageError::raise(format!("this build ships no `{PRESET}` preset")))?;
+    let dotted = format!("records.{family}");
+    let bracketed = format!("records[\"{family}\"]");
+    let sources: Vec<(String, String)> = manifest
+        .modules_at(crate::preset_catalog::RuleScope::Tree)
+        .into_iter()
+        .filter(|(_, source)| source.contains(&dotted) || source.contains(&bracketed))
+        .collect();
+    if sources.is_empty() {
+        return Err(UsageError::raise(format!(
+            "the `{PRESET}` preset ships no module reading the {family} record"
+        )));
+    }
+    let bundle = crate::policy::compile(
+        PRESET,
+        &sources,
+        &Value::Object(batten_facts::json::Map::new()),
+    )?;
+    let lines: Vec<&str> = record.lines().collect();
+    let input = batten_facts::json::json!({"tree": {"records": {family: lines}}}).to_string();
+    match crate::policy::deny(&bundle, &input) {
+        Look::Is(found) => Ok(found),
+        Look::IsNot | Look::CouldNotLook => Err(UsageError::raise(format!(
+            "the `{PRESET}` preset could not decide the {family} record"
+        ))),
+    }
+}
+
+/// Whether a preset module can raise over an input holding only `family`'s
+/// record: it names that family, or names no `records` family at all (and so
+/// reads through another module's package).
+fn speaks_over(source: &str, family: &str) -> bool {
+    let dotted = format!("records.{family}");
+    let bracketed = format!("records[\"{family}\"]");
+    if source.contains(&dotted) || source.contains(&bracketed) {
+        return true;
+    }
+    !(source.contains("records.") || source.contains("records[\""))
+}
+
 /// Hand one reading to the preset and read back what it decided.
 ///
 /// The preset is compiled from this build's own manifest, so the decision a
@@ -430,34 +503,55 @@ fn sort_lines(lines: &mut [String]) {
 ///
 /// `Err` is could-not-look: the preset is missing from the build, will not
 /// compile, or faulted over the reading.
-fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String> {
-    let manifest = crate::preset::MANIFESTS
+fn decide(
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &std::path::Path,
+    family: &str,
+    lines: &[String],
+) -> std::result::Result<Decided, String> {
+    let manifest = crate::preset_catalog::MANIFESTS
         .iter()
         .find(|manifest| manifest.name == PRESET)
         .ok_or_else(|| format!("this build ships no `{PRESET}` preset to decide with"))?;
-    let sources = manifest.modules_at(crate::rules::RuleScope::Tree);
-    let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))
+    // ONLY THE MODULES THAT CAN SPEAK OVER THIS FAMILY (CLOUD-2904): a module
+    // whose every `records` reference names another family reads nothing in an
+    // input holding this one alone, so evaluating it decided nothing — and the
+    // whole preset over one graph reading was 2.7B instructions of a 2.9B case
+    // (callgrind, 12 Dec). A module naming no family reads through another's
+    // package, so it is kept.
+    // A module naming no family may lean on a rule another module defines
+    // (they share one package), so a narrowed set that does not compile falls
+    // back to the whole preset — the behaviour before this narrowing.
+    let all = manifest.modules_at(crate::preset_catalog::RuleScope::Tree);
+    let narrowed: Vec<(String, String)> = all
+        .iter()
+        .filter(|(_, source)| speaks_over(source, family))
+        .cloned()
+        .collect();
+    // Through the content-keyed bytecode cache (CLOUD-2904): a second process
+    // deciding the same family loads the compiled program instead of compiling.
+    let bundle = crate::policy::compile_shipped(stores, root, PRESET, &narrowed)
+        .or_else(|_| crate::policy::compile_shipped(stores, root, PRESET, &all))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
-    let mut records = serde_json::Map::new();
+    let mut records = batten_facts::json::Map::new();
     records.insert(family.to_owned(), Value::from(lines.to_vec()));
-    let mut tree = serde_json::Map::new();
+    let mut tree = batten_facts::json::Map::new();
     tree.insert("records".to_owned(), Value::Object(records));
-    let mut document = serde_json::Map::new();
+    let mut document = batten_facts::json::Map::new();
     document.insert("tree".to_owned(), Value::Object(tree));
     let input = Value::Object(document).to_string();
     let faulted = || format!("the `{PRESET}` preset could not decide over the {family} reading");
-    let violations = match crate::policy::deny(&bundle, &input) {
-        Look::Is(found) => found,
-        Look::IsNot | Look::CouldNotLook => return Err(faulted()),
-    };
-    let strings = |rule: &str| match crate::policy::strings(&bundle, &input, rule) {
-        Look::Is(found) => Ok(found),
-        Look::IsNot | Look::CouldNotLook => Err(faulted()),
-    };
-    let mut frontier = strings(FRONTIER)?;
-    sort_ids(&mut frontier);
-    let mut notes = strings(NOTES)?;
+    // ONE EVALUATION for the violations and both string sets (CLOUD-2904):
+    // three evaluations of one input were 458M instructions of a released case.
+    let (violations, mut lists) =
+        match crate::policy::deny_and_strings(&bundle, &input, &[FRONTIER, NOTES]) {
+            Look::Is(answered) => answered,
+            Look::IsNot | Look::CouldNotLook => return Err(faulted()),
+        };
+    let mut notes = lists.pop().unwrap_or_default();
     sort_lines(&mut notes);
+    let mut frontier = lists.pop().unwrap_or_default();
+    sort_ids(&mut frontier);
     Ok(Decided {
         findings: violations
             .iter()
@@ -470,6 +564,8 @@ fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String
             .collect(),
         notes,
         frontier,
+        engines: bundle.engines(),
+        executions: bundle.census().counts(),
     })
 }
 
@@ -587,7 +683,18 @@ impl<'a> Row<'a> {
                     .filter(|url| crate::landed::is_pull_request_url(url))
                     .count()
             });
+        // LINEAR OMITS A NULL FIELD, so a row with no milestone arrives with no
+        // `projectMilestone` key at all, from `get_issue` and from the declared
+        // `list_issues` projection alike (measured on #1276: 1 of 17 listed rows
+        // carried the key; `get_issue` on that one carried it, on the rest it was
+        // missing). Reading every missing key as could-not-look left `board
+        // check` unable to judge 83 of 85 rows. The key's absence asserts "none"
+        // only where the payload carries the row's project, which Linear sends
+        // whenever there is one; with neither, it is still a fetch that did not
+        // look, never a pass.
+        let carries_project = object.contains_key("project") || object.contains_key("projectId");
         let milestone = match object.get("projectMilestone") {
+            None if carries_project => Presence::Empty,
             None => Presence::Absent,
             Some(value) if present(value) => Presence::Set,
             Some(_) => Presence::Empty,
@@ -599,14 +706,13 @@ impl<'a> Row<'a> {
         let blocked_by = relations
             .and_then(|relations| relations.get("blockedBy"))
             .and_then(Value::as_array)
-            .map(|edges| {
+            .map_or_default(|edges| {
                 edges
                     .iter()
                     .filter_map(|edge| edge.get("id").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Some(Self {
             id,
             status,
@@ -664,11 +770,16 @@ impl Readiness {
 /// declared. A payload the gate could not read at all declares nothing, which
 /// leaves `in-review-no-pr` deciding exactly as it would without the clause —
 /// could-not-look must not manufacture an exemption.
-fn readiness(grammar: &Grammar, value: &Value, root: &Path) -> (Readiness, Option<String>) {
+fn readiness(
+    cache: &crate::config::ParseCache,
+    grammar: &Grammar,
+    value: &Value,
+    root: &Path,
+) -> (Readiness, Option<String>) {
     let Ok(payload) = crate::ready::Payload::parse(value) else {
         return (Readiness::Unjudgeable, None);
     };
-    let Ok(report) = crate::ready::lint(grammar, &payload, root) else {
+    let Ok(report) = crate::ready::lint(cache, grammar, &payload, root) else {
         return (Readiness::Unjudgeable, None);
     };
     let bump = report
@@ -715,10 +826,6 @@ pub struct Reading {
 // every row in this file: `batten mutate` judges a row under the `MUTANT-SUITE`
 // line above it (CLOUD-2193), and this is the file's only one. No pattern or
 // case here carries a `|`: the row is split on it.
-//MUTANT-SUITE crates/batten/tests/it/board_check.rs
-//MUTANT blocker-edges-unread|s@^            lines.push(format!("edge\\t{}\\t{}\\t{}", from, field(to), by_num(to).0));$@            let _ = to;@|a_blocked_by_cycle_is_reported_with_its_members
-//MUTANT claim-scan-unread|s@^                        "claim\\t{}\\t{}\\t{}",$@                        "unread\\t{}\\t{}\\t{}",@|a_body_claiming_a_column_the_board_contradicts_is_reported
-//MUTANT readiness-unread|s@^        if \["ready", "review"\].contains(.column) {$@        if false {@|a_todo_issue_with_no_ready_block_is_refused
 
 /// Read the graph over a payload set.
 ///
@@ -742,6 +849,7 @@ pub struct Reading {
 /// ```
 #[must_use]
 pub fn read_graph(
+    cache: &crate::config::ParseCache,
     set: &[Value],
     grammar: &Grammar,
     vocabulary: &Vocabulary,
@@ -784,7 +892,7 @@ pub fn read_graph(
             lines.push(format!("edge\t{}\t{}\t{}", from, field(to), by_num(to).0));
         }
         if ["ready", "review"].contains(&column) {
-            let (verdict, bump) = readiness(grammar, row.value, root);
+            let (verdict, bump) = readiness(cache, grammar, row.value, root);
             lines.push(format!(
                 "ready\t{from}\t{}\t{}",
                 verdict.token(),
@@ -824,7 +932,6 @@ pub fn read_graph(
 /// column nobody occupies, is the preset's to decide. A scan whose expressions
 /// will not compose extracted nothing, which is not the same as finding nothing,
 /// so it says `scan broken`.
-//MUTANT empty-column-claims|s@^                if !cited.is_empty() \&\& !claimed.is_empty() {$@                if !cited.is_empty() {@|a_set_with_no_status_scans_a_bare_mention_as_no_claim
 fn read_claims(
     rows: &[Row<'_>],
     grammar: &Grammar,
@@ -944,15 +1051,26 @@ impl Scan {
 /// decide, or a class the graph has no lane for.
 pub fn graph_findings(set: &[Value], declared: &Declared<'_>) -> Result<Vec<String>> {
     let vocabulary = Vocabulary::resolve(declared.board, declared.patterns)?;
-    let reading =
-        read_graph(set, declared.grammar, &vocabulary, declared.root).ok_or_else(|| {
-            UsageError::raise(
-                "board check: stdin is not a set of get_issue payloads (need id and status per issue)"
-                    .to_owned(),
-            )
-        })?;
-    let decided = decide(GRAPH, &reading.lines)
-        .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
+    let reading = read_graph(
+        declared.cache,
+        set,
+        declared.grammar,
+        &vocabulary,
+        declared.root,
+    )
+    .ok_or_else(|| {
+        UsageError::raise(
+            "board check: stdin is not a set of get_issue payloads (need id and status per issue)"
+                .to_owned(),
+        )
+    })?;
+    let decided = decide(
+        declared.cache.stores(),
+        declared.root,
+        GRAPH,
+        &reading.lines,
+    )
+    .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
     if let Some(class) = decided.unknown(&[GRAPH_REPORT, GRAPH_GAP]) {
         return Err(UsageError::raise(format!(
             "board check: the preset raised `{class}`, which the graph has no lane for"
@@ -973,14 +1091,25 @@ fn graph(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let vocabulary = Vocabulary::resolve(declared.board, declared.patterns)?;
-    let Some(reading) = read_graph(set, declared.grammar, &vocabulary, declared.root) else {
+    let Some(reading) = read_graph(
+        declared.cache,
+        set,
+        declared.grammar,
+        &vocabulary,
+        declared.root,
+    ) else {
         writeln!(
             err,
             "::error:: board check: stdin is not a set of get_issue payloads (need id and status per issue)"
         )?;
         return Ok(ExitCode::Internal);
     };
-    let decided = match decide(GRAPH, &reading.lines) {
+    let decided = match decide(
+        declared.cache.stores(),
+        declared.root,
+        GRAPH,
+        &reading.lines,
+    ) {
         Ok(decided) => decided,
         Err(why) => {
             writeln!(err, "::error:: board check: {why}")?;
@@ -1040,9 +1169,6 @@ fn graph(
     Ok(ExitCode::Success)
 }
 
-//MUTANT receipt-carries-no-ids|s@^        if declared.grammar.key_of(id).is_none() {$@        if true {@|a_coherent_board_records_one_receipt_per_id_it_judged
-//MUTANT receipt-mints-any-value|s@^        if declared.grammar.key_of(id).is_none() {$@        if false {@|a_value_that_is_not_an_issue_key_mints_nothing_so_it_cannot_become_a_path
-
 /// One receipt per judged id, the trigger a move guard reads (CLOUD-512).
 ///
 /// MINTED ONLY ON THE SUCCESS PATH: a board carrying violations must not
@@ -1062,19 +1188,22 @@ fn mint_receipts(declared: &Declared<'_>, ids: &[String], now: u64) {
     else {
         return;
     };
-    let Ok(git_dir) = crate::git::git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&declared.cache.env(), declared.root) else {
         return;
     };
+    let files = declared.cache.files();
     let store = git_dir.join("batten-receipts");
-    if std::fs::create_dir_all(&store).is_err() {
+    if files.create_dir_all(&store).is_err() {
         return;
     }
     for id in ids {
         if declared.grammar.key_of(id).is_none() {
             continue;
         }
-        let _ =
-            crate::durable::replace(store.join(format!("{check}.{id}")), format!("{now} {id}\n"));
+        let _ = files.replace(
+            &store.join(format!("{check}.{id}")),
+            format!("{now} {id}\n").as_bytes(),
+        );
     }
 }
 
@@ -1086,8 +1215,8 @@ struct Cites {
     obligations: Regex,
     cited_test: Regex,
     cited_path: Regex,
-    corpus: Vec<crate::rules::Selector>,
-    exclude: Vec<crate::rules::Selector>,
+    corpus: Vec<crate::selector::Selector>,
+    exclude: Vec<crate::selector::Selector>,
     prospective: Option<String>,
 }
 
@@ -1098,10 +1227,6 @@ struct CiteReading {
     cited: usize,
     history: bool,
 }
-
-//MUTANT fixtures-satisfy-a-citation|s@^        let drop = &self.exclude;$@        let drop: \&[crate::rules::Selector] = \&[];@|a_citation_that_resolves_only_in_a_fixture_and_nowhere_else_is_refused
-//MUTANT superseded-block-is-judged|s@^            start = Some(at);$@            start = start.or(Some(at));@|the_last_opener_is_the_live_block_and_an_earlier_one_is_history
-//MUTANT marker-never-read|s@^                Some(marker) => text.contains(.format!("`{path}` {marker}")),$@                Some(_) => false,@|a_citation_the_block_marks_new_is_prospective_not_fatal
 
 impl Cites {
     fn resolve(declared: &Declared<'_>) -> Result<Self> {
@@ -1145,7 +1270,8 @@ impl Cites {
             );
         }
         let drop = &self.exclude;
-        let paths = corpus_paths(declared.root, &self.corpus, drop)?;
+        let env = declared.cache.env();
+        let paths = corpus_paths(&env, declared.root, &self.corpus, drop)?;
         if paths.is_empty() {
             return Err(
                 "no tracked file matches the declared corpus — a citation cannot be resolved \
@@ -1155,10 +1281,20 @@ impl Cites {
         }
         let contents: Vec<String> = paths
             .iter()
-            .filter_map(|path| std::fs::read(declared.root.join(path)).ok())
+            .filter_map(|path| {
+                let mut bytes = Vec::new();
+                let source = declared
+                    .cache
+                    .files()
+                    .open(&declared.root.join(path))
+                    .ok()?;
+                crate::fsio::stream::each_chunk_of(source, |chunk| bytes.extend_from_slice(chunk))
+                    .ok()?;
+                Some(bytes)
+            })
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
-        let history = !crate::git::is_shallow(declared.root).unwrap_or(true);
+        let history = !crate::git::is_shallow(&env, declared.root).unwrap_or(true);
         let mut lines = BTreeSet::new();
         for value in set {
             let Some(key) = value.get("id").filter(|id| present(id)).map(scalar) else {
@@ -1180,7 +1316,13 @@ impl Cites {
                 &contents,
                 &mut lines,
             );
-            self.paths_in(&key, &block, declared.root, history, &mut lines);
+            self.paths_in(
+                &key,
+                &block,
+                (declared.cache.files(), &env, declared.root),
+                history,
+                &mut lines,
+            );
         }
         Ok(CiteReading {
             cited: lines.len(),
@@ -1196,7 +1338,7 @@ impl Cites {
         &self,
         key: &str,
         block: &[&str],
-        clause: &Regex,
+        clause: &crate::ready::Rule,
         contents: &[String],
         lines: &mut BTreeSet<String>,
     ) {
@@ -1239,7 +1381,11 @@ impl Cites {
         &self,
         key: &str,
         block: &[&str],
-        root: &Path,
+        (files, env, root): (
+            &dyn crate::fsio::files::Files,
+            &batten_ambient::host::HostEnv,
+            &Path,
+        ),
         history: bool,
         lines: &mut BTreeSet<String>,
     ) {
@@ -1251,7 +1397,7 @@ impl Cites {
             .filter(|path| path.contains('/'))
             .collect();
         for path in paths {
-            let exists = root.join(path).exists();
+            let exists = files.exists(&root.join(path));
             let marked = match self.prospective.as_deref() {
                 Some(marker) => text.contains(&format!("`{path}` {marker}")),
                 None => false,
@@ -1259,7 +1405,7 @@ impl Cites {
             let deleted = if exists || !marked || !history {
                 "unknown"
             } else {
-                match crate::git::path_was_deleted(root, path) {
+                match crate::git::path_was_deleted(env, root, path) {
                     Ok(Some(true)) => "yes",
                     Ok(Some(false)) => "no",
                     Ok(None) | Err(_) => "unknown",
@@ -1283,7 +1429,7 @@ impl Cites {
 /// block kept so a reader can see which clauses went stale, and a superseded
 /// clause carries no obligation. A body with no opener is not this gate's
 /// business — the refinement gate already reports it.
-fn live_block<'a>(opener: &Regex, body: &'a str) -> Option<Vec<&'a str>> {
+fn live_block<'a>(opener: &crate::ready::Rule, body: &'a str) -> Option<Vec<&'a str>> {
     let lines: Vec<&str> = body.lines().collect();
     let mut start = None;
     for (at, line) in lines.iter().enumerate() {
@@ -1370,7 +1516,7 @@ fn render_cites(
 struct Refs {
     citation: Regex,
     tag: Regex,
-    exclude: Vec<crate::rules::Selector>,
+    exclude: Vec<crate::selector::Selector>,
 }
 
 /// One clause citation in the tree: where, which issue, which clause.
@@ -1404,27 +1550,48 @@ impl Refs {
     /// Every clause citation in the tracked tree, deduplicated and ordered.
     ///
     /// A file carrying a NUL byte is binary and skipped, `grep -I`'s reading.
-    fn hits(&self, root: &Path) -> std::result::Result<BTreeSet<Hit>, String> {
-        let everything = [crate::rules::Selector::new("**")
+    fn hits(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        env: &batten_ambient::host::HostEnv,
+        root: &Path,
+    ) -> std::result::Result<BTreeSet<Hit>, String> {
+        let everything = [crate::selector::Selector::new("**")
             .map_err(|_| "the whole-tree glob does not compile".to_owned())?];
         let mut hits = BTreeSet::new();
-        for path in corpus_paths(root, &everything, &self.exclude)? {
-            let Ok(bytes) = std::fs::read(root.join(&path)) else {
+        for path in corpus_paths(env, root, &everything, &self.exclude)? {
+            // STREAMED (S1), HELD PER FILE: a NUL anywhere makes the file a
+            // binary skipped whole, so its hits wait until it reads to its end,
+            // as do a read that fails part way.
+            let Ok(lines) = files
+                .open(&root.join(&path))
+                .map(crate::fsio::stream::byte_lines_of)
+            else {
                 continue;
             };
-            if bytes.contains(&0) {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            for (at, line) in text.lines().enumerate() {
-                for found in self.citation.captures_iter(line) {
-                    let key = found.name("key").map_or("", |m| m.as_str());
-                    let clause = found.name("clause").map_or("", |m| m.as_str());
+            let mut found = Vec::new();
+            let mut text = true;
+            for (at, line) in lines.enumerate() {
+                let Ok(line) = line else {
+                    text = false;
+                    break;
+                };
+                if line.contains(&0) {
+                    text = false;
+                    break;
+                }
+                let line = String::from_utf8_lossy(&line);
+                for capture in self.citation.captures_iter(&line) {
+                    let key = capture.name("key").map_or("", |m| m.as_str());
+                    let clause = capture.name("clause").map_or("", |m| m.as_str());
                     if key.is_empty() || clause.is_empty() {
                         continue;
                     }
-                    hits.insert((path.clone(), at + 1, key.to_owned(), clause.to_owned()));
+                    found.push((path.clone(), at + 1, key.to_owned(), clause.to_owned()));
                 }
+            }
+            if text {
+                hits.extend(found);
             }
         }
         Ok(hits)
@@ -1458,7 +1625,7 @@ impl Refs {
             );
         }
         let grammar = declared.grammar;
-        let hits = self.hits(declared.root)?;
+        let hits = self.hits(declared.cache.files(), &declared.cache.env(), declared.root)?;
         let mut lines = Vec::with_capacity(hits.len());
         let mut cited: BTreeSet<&str> = BTreeSet::new();
         for (path, line, key, clause) in &hits {
@@ -1566,13 +1733,39 @@ mod tests {
         declared_row, field, graph, graph_findings, payload_set, present, read_claims, readiness,
         render_cites, render_refs, sort_lines,
     };
+    #[cfg(test)]
     use crate::board::Board;
     use crate::exit::ExitCode;
     use crate::pattern::NamedPattern;
     use crate::ready::{Grammar, committed_patterns};
-    use serde_json::{Value, json};
+    use batten_facts::json::{Value, json};
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    /// A SECOND DECISION COMPILES NOTHING (CLOUD-2904): the preset, frontier and
+    /// notes entry points included, is read back from the content-keyed cache.
+    /// Fails by: `decide` compiling the preset itself, bypassing the cache.
+    #[test]
+    fn a_second_decision_is_served_from_the_cache() {
+        let dir = crate::scratch::scratch("board-decide-cache");
+        crate::testing::contain_state(&dir.join("state"));
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let cold =
+            super::decide(&batten_facts::unit_store::OnDisk, &root, super::GRAPH, &[]).unwrap();
+        assert!(cold.engines > 0, "THE PREMISE: the first decision compiles");
+        let warm =
+            super::decide(&batten_facts::unit_store::OnDisk, &root, super::GRAPH, &[]).unwrap();
+        assert_eq!(warm.engines, 0, "a warm decision compiles nothing");
+        assert!(
+            warm.executions
+                .iter()
+                .any(|(id, how, _)| id == super::PRESET
+                    && *how == crate::policy::Execution::Bytecode { cached: true }),
+            "{:?}",
+            warm.executions
+        );
+    }
 
     /// `read_claims` asks only the key's emptiness because the span is this
     /// expression, and it never matches empty. Fails by: an edit that lets it.
@@ -1581,6 +1774,40 @@ mod tests {
         let span = regex::Regex::new(&format!("^(?:{})$", super::CAPITALISED)).unwrap();
         assert!(!span.is_match(""));
         assert!(span.is_match("In Review"));
+    }
+
+    /// THE CORPUS IS LISTED UNDER THE RUN'S CEILING (26 Dec, ring BC1,
+    /// CLOUD-2904): the tracked paths a citation scan reads are the ones the
+    /// run's own environment finds.
+    ///
+    /// Fails by: `corpus_paths` handing git the process slot instead of the
+    /// environment it is handed — the fenced scan then lists another
+    /// repository's tracked files as this run's corpus.
+    #[test]
+    fn the_corpus_is_listed_under_the_runs_ceiling() {
+        let key = ["TE", "ST"].concat();
+        let dir = crate::scratch::scratch("board-check-corpus-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        std::fs::write(dir.join("notes.md"), format!("{key}-7 §3\n")).unwrap();
+        crate::gitwrite::commit_paths(&dir, &["notes.md".to_owned()], "chore: seed").unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let all = [crate::selector::Selector::new("**").unwrap()];
+        let listed = super::corpus_paths(&open, &nested, &all, &[]);
+        assert_eq!(
+            listed,
+            Ok(vec!["notes.md".to_owned()]),
+            "the premise: an unfenced run lists it"
+        );
+        assert!(
+            super::corpus_paths(&fenced, &nested, &all, &[]).is_err(),
+            "the run's own ceiling fences the repository"
+        );
     }
 
     /// A CITATION NAMING NO CLAUSE IS NO CITATION. The tail is the consumer's
@@ -1616,7 +1843,12 @@ mod tests {
             exclude: Vec::new(),
         };
         assert_eq!(
-            refs.hits(&dir).unwrap(),
+            refs.hits(
+                &crate::fsio::files::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir
+            )
+            .unwrap(),
             BTreeSet::from([("notes.md".to_owned(), 2, format!("{key}-7"), "3".to_owned())])
         );
     }
@@ -1710,6 +1942,8 @@ mod tests {
                 .collect(),
             notes: notes.iter().map(|note| (*note).to_owned()).collect(),
             frontier: Vec::new(),
+            engines: 0,
+            executions: Vec::new(),
         }
     }
 
@@ -1743,6 +1977,23 @@ mod tests {
         assert_eq!(read(&value), Some(Presence::Set));
     }
 
+    /// Fails by: a row Linear sent without the key (it omits nulls) read as a
+    /// fetch that did not look, which blinded the check on every milestone-less
+    /// row; or a payload carrying no project read as judged, which would pass
+    /// a projection that never asked for the field.
+    #[test]
+    fn a_missing_milestone_on_a_row_with_a_project_is_empty() {
+        let read = |value: &Value| Row::read(value).map(|row| row.milestone);
+        let mut value = row("CLOUD-1", "Todo", "");
+        value["project"] = json!("Batten");
+        assert_eq!(read(&value), Some(Presence::Empty));
+        let mut by_id = row("CLOUD-1", "Todo", "");
+        by_id["projectId"] = json!("p-1");
+        assert_eq!(read(&by_id), Some(Presence::Empty));
+        let bare = row("CLOUD-1", "Todo", "");
+        assert_eq!(read(&bare), Some(Presence::Absent));
+    }
+
     #[test]
     fn a_class_outside_the_known_lanes_is_named() {
         let decided = decided(
@@ -1762,7 +2013,7 @@ mod tests {
             if !relations {
                 value.as_object_mut().map(|o| o.remove("relations"));
             }
-            readiness(&grammar, &value, root).0
+            readiness(&crate::config::ParseCache::off(), grammar, &value, root).0
         };
         let deferral = "\nThe rest is deferred to CLOUD-2.\n";
         let verdict = judge(REFINED, false);
@@ -1799,7 +2050,7 @@ mod tests {
         let value = row("CLOUD-1", "", "CLOUD-2 is here.");
         let rows = vec![Row::read(&value).expect("a row")];
         let mut lines = Vec::new();
-        read_claims(&rows, &grammar, &vocabulary(&patterns), &mut lines);
+        read_claims(&rows, grammar, &vocabulary(&patterns), &mut lines);
         assert!(
             !lines.iter().any(|line| line.starts_with("claim")),
             "{lines:?}"
@@ -1814,7 +2065,8 @@ mod tests {
         let declared = Declared {
             board: Some(&board),
             patterns: &patterns,
-            grammar: &grammar,
+            grammar,
+            cache: &crate::config::ParseCache::off(),
             root: Path::new(ROOT),
         };
         let mut unassigned = row("CLOUD-1", "In Progress", REFINED);
@@ -1836,7 +2088,8 @@ mod tests {
         let declared = Declared {
             board: Some(&board),
             patterns: &patterns,
-            grammar: &grammar,
+            grammar,
+            cache: &crate::config::ParseCache::off(),
             root: Path::new(ROOT),
         };
         let mut done = row("CLOUD-1", "Done", REFINED);
@@ -1896,7 +2149,17 @@ mod tests {
             "`src/never.rs`",
         ];
         let mut lines = BTreeSet::new();
-        cites(&patterns, Some("(new)")).paths_in("CLOUD-1", &block, &dir, true, &mut lines);
+        cites(&patterns, Some("(new)")).paths_in(
+            "CLOUD-1",
+            &block,
+            (
+                &crate::fsio::files::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir,
+            ),
+            true,
+            &mut lines,
+        );
         assert_eq!(
             lines.into_iter().collect::<Vec<_>>(),
             [

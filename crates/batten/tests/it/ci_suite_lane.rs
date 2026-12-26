@@ -20,6 +20,18 @@
 //! `bats` job that answers it are still paired — the live property, not a
 //! fixture of it.
 //!
+//! # Where the decisions live (CLOUD-3136)
+//!
+//! The module's own `test_` rules, judged in process by the `policy:` mutation
+//! suite. The cases that only restated them moved there: the fixture positive
+//! (`test_a_skipped_step_another_job_runs_is_clean`), the job-level carve-out
+//! (`test_a_job_level_carve_out_is_read_too`), the second name
+//! (`test_only_the_uncovered_name_of_a_list_is_reported`), and both silences
+//! (`test_a_workflow_that_skips_nothing_is_clean`,
+//! `test_a_tree_with_no_such_workflow_is_not_this_rules_business`). What stays
+//! is the live tree and one refusal over the engine's parse, which proves a
+//! step-level `env` mapping survives the boundary; a job-level one is shallower.
+//!
 //! # What this row does NOT decide, and where that half lives
 //!
 //! Whether the `slow` tier still runs under `hk check` at all is
@@ -50,13 +62,14 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "job select missing",
         "kind": "policy",
         "scope": "tree",
@@ -69,7 +82,7 @@ fn row() -> Rule {
 
 /// A scratch tree carrying one workflow and the committed module.
 fn tree(name: &str, workflow: &str) -> PathBuf {
-    let root = common::scratch(&format!("ci-suite-lane-{name}"));
+    let root = common::scratch_repo(&format!("ci-suite-lane-{name}"));
     common::write(&root, ".github/workflows/ci.yml", workflow);
     install_module(&root);
     root
@@ -96,6 +109,7 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
 fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Option<usize>)> {
     let verdicts = common::verdicts_in(vocabulary_root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -158,25 +172,12 @@ fn this_repository_is_clean_today() {
     // reason `findings` states; the scratch name is this case's own, because
     // nextest runs each case in its own process and a shared name is a wipe
     // under another process's read.
-    let only = common::scratch("ci-suite-lane-vocabulary-real-tree");
+    let only = common::scratch_repo("ci-suite-lane-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(
         found.is_empty(),
         "the committed workflow should satisfy its own row: {found:?}"
-    );
-}
-
-#[test]
-fn the_fixture_shape_is_clean_too() {
-    // Without this, every refusal below could be produced by a fixture the row
-    // simply cannot read — a module that fires on everything looks identical to
-    // one that discriminates, until something is supposed to pass.
-    let root = tree("paired", PAIRED);
-    assert!(
-        findings(&root).is_empty(),
-        "the paired fixture should be clean: {:?}",
-        findings(&root)
     );
 }
 
@@ -201,79 +202,5 @@ fn a_carved_out_step_no_job_runs_is_refused() {
             .iter()
             .any(|(path, _)| path == ".github/workflows/ci.yml"),
         "the workflow should be named as the place to fix it: {found:?}"
-    );
-}
-
-#[test]
-fn the_engine_reads_a_job_level_carve_out_too() {
-    // The variable is honoured at either level, so a reading that reached only
-    // into `steps[].env` would answer "nothing is skipped" about a workflow that
-    // skips — a silent pass, which is the one direction this row must not have.
-    // It is also a second, shallower path through the parsed document, so it
-    // says the boundary builds `jobs.<name>.env` and not merely the step list.
-    let job_level = r"
-name: CI
-on:
-  pull_request:
-    types: [opened]
-jobs:
-  ci:
-    name: ci
-    runs-on: ubuntu-latest
-    env:
-      HK_SKIP_STEPS: test:bats
-    steps:
-      - run: mise run ci
-";
-    let root = tree("job-level", job_level);
-    assert!(
-        !findings(&root).is_empty(),
-        "a job-level carve-out nothing answers should be refused"
-    );
-}
-
-#[test]
-fn a_second_name_cannot_ride_in_on_the_first_ones_coverage() {
-    // The variable takes a list, so coverage has to be decided per name. Asserted
-    // over the compiled binary rather than only in the module because the split
-    // happens on a value the boundary hands over, and a YAML scalar that arrived
-    // quoted, folded or coerced would split differently than the fixture's does.
-    let two = PAIRED.replace(
-        "HK_SKIP_STEPS: test:bats",
-        "HK_SKIP_STEPS: test:bats,sbom-check",
-    );
-    let root = tree("two-names", &two);
-    assert!(
-        !findings(&root).is_empty(),
-        "the uncovered name of the list should still be refused"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// The two ways of being silent, and they must not be spelled the same.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_workflow_that_carves_nothing_out_is_clean() {
-    // ANTI-VACUITY'S OTHER HALF. A workflow with no carve-out has nothing to
-    // answer for, and reading that as a pass earned by coverage would let the
-    // row report green over a tree where the mechanism does not exist.
-    let plain = PAIRED.replace("          HK_SKIP_STEPS: test:bats\n", "");
-    let root = tree("no-carve-out", &plain);
-    assert!(
-        findings(&root).is_empty(),
-        "a workflow that skips nothing should be clean: {:?}",
-        findings(&root)
-    );
-}
-
-#[test]
-fn a_tree_with_no_such_workflow_is_not_this_rows_business() {
-    let root = common::scratch("ci-suite-lane-absent");
-    install_module(&root);
-    assert!(
-        findings(&root).is_empty(),
-        "absent is not-applicable, never a finding: {:?}",
-        findings(&root)
     );
 }

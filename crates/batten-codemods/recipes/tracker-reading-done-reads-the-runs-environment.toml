@@ -1,0 +1,52 @@
+requires = "^1.22"
+summary = "A tracker reading's `done` reads the claim's release tag and the messages reachable from it under an environment handed in; `reading` hands the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/tracker_reading.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "done",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::resolve_ref",
+    "crate::git::tag_facts",
+    "crate::git::messages_reachable",
+    "done",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "done",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "done",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "reading",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn done(root: &Path) -> Option<String> {
+    let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn reading(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    done(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    done(root)
+}
+"""
+after = """
+fn done(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::resolve_ref(env, root).ok()
+}
+fn reading(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    done(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    done(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

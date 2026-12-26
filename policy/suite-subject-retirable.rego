@@ -69,8 +69,8 @@
 # POINTER-ONLY. A suite path and a subject path, both of which the reader can open
 # themselves. Never a case body, never a line of a suite — non-negotiable rule 4.
 #
-#MUTANT-SUITE crates/batten/tests/it/suite_subjects.rs
-#MUTANT immortal-subject-unread|s@^\tsome path, subjects in declared$@\tsome path, subjects in []@|the_engine_reads_a_bats_header_and_the_rule_fires
+#MUTANT-SUITE policy:policy/suite-subject-retirable.rego
+#MUTANT immortal-subject-unread|s@^\tsome path, subjects in declared$@\tsome path, subjects in []@|test_a_declared_exemption_is_not_reported
 
 # METADATA
 # description: |
@@ -259,7 +259,7 @@ violation contains {
 	"subjects": [{"path": path}],
 } if {
 	some path, _ in exempt
-	subjects := declared[path]
+	subjects = declared[path]
 	every subject in subjects {
 		retirable(subject)
 	}

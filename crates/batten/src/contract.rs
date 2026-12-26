@@ -69,7 +69,7 @@ use anyhow::Result;
 
 use crate::facts::Look;
 use crate::identity::surface_fingerprint;
-use crate::rules::{glob_match, tree_files};
+use crate::selector::glob_match;
 
 /// The directory, under the git dir, holding one snapshot per session.
 ///
@@ -90,7 +90,7 @@ const SHARED_KEY: &str = "shared";
 ///
 /// **There is no field a file's content could occupy**, which is what makes rule
 /// 4 structural here rather than a property of the renderer — the same shape
-/// [`crate::rules::Finding`] has for matched bytes.
+/// [`crate::findings::Finding`] has for matched bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeSet {
     /// Repo-relative paths whose bytes moved, and which the session read an
@@ -161,18 +161,25 @@ pub type Manifest = BTreeMap<String, String>;
 /// # Errors
 ///
 /// Propagates an I/O failure from the tree walk or a file read.
-pub fn surface(root: &Path, tracked: &[String]) -> Result<Look<Manifest>> {
+pub fn surface(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    tracked: &[String],
+) -> Result<Look<Manifest>> {
     if tracked.is_empty() {
         return Ok(Look::CouldNotLook);
     }
-    let tree = tree_files(root)?;
+    let tree = crate::git::tree_files_in(env, files, root)?;
     let mut manifest = Manifest::new();
     for entry in tracked {
         for path in tree.iter().filter(|path| glob_match(entry, path)) {
             if manifest.contains_key(path) {
                 continue;
             }
-            let contents = std::fs::read(root.join(path))?;
+            let contents = files
+                .open(&root.join(path))
+                .and_then(crate::fsio::stream::whole_bytes_of)?;
             // The whole-set fingerprint over ONE entry: the path is hashed
             // alongside the bytes, and the same normalization every other
             // identity in the engine uses, so a CRLF checkout does not report
@@ -248,12 +255,19 @@ fn snapshot_path(git_dir: &Path, session: Option<&str>) -> PathBuf {
 /// session, which is **seeded silently**: a session that started after a change
 /// has already read the new files and must not be nudged about them.
 #[must_use]
-pub fn previous(git_dir: &Path, session: Option<&str>) -> Look<Manifest> {
-    let Ok(text) = std::fs::read_to_string(snapshot_path(git_dir, session)) else {
+pub fn previous(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: Option<&str>,
+) -> Look<Manifest> {
+    let Ok(text) = files
+        .open(&snapshot_path(git_dir, session))
+        .map(crate::fsio::stream::lines_of)
+    else {
         return Look::CouldNotLook;
     };
     let mut manifest = Manifest::new();
-    for line in text.lines() {
+    for line in text.map_while(Result::ok) {
         if let Some((hash, path)) = line.split_once(' ') {
             manifest.insert(path.to_owned(), hash.to_owned());
         }
@@ -271,10 +285,15 @@ pub fn previous(git_dir: &Path, session: Option<&str>) -> Look<Manifest> {
 /// # Errors
 ///
 /// Propagates an I/O failure creating the directory or writing the file.
-pub fn record(git_dir: &Path, session: Option<&str>, manifest: &Manifest) -> Result<()> {
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    session: Option<&str>,
+    manifest: &Manifest,
+) -> Result<()> {
     let path = snapshot_path(git_dir, session);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all(parent)?;
     }
     let mut body = String::new();
     for (tracked, hash) in manifest {
@@ -283,7 +302,7 @@ pub fn record(git_dir: &Path, session: Option<&str>, manifest: &Manifest) -> Res
         body.push_str(tracked);
         body.push('\n');
     }
-    crate::durable::replace(path, body)?;
+    files.replace(&path, body.as_bytes())?;
     Ok(())
 }
 
@@ -311,7 +330,6 @@ pub fn record(git_dir: &Path, session: Option<&str>, manifest: &Manifest) -> Res
 /// sentences that used to follow each section — a `changed` path is a rule held
 /// in its old form, an `added` one new capability never read — are the class's
 /// own doc now, delivered once per window rather than on every notice.
-//MUTANT contract-drift-misclassed|s@^    let class = crate::verdict::Native::ContractReadStale;$@    let class = crate::verdict::Native::RunBroken;@|a_moved_contract_file_is_reported_in_band
 #[must_use]
 pub fn render(change: &ChangeSet, wiring: &[String]) -> crate::refusal::Refusal {
     // ADDED FIRST (CLOUD-490): a new path is an OFFER rather than an
@@ -347,7 +365,7 @@ pub fn render(change: &ChangeSet, wiring: &[String]) -> crate::refusal::Refusal 
     if touched {
         subjects.push(crate::verdict::artifact("hook wiring moved"));
     }
-    let class = crate::verdict::Native::ContractReadStale;
+    let class = crate::error::Native::ContractReadStale;
     crate::refusal::Refusal::engine(class, &subjects, crate::refusal::Fix::None)
 }
 
@@ -401,7 +419,7 @@ pub fn render(change: &ChangeSet, wiring: &[String]) -> crate::refusal::Refusal 
 #[must_use]
 pub fn unmediated_session() -> crate::refusal::Refusal {
     crate::refusal::Refusal::engine(
-        crate::verdict::Native::HookRunMissing,
+        crate::error::Native::HookRunMissing,
         &[crate::verdict::artifact(
             "SessionStart registration did not run",
         )],
@@ -413,7 +431,7 @@ pub fn unmediated_session() -> crate::refusal::Refusal {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     fn manifest(rows: &[(&str, &str)]) -> Manifest {
         rows.iter()
             .map(|(path, hash)| ((*path).to_owned(), (*hash).to_owned()))
@@ -451,9 +469,53 @@ mod tests {
     /// forever rather than as unmeasured.
     #[test]
     fn an_undeclared_surface_is_could_not_look_rather_than_empty() {
-        let looked = surface(Path::new("."), &[]).unwrap();
+        let looked = surface(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::fsio::files::Memory::new(),
+            Path::new("/undeclared"),
+            &[],
+        )
+        .unwrap();
         assert!(matches!(looked, Look::CouldNotLook));
         assert_ne!(looked, Look::Is(Manifest::new()));
+    }
+
+    /// A tracked file's bytes are read through the run's filesystem.
+    ///
+    /// Fails by: reading the disk past the seam. The listing is the real tree
+    /// (`tests/fixtures/since_history.sh`, built once by gix-testtools); the
+    /// in-memory filesystem holds other bytes at the same path, so its
+    /// fingerprint differs from the disk's only if the read went through it.
+    #[test]
+    fn a_tracked_file_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let dir = gix_testtools::scripted_fixture_read_only("since_history.sh")
+            .expect("the fixture builds");
+        let tracked = [String::from("a")];
+        let Look::Is(on_disk) = surface(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            &tracked,
+        )
+        .unwrap() else {
+            panic!("the disk is looked at");
+        };
+        let memory = crate::fsio::files::Memory::new();
+        memory.create_dir_all(&dir).unwrap();
+        memory.replace(&dir.join("a"), b"not a\n").unwrap();
+        let Look::Is(in_memory) = surface(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &memory,
+            &dir,
+            &tracked,
+        )
+        .unwrap() else {
+            panic!("the run's filesystem is looked at");
+        };
+        assert_eq!(on_disk.keys().collect::<Vec<_>>(), vec!["a"]);
+        assert_eq!(in_memory.keys().collect::<Vec<_>>(), vec!["a"]);
+        assert_ne!(on_disk.get("a"), in_memory.get("a"));
     }
 
     /// The report carries pointers and never a byte of a file.
@@ -600,12 +662,16 @@ mod tests {
     }
 
     /// Fails by: the snapshot not written, so the next comparison reports the
-    /// same move again, every call.
+    /// same move again, every call; a session with none not reading as
+    /// could-not-look; or another session's snapshot read as this one's.
     #[test]
     fn a_recorded_manifest_is_what_the_next_read_returns() {
-        let git_dir = crate::scratch::scratch("contract-record");
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/git");
         let shown = manifest(&[("guide.md", "aa"), ("gate.config", "bb")]);
-        record(&git_dir, Some("s-1"), &shown).unwrap();
-        assert_eq!(previous(&git_dir, Some("s-1")), Look::Is(shown));
+        assert_eq!(previous(&files, git_dir, Some("s-1")), Look::CouldNotLook);
+        record(&files, git_dir, Some("s-1"), &shown).unwrap();
+        assert_eq!(previous(&files, git_dir, Some("s-1")), Look::Is(shown));
+        assert_eq!(previous(&files, git_dir, Some("s-2")), Look::CouldNotLook);
     }
 }

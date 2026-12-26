@@ -1,0 +1,57 @@
+requires = "^1.18"
+summary = "The third ring of the toolchain pin's repair outside `exec.rs` (AU30): the handler dispatch, the step's unwatched and sharded runners and the replay's piped run hand on the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/handler.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/replay.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "dispatch",
+    "handler::dispatch",
+    "run_unwatched",
+    "run_sharded",
+    "exec::piped_argv_on",
+    "exec::piped_argv_status",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn dispatch(root: &Path, event: Event) -> Dispatched {
+    let note = "dispatch_writing(root, event)"; // a decoy in a string
+    dispatch_writing(cache, root, event)
+}
+fn run_hook(cache: &crate::config::ParseCache, root: &Path) {
+    // handler::dispatch(root, x) in a comment
+    let _ = gate.dispatch(root, Event::Pre);
+    let _ = handler::dispatch(root, Event::Pre);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::dispatch(Path::new("."), Event::Pre);
+    }
+}
+"""
+after = """
+pub fn dispatch(cache: &crate::config::ParseCache, root: &Path, event: Event) -> Dispatched {
+    let note = "dispatch_writing(root, event)"; // a decoy in a string
+    dispatch_writing(cache, root, event)
+}
+fn run_hook(cache: &crate::config::ParseCache, root: &Path) {
+    // handler::dispatch(root, x) in a comment
+    let _ = gate.dispatch(root, Event::Pre);
+    let _ = handler::dispatch(cache, root, Event::Pre);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::dispatch(&crate::config::ParseCache::off(), Path::new("."), Event::Pre);
+    }
+}
+"""

@@ -57,7 +57,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::Result;
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use crate::error::UsageError;
 use crate::exit::ExitCode;
@@ -236,6 +236,7 @@ fn prefix(window: Window, unreadable: &mut u64) -> Read {
 /// An exact count for one conclusion, off the endpoint's own `total_count` with
 /// one row asked for: no pagination, so no cap to be truncated by.
 fn count_runs(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     path: &str,
     created: &str,
@@ -243,6 +244,7 @@ fn count_runs(
     fetch: Transport<'_>,
 ) -> Option<usize> {
     match forge::window_over(
+        files,
         git_dir,
         path,
         &[("created", created), ("status", status), ("per_page", "1")],
@@ -338,6 +340,7 @@ fn cancellations(runs: &[Run], records: &mut Vec<String>) -> Vec<i64> {
 /// cannot be read is counted, never dropped — dropping it would report a p90
 /// over the legs that happened to answer.
 fn job_queue(
+    files: &dyn crate::fsio::files::Files,
     spec: &Divergence,
     slug: &str,
     git_dir: &Path,
@@ -352,6 +355,7 @@ fn job_queue(
     {
         let jobs_path = format!("repos/{slug}/actions/runs/{}/jobs", run.id);
         match forge::window_over(
+            files,
             git_dir,
             &jobs_path,
             &[("per_page", PAGE)],
@@ -417,16 +421,14 @@ fn peak_concurrency(runs: &[Run]) -> i64 {
 // THE PRODUCER'S OWN DISCRIMINATION, each over the compiled binary against the
 // fixture forge so the mutation has to survive the whole path: flags, the walk,
 // the join, the store. Each row restores a failure the retired suite caught.
-//MUTANT-SUITE crates/batten/tests/it/land_divergence.rs
-//MUTANT post-merge-run-attributed|s@^            run.branch == \*branch && run.created.as_str() <= merged.as_str() && !run.skipped()$@            run.branch == *branch \&\& !run.skipped()@|the_producer_joins_runs_to_landings_and_records_what_the_module_reads
-//MUTANT skipped-run-graded|s@ <= merged.as_str() && !run.skipped()$@ <= merged.as_str()@|the_producer_joins_runs_to_landings_and_records_what_the_module_reads
-//MUTANT truncated-walk-reads-whole|s@^            \*unreadable += 1;$@@|a_truncated_ci_walk_is_judged_as_a_prefix_and_counted_unreadable
-//MUTANT unreadable-jobs-dropped|s@^            _ => unreadable += 1,$@            _ => {}@|a_run_whose_jobs_cannot_be_read_is_unreadable_never_a_zero_wait
-//MUTANT merged-list-unpaged|s@^    at < since_at$@    at < i64::MIN@|the_merged_pr_list_is_paged_until_it_leaves_the_window
-//MUTANT stale-record-survives|s@^            crate::record::clear_named(verb, family)?;$@@|an_unreadable_ci_window_is_could_not_look_and_removes_the_stale_record
-//MUTANT environment-unread|s@^                .ok()$@                .ok().and(None::<String>)@|the_environment_names_the_window_when_no_flag_does
 #[must_use]
-pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transport<'_>) -> Produced {
+pub fn divergence(
+    files: &dyn crate::fsio::files::Files,
+    spec: &Divergence,
+    slug: &str,
+    git_dir: &Path,
+    fetch: Transport<'_>,
+) -> Produced {
     let mut unreadable = 0_u64;
     let created = format!(">={}", spec.since);
     let created = crate::forge_query::encode(&created);
@@ -436,6 +438,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
     let ci_path = runs_of(&spec.ci_workflow);
     let runs: Vec<Run> = match prefix(
         forge::window_over(
+            files,
             git_dir,
             &ci_path,
             &[("created", &created), ("per_page", PAGE)],
@@ -457,7 +460,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
     // bot's command. So the two conclusions are counted, never the whole list.
     let land_path = runs_of(&spec.land_workflow);
     let mut counted = |status: &str| {
-        count_runs(git_dir, &land_path, &created, status, fetch).unwrap_or_else(|| {
+        count_runs(files, git_dir, &land_path, &created, status, fetch).unwrap_or_else(|| {
             unreadable += 1;
             0
         })
@@ -476,7 +479,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
     let stop = move |row: &Value| updated_before(row, since_at);
     let pulls_path = format!("repos/{slug}/pulls");
     let pulls = forge::window_until(
-        git_dir,
+        (files, git_dir),
         &pulls_path,
         &[
             ("state", "closed"),
@@ -524,7 +527,7 @@ pub fn divergence(spec: &Divergence, slug: &str, git_dir: &Path, fetch: Transpor
         .collect();
     let queue_p90 = floor_rank(queue, 90);
 
-    let (job_lat, unread_jobs) = job_queue(spec, slug, git_dir, &runs, fetch, &mut records);
+    let (job_lat, unread_jobs) = job_queue(files, spec, slug, git_dir, &runs, fetch, &mut records);
     unreadable += unread_jobs;
     let queue_job_p90 = floor_rank(job_lat, 90);
     let peak = peak_concurrency(&runs);
@@ -563,16 +566,17 @@ pub struct Nonverdict {
 
 /// One failed job's classification: `verdict` or `nonverdict`, and the step.
 fn classify(job: &Value, verdict_steps: &[String]) -> (&'static str, String) {
-    let mut failed: Vec<&Value> = job
-        .get("steps")
-        .and_then(Value::as_array)
-        .map(|steps| {
-            steps
-                .iter()
-                .filter(|step| step.get("conclusion").and_then(Value::as_str) == Some("failure"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut failed: Vec<&Value> =
+        job.get("steps")
+            .and_then(Value::as_array)
+            .map_or_default(|steps| {
+                steps
+                    .iter()
+                    .filter(|step| {
+                        step.get("conclusion").and_then(Value::as_str) == Some("failure")
+                    })
+                    .collect()
+            });
     failed.sort_by_key(|step| step.get("number").and_then(Value::as_i64).unwrap_or(0));
     let name = |step: &&Value| step.get("name").and_then(Value::as_str).map(str::to_owned);
     // THE PREDICATE IS CLOSED: a job rendered a verdict iff one of its failed
@@ -600,22 +604,20 @@ fn classify(job: &Value, verdict_steps: &[String]) -> (&'static str, String) {
 // declared here so the whole-file sweep's admission scope runs them too: the rows
 // below select by case name, but a survivor the sweep measures over the scope
 // alone stays live while the suite that kills it is left undeclared.
-//MUTANT-SUITE crates/batten/tests/it/nonverdict.rs
-//MUTANT roster-ignored|s@^                    && spec.roster.iter().any(.required. required == name))$@                    \&\& true)@|the_producer_classifies_failed_required_jobs_and_the_module_decides
-//MUTANT fan-in-counted|s@^                (!spec.excluded.iter().any(.excluded. excluded == name)$@                (true@|the_producer_classifies_failed_required_jobs_and_the_module_decides
-//MUTANT every-failure-a-verdict|s@^        Some(step) => ("verdict", step),$@        Some(step) => ("nonverdict", step),@|the_producer_classifies_failed_required_jobs_and_the_module_decides
-//MUTANT unreadable-run-dropped|s@^            unread_runs += 1;$@@|a_run_whose_jobs_cannot_be_read_is_counted_unreadable
-//MUTANT verdict-steps-unread|s@^    let verdict_steps = listed(verdict_steps, "CI_VERDICT_STEPS", false);$@    let verdict_steps = verdict_steps.to_vec();@|the_producer_classifies_failed_required_jobs_and_the_module_decides
-//MUTANT fan-in-unread|s@^    let excluded = listed(excluded, "CI_FANIN_CHECK", true);$@    let excluded = excluded.to_vec();@|the_producer_classifies_failed_required_jobs_and_the_module_decides
-//MUTANT roster-env-unread|s@^    let roster = listed(required, "CI_REQUIRED_CHECKS", true);$@    let roster = required.to_vec();@|the_producer_classifies_failed_required_jobs_and_the_module_decides
-//MUTANT roster-flag-ignored|s@^    let roster = listed(required, "CI_REQUIRED_CHECKS", true);$@    let roster = listed(\&[], "CI_REQUIRED_CHECKS", true);@|the_vendored_route_runs_on_its_flags_alone
 #[must_use]
-pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transport<'_>) -> Produced {
+pub fn nonverdict(
+    files: &dyn crate::fsio::files::Files,
+    spec: &Nonverdict,
+    slug: &str,
+    git_dir: &Path,
+    fetch: Transport<'_>,
+) -> Produced {
     let per_page = spec.window.to_string();
     let runs_path = format!("repos/{slug}/actions/runs");
     // ONE PAGE, BY DESIGN: the window IS the most recent `window` failed runs, so
     // a collection larger than it is the expected case, never a truncation.
     let rows = match forge::window_over(
+        files,
         git_dir,
         &runs_path,
         &[("status", "failure"), ("per_page", &per_page)],
@@ -646,6 +648,7 @@ pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transpor
         // A RUN WHOSE JOBS CANNOT BE READ IS COUNTED, never an empty run
         // silently dropped from the window.
         let Window::Whole(jobs) = forge::window_over(
+            files,
             git_dir,
             &jobs_path,
             &[("per_page", PAGE)],
@@ -695,12 +698,17 @@ pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transpor
 // --- the verbs --------------------------------------------------------------------------
 
 /// A flag's value, else a non-empty environment variable's.
-fn flag_or_env(flag: Option<&str>, variable: &str) -> Option<String> {
+fn flag_or_env(
+    cache: &crate::config::ParseCache,
+    flag: Option<&str>,
+    variable: &str,
+) -> Option<String> {
     flag.map(str::to_owned)
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
-            std::env::var(variable)
-                .ok()
+            cache
+                .env()
+                .var(variable)
                 .filter(|value| !value.trim().is_empty())
         })
 }
@@ -713,7 +721,12 @@ fn flag_or_env(flag: Option<&str>, variable: &str) -> Option<String> {
 /// classifies a verdict as a non-verdict without a word. `trim` is `false` for a
 /// list whose entries are PREFIXES: `Run mise run ` ends in the space that stops
 /// it matching `Run mise runner`, and trimming would drop exactly that.
-fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
+fn listed(
+    env: &batten_ambient::host::HostEnv,
+    flags: &[String],
+    variable: &str,
+    trim: bool,
+) -> Vec<String> {
     let given: Vec<String> = flags
         .iter()
         .filter(|value| !value.is_empty())
@@ -722,7 +735,7 @@ fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    std::env::var(variable)
+    env.var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|entry| if trim { entry.trim() } else { entry })
@@ -747,15 +760,17 @@ fn bounded(verb: &str, flag: &str, value: &str, ceiling: u32) -> Result<u32> {
 
 /// Write a produced window, or clear the stale one and say what could not be asked.
 fn settle(
-    verb: &str,
-    family: &str,
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    (verb, family): (&str, &str),
     produced: Produced,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(verb, family, &body)?;
+            crate::record::store_named(env, stores, files, verb, family, &body)?;
             // THE SAME BYTES TO STDOUT, where a scheduled job publishes them: the
             // numbers are the point, and a summary that only appears on green is a
             // report nobody reads at the moment it matters.
@@ -763,7 +778,7 @@ fn settle(
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(verb, family)?;
+            crate::record::clear_named(env, stores, files, verb, family)?;
             writeln!(err, "batten: {verb}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -782,15 +797,18 @@ fn day_before(now: u64) -> Option<(String, i64)> {
     }
     let at = i64::try_from(now).unwrap_or(i64::MAX).saturating_sub(DAY);
     Some((
-        crate::receipt::rfc3339_utc(u64::try_from(at).unwrap_or(0)),
+        crate::clock::rfc3339_utc(u64::try_from(at).unwrap_or(0)),
         at,
     ))
 }
 
 /// The repository slug and git directory, or the could-not-look a missing remote is.
-fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
+fn locate(cache: &crate::config::ParseCache) -> Result<(Option<String>, std::path::PathBuf)> {
     let root = Path::new(".");
-    Ok((crate::repo_slug(root), crate::git::git_dir(root)?))
+    Ok((
+        crate::race::repo_slug(cache, root),
+        crate::git::store_git_dir(&cache.env(), root)?,
+    ))
 }
 
 /// `batten record divergence`: measure the window and write `land-divergence`.
@@ -803,6 +821,12 @@ fn locate() -> Result<(Option<String>, std::path::PathBuf)> {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run_divergence(
+    (cache, stores, files, fixture): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+    ),
     ci_workflow: Option<&str>,
     land_workflow: Option<&str>,
     since: Option<&str>,
@@ -811,7 +835,7 @@ pub fn run_divergence(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let named = |flag: Option<&str>, variable: &str, what: &str| {
-        flag_or_env(flag, variable).ok_or_else(|| {
+        flag_or_env(cache, flag, variable).ok_or_else(|| {
             UsageError::raise(format!(
                 "{DIVERGENCE}: {what} is named by neither its flag nor `${variable}`, and this \
                  engine does not know which of the repository's workflows it is"
@@ -824,7 +848,8 @@ pub fn run_divergence(
         Some(value) => bounded(DIVERGENCE, "--max-pages", value, u32::MAX)?,
         None => DEFAULT_PAGES,
     };
-    let (since, since_at) = if let Some(text) = flag_or_env(since, "BATTEN_DIVERGENCE_SINCE") {
+    let (since, since_at) = if let Some(text) = flag_or_env(cache, since, "BATTEN_DIVERGENCE_SINCE")
+    {
         let Some(at) = epoch(text.trim()) else {
             return Err(UsageError::raise(format!(
                 "{DIVERGENCE}: `--since` is not an RFC 3339 instant with a zone"
@@ -832,8 +857,8 @@ pub fn run_divergence(
         };
         (text.trim().to_owned(), at)
     } else {
-        let Some(window) = day_before(crate::now_unix()) else {
-            crate::record::clear_named(DIVERGENCE, DIVERGENCE_FAMILY)?;
+        let Some(window) = day_before(crate::clock::now_unix()) else {
+            crate::record::clear_named(&cache.env(), stores, files, DIVERGENCE, DIVERGENCE_FAMILY)?;
             writeln!(
                 err,
                 "batten: {DIVERGENCE}: could not look: the clock did not read, so the window has no start"
@@ -849,16 +874,24 @@ pub fn run_divergence(
         since_at,
         max_pages,
     };
-    let (slug, git_dir) = locate()?;
+    let (slug, git_dir) = locate(cache)?;
     let produced = match slug {
-        Some(slug) => divergence(&spec, &slug, &git_dir, &|path, etag| {
-            crate::rest::get(path, etag)
+        Some(slug) => divergence(files, &spec, &slug, &git_dir, &|path, etag| {
+            crate::rest::get(fixture, path, etag)
         }),
         None => Produced::CouldNotLook(String::from(
             "no forge remote names the repository the window is about",
         )),
     };
-    settle(DIVERGENCE, DIVERGENCE_FAMILY, produced, out, err)
+    settle(
+        &cache.env(),
+        stores,
+        files,
+        (DIVERGENCE, DIVERGENCE_FAMILY),
+        produced,
+        out,
+        err,
+    )
 }
 
 /// `batten record nonverdict`: classify the window and write `nonverdict`.
@@ -872,6 +905,12 @@ pub fn run_divergence(
 /// written. Could-not-look is [`ExitCode::Internal`], as for
 /// [`run_divergence`].
 pub fn run_nonverdict(
+    (cache, stores, files, fixture): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &crate::rest::Fixture,
+    ),
     window: Option<&str>,
     required: &[String],
     excluded: &[String],
@@ -879,7 +918,7 @@ pub fn run_nonverdict(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let roster = listed(required, "CI_REQUIRED_CHECKS", true);
+    let roster = listed(&cache.env(), required, "CI_REQUIRED_CHECKS", true);
     if roster.is_empty() {
         return Err(UsageError::raise(format!(
             "{NONVERDICT}: neither `--required-check` nor `$CI_REQUIRED_CHECKS` names a \
@@ -887,8 +926,8 @@ pub fn run_nonverdict(
              one. Nothing was recorded."
         )));
     }
-    let verdict_steps = listed(verdict_steps, "CI_VERDICT_STEPS", false);
-    let excluded = listed(excluded, "CI_FANIN_CHECK", true);
+    let verdict_steps = listed(&cache.env(), verdict_steps, "CI_VERDICT_STEPS", false);
+    let excluded = listed(&cache.env(), excluded, "CI_FANIN_CHECK", true);
     if verdict_steps.is_empty() {
         return Err(UsageError::raise(format!(
             "{NONVERDICT}: neither `--verdict-step` nor `$CI_VERDICT_STEPS` names how a \
@@ -905,22 +944,31 @@ pub fn run_nonverdict(
         excluded,
         verdict_steps,
     };
-    let (slug, git_dir) = locate()?;
+    let (slug, git_dir) = locate(cache)?;
     let produced = match slug {
-        Some(slug) => nonverdict(&spec, &slug, &git_dir, &|path, etag| {
-            crate::rest::get(path, etag)
+        Some(slug) => nonverdict(files, &spec, &slug, &git_dir, &|path, etag| {
+            crate::rest::get(fixture, path, etag)
         }),
         None => Produced::CouldNotLook(String::from(
             "no forge remote names the repository the window is about",
         )),
     };
-    settle(NONVERDICT, NONVERDICT_FAMILY, produced, out, err)
+    settle(
+        &cache.env(),
+        stores,
+        files,
+        (NONVERDICT, NONVERDICT_FAMILY),
+        produced,
+        out,
+        err,
+    )
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::rest::Answer;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -956,14 +1004,6 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-ci-signal-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn recorded(produced: Produced) -> String {
         match produced {
             Produced::Recorded(body) => body,
@@ -985,7 +1025,7 @@ mod tests {
 
     #[test]
     fn a_field_reads_as_jq_alternative_reads_it() {
-        let row = serde_json::json!({"a": null, "b": false, "c": 7, "d": "x"});
+        let row = batten_facts::json::json!({"a": null, "b": false, "c": 7, "d": "x"});
         assert_eq!(field(&row, "a"), None);
         assert_eq!(field(&row, "b"), None);
         assert_eq!(field(&row, "c").as_deref(), Some("7"));
@@ -999,7 +1039,7 @@ mod tests {
             String::from("Run mise run "),
             String::from("Run mise exec -- "),
         ];
-        let job = serde_json::json!({"steps": [
+        let job = batten_facts::json::json!({"steps": [
             {"number": 2, "name": "Run mise exec -- cargo test", "conclusion": "failure"},
             {"number": 1, "name": "Set up job", "conclusion": "success"},
         ]});
@@ -1007,7 +1047,7 @@ mod tests {
             classify(&job, &steps),
             ("verdict", String::from("Run mise exec -- cargo test"))
         );
-        let died = serde_json::json!({"steps": [
+        let died = batten_facts::json::json!({"steps": [
             {"number": 3, "name": "Run actions/checkout@x", "conclusion": "failure"},
             {"number": 2, "name": "Set up job", "conclusion": "failure"},
         ]});
@@ -1016,18 +1056,18 @@ mod tests {
             ("nonverdict", String::from("Set up job"))
         );
         assert_eq!(
-            classify(&serde_json::json!({}), &steps),
+            classify(&batten_facts::json::json!({}), &steps),
             ("nonverdict", String::from("unknown"))
         );
     }
 
-    fn run(row: &serde_json::Value) -> Run {
+    fn run(row: &batten_facts::json::Value) -> Run {
         Run::of(row)
     }
 
     /// A run on `branch`, created at `created`, concluded `conclusion`.
     fn graded(branch: &str, created: &str, conclusion: &str) -> Run {
-        run(&serde_json::json!({
+        run(&batten_facts::json::json!({
             "id": 1, "head_branch": branch, "status": "completed",
             "conclusion": conclusion, "created_at": created,
         }))
@@ -1067,7 +1107,7 @@ mod tests {
     #[test]
     fn a_cancellation_is_its_lifetime_and_an_undated_one_is_skipped() {
         let cancelled = |started: &str, updated: &str| {
-            run(&serde_json::json!({
+            run(&batten_facts::json::json!({
                 "id": 5, "head_branch": "a", "status": "completed", "conclusion": "cancelled",
                 "run_started_at": started, "updated_at": updated,
             }))
@@ -1076,7 +1116,7 @@ mod tests {
             cancelled("2026-01-01T00:00:00Z", "2026-01-01T00:01:40Z"),
             cancelled("", "2026-01-01T00:01:40Z"),
             cancelled("2026-01-01T00:00:00Z", ""),
-            run(&serde_json::json!({
+            run(&batten_facts::json::json!({
                 "id": 6, "status": "completed", "conclusion": "failure",
                 "run_started_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:05:00Z",
             })),
@@ -1092,7 +1132,7 @@ mod tests {
     #[test]
     fn peak_concurrency_counts_overlap_and_skips_undated_and_skipped_runs() {
         let span = |started: &str, updated: &str, conclusion: &str| {
-            run(&serde_json::json!({
+            run(&batten_facts::json::json!({
                 "status": "completed", "conclusion": conclusion,
                 "run_started_at": started, "updated_at": updated,
             }))
@@ -1111,20 +1151,49 @@ mod tests {
     #[test]
     fn only_a_row_updated_strictly_before_the_window_ends_the_walk() {
         let since = epoch("2026-01-01T00:00:00Z").unwrap();
-        let row = |at: &str| serde_json::json!({"updated_at": at});
+        let row = |at: &str| batten_facts::json::json!({"updated_at": at});
         assert!(updated_before(&row("2025-12-31T23:59:59Z"), since));
         assert!(!updated_before(&row("2026-01-01T00:00:00Z"), since));
-        assert!(!updated_before(&serde_json::json!({}), since));
+        assert!(!updated_before(&batten_facts::json::json!({}), since));
     }
 
     #[test]
     fn a_flag_list_wins_over_the_environment_and_drops_blanks() {
         let flags = [String::new(), String::from("a"), String::from(" b ")];
         assert_eq!(
-            listed(&flags, "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE", true),
+            listed(
+                &batten_ambient::host::HostEnv::default(),
+                &flags,
+                "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE",
+                true
+            ),
             vec![String::from("a"), String::from(" b ")]
         );
-        assert!(listed(&[], "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE", true).is_empty());
+        assert!(
+            listed(
+                &batten_ambient::host::HostEnv::default(),
+                &[],
+                "BATTEN_UNSET_LIST_FOR_A_UNIT_CASE",
+                true
+            )
+            .is_empty()
+        );
+    }
+
+    /// A list no flag gives is the RUN'S (CLOUD-2904 AU30): entries stated
+    /// only on the run's environment are the list, and a run that unsets the
+    /// variable lists nothing whatever the host holds.
+    /// Fails by: the list read from the process's environment.
+    #[test]
+    fn an_unflagged_list_is_read_from_the_runs_environment() {
+        let stated =
+            batten_ambient::host::HostEnv::default().set("CI_REQUIRED_CHECKS", "verify, lap");
+        assert_eq!(
+            listed(&stated, &[], "CI_REQUIRED_CHECKS", true),
+            vec![String::from("verify"), String::from("lap")]
+        );
+        let unset = batten_ambient::host::HostEnv::default().unset("CI_REQUIRED_CHECKS");
+        assert!(listed(&unset, &[], "CI_REQUIRED_CHECKS", true).is_empty());
     }
 
     #[test]
@@ -1138,7 +1207,8 @@ mod tests {
 
     #[test]
     fn the_window_line_closes_the_divergence_record() {
-        let dir = scratch("divergence");
+        let files = crate::fsio::files::Memory::new();
+        let dir = files.scratch("divergence");
         let fetch = forge(vec![
             (
                 "workflows/ci.yml/runs",
@@ -1157,7 +1227,7 @@ mod tests {
             since_at: epoch("2026-08-12T00:00:00Z").unwrap(),
             max_pages: 10,
         };
-        let body = recorded(divergence(&spec, "acme/widgets", &dir, &fetch));
+        let body = recorded(divergence(&files, &spec, "acme/widgets", &dir, &fetch));
         assert_eq!(
             body,
             "window\tsince=2026-08-12T00:00:00Z\tlandings=0\tgraded=0\tgreen=0\tred=0\t\
@@ -1170,6 +1240,7 @@ mod tests {
     /// once per conclusion, never read as zero refusals.
     #[test]
     fn an_unanswered_landing_bot_count_is_unreadable() {
+        let files = crate::fsio::files::Memory::new();
         let fetch = forge(vec![
             (
                 "workflows/ci.yml/runs",
@@ -1185,9 +1256,10 @@ mod tests {
             max_pages: 10,
         };
         let body = recorded(divergence(
+            &files,
             &spec,
             "acme/widgets",
-            &scratch("divergence-unread"),
+            &files.scratch("divergence-unread"),
             &fetch,
         ));
         assert!(

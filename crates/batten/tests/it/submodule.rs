@@ -3,7 +3,7 @@
 //! A ratchet compares a count at a base rev against a count in the working
 //! tree. The base half reads `git ls-tree -r`, which reports a submodule as one
 //! gitlink and does not recurse; the working half reads
-//! [`batten::rules::tree_files`], which used to walk a submodule like any other
+//! [`batten::git::tree_files`], which used to walk a submodule like any other
 //! directory. A `non_decreasing` row spanning one therefore sat permanently
 //! above its base — measured on this repository as base 637 against working
 //! 1404, a fixed `+767` — so no deletion could pull it back under and **the
@@ -29,7 +29,7 @@ use crate::common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use batten::rules::tree_files;
+use batten::git::tree_files;
 use common::{Fixture, git_in, run, stdout};
 
 /// Where the submodule is mounted in every fixture below — the same path
@@ -55,40 +55,22 @@ const SPANNING_CONFIG: &str = "version = 1\n\n[[rule]]\nid = \"bats count droppe
 /// superproject's (2), so a walk that leaked into it could not coincidentally
 /// agree with one that did not.
 fn repo_with_submodule(name: &str, config: &str) -> PathBuf {
-    // The submodule's source repository, beside the superproject rather than
-    // inside it: a nested source would itself be walked.
-    let inner = Fixture::new(&format!("{name}-inner"))
-        .file("one.bats", &bats("inner one"))
-        .file("two.bats", &bats("inner two"))
-        .file("nested/three.bats", &bats("inner three"))
-        .git()
-        .build();
-    git_in(&inner, &["add", "-A"]);
-    git_in(&inner, &["commit", "-q", "-m", "the vendored suite"]);
-
-    let dir = Fixture::new(name)
-        .config(config)
-        .file("tests/own.bats", &bats("own one"))
-        .file("tests/suite/deep.bats", &bats("own two"))
-        .git()
-        .build();
-    git_in(
-        &dir,
-        &[
-            // Per invocation, not `git config`: a local-path submodule is the
-            // only reason this fixture needs the permission, and leaving it in
-            // the fixture's config would hand it to every later git call.
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "-q",
-            inner.to_str().unwrap(),
-            SUBMODULE,
-        ],
+    // A SCRIPTED FIXTURE, BUILT ONCE AND COPIED PER CASE (CLOUD-3135, task 47):
+    // `tests/fixtures/repo_with_submodule.sh` runs real git once per script
+    // version, and each case edits its own writable copy. The shape is shared
+    // by every case here, so no case spawns git to rebuild it.
+    assert_eq!(
+        config, SPANNING_CONFIG,
+        "{name}: the scripted fixture carries SPANNING_CONFIG; another config is another script"
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    let root = gix_testtools::scripted_fixture_writable("repo_with_submodule.sh")
+        .expect("the submodule fixture builds")
+        .keep();
+    let dir = root.join("super");
+    assert!(
+        dir.join(SUBMODULE).join(".git").exists(),
+        "{name}: the fixture mounts its submodule at {SUBMODULE}"
+    );
     dir
 }
 
@@ -125,8 +107,7 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
         .file("shared.txt", "main's own text\n")
         .git()
         .build();
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&main, "base");
     git_in(&main, &["branch", "sibling"]);
 
     let linked = main.join("..").join("worktree-own-files-linked");
@@ -142,14 +123,13 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
         ],
     );
     std::fs::write(linked.join("shared.txt"), "the branch's own text\n").unwrap();
-    git_in(&linked, &["add", "-A"]);
-    git_in(&linked, &["commit", "-q", "-m", "this branch's own text"]);
+    crate::common::commit_all(&linked, "this branch's own text");
 
     // The premise: the two checkouts must actually differ, or the walk cannot
     // tell which one it read.
     assert_ne!(
-        std::fs::read_to_string(main.join("shared.txt")).unwrap(),
-        std::fs::read_to_string(linked.join("shared.txt")).unwrap(),
+        batten::fsio::stream::source_text(main.join("shared.txt")).unwrap(),
+        batten::fsio::stream::source_text(linked.join("shared.txt")).unwrap(),
         "the fixture must make the two checkouts disagree"
     );
     assert_eq!(
@@ -159,7 +139,8 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
     );
 
     assert_eq!(
-        batten::git::uncommitted(&linked).expect("count the uncommitted paths"),
+        batten::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &linked)
+            .expect("count the uncommitted paths"),
         0,
         "a linked worktree is judged by its own files"
     );
@@ -194,7 +175,8 @@ fn a_submodule_is_not_counted_as_an_uncommitted_path() {
     );
 
     assert_eq!(
-        batten::git::uncommitted(&dir).expect("count the uncommitted paths"),
+        batten::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+            .expect("count the uncommitted paths"),
         0,
         "a checked-out submodule is not uncommitted work"
     );
@@ -202,7 +184,8 @@ fn a_submodule_is_not_counted_as_an_uncommitted_path() {
     // The other direction, so the skip is narrow rather than a blanket silence.
     std::fs::write(dir.join("tests/own.bats"), bats("own one edited")).unwrap();
     assert_eq!(
-        batten::git::uncommitted(&dir).expect("count the uncommitted paths"),
+        batten::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &dir)
+            .expect("count the uncommitted paths"),
         1,
         "an ordinary unstaged edit is still counted"
     );
@@ -226,10 +209,11 @@ fn tree_files_stops_at_a_nested_repository_boundary() {
         );
     }
 
-    let files: BTreeSet<String> = tree_files(&dir)
-        .expect("walk the tree")
-        .into_iter()
-        .collect();
+    let files: BTreeSet<String> =
+        tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir)
+            .expect("walk the tree")
+            .into_iter()
+            .collect();
 
     let inside: Vec<&String> = files
         .iter()
@@ -266,10 +250,11 @@ fn both_halves_select_the_same_set_over_a_submodule() {
     // count comparison: two different sets can share a size, and it is the
     // *sets* that must agree for the gate to be honest for every glob.
     let dir = repo_with_submodule("submodule-parity", SPANNING_CONFIG);
-    let walked: BTreeSet<String> = tree_files(&dir)
-        .expect("walk the tree")
-        .into_iter()
-        .collect();
+    let walked: BTreeSet<String> =
+        tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir)
+            .expect("walk the tree")
+            .into_iter()
+            .collect();
 
     assert_eq!(
         walked,

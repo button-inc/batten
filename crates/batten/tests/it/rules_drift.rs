@@ -89,7 +89,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{git_in, run, scratch, stdout, write};
+use common::{run, scratch, stdout, write};
 
 /// The rule's own id, which is also what `--rule` selects.
 const RULE: &str = "rule watch other";
@@ -107,7 +107,7 @@ const RULE: &str = "rule watch other";
 /// nothing like the predicate being wrong.
 fn fixture(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/rules-drift.rego"),
@@ -844,8 +844,8 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
     // pass over a repository whose anchors had already been reflowed away, which
     // is precisely the state that must be red.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let toolchain = std::fs::read_to_string(root.join("rules/toolchain.md"))
-        .expect("the committed toolchain rules");
+    let toolchain = batten::fsio::stream::source_text(root.join("rules/toolchain/shell-gates.md"))
+        .expect("the committed shell-gate rules");
     assert!(
         toolchain
             .lines()
@@ -853,8 +853,8 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
         "the arm-count claim must survive on one line or `restated-arm-count` \
          silently stops judging it"
     );
-    let modules = std::fs::read_to_string(root.join("rules/policy-modules.md"))
-        .expect("the committed module rules");
+    let modules = batten::fsio::stream::source_text(root.join("rules/policy-inputs.md"))
+        .expect("the committed policy input rules");
     assert!(
         modules
             .lines()
@@ -866,9 +866,8 @@ fn the_two_anchors_this_gate_keys_on_are_still_one_line_in_the_committed_files()
 
 // --- the rule-id grammar and the collapse predicate (CLOUD-1638) ------------
 //
-// Anchored in this suite because it is `//MUTANT identity-arm-dropped`'s
-// declared `//MUTANT-SUITE`, and because the question is the same one the rest
-// of the file asks: does a name in the tree agree with the mechanism that
+// Anchored in this suite because the question is the same one the rest of the
+// file asks: does a name in the tree agree with the mechanism that
 // judges it. These ask it of the two names a refusal line carries.
 //
 // They use their own runner rather than `judge`: that one names rule watch other's
@@ -969,9 +968,8 @@ severity = "deny"
 /// init — `check` resolves its base against a HEAD, so an init-only repo
 /// answers could-not-look instead of judging the config under test.
 fn init_repo(dir: &Path) {
-    git_in(dir, &["init", "--initial-branch=main"]);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-m", "fixture"]);
+    crate::common::init_main(dir);
+    crate::common::commit_all(dir, "fixture");
 }
 
 /// `check` over the fixture's own config, reading the channel a usage error uses.
@@ -1028,5 +1026,83 @@ fn a_hyphen_spelled_id_is_the_same_row_as_the_space_form() {
         code,
         Some(1),
         "`probe-read-absent` normalises to `probe read absent`: {text}"
+    );
+}
+
+/// NO COMMENT OR MODULE NAMES A STEP ROW THAT DOES NOT EXIST (CLOUD-2784): a
+/// quoted `step run <id>` in the committed config or a policy module names a
+/// `[[step]]` the config declares. `ci-suite` was such a name: a row retired
+/// while its comments and one module's argv kept naming it.
+///
+/// Fails by: a retired step id left quoted in `batten.toml` or `policy/`.
+#[test]
+fn no_comment_or_module_names_a_step_row_that_does_not_exist() {
+    let root = common::at_root(".");
+    let config = batten::fsio::stream::source_text(root.join("batten.toml")).unwrap();
+    let parsed: toml::Value = toml::from_str(&config).unwrap();
+    let declared: std::collections::BTreeSet<String> = parsed
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("id")?.as_str().map(str::to_owned))
+        .collect();
+    // A VERDICT ID IS NOT A STEP NAME: `step run unseen` and its route
+    // `step run first` are declared phrases whose words begin as a step run does.
+    let verdicts = parsed.get("verdict").and_then(toml::Value::as_array);
+    let phrases: std::collections::BTreeSet<&str> = verdicts
+        .into_iter()
+        .flatten()
+        .flat_map(|verdict| {
+            let routes = verdict.get("route").and_then(toml::Value::as_array);
+            std::iter::once(verdict).chain(routes.into_iter().flatten())
+        })
+        .filter_map(|row| row.get("id")?.as_str())
+        .collect();
+    let quoted = regex::Regex::new(r#"[`"](?:batten )?step run ([a-z][a-z0-9:_-]*)"#).unwrap();
+    let mut sources = vec![(String::from("batten.toml"), config.clone())];
+    for entry in std::fs::read_dir(root.join("policy")).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "rego") {
+            let name = format!("policy/{}", entry.file_name().to_string_lossy());
+            sources.push((name, batten::fsio::stream::source_text(&path).unwrap()));
+        }
+    }
+    let quoted = &quoted;
+    // A MODULE'S OWN FIXTURE ROWS ARE DECLARED FOR IT: a rego test builds a
+    // `batten.toml` with `{"id": "inv", …}` and names `step run inv` against
+    // it; that names a row its own input declares, never a stale one.
+    let fixture_row = regex::Regex::new(r#""id":\s*"([a-z][a-z0-9:_-]*)""#).unwrap();
+    let unknown: Vec<String> = sources
+        .iter()
+        .flat_map(|(name, text)| {
+            let rego = std::path::Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rego"));
+            let own: std::collections::BTreeSet<String> = if rego {
+                fixture_row
+                    .captures_iter(text)
+                    .map(|found| found[1].to_owned())
+                    .collect()
+            } else {
+                std::collections::BTreeSet::new()
+            };
+            text.lines().enumerate().flat_map(move |(index, line)| {
+                quoted
+                    .captures_iter(line)
+                    .map(|found| found[1].to_owned())
+                    .filter(|id| !own.contains(id))
+                    .map(move |id| (format!("{name}:{}", index + 1), id))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .filter(|(_, id)| {
+            !declared.contains(id) && !phrases.contains(format!("step run {id}").as_str())
+        })
+        .map(|(at, id)| format!("{at} {id}"))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "undeclared step rows named: {unknown:?}"
     );
 }

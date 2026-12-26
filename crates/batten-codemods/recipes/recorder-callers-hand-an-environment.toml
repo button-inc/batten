@@ -1,0 +1,83 @@
+requires = "^1.22"
+summary = "Every caller of the lap recorder hands it an environment: the run's `&cache.env()` where it holds the cache, the slot spelled at the call elsewhere until its own ring (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = ["crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "recorder::recorded_stores",
+    "crate::recorder::recorded_stores",
+    "batten::recorder::recorded_stores",
+    "recorder::record_wait_entry",
+    "crate::recorder::record_wait_entry",
+    "batten::recorder::record_wait_entry",
+    "recorder::record_lap_line",
+    "crate::recorder::record_lap_line",
+    "batten::recorder::record_lap_line",
+    "recorder::append_lap",
+    "crate::recorder::append_lap",
+    "batten::recorder::append_lap",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "recorder::recorded_stores",
+    "crate::recorder::recorded_stores",
+    "batten::recorder::recorded_stores",
+    "recorder::record_wait_entry",
+    "crate::recorder::record_wait_entry",
+    "batten::recorder::record_wait_entry",
+    "recorder::record_lap_line",
+    "crate::recorder::record_lap_line",
+    "batten::recorder::record_lap_line",
+    "recorder::append_lap",
+    "crate::recorder::append_lap",
+    "batten::recorder::append_lap",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run",
+    "provision_the_lap",
+    "run_land_fast_forward",
+    "run_land_wait",
+    "disk_admits",
+    "retain_at_entry",
+    "publish_slot",
+    "publish_over",
+    "pull_rows",
+    "retain_shared",
+    "replace_slot",
+    "held_slot",
+    "hold_decide",
+    "step_lock_ending",
+    "say_waiting",
+    "record_census",
+    "answer_hit",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn append_lap(x: u8) -> u8 {
+    x
+}
+fn say_waiting(cache: &crate::config::ParseCache, root: &Path) {
+    let note = "crate::recorder::append_lap(root)";
+    crate::recorder::append_lap(root);
+    append_lap(1);
+}
+fn elsewhere(root: &Path) {
+    crate::recorder::append_lap(root);
+}
+"""
+after = """
+fn append_lap(x: u8) -> u8 {
+    x
+}
+fn say_waiting(cache: &crate::config::ParseCache, root: &Path) {
+    let note = "crate::recorder::append_lap(root)";
+    crate::recorder::append_lap(&cache.env(), root);
+    append_lap(1);
+}
+fn elsewhere(root: &Path) {
+    crate::recorder::append_lap(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+"""

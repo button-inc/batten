@@ -63,6 +63,14 @@ use crate::error::UsageError;
 // host-free version in `landed` is the survivor; its doc carries the reasoning.
 use crate::landed::is_pull_request_url;
 
+/// The out-of-tree receipt directory both halves of the claim protocol share.
+///
+/// HERE, NOT AT THE CRATE ROOT (CLOUD-2789): the mutant mirror names it to
+/// leave the engine's runtime state out, and a reference to the root from
+/// `mutate::schema` made every module reaching the schema reach the whole
+/// crate, which `modules-ratchet` measured as propagation 5268 to 5374.
+pub(crate) const RECEIPT_DIR: &str = "batten-receipts";
+
 /// A refusal: which issue, and which rule.
 ///
 /// **Pointer-only** (rule 4): the issue key, the rule id, and a PR number where
@@ -128,8 +136,14 @@ pub struct Issue {
     /// other are indistinguishable in the payload. Reporting a name comparison
     /// would be a check that looks like it discriminates and does not.
     pub assigned: bool,
-    /// A **live** pull request attached to it, if any — the URL's number.
-    pub live_pr: Option<String>,
+    /// Every **live** pull request attached to it, by the URL's number, in
+    /// attachment order.
+    ///
+    /// ALL OF THEM, NOT THE FIRST (CLOUD-2697). The own-claim test asks whether
+    /// this branch's PR is the row's ONLY live one; reading the first alone let a
+    /// row carrying this branch's PR first and a rival's live PR second past every
+    /// competitor rule.
+    pub live_prs: Vec<String>,
     /// The body, when the caller supplied one.
     pub description: Option<String>,
     /// When the tracker says the row was created, for the prose-dialect cutover.
@@ -161,8 +175,8 @@ impl Issue {
     /// # Errors
     ///
     /// [`UsageError`] when `id` or `status` is missing — the entry contract.
-    pub fn parse(value: &serde_json::Value) -> Result<Self> {
-        let field = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    pub fn parse(value: &batten_facts::json::Value) -> Result<Self> {
+        let field = |key: &str| value.get(key).and_then(batten_facts::json::Value::as_str);
         let id = field("id")
             .ok_or_else(|| {
                 UsageError::raise(
@@ -180,7 +194,7 @@ impl Issue {
             .and_then(|s| {
                 s.as_str().map(str::to_owned).or_else(|| {
                     s.get("name")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(batten_facts::json::Value::as_str)
                         .map(str::to_owned)
                 })
             })
@@ -193,20 +207,20 @@ impl Issue {
             id,
             status,
             assigned: value.get("assignee").is_some_and(|value| !value.is_null()),
-            live_pr: live_pull_request(value),
+            live_prs: live_pull_requests(value),
             description: value
                 .get("description")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(str::to_owned),
             created_at: value
                 .get("createdAt")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(str::to_owned),
         })
     }
 }
 
-/// The first attachment that is a **live** GitHub pull request.
+/// Every attachment that is a **live** GitHub pull request, in order.
 ///
 /// LIVE, NOT MERELY PRESENT (CLOUD-520). This rule catches somebody who
 /// published before the column moved, which is a claim about an OPEN pull
@@ -222,18 +236,28 @@ impl Issue {
 /// the old behaviour — this narrowing can only ever turn a false refusal into a
 /// pull, never a real competitor into a silent pass. Malformed refuses too: a
 /// parse failure must not become a pass.
-fn live_pull_request(value: &serde_json::Value) -> Option<String> {
-    let attachments = value.get("attachments")?.as_array()?;
-    attachments.iter().find_map(|attachment| {
-        let url = attachment.get("url").and_then(serde_json::Value::as_str)?;
-        if !is_pull_request_url(url) {
-            return None;
-        }
-        if crate::forge::PullState::of(attachment).is_finished() {
-            return None;
-        }
-        Some(url.rsplit('/').next().unwrap_or(url).to_owned())
-    })
+fn live_pull_requests(value: &batten_facts::json::Value) -> Vec<String> {
+    let Some(attachments) = value
+        .get("attachments")
+        .and_then(batten_facts::json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    attachments
+        .iter()
+        .filter_map(|attachment| {
+            let url = attachment
+                .get("url")
+                .and_then(batten_facts::json::Value::as_str)?;
+            if !is_pull_request_url(url) {
+                return None;
+            }
+            if crate::forge::PullState::of(attachment).is_finished() {
+                return None;
+            }
+            Some(url.rsplit('/').next().unwrap_or(url).to_owned())
+        })
+        .collect()
 }
 
 /// What the caller asked for, beyond the payloads.
@@ -245,6 +269,39 @@ pub struct Request {
     /// "I refined this story in my own session, on purpose" — the one way a
     /// human clears the sequence rules, and it says so in the receipt.
     pub bypass_sequence: bool,
+    /// The number of THIS branch's open pull request, as the forge answered it.
+    ///
+    /// A bundle's draft PR names every row it closes, and the forge's own
+    /// automation then moves each to In Progress, assigned, with that PR attached
+    /// — before the bundle has pulled any but the first (CLOUD-2697, measured on
+    /// #1276). Those rows are this branch's claim, not a competitor's, so a row
+    /// whose live PR is this one is judged past the competitor rules. `None` when
+    /// the forge was not asked or did not answer, which changes nothing.
+    pub own_pr: Option<String>,
+    /// The keys this branch's own commits name (`origin/main..HEAD`).
+    ///
+    /// Every session on one branch shares one tracker identity, so the assignee
+    /// cannot tell a second session from a rival; the branch can (CLOUD-2697,
+    /// owner's ruling 2026-12-11). A row these commits name, carrying no live PR
+    /// of another, is this branch's claim — the case the own-PR test misses when
+    /// a row moved before the forge attached the PR. Empty changes nothing.
+    pub branch_keys: Vec<String>,
+}
+
+/// Which of `keys` the commit `messages` name, each as a whole word so `CLOUD-1`
+/// is not found inside `CLOUD-12`. Returned in `keys` order.
+pub fn keys_named<'a>(messages: &str, keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    keys.into_iter()
+        .filter(|key| {
+            messages.match_indices(key).any(|(at, _)| {
+                let before = messages[..at].chars().next_back();
+                let after = messages[at + key.len()..].chars().next();
+                !before.is_some_and(word) && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What the gate decided.
@@ -311,9 +368,8 @@ impl Verdict {
 /// [`UsageError`] when an issue reaches the readiness rule carrying no body.
 /// Refused by name rather than by the readiness predicate's own message, which
 /// would send the reader to the wrong question.
-//MUTANT-SUITE crates/batten/src/claim.rs
-//MUTANT unheld-taken-over|s@^            let kind = if held { Kind::Competitor } else { Kind::Unheld };$@            let kind = Kind::Competitor;@|a_row_nobody_holds_is_unheld_and_takeover_cannot_claim_it
 pub fn judge(
+    cache: &crate::config::ParseCache,
     grammar: &crate::ready::Grammar,
     columns: &crate::board::Columns,
     issues: &[Issue],
@@ -338,37 +394,55 @@ pub fn judge(
     let mut verdict = Verdict::default();
     for issue in issues {
         let before = verdict.refusals.len();
+        // THIS BRANCH'S OWN CLAIM: its only live PR is this branch's open one.
+        // The column, the assignee and the PR are the forge recording that claim,
+        // so none of them is a competitor; the readiness and sequence rules below
+        // still decide.
+        // Or, carrying no live PR at all, its key is named by this branch's own
+        // commits: a sibling session on the branch moved it before the forge
+        // attached the PR (CLOUD-2697, owner's ruling 2026-12-11). A row carrying
+        // ANOTHER live PR is never this branch's by that route.
+        let own = if issue.live_prs.is_empty() {
+            request.branch_keys.contains(&issue.id)
+        } else {
+            issue
+                .live_prs
+                .iter()
+                .all(|number| request.own_pr.as_deref() == Some(number.as_str()))
+        };
 
-        if issue.status != ready_column {
-            // Only a started column is held ([`Kind::Unheld`]). An undeclared
-            // `started` keeps every non-ready row a competitor, as before.
-            let held = columns.started.is_empty() || columns.started.contains(&issue.status);
-            let kind = if held { Kind::Competitor } else { Kind::Unheld };
-            verdict.refusals.push(Refusal {
-                id: issue.id.clone(),
-                // The token carries the consumer's word for the queue, so a
-                // reader is told which column their row failed to be in.
-                rule: format!("not-{} (in {})", ready_column.to_lowercase(), issue.status),
-                kind,
-            });
-            continue;
-        }
-        if issue.assigned {
-            verdict.refusals.push(Refusal {
-                id: issue.id.clone(),
-                rule: "assigned".to_owned(),
-                kind: Kind::Competitor,
-            });
-        }
-        if let Some(number) = &issue.live_pr {
-            verdict.refusals.push(Refusal {
-                id: issue.id.clone(),
-                rule: format!(
-                    "has-pr ({number}) — if it is merged or closed, say so on the attachment \
-                     (\"state\": \"merged\") and re-run"
-                ),
-                kind: Kind::Competitor,
-            });
+        if !own {
+            if issue.status != ready_column {
+                // Only a started column is held ([`Kind::Unheld`]). An undeclared
+                // `started` keeps every non-ready row a competitor, as before.
+                let held = columns.started.is_empty() || columns.started.contains(&issue.status);
+                let kind = if held { Kind::Competitor } else { Kind::Unheld };
+                verdict.refusals.push(Refusal {
+                    id: issue.id.clone(),
+                    // The token carries the consumer's word for the queue, so a
+                    // reader is told which column their row failed to be in.
+                    rule: format!("not-{} (in {})", ready_column.to_lowercase(), issue.status),
+                    kind,
+                });
+                continue;
+            }
+            if issue.assigned {
+                verdict.refusals.push(Refusal {
+                    id: issue.id.clone(),
+                    rule: "assigned".to_owned(),
+                    kind: Kind::Competitor,
+                });
+            }
+            for number in &issue.live_prs {
+                verdict.refusals.push(Refusal {
+                    id: issue.id.clone(),
+                    rule: format!(
+                        "has-pr ({number}) — if it is merged or closed, say so on the attachment \
+                         (\"state\": \"merged\") and re-run"
+                    ),
+                    kind: Kind::Competitor,
+                });
+            }
         }
 
         // Skipped wholesale under the bypass: both rules below are about the
@@ -390,7 +464,7 @@ pub fn judge(
                 issue.id
             )));
         };
-        if !is_ready(grammar, issue, description, root)? {
+        if !is_ready(cache, grammar, issue, description, root)? {
             verdict.refusals.push(Refusal {
                 id: issue.id.clone(),
                 rule: "not-ready (the Ready block is refused — run `batten ready lint` on it)"
@@ -408,7 +482,7 @@ pub fn judge(
         let Some(receipts) = receipts else {
             continue;
         };
-        if let Some(refusal) = sequence_refusal(issue, description, receipts)? {
+        if let Some(refusal) = sequence_refusal(cache.files(), issue, description, receipts)? {
             verdict.refusals.push(refusal);
         }
     }
@@ -443,7 +517,12 @@ pub fn judge(
 /// cannot be read. That is not a missing receipt: the file may be there and say
 /// the body is unchanged, and collapsing the two is CLOUD-251's error one more
 /// time.
-fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result<Option<Refusal>> {
+fn sequence_refusal(
+    files: &dyn crate::fsio::files::Files,
+    issue: &Issue,
+    description: &str,
+    receipts: &Path,
+) -> Result<Option<Refusal>> {
     // INSIDE a clone, a MISSING stamp is a REFUSAL rather than a pass. The
     // sequence question is answerable here and we simply cannot see the answer,
     // and a gate that silently clears everything it cannot see is the false green
@@ -457,7 +536,7 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
     // header argues for it: a `msg` was a `String`, so "naming a task that does
     // not exist" was expressible and uncheckable. Measured 2026-09-05, when a
     // session followed this line and found nothing there.
-    if !receipts.join(SESSION_STAMP).exists() {
+    if !files.exists(&receipts.join(SESSION_STAMP)) {
         return Ok(Some(Refusal {
             id: issue.id.clone(),
             rule: "no-session-stamp (a session start through `batten hook` writes it, or \
@@ -468,7 +547,7 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
     }
 
     let receipt = receipts.join(format!("{READ_RECEIPT_PREFIX}{}", issue.id));
-    let baseline = match read_baseline(&receipt, receipts)? {
+    let baseline = match read_baseline(files, &receipt, receipts)? {
         // A hollow receipt (`-`, CLOUD-691's class) certifies nothing, so it is
         // absence rather than a weaker yes — the distinction that made this rule
         // opt-out in the first place.
@@ -524,26 +603,38 @@ fn sequence_refusal(issue: &Issue, description: &str, receipts: &Path) -> Result
 /// # Errors
 ///
 /// [`UsageError`] when the receipt or the store exists and will not read.
-fn read_baseline(receipt: &Path, store: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(receipt) {
-        Ok(text) => Ok(text
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(3))
-            .map(str::to_owned)),
+fn read_baseline(
+    files: &dyn crate::fsio::files::Files,
+    receipt: &Path,
+    store: &Path,
+) -> Result<Option<String>> {
+    // STREAMED (S1): only the first line is read. A receipt that opens and
+    // will not read (a directory) fails at that line, and takes the same
+    // could-not-look arm the whole read's failure took.
+    let first = files
+        .open(receipt)
+        .and_then(|opened| crate::fsio::stream::lines_of(opened).next().transpose());
+    match first {
+        Ok(line) => Ok(line.and_then(|line| line.split_whitespace().nth(3).map(str::to_owned))),
         // A path that EXISTS and will not read is could-not-look, and it is the
         // one a suite can exercise without depending on whether the runner is
         // root — where a permission fixture would assert nothing.
-        Err(_) if receipt.exists() => Err(UsageError::raise(format!(
+        Err(_) if files.exists(receipt) => Err(UsageError::raise(format!(
             "claim: a read receipt exists at {} and cannot be read, so the body baseline could \
              not be looked at — this is not the same as having none",
             receipt.display()
         ))),
-        Err(_) if store.exists() && !store.is_dir() => Err(UsageError::raise(format!(
-            "claim: the receipt store at {} is not a readable directory, so no baseline could be \
+        Err(_)
+            if files
+                .meta(store)
+                .is_ok_and(|meta| meta.kind != crate::fsio::files::Kind::Dir) =>
+        {
+            Err(UsageError::raise(format!(
+                "claim: the receipt store at {} is not a readable directory, so no baseline could be \
              looked at",
-            store.display()
-        ))),
+                store.display()
+            )))
+        }
         Err(_) => Ok(None),
     }
 }
@@ -570,9 +661,12 @@ const SESSION_STAMP: &str = "session-start";
 ///
 /// Whatever creating the store or writing the file reports; the caller decides
 /// whether a session start may continue without it.
-pub fn stamp_session(receipts: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(receipts)?;
-    crate::durable::replace(receipts.join(SESSION_STAMP), b"")
+pub fn stamp_session(
+    files: &dyn crate::fsio::files::Files,
+    receipts: &Path,
+) -> std::io::Result<()> {
+    files.create_dir_all(receipts)?;
+    files.replace(&receipts.join(SESSION_STAMP), b"")
 }
 
 /// The prefix `[[mint]] issue-read` writes one file per issue key under.
@@ -589,6 +683,7 @@ const READ_RECEIPT_PREFIX: &str = "issue-read.";
 ///
 /// Propagates the readiness predicate's own could-not-read.
 fn is_ready(
+    cache: &crate::config::ParseCache,
     grammar: &crate::ready::Grammar,
     issue: &Issue,
     description: &str,
@@ -618,7 +713,7 @@ fn is_ready(
         // exactly as before.
         created_at: issue.created_at.clone(),
     };
-    let report = crate::ready::lint(grammar, &payload, root)?;
+    let report = crate::ready::lint(cache, grammar, &payload, root)?;
     Ok(report.findings.is_empty())
 }
 
@@ -649,8 +744,13 @@ pub fn receipt_name(branch: &str) -> String {
 ///
 /// `-` never matches, because [`mint`] writes it for a base that did not resolve
 /// and two unresolvable bases are not evidence of the same branch.
-fn carried_ids(receipt: &Path, base: Option<&str>) -> Vec<String> {
-    let Some(existing) = receipt_on_the_same_base(receipt, base) else {
+fn carried_ids(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipt: &Path,
+    base: Option<&str>,
+) -> Vec<String> {
+    let Some(existing) = receipt_on_the_same_base(stores, files, receipt, base) else {
         return Vec::new();
     };
     existing
@@ -675,9 +775,14 @@ fn carried_ids(receipt: &Path, base: Option<&str>) -> Vec<String> {
 ///
 /// `-` never matches, because [`mint`] writes it for a base that did not resolve
 /// and two unresolvable bases are not evidence of the same branch.
-fn receipt_on_the_same_base(receipt: &Path, base: Option<&str>) -> Option<String> {
+fn receipt_on_the_same_base(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipt: &Path,
+    base: Option<&str>,
+) -> Option<String> {
     let base = base?;
-    let existing = std::fs::read_to_string(receipt).ok()?;
+    let existing = claim_text(stores, files, receipt)?;
     existing
         .lines()
         .filter_map(|line| line.strip_prefix("base "))
@@ -707,8 +812,13 @@ fn receipt_on_the_same_base(receipt: &Path, base: Option<&str>) -> Option<String
 /// the caller keeps the unpartitioned path for it rather than inventing a
 /// partition, so a branch with no claim behaves exactly as it did before.
 #[must_use]
-pub fn claimed_token(receipts: &Path, branch: &str) -> Option<String> {
-    let body = std::fs::read_to_string(receipts.join(receipt_name(branch))).ok()?;
+pub fn claimed_token(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipts: &Path,
+    branch: &str,
+) -> Option<String> {
+    let body = claim_text(stores, files, &receipts.join(receipt_name(branch)))?;
     // LINE 1 IS THE ID LIST and `mint` says so in as many words, so this reads the
     // documented position rather than scanning for a shape.
     let ids = body.lines().next()?.trim();
@@ -744,7 +854,11 @@ pub fn claimed_token(receipts: &Path, branch: &str) -> Option<String> {
 ///
 /// [`UsageError`] when the receipt cannot be written.
 pub fn mint(
-    receipts: &Path,
+    (stores, files, receipts): (
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &Path,
+    ),
     branch: &str,
     issues: &[Issue],
     verdict: &Verdict,
@@ -777,7 +891,7 @@ pub fn mint(
     // keyed by the name, survives — so ids carry over only when the recorded base
     // still matches. A restarted branch starts a fresh list, which is exactly the
     // stale-claim defect CLOUD-516 records rather than a case this widens.
-    let mut ids: Vec<String> = carried_ids(&dest, base);
+    let mut ids: Vec<String> = carried_ids(stores, files, &dest, base);
     for issue in issues {
         if !ids.iter().any(|held| held == &issue.id) {
             ids.push(issue.id.clone());
@@ -819,8 +933,26 @@ pub fn mint(
     // only record and it names something that no longer exists.
     writeln!(body, "branch {branch}")?;
 
-    std::fs::create_dir_all(receipts)
-        .and_then(|()| crate::durable::replace(&dest, body))
+    // THE CLAIM IS A UNIT-STORE ROW TOO (CLOUD-1544): the store's publisher
+    // carries it to the next container, so no branch-keyed ref has to. No
+    // store (not a repository) writes the file alone; a store that refuses the
+    // row fails the claim, since a claim that cannot cross is one the next
+    // container cannot see.
+    if let Some(units) = units_beside(stores, receipts) {
+        units
+            .put(
+                batten_facts::unit_store::CLAIM,
+                receipt_name(branch).as_bytes(),
+                body.as_bytes(),
+                base.unwrap_or("-"),
+            )
+            .map_err(|error| {
+                UsageError::raise(format!("claim: the unit store refused the claim: {error}"))
+            })?;
+    }
+    files
+        .create_dir_all(receipts)
+        .and_then(|()| files.replace(&dest, body.as_bytes()))
         .map_err(|_| {
             UsageError::raise(format!(
                 "claim: could not write the claim receipt at {}",
@@ -828,6 +960,93 @@ pub fn mint(
             ))
         })?;
     Ok(dest)
+}
+
+/// The unit store of the repository whose receipts directory is `receipts`
+/// (CLOUD-1544): that directory sits in the store's git directory, so the work
+/// tree [`crate::record::open_units`] resolves from is two levels up. Opened
+/// from the git directory itself, `common_dir` resolved another path and the
+/// claim's record was read from a store that never held it.
+fn units_beside(
+    stores: &dyn batten_facts::unit_store::Stores,
+    receipts: &Path,
+) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    crate::record::open_units_to_read(stores, receipts.parent()?.parent()?)
+}
+
+/// The claim receipt at `receipt`: its file, else the unit-store row keyed by
+/// its file name (CLOUD-1544), which is how a claim minted in another
+/// container reads here after the store's rows are pulled.
+fn claim_text(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipt: &Path,
+) -> Option<String> {
+    if let Ok(text) = files.source_text(receipt) {
+        return Some(text);
+    }
+    let name = receipt.file_name()?.to_str()?;
+    // A READ NEVER MINTS THE STORE (perf-gate, `check` 1.54x Ir): with no
+    // store file there is no row, and opening one would create it, arm the
+    // drain and read the remotes, all to answer `None`.
+    // The store sits in the COMMON git dir: git's own `commondir` file names
+    // it for a linked worktree, and its absence means the git dir is common.
+    // Read off the file, not a repository discovery, which costs ~300k Ir.
+    let git_dir = receipt.parent()?.parent()?;
+    let common = match files.source_text(&git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim_end()),
+        Err(_) => git_dir.to_path_buf(),
+    };
+    // THE PRESENCE CHECK IS THE RUN'S; opening the store is the unit-store
+    // slice's (redb's own file), so a filesystem holding no store answers None.
+    if !files
+        .meta(&common.join("batten-records").join("units.redb"))
+        .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+    {
+        return None;
+    }
+    let units = receipt.parent().and_then(|dir| units_beside(stores, dir))?;
+    let row = units
+        .get(batten_facts::unit_store::CLAIM, name.as_bytes())
+        .ok()
+        .flatten()?;
+    // A RELEASED CLAIM READS AS NONE (CLOUD-1544): its record is a tombstone,
+    // never a fallback that brings the claim back.
+    if batten_facts::unit_store::is_tombstone(&row) {
+        return None;
+    }
+    String::from_utf8(row).ok()
+}
+
+/// Release `branch`'s claim (CLOUD-1544): the receipt file goes and its record
+/// becomes a tombstone, so the release crosses to every container that pulled
+/// the claim, and no reader falls back to the record.
+///
+/// # Errors
+///
+/// [`UsageError`] when the store refuses the tombstone or the file will not go.
+pub fn release(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    receipts: &Path,
+    branch: &str,
+) -> Result<()> {
+    let name = receipt_name(branch);
+    if let Some(units) = units_beside(stores, receipts) {
+        units
+            .bury(batten_facts::unit_store::CLAIM, name.as_bytes(), "-")
+            .map_err(|error| {
+                UsageError::raise(format!(
+                    "claim: the unit store refused the release: {error}"
+                ))
+            })?;
+    }
+    match files.remove_file(&receipts.join(&name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(UsageError::raise(
+            format!("claim: could not remove the claim receipt `{name}`"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A stranded receipt this branch may adopt.
@@ -864,36 +1083,38 @@ pub struct Orphan {
 /// [`UsageError`] when this branch already carries a receipt, when nothing is
 /// adoptable, or when more than one candidate is and `from` did not pick one.
 pub fn adopt(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
     receipts: &Path,
     branch: &str,
     from: Option<&str>,
     lives: &dyn Fn(&str) -> bool,
 ) -> Result<Orphan> {
     let dest = receipts.join(receipt_name(branch));
-    if dest.exists() {
+    if files.exists(&dest) {
         return Err(UsageError::raise(format!(
             "claim: branch {branch} already carries a claim receipt; adopting over it would \
              discard the claim it records"
         )));
     }
     let mut candidates: Vec<Orphan> = Vec::new();
-    let Ok(entries) = std::fs::read_dir(receipts) else {
+    let Ok(names) = files.list(receipts) else {
         return Err(UsageError::raise(
             "claim: no receipt store to adopt from".to_owned(),
         ));
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
+    for name in names {
         if !name.starts_with("claim.") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let path = receipts.join(&name);
+        if !files
+            .meta(&path)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+        {
+            continue;
+        }
+        let Ok(text) = files.source_text(&path) else {
             continue;
         };
         // Read by KEY, never by line number: line 1 is the id list every existing
@@ -942,44 +1163,113 @@ pub fn adopt(
     // bypass wearing a better name — the same reason the takeover names the
     // refusals it overrode. `branch` is rewritten so the receipt keeps describing
     // where it lives, and `adopted-from` keeps where it came from.
-    let Ok(text) = std::fs::read_to_string(&orphan.path) else {
+    let Ok(text) = files.open(&orphan.path).map(crate::fsio::stream::lines_of) else {
         return Err(UsageError::raise(
             "claim: the orphaned receipt could not be re-read to adopt it".to_owned(),
         ));
     };
     let mut body = String::new();
-    for line in text.lines().filter(|line| !line.starts_with("branch ")) {
+    for line in text
+        .map_while(Result::ok)
+        .filter(|line| !line.starts_with("branch "))
+    {
         writeln!(body, "{line}")?;
     }
     writeln!(body, "branch {branch}")?;
     writeln!(body, "adopted-from {}", orphan.recorded)?;
-    crate::durable::replace(&dest, body)
-        .and_then(|()| std::fs::remove_file(&orphan.path))
+    files
+        .replace(&dest, body.as_bytes())
+        .and_then(|()| files.remove_file(&orphan.path))
         .map_err(|_| {
             UsageError::raise(
                 "claim: could not move the orphaned receipt onto this branch".to_owned(),
             )
         })?;
+    // THE ORPHAN'S RECORD IS BURIED WITH ITS FILE (CLOUD-1544), or the old
+    // branch's claim would come back from the record in the next container.
+    if let (Some(units), Some(key)) = (
+        units_beside(stores, receipts),
+        orphan.path.file_name().and_then(|name| name.to_str()),
+    ) {
+        let _ = units.bury(batten_facts::unit_store::CLAIM, key.as_bytes(), "-");
+    }
     Ok(orphan)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
 
+    /// A RELEASE IS IDEMPOTENT, NEVER SILENT: a receipt already gone releases
+    /// cleanly, and one that will not go is refused.
+    ///
+    /// Fails by: refusing a second release of the same branch (the guard read
+    /// as any error), or reporting a receipt that would not go as released
+    /// (the guard read as `NotFound` only).
+    #[test]
+    fn a_gone_receipt_releases_and_one_that_will_not_go_is_refused() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let receipts = Path::new("/memory/claim-release-guard/repo/.git/receipts");
+        files.create_dir_all_at(receipts).unwrap();
+        files
+            .write_at(receipts.join(receipt_name("held")), "a b c -\n")
+            .unwrap();
+        assert!(
+            release(&batten_facts::unit_store::OnDisk, &files, receipts, "held").is_ok(),
+            "a held receipt releases"
+        );
+        assert!(
+            !files.exists(&receipts.join(receipt_name("held"))),
+            "the released receipt is gone from the store it was handed"
+        );
+        assert!(
+            release(&batten_facts::unit_store::OnDisk, &files, receipts, "gone").is_ok(),
+            "no receipt file releases cleanly"
+        );
+        files
+            .create_dir_all_at(receipts.join(receipt_name("stuck")).join("held"))
+            .unwrap();
+        assert!(
+            release(&batten_facts::unit_store::OnDisk, &files, receipts, "stuck").is_err(),
+            "a receipt path that cannot be removed is refused"
+        );
+    }
+
+    #[cfg(test)]
     /// Fails by: readiness answered as a constant rather than by the one
     /// definition of Ready.
     #[test]
     fn readiness_is_the_ready_lints_own_answer() {
         let grammar = crate::ready::Grammar::committed();
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-        let issue = Issue::parse(&serde_json::json!({"id": "A-1", "status": "Todo"})).unwrap();
+        let issue =
+            Issue::parse(&batten_facts::json::json!({"id": "A-1", "status": "Todo"})).unwrap();
         let refined = "**Refinement — Ready (a summary)**\n\
                        * **Source of truth (§1).** One artifact.\n\
                        * **Commit / bump (§6).** `ci` → **no bump**.\n";
-        assert!(is_ready(&grammar, &issue, refined, root).unwrap());
-        assert!(!is_ready(&grammar, &issue, "no block", root).unwrap());
+        assert!(
+            is_ready(
+                &crate::config::ParseCache::off(),
+                grammar,
+                &issue,
+                refined,
+                root
+            )
+            .unwrap()
+        );
+        assert!(
+            !is_ready(
+                &crate::config::ParseCache::off(),
+                grammar,
+                &issue,
+                "no block",
+                root
+            )
+            .unwrap()
+        );
     }
 
     /// This repository's own ready-queue column, as `batten.toml` declares it.
@@ -1005,7 +1295,7 @@ mod tests {
             id: id.to_owned(),
             status: status.to_owned(),
             assigned: false,
-            live_pr: None,
+            live_prs: Vec::new(),
             description: None,
             created_at: None,
         }
@@ -1022,8 +1312,18 @@ mod tests {
             ..Request::default()
         };
         let judged_on = |columns: &crate::board::Columns, row: Issue| {
-            judge(&grammar, columns, &[row], &takeover, Path::new("."), None)
-                .expect("a non-ready row needs no body")
+            judge(
+                &crate::config::ParseCache::off(),
+                grammar,
+                columns,
+                &[row],
+                &takeover,
+                &crate::fixture_root::fixture_root(
+                    "a_row_nobody_holds_is_unheld_and_takeover_cannot_claim_it",
+                ),
+                None,
+            )
+            .expect("a non-ready row needs no body")
         };
         let judged = |row: Issue| judged_on(&test_columns(), row);
         let backlog = judged(issue("CLOUD-1", "Backlog"));
@@ -1084,9 +1384,9 @@ mod tests {
     /// A payload as `Issue::parse` reads one, so the field under test comes
     /// through the real parser rather than being set by hand.
     fn parsed(id: &str, created_at: Option<&str>) -> Issue {
-        let mut value = serde_json::json!({"id": id, "status": "Todo"});
+        let mut value = batten_facts::json::json!({"id": id, "status": "Todo"});
         if let Some(stamp) = created_at {
-            value["createdAt"] = serde_json::Value::String(stamp.to_owned());
+            value["createdAt"] = batten_facts::json::Value::String(stamp.to_owned());
         }
         Issue::parse(&value).expect("the entry contract is id and status")
     }
@@ -1113,19 +1413,38 @@ mod tests {
         assert_eq!(parsed("CLOUD-1", None).created_at, None);
     }
 
-    /// A wiped receipts directory under `target/tmp`, per case.
+    /// A wiped receipts directory, per case, on tmpfs where the host has one:
+    /// the receipt writes are durable, and an fsync on a disk-backed temp dir
+    /// put these cases over the 10 ms trophy budget (CLOUD-3122).
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("batten-claim-tests").join(name);
+        let dir = crate::claim::tests::scratch_base()
+            .join("batten-claim-tests")
+            .join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Where a claim case keeps its files: `/dev/shm` when it is a directory,
+    /// else the platform temp dir.
+    pub(crate) fn scratch_base() -> PathBuf {
+        let shm = Path::new("/dev/shm");
+        if shm.is_dir() {
+            shm.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        }
     }
 
     /// Mint through the real function, so these cases exercise the write the
     /// engine actually performs rather than a hand-rolled file.
     fn mint_one(receipts: &Path, id: &str, base: Option<&str>) -> String {
         let dest = mint(
-            receipts,
+            (
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                receipts,
+            ),
             "user/branch",
             &[issue(id, "Todo")],
             &Verdict::default(),
@@ -1134,7 +1453,93 @@ mod tests {
             "2026-09-01T00:00:00Z",
         )
         .unwrap();
-        std::fs::read_to_string(dest).unwrap()
+        crate::fsio::stream::source_text(dest).unwrap()
+    }
+
+    /// **A claim is minted and read back through the run's filesystem alone**
+    /// (AU31): the receipt lands in the case's in-memory store, its token reads
+    /// back from there, and the disk holds nothing at the path.
+    ///
+    /// Fails by: `mint` writing, or `claim_text` reading, around the seam.
+    #[test]
+    fn a_claim_minted_in_the_runs_filesystem_reads_back_from_it() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let receipts = PathBuf::from("/claim-held/.git/batten-receipts");
+        let dest = mint(
+            (&batten_facts::unit_store::OnDisk, &files, &receipts),
+            "user/branch",
+            &[issue("CLOUD-7", "Todo"), issue("CLOUD-3", "Todo")],
+            &Verdict::default(),
+            &Request::default(),
+            Some("abc123"),
+            "2026-09-01T00:00:00Z",
+        )
+        .unwrap();
+        assert!(files.exists(&dest), "the receipt is in the run's store");
+        assert!(
+            !dest.exists(),
+            "nothing reached the disk: {}",
+            dest.display()
+        );
+        assert_eq!(
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &receipts,
+                "user/branch"
+            )
+            .as_deref(),
+            Some("CLOUD-3-CLOUD-7")
+        );
+    }
+
+    /// A CLAIM CROSSES CONTAINERS AS A UNIT-STORE ROW (CLOUD-1544): minted in a
+    /// repository, its file gone (a fresh container holds only the pulled
+    /// rows), the branch's claim still reads from the row.
+    ///
+    /// Fails by: `mint` writing the file alone, or `claimed_token` reading the
+    /// file alone.
+    #[test]
+    fn a_claim_reads_from_its_unit_row_when_the_file_is_gone() {
+        let repo = scratch("claim-row");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let receipts = repo.join(".git").join("batten-receipts");
+        mint_one(&receipts, "CLOUD-9", Some("abc123"));
+        std::fs::remove_file(receipts.join(receipt_name("user/branch"))).unwrap();
+        assert_eq!(
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &receipts,
+                "user/branch"
+            )
+            .as_deref(),
+            Some("CLOUD-9")
+        );
+    }
+
+    /// A CLAIM READ NEVER MINTS THE STORE (perf-gate): with no claim file and
+    /// no store, the answer is `None` and the store file does not appear.
+    ///
+    /// Fails by: `claim_text` opening the unit store to look a row up, which
+    /// creates `units.redb` and arms the drain on every `batten check`.
+    #[test]
+    fn an_unclaimed_read_creates_no_store() {
+        let repo = scratch("claim-no-store");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let receipts = repo.join(".git").join("batten-receipts");
+        assert_eq!(
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &receipts,
+                "user/branch"
+            ),
+            None
+        );
+        let store = crate::record::units_path(&repo).unwrap();
+        assert!(!store.exists(), "a read created {}", store.display());
     }
 
     /// ONE BRANCH, MANY ISSUES (CLOUD-472). The receipt's first line has always
@@ -1196,14 +1601,14 @@ mod tests {
         // before. A merged PR is evidence the work finished, not that it is in
         // flight, and refusing on it makes a released issue permanently
         // unpullable.
-        let merged = serde_json::json!({
+        let merged = batten_facts::json::json!({
             "id": "CLOUD-1", "status": "Todo",
             "attachments": [{ "url": "https://github.com/o/r/pull/376", "state": "merged" }]
         });
         let Ok(parsed) = Issue::parse(&merged) else {
             panic!("a well-formed payload must parse")
         };
-        assert_eq!(parsed.live_pr, None);
+        assert!(parsed.live_prs.is_empty());
     }
 
     #[test]
@@ -1211,19 +1616,19 @@ mod tests {
         // The narrowing must only ever turn a false refusal into a pull, never a
         // real competitor into a silent pass — so absent refuses.
         for attachment in [
-            serde_json::json!({ "url": "https://github.com/o/r/pull/9", "state": "open" }),
-            serde_json::json!({ "url": "https://github.com/o/r/pull/9" }),
-            serde_json::json!({ "url": "https://github.com/o/r/pull/9", "state": "nonsense" }),
+            batten_facts::json::json!({ "url": "https://github.com/o/r/pull/9", "state": "open" }),
+            batten_facts::json::json!({ "url": "https://github.com/o/r/pull/9" }),
+            batten_facts::json::json!({ "url": "https://github.com/o/r/pull/9", "state": "nonsense" }),
         ] {
-            let value = serde_json::json!({
+            let value = batten_facts::json::json!({
                 "id": "CLOUD-1", "status": "Todo", "attachments": [attachment]
             });
             let Ok(parsed) = Issue::parse(&value) else {
                 panic!("a well-formed payload must parse")
             };
             assert_eq!(
-                parsed.live_pr.as_deref(),
-                Some("9"),
+                parsed.live_prs,
+                [String::from("9")],
                 "only an explicit merged/closed reading may stand down"
             );
         }
@@ -1252,6 +1657,8 @@ mod tests {
         let takeover = Request {
             takeover: true,
             bypass_sequence: false,
+            own_pr: None,
+            branch_keys: Vec::new(),
         };
         assert!(
             !verdict.pullable(&takeover),
@@ -1277,17 +1684,176 @@ mod tests {
         let issues = [issue("CLOUD-1", "In Progress")];
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
-            &grammar,
+            &crate::config::ParseCache::off(),
+            grammar,
             &test_columns(),
             &issues,
             &Request::default(),
-            Path::new("."),
+            &crate::fixture_root::fixture_root("a_status_that_is_not_todo_short_circuits_the_rest"),
             None,
         ) else {
             panic!("a non-Todo issue needs no body")
         };
         assert_eq!(verdict.refusals.len(), 1);
         assert!(verdict.refusals[0].rule.starts_with("not-todo"));
+    }
+
+    /// CLOUD-2697: a bundle's draft PR moves every row it closes to In Progress,
+    /// assigned, with that PR attached. Fails by: that row refused as held by
+    /// another when the PR is this branch's own, or a DIFFERENT PR let through.
+    #[test]
+    fn a_row_held_only_by_this_branchs_own_pr_is_its_claim() {
+        let held = Issue {
+            assigned: true,
+            live_prs: vec![String::from("1276")],
+            ..issue("CLOUD-1", "In Progress")
+        };
+        let grammar = crate::ready::Grammar::committed();
+        let judged = |own: Option<&str>| {
+            let request = Request {
+                own_pr: own.map(str::to_owned),
+                ..Request::default()
+            };
+            judge(
+                &crate::config::ParseCache::off(),
+                grammar,
+                &test_columns(),
+                std::slice::from_ref(&held),
+                &request,
+                &crate::fixture_root::fixture_root(
+                    "a_row_held_only_by_this_branchs_own_pr_is_its_claim",
+                ),
+                None,
+            )
+        };
+        // Its own: past every competitor rule, so the body is what decides — and
+        // this one carries none, which is the readiness rule asking for it.
+        assert!(
+            judged(Some("1276")).is_err(),
+            "this branch's own row reaches the readiness rule"
+        );
+        // Another PR is still a competitor, column first.
+        let Ok(other) = judged(Some("1300")) else {
+            panic!("a competitor needs no body")
+        };
+        assert!(other.refusals[0].rule.starts_with("not-todo"));
+        // And no answer from the forge changes nothing.
+        let Ok(unknown) = judged(None) else {
+            panic!("a competitor needs no body")
+        };
+        assert!(unknown.refusals[0].rule.starts_with("not-todo"));
+    }
+
+    /// CLOUD-2697 (owner's ruling 2026-12-11): a second session on the same
+    /// branch is not a rival. A row moved before the forge attached the PR carries
+    /// no live PR, so the own-PR test cannot see it; the branch's own commits
+    /// naming the key can. Fails by: that row refused as a competitor, or a row
+    /// carrying ANOTHER branch's PR let through because this branch names it.
+    #[test]
+    fn a_row_this_branchs_commits_name_is_its_claim_for_every_session() {
+        let moved = Issue {
+            assigned: true,
+            ..issue("CLOUD-1", "In Progress")
+        };
+        let rivals = Issue {
+            live_prs: vec![String::from("1300")],
+            ..moved.clone()
+        };
+        let grammar = crate::ready::Grammar::committed();
+        // The keys come the way `with_own_pr` takes them: named by the branch's
+        // commit messages, so a second session reading the same log agrees.
+        let judged = |row: &Issue, log: &str| {
+            let request = Request {
+                branch_keys: keys_named(log, ["CLOUD-1", "CLOUD-2"]),
+                ..Request::default()
+            };
+            judge(
+                &crate::config::ParseCache::off(),
+                grammar,
+                &test_columns(),
+                std::slice::from_ref(row),
+                &request,
+                // Never read: each case is decided before the body is. Its
+                // own root all the same, never the working directory
+                // (`git::tests::no_lib_case_hands_the_cwd_as_a_root`).
+                &crate::fixture_root::fixture_root(
+                    "a_row_this_branchs_commits_name_is_its_claim_for_every_session",
+                ),
+                None,
+            )
+        };
+        assert!(
+            judged(&moved, "feat: the first session's work (CLOUD-1)\n").is_err(),
+            "this branch's own row reaches the readiness rule"
+        );
+        let Ok(unnamed) = judged(&moved, "feat: another row's work (CLOUD-2)\n") else {
+            panic!("a competitor needs no body")
+        };
+        assert!(unnamed.refusals[0].rule.starts_with("not-todo"));
+        let Ok(rival) = judged(&rivals, "feat: the first session's work (CLOUD-1)\n") else {
+            panic!("a competitor needs no body")
+        };
+        assert!(rival.refusals[0].rule.starts_with("not-todo"));
+    }
+
+    /// Fails by: a key matched inside a longer one (`CLOUD-1` in `CLOUD-12`), or
+    /// after a word character, `-` and `_` included (`X-CLOUD-4`, `a_CLOUD-5`).
+    #[test]
+    fn a_key_is_named_only_as_a_whole_word() {
+        let named = keys_named(
+            "fix(claim): CLOUD-12 and CLOUD-3.\n",
+            ["CLOUD-1", "CLOUD-3", "CLOUD-12"],
+        );
+        assert_eq!(named, [String::from("CLOUD-3"), String::from("CLOUD-12")]);
+        let glued = keys_named(
+            "X-CLOUD-4 a_CLOUD-5 xCLOUD-6\n",
+            ["CLOUD-4", "CLOUD-5", "CLOUD-6"],
+        );
+        assert!(glued.is_empty(), "{glued:?}");
+    }
+
+    /// CLOUD-2697's "ONLY": a row carrying this branch's PR FIRST and a rival's
+    /// live PR SECOND is not this branch's claim. Fails by: the own-claim test
+    /// reading the first live PR alone, which let that row past every competitor
+    /// rule; or a rival's PR left out of the refusals.
+    #[test]
+    fn a_rivals_live_pr_beside_this_branchs_own_keeps_the_row_a_competitor() {
+        let parsed = Issue::parse(&batten_facts::json::json!({
+            "id": "CLOUD-1", "status": "In Progress",
+            "attachments": [
+                { "url": "https://github.com/o/r/pull/1276", "state": "open" },
+                { "url": "https://github.com/o/r/pull/1300", "state": "open" }
+            ]
+        }));
+        let Ok(parsed) = parsed else {
+            panic!("a well-formed payload must parse")
+        };
+        assert_eq!(
+            parsed.live_prs,
+            [String::from("1276"), String::from("1300")]
+        );
+        let request = Request {
+            own_pr: Some(String::from("1276")),
+            ..Request::default()
+        };
+        let grammar = crate::ready::Grammar::committed();
+        let Ok(verdict) = judge(
+            &crate::config::ParseCache::off(),
+            grammar,
+            &test_columns(),
+            std::slice::from_ref(&parsed),
+            &request,
+            &crate::fixture_root::fixture_root(
+                "a_rivals_live_pr_beside_this_branchs_own_keeps_the_row_a_competitor",
+            ),
+            None,
+        ) else {
+            panic!("a competitor needs no body")
+        };
+        assert!(
+            verdict.refusals[0].rule.starts_with("not-todo"),
+            "{verdict:?}"
+        );
     }
 
     #[test]
@@ -1297,11 +1863,14 @@ mod tests {
         let issues = [issue("CLOUD-1", "Todo")];
         let grammar = crate::ready::Grammar::committed();
         let answer = judge(
-            &grammar,
+            &crate::config::ParseCache::off(),
+            grammar,
             &test_columns(),
             &issues,
             &Request::default(),
-            Path::new("."),
+            &crate::fixture_root::fixture_root(
+                "an_unrefusable_issue_with_no_body_is_a_usage_error_rather_than_a_pass",
+            ),
             None,
         );
         assert!(
@@ -1312,15 +1881,15 @@ mod tests {
 
     #[test]
     fn only_a_non_null_assignee_is_an_assignment() {
-        let read = |assignee: serde_json::Value| {
-            Issue::parse(&serde_json::json!({
+        let read = |assignee: batten_facts::json::Value| {
+            Issue::parse(&batten_facts::json::json!({
                 "id": "CLOUD-1", "status": "Todo", "assignee": assignee
             }))
             .unwrap()
             .assigned
         };
-        assert!(read(serde_json::json!("someone")));
-        assert!(!read(serde_json::Value::Null));
+        assert!(read(batten_facts::json::json!("someone")));
+        assert!(!read(batten_facts::json::Value::Null));
     }
 
     /// Fails by: a body the Ready lint refuses passing the not-ready rule.
@@ -1329,11 +1898,14 @@ mod tests {
         let mut todo = issue("CLOUD-1", "Todo");
         todo.description = Some(String::from("A body with no Ready block at all."));
         let verdict = judge(
-            &crate::ready::Grammar::committed(),
+            &crate::config::ParseCache::off(),
+            crate::ready::Grammar::committed(),
             &test_columns(),
             &[todo],
             &Request::default(),
-            Path::new("."),
+            &crate::fixture_root::fixture_root(
+                "a_body_with_no_ready_block_is_refused_as_not_ready",
+            ),
             None,
         )
         .unwrap();
@@ -1342,8 +1914,12 @@ mod tests {
     }
 
     /// The rule half of a sequence verdict, or `None`.
-    fn sequence(receipts: &Path, description: &str) -> Option<String> {
-        sequence_refusal(&issue("CLOUD-1", "Todo"), description, receipts)
+    fn sequence(
+        files: &dyn crate::fsio::files::Files,
+        receipts: &Path,
+        description: &str,
+    ) -> Option<String> {
+        sequence_refusal(files, &issue("CLOUD-1", "Todo"), description, receipts)
             .unwrap()
             .map(|refusal| refusal.rule)
     }
@@ -1352,32 +1928,38 @@ mod tests {
     /// body admitted, or an unchanged one refused.
     #[test]
     fn the_sequence_rule_reads_the_stamp_the_receipt_and_the_body() {
-        let receipts = scratch("sequence");
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        // THE STORE IS THE CASE'S OWN (AU31), rooted where only it holds a file.
+        let receipts = PathBuf::from("/memory/batten-claim-tests/sequence");
+        files.create_dir_all_at(&receipts).unwrap();
         let body = "the body as read";
         assert!(
-            sequence(&receipts, body)
+            sequence(&files, &receipts, body)
                 .unwrap()
                 .starts_with("no-session-stamp")
         );
-        stamp_session(&receipts).unwrap();
-        assert!(receipts.join(SESSION_STAMP).is_file());
+        stamp_session(&files, &receipts).unwrap();
+        assert!(files.is_file(&receipts.join(SESSION_STAMP)));
         assert!(
-            sequence(&receipts, body)
+            sequence(&files, &receipts, body)
                 .unwrap()
                 .starts_with("no-read-receipt")
         );
         let receipt = receipts.join(format!("{READ_RECEIPT_PREFIX}CLOUD-1"));
-        std::fs::write(&receipt, "a b c -\n").unwrap();
+        files.write_at(&receipt, "a b c -\n").unwrap();
         assert!(
-            sequence(&receipts, body)
+            sequence(&files, &receipts, body)
                 .unwrap()
                 .starts_with("no-read-receipt")
         );
         let digest = crate::git::blob_id(body).unwrap();
-        std::fs::write(&receipt, format!("a b c {digest}\n")).unwrap();
-        assert_eq!(sequence(&receipts, body), None);
+        files
+            .write_at(&receipt, format!("a b c {digest}\n"))
+            .unwrap();
+        assert_eq!(sequence(&files, &receipts, body), None);
         assert!(
-            sequence(&receipts, "a body rewritten since")
+            sequence(&files, &receipts, "a body rewritten since")
                 .unwrap()
                 .starts_with("refined-this-session")
         );
@@ -1387,23 +1969,28 @@ mod tests {
     /// not a directory, answered as no receipt — or a plain absence refused.
     #[test]
     fn a_baseline_that_cannot_be_looked_at_is_not_an_absent_one() {
-        let store = scratch("baseline");
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): the disk holds none of
+        // it, so a read that reached the disk would answer every arm `None`.
+        let files = crate::fsio::files::Memory::new();
+        let store = std::path::PathBuf::from("/claim-baseline/.git/batten-receipts");
+        files.create_dir_all(&store).unwrap();
         let receipt = store.join(format!("{READ_RECEIPT_PREFIX}CLOUD-1"));
-        assert_eq!(read_baseline(&receipt, &store).unwrap(), None);
-        std::fs::write(&receipt, "a b c digest\n").unwrap();
+        assert_eq!(read_baseline(&files, &receipt, &store).unwrap(), None);
+        files.replace(&receipt, b"a b c digest\n").unwrap();
         assert_eq!(
-            read_baseline(&receipt, &store).unwrap().as_deref(),
+            read_baseline(&files, &receipt, &store).unwrap().as_deref(),
             Some("digest")
         );
-        std::fs::remove_file(&receipt).unwrap();
-        std::fs::create_dir_all(&receipt).unwrap();
+        files.remove_file(&receipt).unwrap();
+        files.create_dir_all(&receipt).unwrap();
         assert!(
-            read_baseline(&receipt, &store).is_err(),
+            read_baseline(&files, &receipt, &store).is_err(),
             "a receipt that will not read"
         );
         let file_store = store.join("not-a-dir");
-        std::fs::write(&file_store, "").unwrap();
-        assert!(read_baseline(&file_store.join("x"), &file_store).is_err());
+        files.replace(&file_store, b"").unwrap();
+        assert!(read_baseline(&files, &file_store.join("x"), &file_store).is_err());
     }
 
     /// Fails by: a takeover minted with no record of what it overrode, or a
@@ -1416,7 +2003,11 @@ mod tests {
             overridden: vec![String::from("CLOUD-1 assigned")],
         };
         let dest = mint(
-            &receipts,
+            (
+                &batten_facts::unit_store::OnDisk,
+                &crate::fsio::files::Disk,
+                &receipts,
+            ),
             "user/branch",
             &[issue("CLOUD-1", "Todo")],
             &overrode,
@@ -1425,7 +2016,7 @@ mod tests {
             "2026-09-01T00:00:00Z",
         )
         .unwrap();
-        let body = std::fs::read_to_string(dest).unwrap();
+        let body = crate::fsio::stream::source_text(dest).unwrap();
         assert!(
             body.contains("takeover 1 refusal(s) overridden: CLOUD-1 assigned\n"),
             "{body}"
@@ -1438,37 +2029,69 @@ mod tests {
     /// line carried onto the new receipt.
     #[test]
     fn adoption_moves_exactly_the_named_orphan_onto_this_branch() {
-        let receipts = scratch("adopt");
-        std::fs::write(receipts.join(receipt_name("old")), "CLOUD-1\nbranch old\n").unwrap();
-        std::fs::write(
-            receipts.join(receipt_name("older")),
-            "CLOUD-2\nbranch older\n",
+        use crate::fsio::files::Files as _;
+        // THE STORE IS THE CASE'S OWN, in memory (AU31): the disk holds none of
+        // these receipts, so an adoption that reached it would find no orphan.
+        let files = crate::fsio::files::Memory::new();
+        let receipts = std::path::PathBuf::from("/claim-adopt/.git/batten-receipts");
+        files.create_dir_all(&receipts.join("claim.dir")).unwrap();
+        for (name, body) in [
+            (receipt_name("old"), "CLOUD-1\nbranch old\n"),
+            (receipt_name("older"), "CLOUD-2\nbranch older\n"),
+            (receipt_name("blank"), "CLOUD-3\nbranch \n"),
+            (String::from("notes.txt"), "branch stray\n"),
+        ] {
+            files
+                .replace(&receipts.join(name), body.as_bytes())
+                .unwrap();
+        }
+        let orphan = adopt(
+            &batten_facts::unit_store::OnDisk,
+            &files,
+            &receipts,
+            "new",
+            Some("old"),
+            &|_| false,
         )
         .unwrap();
-        std::fs::write(receipts.join(receipt_name("blank")), "CLOUD-3\nbranch \n").unwrap();
-        std::fs::write(receipts.join("notes.txt"), "branch stray\n").unwrap();
-        std::fs::create_dir_all(receipts.join("claim.dir")).unwrap();
-        let orphan = adopt(&receipts, "new", Some("old"), &|_| false).unwrap();
         assert_eq!(orphan.recorded, "old");
         assert_eq!(
-            std::fs::read_to_string(receipts.join(receipt_name("new"))).unwrap(),
+            files
+                .source_text(&receipts.join(receipt_name("new")))
+                .unwrap(),
             "CLOUD-1\nbranch new\nadopted-from old\n"
         );
-        assert!(!receipts.join(receipt_name("old")).exists());
+        assert!(!files.exists(&receipts.join(receipt_name("old"))));
     }
 
     #[test]
     fn a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line() {
-        let receipts = scratch("token");
+        let files = crate::fsio::files::Memory::new();
+        let receipts = files.scratch("token");
         assert_eq!(receipt_name("user/branch"), "claim.user-branch");
-        assert_eq!(claimed_token(&receipts, "user/branch"), None);
-        std::fs::write(
-            receipts.join(receipt_name("user/branch")),
-            "CLOUD-2 CLOUD-1\nbase abc\n",
-        )
-        .unwrap();
         assert_eq!(
-            claimed_token(&receipts, "user/branch").as_deref(),
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &receipts,
+                "user/branch"
+            ),
+            None
+        );
+        files
+            .replace_at(
+                receipts.join(receipt_name("user/branch")),
+                "CLOUD-2 CLOUD-1\nbase abc\n",
+            )
+            .unwrap();
+        assert_eq!(
+            claimed_token(
+                &batten_facts::unit_store::OnDisk,
+                &files,
+                &receipts,
+                "user/branch"
+            )
+            .as_deref(),
             Some("CLOUD-1-CLOUD-2")
         );
     }

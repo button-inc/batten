@@ -1,0 +1,68 @@
+requires = "^1.22"
+summary = "Every caller of the engine source's digest or a pinned release's path hands an environment: the run's `&cache.env()` where it holds the cache, the slot at the call elsewhere until its own ring (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = ["crates/batten/src/engine.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "engine::digest",
+    "crate::engine::digest",
+    "batten::engine::digest",
+    "super::engine::digest",
+    "engine::pinned_path",
+    "crate::engine::pinned_path",
+    "batten::engine::pinned_path",
+    "super::engine::pinned_path",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "engine::digest",
+    "crate::engine::digest",
+    "batten::engine::digest",
+    "super::engine::digest",
+    "engine::pinned_path",
+    "crate::engine::pinned_path",
+    "batten::engine::pinned_path",
+    "super::engine::pinned_path",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "install_source",
+    "run_engine",
+    "engine_pin",
+    "lap_engine_at_start",
+    "lap_engine",
+    "run_land_verify_gate",
+    "engine_path",
+    "resolve_command",
+    "material_with",
+    "graph_phase",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn digest(x: u8) -> u8 {
+    x
+}
+fn lap_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "engine::digest(root)";
+    let _ = digest(1);
+    engine::digest(root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    engine::digest(root).ok()
+}
+"""
+after = """
+fn digest(x: u8) -> u8 {
+    x
+}
+fn lap_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "engine::digest(root)";
+    let _ = digest(1);
+    engine::digest(&cache.env(), root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    engine::digest(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""

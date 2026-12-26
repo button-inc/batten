@@ -1,0 +1,72 @@
+requires = "^1.18"
+summary = "a policy load takes the census its bundles count into, beside its stores and filesystem (CLOUD-2904 AU30): each integration case hands a fresh census of its own, never the process's"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/report_only.rs",
+  "crates/batten/tests/it/lazy_input_equivalence.rs",
+  "crates/batten/tests/it/land_stage_direct.rs",
+  "crates/batten/tests/it/policy_execution.rs",
+  "crates/batten/tests/it/owner_ruling.rs",
+  "crates/batten/tests/it/release_hygiene.rs",
+  "crates/batten/tests/it/land_lap.rs",
+  "crates/batten/tests/it/policy_cache_shared.rs",
+  "crates/batten/tests/it/policy_presets.rs",
+  "crates/batten/tests/it/admission_narrowing.rs",
+  "crates/batten/tests/it/policy_test_suite.rs",
+  "crates/batten/tests/it/policy_tree.rs",
+  "crates/batten/tests/policy_modules.rs",
+]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "policy::load",
+    "batten::policy::load",
+  ], pair = [
+    "stores",
+    "files",
+  ], at = [
+    0,
+    1,
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "policy::load",
+    "batten::policy::load",
+  ], param = "census: &std::sync::Arc<batten::policy::Census>", arg = "&std::sync::Arc::default()", test_arg = "&std::sync::Arc::default()" },
+  { primitive = "join-tuple-argument", functions = [
+    "policy::load",
+    "batten::policy::load",
+  ], first = "census", at = 0 },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_case() {
+    let note = "policy::load(&stores, &files, &root)"; // a decoy in a string
+    // policy::load(&stores, &files, &root) in a comment
+    let _ = loader.load(&stores, &files, &root);
+    let _ = other::load(&stores, &files, &root);
+    let bundles = policy::load(
+        &OnDisk,
+        &Disk,
+        &root,
+        &rules,
+    )
+    .unwrap();
+    let more = batten::policy::load(&OnDisk, &Disk, &root, &rules);
+}
+"""
+after = """
+#[test]
+fn a_case() {
+    let note = "policy::load(&stores, &files, &root)"; // a decoy in a string
+    // policy::load(&stores, &files, &root) in a comment
+    let _ = loader.load(&stores, &files, &root);
+    let _ = other::load(&stores, &files, &root);
+    let bundles = policy::load((&std::sync::Arc::default(), &OnDisk, &Disk),
+        &root,
+        &rules,
+    )
+    .unwrap();
+    let more = batten::policy::load((&std::sync::Arc::default(), &OnDisk, &Disk), &root, &rules);
+}
+"""

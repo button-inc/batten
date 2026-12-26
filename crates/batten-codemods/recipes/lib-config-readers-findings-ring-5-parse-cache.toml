@@ -1,0 +1,11 @@
+requires = "^1.3"
+summary = "Ring findings-ring-5 of the config readers in lib.rs (AU26, AU31): the rule scans and the session-position recorder take the run's parse cache, so the findings store they reach reads through the run's filesystem"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_session_position",
+    "rules::run_static_over",
+    "rules::run_all_over",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

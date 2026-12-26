@@ -1,0 +1,66 @@
+requires = "^1.21"
+summary = "A run's state directory is placed by the run's environment, never the process's (CLOUD-2904 AU30): inside every holder of the run's parse cache the state root and a repository's state directory resolve through their `_in` forms, handed the run's"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/replay.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "crate::state::repo_state_dir",
+    "state::repo_state_dir",
+  ], to = "crate::state::repo_state_dir_in", within = [
+    "held_census_with",
+    "lap_ended",
+    "config_text",
+    "follow_pin",
+    "engine_update",
+    "engine_path",
+    "engine_gate",
+    "carry",
+    "run_mutate_cargo",
+    "adopt_engine_key",
+    "archive_suite",
+    "replay",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::state::state_root",
+    "state::state_root",
+  ], to = "crate::state::state_root_in", within = [
+    "closed_by_branch",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "crate::state::repo_state_dir_in",
+    "crate::state::state_root_in",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn carry(cache: &ParseCache, root: &Path) -> Result<PathBuf> {
+    let note = "crate::state::repo_state_dir(root)";
+    let dir = crate::state::repo_state_dir(root)?;
+    Ok(dir.join(x::state::repo_state_dir(root)))
+}
+fn closed_by_branch(cache: &ParseCache) -> Option<PathBuf> {
+    state::state_root().ok()
+}
+fn other(root: &Path) -> Result<PathBuf> {
+    crate::state::repo_state_dir(root)
+}
+"""
+after = """
+fn carry(cache: &ParseCache, root: &Path) -> Result<PathBuf> {
+    let note = "crate::state::repo_state_dir(root)";
+    let dir = crate::state::repo_state_dir_in(&cache.env(), root)?;
+    Ok(dir.join(x::state::repo_state_dir(root)))
+}
+fn closed_by_branch(cache: &ParseCache) -> Option<PathBuf> {
+    crate::state::state_root_in(&cache.env()).ok()
+}
+fn other(root: &Path) -> Result<PathBuf> {
+    crate::state::repo_state_dir(root)
+}
+"""

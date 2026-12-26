@@ -1,0 +1,63 @@
+requires = "^1.22"
+summary = "Every caller of the landing's speculation hands it an environment: the run's `&cache.env()` in the engine, the slot spelled at the call in cases (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = ["crates/batten/src/speculation.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "speculation::arm",
+    "crate::speculation::arm",
+    "batten::speculation::arm",
+    "speculation::carries",
+    "crate::speculation::carries",
+    "batten::speculation::carries",
+    "speculation::recover",
+    "crate::speculation::recover",
+    "batten::speculation::recover",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "speculation::arm",
+    "crate::speculation::arm",
+    "batten::speculation::arm",
+    "speculation::carries",
+    "crate::speculation::carries",
+    "batten::speculation::carries",
+    "speculation::recover",
+    "crate::speculation::recover",
+    "batten::speculation::recover",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_land_verify_verb",
+    "publish_at_landing_entry",
+    "settle_the_bet",
+    "bet_liveness",
+    "place_the_bet",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn arm(x: u8) -> u8 {
+    x
+}
+fn place_the_bet(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "speculation::arm(root)";
+    speculation::carries(root) && arm(1) == 1
+}
+fn elsewhere(root: &Path) -> bool {
+    speculation::carries(root)
+}
+"""
+after = """
+fn arm(x: u8) -> u8 {
+    x
+}
+fn place_the_bet(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "speculation::arm(root)";
+    speculation::carries(&cache.env(), root) && arm(1) == 1
+}
+fn elsewhere(root: &Path) -> bool {
+    speculation::carries(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

@@ -1,0 +1,58 @@
+requires = "^1.19"
+summary = "The capture verbs and the session-position and file-and-report paths hand the run's environment to the session they stamp (CLOUD-2904 AU30): `run_capture` and `session::declared` take `&cache.env()` from a cache holder, and the capture verbs below `run_capture` pass the environment on to `capture::record_escape`. Qualified names for the other modules"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_capture_show",
+    "run_capture_raw",
+    "run_capture_find",
+    "capture::record_escape",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "add-leading-argument", functions = [
+    "run_capture",
+    "session::declared",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn run(cache: &config::ParseCache, command: &Command) -> Result<ExitCode> {
+    let note = "run_capture(cache.files())";
+    run_capture(cache.files(), command)
+}
+
+fn run_capture(files: &dyn Files, command: &Command) -> Result<ExitCode> {
+    run_capture_raw(files, command)
+}
+
+fn run_capture_raw(files: &dyn Files, command: &Command) -> Result<ExitCode> {
+    capture::record_escape(files, command)?;
+    let other = shape::record_escape(files);
+    Ok(ExitCode::Success)
+}
+
+fn record_session_position(cache: &config::ParseCache) -> Option<String> {
+    session::declared().map(|declared| declared.key)
+}
+"""
+after = """
+pub fn run(cache: &config::ParseCache, command: &Command) -> Result<ExitCode> {
+    let note = "run_capture(cache.files())";
+    run_capture(&cache.env(), cache.files(), command)
+}
+
+fn run_capture(env: &batten_ambient::host::HostEnv, files: &dyn Files, command: &Command) -> Result<ExitCode> {
+    run_capture_raw(env, files, command)
+}
+
+fn run_capture_raw(env: &batten_ambient::host::HostEnv, files: &dyn Files, command: &Command) -> Result<ExitCode> {
+    capture::record_escape(env, files, command)?;
+    let other = shape::record_escape(files);
+    Ok(ExitCode::Success)
+}
+
+fn record_session_position(cache: &config::ParseCache) -> Option<String> {
+    session::declared(&cache.env()).map(|declared| declared.key)
+}
+"""

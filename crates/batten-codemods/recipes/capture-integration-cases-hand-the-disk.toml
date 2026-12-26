@@ -1,0 +1,38 @@
+requires = "^1.16"
+summary = "Integration cases that build a capture store on a real repository hand the store the disk, the filesystem their repository is on (AU31); moving each onto an in-memory store needs its engine run on that store too, a later slice"
+edition = "2024"
+roots = ["crates/batten/tests/it"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::capture::store",
+    "batten::capture::store_in",
+    "batten::capture::view",
+    "batten::capture::read",
+    "batten::capture::record_call_in",
+    "batten::capture::evict_to_budget_in",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn store_call(store: &Path, body: &str) -> String {
+    let note = "batten::capture::store_in(store)"; // a decoy in a string
+    let capture =
+        batten::capture::store_in(store, batten::capture::Stream::Response, body.as_bytes())
+            .expect("store the response");
+    batten::capture::record_call_in(store, &row).expect("record");
+    other::capture::store_in(store, x);
+    capture.digest
+}
+"""
+after = """
+fn store_call(store: &Path, body: &str) -> String {
+    let note = "batten::capture::store_in(store)"; // a decoy in a string
+    let capture =
+        batten::capture::store_in(&batten::fsio::files::Disk, store, batten::capture::Stream::Response, body.as_bytes())
+            .expect("store the response");
+    batten::capture::record_call_in(&batten::fsio::files::Disk, store, &row).expect("record");
+    other::capture::store_in(store, x);
+    capture.digest
+}
+"""

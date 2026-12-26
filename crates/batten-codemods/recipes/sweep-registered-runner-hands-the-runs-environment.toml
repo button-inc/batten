@@ -1,0 +1,31 @@
+requires = "^1.21"
+summary = "The registered mutation runner is handed the run's environment by the verb that holds the run's parse cache (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mutate::run_registered",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn run_registered_runner(cache: &ParseCache, root: &Path) -> Result<()> {
+    let note = "mutate::run_registered(root)";
+    let run = match mutate::run_registered(root, registry, &changed, kind, shard) {
+        Ok(run) => run,
+    };
+    run_registered(root);
+}
+"""
+after = """
+fn run_registered_runner(cache: &ParseCache, root: &Path) -> Result<()> {
+    let note = "mutate::run_registered(root)";
+    let run = match mutate::run_registered(&cache.env(), root, registry, &changed, kind, shard) {
+        Ok(run) => run,
+    };
+    run_registered(root);
+}
+"""

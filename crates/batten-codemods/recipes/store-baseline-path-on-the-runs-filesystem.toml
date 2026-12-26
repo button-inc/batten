@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "The findings baseline's path resolves its store through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/baseline.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "path",
+    "store::resolve",
+    "store::commit",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

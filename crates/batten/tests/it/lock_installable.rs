@@ -22,13 +22,18 @@ use crate::common;
 
 /// The `toolchain-is-provisioned` row's repair argv, as the engine loads it.
 fn repair() -> Vec<String> {
-    batten::config::load(&common::at_root("batten.toml"))
-        .expect("the committed config loads")
-        .startup
-        .into_iter()
+    let config = batten::loader::config::load(
+        &batten::loader::config::ParseCache::off(),
+        &common::committed_config_file("lock_installable"),
+    )
+    .expect("the committed config loads");
+    config
+        .startup()
+        .iter()
         .find(|row| row.id == "toolchain-is-provisioned")
         .expect("the toolchain-is-provisioned row exists")
         .repair
+        .clone()
         .expect("the row carries a repair")
 }
 
@@ -119,8 +124,8 @@ provenance = "github-attestations-v2"
 
 #[test]
 fn the_lock_installs_without_an_attestation_read() {
-    let lock =
-        std::fs::read_to_string(common::at_root("mise.lock")).expect("mise.lock is readable");
+    let lock = batten::fsio::stream::source_text(common::at_root("mise.lock"))
+        .expect("mise.lock is readable");
     // Parsed rather than matched by line, so every TOML spelling of the key is
     // read, and each one is named by its path: tool, version and platform.
     let mut attested = Vec::new();
@@ -141,6 +146,8 @@ fn the_lock_installs_without_an_attestation_read() {
         "MISE_LOCKFILE=true",
         "MISE_LOCKED=1",
         "MISE_AQUA_GITHUB_ATTESTATIONS=false",
+        // `github:` tools verify under their own setting (CLOUD-2845).
+        "MISE_GITHUB_GITHUB_ATTESTATIONS=false",
     ] {
         assert!(
             argv.iter().any(|arg| arg == setting),

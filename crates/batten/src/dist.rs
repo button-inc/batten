@@ -47,7 +47,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use crate::error::UsageError;
 use crate::exec::{self, Diagnostics};
@@ -61,16 +61,6 @@ pub const OUT_DIR: &str = "dist";
 
 // The decisions a naive port loses. Each is caught by the case it names, run
 // from this file.
-//MUTANT-SUITE crates/batten/src/dist.rs
-//MUTANT dist-windows-by-host|s@    target.contains("-windows-")@    cfg!(windows)@|windows_targets_are_detected_by_triple_not_by_host
-//MUTANT dist-stem-drops-target|s@    format!("{name}-v{version}-{target}")@    format!("{name}-v{version}")@|two_targets_never_share_an_archive_name
-//MUTANT dist-auditable-on-cross|s@            Self::Cross => &\["cross", "build"],@            Self::Cross => \&["cargo", "auditable", "build"],@|cross_is_not_wrapped_in_auditable_and_the_other_two_are
-//MUTANT dist-several-binaries-guessed|s@    if bins.len() != 1 {@    if bins.is_empty() {@|a_workspace_with_two_binaries_is_refused_rather_than_guessed
-//MUTANT dist-versionless-name|s@!version\.is_empty()@true@|a_package_with_no_version_is_refused_rather_than_named_empty
-//MUTANT dist-env-builder-ignored|s@ env\.filter(@ env.and(None::<\&str>).filter(@|the_flag_outranks_the_environment_and_an_empty_one_is_unset
-//MUTANT dist-empty-env-names-a-builder|s@!value\.is_empty()@value.is_ascii()@|the_flag_outranks_the_environment_and_an_empty_one_is_unset
-//MUTANT dist-env-outranks-flag|s@    flag\.or_else(@    env.or(flag).or_else(@|the_flag_outranks_the_environment_and_an_empty_one_is_unset
-//MUTANT dist-stem-resolves-builder|s@^    if stem {$@    if stem \&\& false {@|a_stem_request_resolves_no_builder_and_a_build_refuses_an_unknown_one
 
 /// Whether a target triple builds a Windows binary.
 ///
@@ -84,7 +74,15 @@ pub fn is_windows_target(target: &str) -> bool {
 /// The asset stem: `name-vVERSION-TARGET`. The contract binstall reads.
 #[must_use]
 pub fn archive_stem(name: &str, version: &str, target: &str) -> String {
-    format!("{name}-v{version}-{target}")
+    tag_archive_stem(name, &format!("v{version}"), target)
+}
+
+/// [`archive_stem`] for a release TAG as written (`v1.2.3`): the stem names the
+/// tag verbatim, so a reader holding the tag never strips its `v` to rebuild it
+/// (CLOUD-2906).
+#[must_use]
+pub fn tag_archive_stem(name: &str, tag: &str, target: &str) -> String {
+    format!("{name}-{tag}-{target}")
 }
 
 /// The archive extension for a target: `.zip` for Windows, `.tar.gz` otherwise.
@@ -274,13 +272,11 @@ pub fn package(metadata: &Value) -> std::result::Result<Package, String> {
     let members: Vec<&str> = metadata
         .get("workspace_members")
         .and_then(Value::as_array)
-        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .map_or_default(|ids| ids.iter().filter_map(Value::as_str).collect());
     let packages = metadata
         .get("packages")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+        .map_or_default(Vec::as_slice);
 
     // Every (package, binary) pair among the workspace's own members.
     let mut bins: Vec<(&Value, String)> = Vec::new();
@@ -295,8 +291,7 @@ pub fn package(metadata: &Value) -> std::result::Result<Package, String> {
         let targets = package
             .get("targets")
             .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or_default(Vec::as_slice);
         for target in targets {
             let is_bin = target
                 .get("kind")
@@ -358,7 +353,10 @@ type Runner<'a> = &'a dyn Fn(&Path, &[String], Diagnostics) -> Option<(i32, Stri
 /// `Ok(true)` ran and exited 0; `Ok(false)` did not, and `err` says why.
 #[cfg(test)]
 fn ran(dir: &Path, argv: &[String], err: &mut dyn Write) -> Result<bool> {
-    ran_with(dir, argv, err, &piped)
+    let cache = crate::config::ParseCache::off();
+    ran_with(dir, argv, err, &|dir, argv, diagnostics| {
+        piped(&cache, dir, argv, diagnostics)
+    })
 }
 
 /// [`ran`] through `run`.
@@ -435,13 +433,14 @@ pub fn builder_for(
 /// that fails or writes no binary, an archiver that fails — is `Internal`
 /// (exit `3`) with its pointer on `err`, and never a partial answer on `out`.
 pub fn run(
+    cache: &crate::config::ParseCache,
     target: &str,
     stem: bool,
     build_tool: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let from_env = std::env::var(BUILD_TOOL_ENV).ok();
+    let from_env = cache.env().var(BUILD_TOOL_ENV);
     let by_dist =
         !stem && named_build_tool(build_tool, from_env.as_deref()).as_deref() == Some(CARGO_DIST);
     // `None` here IS the stem request (or cargo-dist's, which is no `BuildTool`).
@@ -457,20 +456,33 @@ pub fn run(
             }
         }
     };
-    let Some(package) = read_package(err)? else {
+    let Some(package) = read_package(cache, err)? else {
         return Ok(ExitCode::Internal);
     };
-    build_and_stage(target, &package, (tool, by_dist), (out, err), &piped)
+    build_and_stage(
+        cache,
+        target,
+        &package,
+        (tool, by_dist),
+        (out, err),
+        &|dir, argv, diagnostics| piped(cache, dir, argv, diagnostics),
+    )
 }
 
 /// The [`Runner`] every real build goes through.
-fn piped(dir: &Path, argv: &[String], diagnostics: Diagnostics) -> Option<(i32, String)> {
-    exec::piped_argv(dir, argv, "", diagnostics, &[])
+fn piped(
+    cache: &crate::config::ParseCache,
+    dir: &Path,
+    argv: &[String],
+    diagnostics: Diagnostics,
+) -> Option<(i32, String)> {
+    exec::piped_argv(cache, dir, argv, "", diagnostics, &[])
 }
 
 /// [`run`] past its reads: the stem, or the build `tool` (cargo-dist's when
 /// `by_dist`) through `run`, then the archive.
 fn build_and_stage(
+    cache: &crate::config::ParseCache,
     target: &str,
     package: &Package,
     (tool, by_dist): (Option<BuildTool>, bool),
@@ -479,7 +491,7 @@ fn build_and_stage(
 ) -> Result<ExitCode> {
     let stem = archive_stem(&package.name, &package.version, target);
     if by_dist {
-        return run_cargo_dist(target, package, &stem, (out, err), run);
+        return run_cargo_dist(cache, target, package, &stem, (out, err), run);
     }
     let Some(tool) = tool else {
         writeln!(out, "{stem}")?;
@@ -488,7 +500,7 @@ fn build_and_stage(
     if !ran_with(&package.root, &tool.argv(target, &package.bin), err, run)? {
         return Ok(ExitCode::Internal);
     }
-    let Some((archive, built)) = stage(package, target, &stem, err, run)? else {
+    let Some((archive, built)) = stage(cache, package, target, &stem, err, run)? else {
         return Ok(ExitCode::Internal);
     };
     writeln!(out, "archive={}", pointer(&archive, &package.root))?;
@@ -499,13 +511,14 @@ fn build_and_stage(
 /// The one releasable package of the workspace this verb stands in.
 ///
 /// `Ok(None)` is could-not-look, its pointer already on `err`.
-fn read_package(err: &mut dyn Write) -> Result<Option<Package>> {
+fn read_package(cache: &crate::config::ParseCache, err: &mut dyn Write) -> Result<Option<Package>> {
     let here = std::env::current_dir()?;
     let metadata_argv: Vec<String> = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let Some((0, document)) = exec::piped_argv(&here, &metadata_argv, "", Diagnostics::Drop, &[])
+    let Some((0, document)) =
+        exec::piped_argv(cache, &here, &metadata_argv, "", Diagnostics::Drop, &[])
     else {
         writeln!(
             err,
@@ -513,7 +526,7 @@ fn read_package(err: &mut dyn Write) -> Result<Option<Package>> {
         )?;
         return Ok(None);
     };
-    let Ok(metadata) = serde_json::from_str::<Value>(&document) else {
+    let Ok(metadata) = batten_facts::json::from_str::<Value>(&document) else {
         writeln!(
             err,
             "dist: cargo metadata answered something that is not JSON"
@@ -533,6 +546,7 @@ fn read_package(err: &mut dyn Write) -> Result<Option<Package>> {
 /// the archive root. `Ok(Some((archive, binary)))`, or `Ok(None)` with the
 /// pointer on `err`.
 fn stage(
+    cache: &crate::config::ParseCache,
     package: &Package,
     target: &str,
     stem: &str,
@@ -561,7 +575,7 @@ fn stage(
     let argv = archiver_argv(
         target,
         cfg!(windows),
-        std::env::var_os("SystemRoot"),
+        cache.env().var("SystemRoot").map(std::ffi::OsString::from),
         archive.to_string_lossy().into_owned(),
         &built_dir,
         file,
@@ -595,7 +609,6 @@ fn stage(
 /// because a bash step puts Git for Windows' GNU tar, which writes no zip, first
 /// on PATH. A non-Windows host cross-building the target keeps Info-ZIP
 /// (CLOUD-2381).
-//MUTANT archiver-ignores-host|s@^    if !windows_host {$@    if true {@|a_windows_host_never_archives_with_zip
 fn archiver_argv(
     target: &str,
     windows_host: bool,
@@ -653,7 +666,10 @@ fn archiver_argv(
 /// * the MSI template is written ([`CARGO_DIST_MSI_TEMPLATE`]).
 #[cfg(test)]
 fn dist_preflight(root: &Path, outputs: &[&Path], err: &mut dyn Write) -> Result<bool> {
-    preflight_with(root, outputs, err, &piped)
+    let cache = crate::config::ParseCache::off();
+    preflight_with(root, outputs, err, &|dir, argv, diagnostics| {
+        piped(&cache, dir, argv, diagnostics)
+    })
 }
 
 /// [`dist_preflight`] through `run`.
@@ -686,6 +702,7 @@ fn preflight_with(
 /// binary it built archived under the versioned `stem` too, because every
 /// shipped engine fetches that name (`engine::release_asset`).
 fn run_cargo_dist(
+    cache: &crate::config::ParseCache,
     target: &str,
     package: &Package,
     stem: &str,
@@ -722,7 +739,7 @@ fn run_cargo_dist(
         writeln!(err, "dist: `dist` exited {code}")?;
         return Ok(ExitCode::Internal);
     }
-    if serde_json::from_str::<Value>(&fragment).is_err() {
+    if batten_facts::json::from_str::<Value>(&fragment).is_err() {
         writeln!(err, "dist: `dist build` printed no manifest")?;
         return Ok(ExitCode::Internal);
     }
@@ -739,7 +756,7 @@ fn run_cargo_dist(
             return Ok(ExitCode::Internal);
         }
     }
-    let Some((archive, built)) = stage(package, target, stem, err, run)? else {
+    let Some((archive, built)) = stage(cache, package, target, stem, err, run)? else {
         return Ok(ExitCode::Internal);
     };
     writeln!(out, "archive={}", pointer(&archive, &package.root))?;
@@ -766,7 +783,7 @@ fn run_cargo_dist(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     const TARGET: &str = "x86_64-unknown-linux-gnu";
 
     /// A package rooted in a scratch directory, its binary built when `built`.
@@ -848,12 +865,13 @@ mod tests {
 
     #[test]
     fn a_stage_archives_the_built_binary_or_says_what_is_missing() {
+        let cache = crate::config::ParseCache::off();
         let package = scratch_package("dist-stage", true);
         let stem = archive_stem("batten", "1.0.0", TARGET);
         let staged = |script: Script| {
             let mut err = Vec::new();
             let (staged, _) = scripted(script, |run| {
-                stage(&package, TARGET, &stem, &mut err, run).unwrap()
+                stage(&cache, &package, TARGET, &stem, &mut err, run).unwrap()
             });
             (staged, String::from_utf8(err).unwrap())
         };
@@ -880,7 +898,7 @@ mod tests {
         let unbuilt = scratch_package("dist-stage-unbuilt", false);
         let mut err = Vec::new();
         let (missing, _) = scripted(GREEN, |run| {
-            stage(&unbuilt, TARGET, &stem, &mut err, run).unwrap()
+            stage(&cache, &unbuilt, TARGET, &stem, &mut err, run).unwrap()
         });
         assert_eq!(missing, None);
         assert!(
@@ -915,12 +933,13 @@ mod tests {
 
     #[test]
     fn a_cargo_dist_leg_reports_its_artifacts_only_when_each_step_held() {
+        let cache = crate::config::ParseCache::off();
         let package = scratch_package("dist-cargo-dist", true);
         let stem = archive_stem("batten", "1.0.0", TARGET);
         let leg = |script: Script| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let (code, _) = scripted(script, |run| {
-                run_cargo_dist(TARGET, &package, &stem, (&mut out, &mut err), run).unwrap()
+                run_cargo_dist(&cache, TARGET, &package, &stem, (&mut out, &mut err), run).unwrap()
             });
             (code, String::from_utf8(out).unwrap())
         };
@@ -944,11 +963,20 @@ mod tests {
 
     #[test]
     fn a_build_that_held_is_staged_and_one_that_failed_is_not() {
+        let cache = crate::config::ParseCache::off();
         let package = scratch_package("dist-build", true);
         let build = |script: Script, tool: Option<BuildTool>| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let (code, _) = scripted(script, |run| {
-                build_and_stage(TARGET, &package, (tool, false), (&mut out, &mut err), run).unwrap()
+                build_and_stage(
+                    &cache,
+                    TARGET,
+                    &package,
+                    (tool, false),
+                    (&mut out, &mut err),
+                    run,
+                )
+                .unwrap()
             });
             (code, String::from_utf8(out).unwrap())
         };
@@ -1033,7 +1061,15 @@ mod tests {
         // that would take the stem request off the stem path.
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(target, true, Some(CARGO_DIST), &mut out, &mut err).unwrap(),
+            run(
+                &crate::config::ParseCache::off(),
+                target,
+                true,
+                Some(CARGO_DIST),
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Success
         );
         let said = String::from_utf8(out).unwrap();
@@ -1042,7 +1078,17 @@ mod tests {
             "{said}"
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(run(target, false, Some("no-such-builder"), &mut out, &mut err).is_err());
+        assert!(
+            run(
+                &crate::config::ParseCache::off(),
+                target,
+                false,
+                Some("no-such-builder"),
+                &mut out,
+                &mut err
+            )
+            .is_err()
+        );
     }
 
     fn metadata(packages: &Value) -> Value {
@@ -1052,7 +1098,7 @@ mod tests {
             .iter()
             .map(|package| package["id"].clone())
             .collect();
-        serde_json::json!({
+        batten_facts::json::json!({
             "packages": packages,
             "workspace_members": members,
             "workspace_root": "/w",
@@ -1063,10 +1109,10 @@ mod tests {
     fn crate_with(name: &str, version: &str, bins: &[&str]) -> Value {
         let mut targets: Vec<Value> = bins
             .iter()
-            .map(|bin| serde_json::json!({"kind": ["bin"], "name": bin}))
+            .map(|bin| batten_facts::json::json!({"kind": ["bin"], "name": bin}))
             .collect();
-        targets.push(serde_json::json!({"kind": ["lib"], "name": name}));
-        serde_json::json!({
+        targets.push(batten_facts::json::json!({"kind": ["lib"], "name": name}));
+        batten_facts::json::json!({
             "id": format!("{name} {version} (path+file:///w/{name})"),
             "name": name,
             "version": version,
@@ -1312,7 +1358,7 @@ mod tests {
 
     #[test]
     fn the_package_version_and_binary_come_from_the_workspace() {
-        let found = package(&metadata(&serde_json::json!([crate_with(
+        let found = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &["widget"]
@@ -1327,7 +1373,7 @@ mod tests {
 
     #[test]
     fn a_package_with_no_version_is_refused_rather_than_named_empty() {
-        let refused = package(&metadata(&serde_json::json!([crate_with(
+        let refused = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "",
             &["widget"]
@@ -1338,7 +1384,7 @@ mod tests {
 
     #[test]
     fn a_workspace_with_two_binaries_is_refused_rather_than_guessed() {
-        let refused = package(&metadata(&serde_json::json!([crate_with(
+        let refused = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &["widget", "helper"]
@@ -1349,7 +1395,7 @@ mod tests {
 
     #[test]
     fn a_workspace_with_no_binary_is_refused() {
-        let refused = package(&metadata(&serde_json::json!([crate_with(
+        let refused = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &[]
@@ -1360,7 +1406,7 @@ mod tests {
 
     #[test]
     fn a_dependency_s_binary_is_not_the_workspace_s() {
-        let mut document = metadata(&serde_json::json!([crate_with(
+        let mut document = metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &["widget"]

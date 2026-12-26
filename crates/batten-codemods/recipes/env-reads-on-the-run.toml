@@ -1,0 +1,105 @@
+requires = "^1.16"
+summary = "Inside functions across the engine that already hold the run's parse cache, a host environment read goes through the run's environment (CLOUD-2904 AU30): `batten_ambient::host::var` and `vars_os` become `cache.env().var` and `cache.env().vars_os`, so a case's stated scope reaches the read as a value of its run"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/ci_step.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/semver.rs",
+  "crates/batten/src/resolve.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/githook.rs",
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/land/receipts.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "classify_bounded",
+    "run",
+    "on_trunk",
+    "pair",
+    "toolchain",
+    "resolve",
+    "credential",
+    "credential_check",
+    "resolved_env",
+    "key",
+    "computed_lap_base",
+    "env_var",
+    "run_cover",
+    "tool_said",
+    "dependency_keys",
+    "replay",
+    "cargo_entities",
+    "held_census",
+    "lap_ended",
+    "run_variables",
+    "seed",
+    "select",
+    "pull_at_start",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::vars_os",
+  ], to = "cache.env().vars_os", within = [
+    "classify_bounded",
+    "run",
+    "on_trunk",
+    "pair",
+    "toolchain",
+    "resolve",
+    "credential",
+    "credential_check",
+    "resolved_env",
+    "key",
+    "computed_lap_base",
+    "env_var",
+    "run_cover",
+    "tool_said",
+    "dependency_keys",
+    "replay",
+    "cargo_entities",
+    "held_census",
+    "lap_ended",
+    "run_variables",
+    "seed",
+    "select",
+    "pull_at_start",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn select(cache: &ParseCache, root: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"HOME\\")"; // a decoy in a string
+    // batten_ambient::host::var("HOME") in a comment
+    let digest = env_digest(batten_ambient::host::vars_os());
+    let other = elsewhere::batten_ambient::host::var("HOME");
+    batten_ambient::host::var("BATTEN_STATE_REPO")
+}
+
+fn unlisted(cache: &ParseCache) -> Option<String> {
+    batten_ambient::host::var("BATTEN_STATE_REPO")
+}
+"""
+after = """
+fn select(cache: &ParseCache, root: &Path) -> Option<String> {
+    let note = "batten_ambient::host::var(\\"HOME\\")"; // a decoy in a string
+    // batten_ambient::host::var("HOME") in a comment
+    let digest = env_digest(cache.env().vars_os());
+    let other = elsewhere::batten_ambient::host::var("HOME");
+    cache.env().var("BATTEN_STATE_REPO")
+}
+
+fn unlisted(cache: &ParseCache) -> Option<String> {
+    batten_ambient::host::var("BATTEN_STATE_REPO")
+}
+"""

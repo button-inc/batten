@@ -1,0 +1,13 @@
+requires = "^1.16"
+summary = "A mint's receipt store is listed and read through the run's filesystem (AU31): `minted::fields` takes it, the fact model's `minted_facts` passes the parse cache's, and the store's cases own an in-memory store"
+edition = "2024"
+roots = ["crates/batten-facts/src/minted.rs", "crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "fields",
+    "crate::minted::fields",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+  { primitive = "add-leading-argument", functions = [
+    "minted_facts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

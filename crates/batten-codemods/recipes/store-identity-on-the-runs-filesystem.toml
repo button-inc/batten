@@ -1,0 +1,19 @@
+requires = "^1.16"
+summary = "The findings store's identity record, the repository's marker, the state-root scan and address resolution read and write through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/store.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_record",
+    "write_record",
+    "write_marker",
+    "refresh_marker",
+    "read_marker",
+    "scan_stores",
+    "resolve",
+    "commit",
+    "resolve_address",
+    "adopt_in",
+    "run_adopt",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

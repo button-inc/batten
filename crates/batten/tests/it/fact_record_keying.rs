@@ -73,12 +73,12 @@ fn fixture(name: &str, key: &str, max_age: Option<u64>) -> PathBuf {
              kind = \"receipt\"\nscope = \"mediated_call\"\nseverity = \"deny\"\n\
              pattern = \"gh pr ready\"\nchecks = [\"keyed\"]\nkey = \"{key}\"\n{aged}\
              reason = \"run the declared command\"\n",
-            command = serde_json::to_string(COMMAND).expect("a command is encodable"),
+            command = batten_facts::json::to_string(COMMAND).expect("a command is encodable"),
         ),
     );
     // `git_in` blanks global and system config for CLOUD-282's reason: a
     // contributor's own git settings must not be able to change a verdict here.
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     commit(&dir, "the first commit");
     dir
 }
@@ -90,9 +90,9 @@ fn commit(dir: &Path, subject: &str) {
 /// Mint the record the way a session does: a `PostToolUse` envelope carrying the
 /// declared command and the buffer the host handed back.
 fn record(dir: &Path, stdout_bytes: &str) -> Output {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "sess-keying",
+        "session_id": common::session_id("sess-keying"),
         "cwd": "/repo",
         "tool_name": "Bash",
         "tool_input": {"command": COMMAND},
@@ -107,7 +107,7 @@ fn record(dir: &Path, stdout_bytes: &str) -> Output {
 
 /// Read it: the call the receipt row judges.
 fn ready(dir: &Path) -> Output {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr ready 999"},
@@ -214,7 +214,7 @@ fn a_branch_keyed_record_does_not_follow_the_checkout_onto_another_branch() {
     assert_eq!(record(&dir, "[]").status.code(), Some(0));
     allowed(&ready(&dir));
 
-    git_in(&dir, &["checkout", "-q", "-b", "claude/somewhere-else"]);
+    crate::common::branch_here(&dir, "claude/somewhere-else");
     denied(&ready(&dir));
 }
 
@@ -274,7 +274,7 @@ fn a_named_keying_over_an_agent_sourced_fact_is_refused_at_load_not_at_decision(
     // nothing.
     let dir = fixture("fact-keying-named", "head", None);
     let path = dir.join("batten.toml");
-    let text = std::fs::read_to_string(&path).expect("read the fixture config");
+    let text = batten::fsio::stream::source_text(&path).expect("read the fixture config");
     std::fs::write(
         &path,
         text.replace("key = \"head\"", "key = \"named\"\nkey_from = \"input-id\""),
@@ -290,8 +290,8 @@ fn a_named_keying_over_an_agent_sourced_fact_is_refused_at_load_not_at_decision(
     // The deny is the decision document on this host, so the reason is its
     // `permissionDecisionReason` field; parsed, because the raw JSON escapes
     // the quotes this asserts on.
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the deny is one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the deny is one JSON document");
     let reason = document["hookSpecificOutput"]["permissionDecisionReason"]
         .as_str()
         .expect("the document carries a reason")

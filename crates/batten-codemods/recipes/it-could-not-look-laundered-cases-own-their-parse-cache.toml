@@ -1,0 +1,9 @@
+requires = "^1.3"
+summary = "Each case in crates/batten/tests/it/could_not_look_laundered.rs owns a fresh parse cache (AU26, AU31): the engine readers it calls take the run's cache, so every call hands them its own"
+edition = "2024"
+roots = ["crates/batten/tests/it/could_not_look_laundered.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "rules::run_static",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

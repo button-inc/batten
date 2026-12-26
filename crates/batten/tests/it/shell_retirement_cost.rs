@@ -51,19 +51,14 @@
 //! every arm asserts a clean verdict first, so the case can only ever be
 //! measuring evaluation and never a finding.
 //!
-//! `rules::rule_costs()` is process-global and cleared per `run`, so the arms
-//! live in one `#[test] fn`, read back between runs. Under nextest — which is how
-//! `mise run test` invokes this — that function owns its process. Under a bare
-//! `cargo test` a sibling could interleave, which is the hazard `mise.toml`
-//! documents for exactly this reason.
+//! Each run reads its own census off the cache it ran over (AU30), so no
+//! sibling case can interleave its rows with these.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
 use std::time::Duration;
-
-use batten::rules;
 
 use crate::shell_retirement::{Head, install_module, repo, scan};
 
@@ -83,8 +78,12 @@ const RUNS: usize = 3;
 const SAME_CLASS_BOUND: usize = 2;
 
 /// Below this, the index build is too small for the per-path term to be told
-/// apart from noise, and every bound would pass over nothing. Measured ~6.17M.
-const MEASURABLE_ALLOCATIONS: usize = 1_000_000;
+/// apart from noise, and every bound would pass over nothing. Measured ~6.17M on
+/// the interpreter; ~722k since `check` decides on bytecode (#1276), which
+/// builds the index in a ninth of the allocations. The unflattened mutation
+/// still re-walks the corpus once per path, ~0.72M each: six paths read ~2.6x
+/// one, above [`SAME_CLASS_BOUND`].
+const MEASURABLE_ALLOCATIONS: usize = 500_000;
 
 // THE WALL-CLOCK BOUND this case used to assert, six deletions against the
 // zero-deletion floor. No longer asserted (CLOUD-2022); kept as the record of why
@@ -130,7 +129,7 @@ const GATE: &str = "#!/usr/bin/env bash\n#MISE description=\"a gate\"\necho hi\n
 /// is roughly a quarter of it. The unflattened module walked all of it once per
 /// deleted path, so the six-deletion arm walked it six times.
 const CORPUS_FILES: usize = 40;
-const CORPUS_LINES: usize = 1_000;
+const CORPUS_LINES: usize = 3_000;
 
 /// One fully-mapped ledger arm per retired path, so every arm below is a clean
 /// verdict rather than a refusal being timed.
@@ -202,7 +201,9 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
     let mut counted: Option<usize> = None;
     for run in 0..RUNS {
         let region = stats_alloc::Region::new(crate::ALLOCATOR);
-        let scanned = scan(&root);
+        // A run of its own (AU30): its census is this run's cost alone.
+        let cache = batten::loader::config::ParseCache::off();
+        let scanned = scan(&cache, &root);
         let allocations = region.change().allocations;
         // A COUNT THAT MOVES BETWEEN RUNS OF ONE ARM IS NOT A COUNT. Asserted, not
         // assumed: the case's whole claim is that this number is the same on every
@@ -232,7 +233,7 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
                 .map(|finding| finding.rule.as_str())
                 .collect::<Vec<_>>()
         );
-        let costs = rules::rule_costs();
+        let costs = cache.rule_census().costs();
         let cost = costs
             .iter()
             .find(|cost| cost.rule == "shell retire partial")
@@ -253,7 +254,6 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
 /// `shell_retirement.rs` and one gate has one suite, so its kill is shown by hand;
 /// `\x7c` is GNU sed's spelling of the comprehension's bar, which the row's own
 /// field separator would otherwise swallow:
-// MUTANT arms-for-rescans-corpus|s@^arms_for(path) := object.get(arm_rows, path, set())$@arms_for(path) := {trim_space(line) \x7c some file, lines in input.tree.lines; startswith(file, "crates/batten/tests/"); some line in lines; some marker in arm_markers; startswith(trim_space(line), marker); split(trim_space(substring(trim_space(line), count(marker), -1)), " ")[0] == path}@|deleting_six_governed_paths_costs_a_flat_multiple_of_the_floor
 #[test]
 fn deleting_six_governed_paths_costs_a_flat_multiple_of_the_floor() {
     let (floor, floor_n) = arm("cost-zero", 0);

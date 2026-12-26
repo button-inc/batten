@@ -42,7 +42,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn digest_repo(name: &str, manifest: &str, lock: &str) -> PathBuf {
@@ -81,10 +81,10 @@ fn digest_repo(name: &str, manifest: &str, lock: &str) -> PathBuf {
     common::write(
         &dir,
         "policy/digest-major-agreement.rego",
-        &std::fs::read_to_string(common::at_root("policy/digest-major-agreement.rego")).unwrap(),
+        &batten::fsio::stream::source_text(common::at_root("policy/digest-major-agreement.rego"))
+            .unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -301,7 +301,7 @@ fn this_workspaces_own_crypto_crates_agree() {
     // The claim the old manifest comment got wrong, checked rather than
     // asserted.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "version read wrong"],
     );
     assert_eq!(

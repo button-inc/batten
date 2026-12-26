@@ -1,0 +1,52 @@
+requires = "^1.16"
+summary = "The MCP spawn-ledger cases own a fresh in-memory filesystem (AU31): the bench seeds the ledger into the store the case binds and every read goes through it, while the git repository the ledger sits in stays real"
+edition = "2024"
+roots = ["crates/batten/src/mcp.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "the_record_carries_five_fields",
+    "a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling",
+    "only_a_launch_inside_the_window_is_a_sibling",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "add-leading-argument", functions = [
+    "ledger_bench",
+  ], param = "files: &crate::fsio::files::Memory", arg = "files", test_arg = "&files" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "the_record_carries_five_fields",
+    "a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling",
+    "only_a_launch_inside_the_window_is_a_sibling",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn ledger_bench(name: &str, lines: &str) -> PathBuf {
+    crate::scratch::scratch(name)
+}
+#[test]
+fn the_record_carries_five_fields() {
+    let root = ledger_bench("mcp-record-fields", "");
+    let note = "crate::fsio::files::Disk"; // a decoy in a string
+    spawn_record(&crate::fsio::files::Disk, &root, "serena", 1, 2);
+}
+#[test]
+fn the_sibling_count_reads_the_ledger_through_the_runs_filesystem() {
+    assert_eq!(siblings_within(&crate::fsio::files::Disk, &ledger, now), 0);
+}
+"""
+after = """
+fn ledger_bench(files: &crate::fsio::files::Memory, name: &str, lines: &str) -> PathBuf {
+    crate::scratch::scratch(name)
+}
+#[test]
+fn the_record_carries_five_fields() {
+    let files = crate::fsio::files::Memory::new();
+    let root = ledger_bench(&files, "mcp-record-fields", "");
+    let note = "crate::fsio::files::Disk"; // a decoy in a string
+    spawn_record(&files, &root, "serena", 1, 2);
+}
+#[test]
+fn the_sibling_count_reads_the_ledger_through_the_runs_filesystem() {
+    assert_eq!(siblings_within(&crate::fsio::files::Disk, &ledger, now), 0);
+}
+"""

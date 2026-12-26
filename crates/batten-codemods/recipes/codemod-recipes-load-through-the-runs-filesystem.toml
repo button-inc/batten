@@ -1,0 +1,18 @@
+requires = "^1.16"
+summary = "A repository's recipes are read and run through the run's filesystem (AU31): `codemod_recipe::available` and `run_available` take it; `batten codemod` and `doctor` pass the parse cache's"
+edition = "2024"
+roots = [
+  "crates/batten/src/codemod_recipe.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "available",
+    "run_available",
+    "codemod_recipe::available",
+    "codemod_recipe::run_available",
+    "crate::codemod_recipe::available",
+    "crate::codemod_recipe::run_available",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+]

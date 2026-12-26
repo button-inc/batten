@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "The lap record's writers take the run's filesystem: a wait entry, a lap line and the one append beneath them (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/recorder.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "append_lap",
+    "record_wait_entry",
+    "record_lap_line",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

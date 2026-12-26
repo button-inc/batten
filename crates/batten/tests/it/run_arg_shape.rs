@@ -13,7 +13,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate id the module declares, not the `[[rule]]` id.
 const DROPPED: &str = "task read unseen";
@@ -48,14 +49,13 @@ fn repo(name: &str, mise_toml: &str) -> PathBuf {
 /// `line_sources` reads TRACKED paths, so an uncommitted `mise.toml` is invisible
 /// to the engine and every refusal case would pass vacuously.
 fn commit(root: &Path) {
-    common::git_in(root, &["add", "-A"]);
-    common::git_in(root, &["commit", "--quiet", "-m", "fixture"]);
+    crate::common::commit_all(root, "fixture");
 }
 
 /// The committed row's shape, `line_sources` included: without it the module
 /// reads no lines and refuses nothing.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "task read dropped",
         "kind": "policy",
         "scope": "tree",
@@ -69,6 +69,7 @@ fn row() -> Rule {
 fn verdicts(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

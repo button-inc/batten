@@ -161,17 +161,22 @@ enum Dispatch {
 /// review unjudged rather than refusing a branch over an environment nobody can
 /// see. `serde_json` rather than a substring scan, so a `"ready": false` beside
 /// a `"nextSteps"` mentioning the word cannot read as true.
-fn ready(root: &Path, row: &crate::facts::ReviewQuery) -> bool {
-    let Some((code, stdout)) = crate::exec::piped(root, Path::new(&row.runner), &row.probe, "")
+fn ready(cache: &crate::config::ParseCache, root: &Path, row: &crate::facts::ReviewQuery) -> bool {
+    let Some((code, stdout)) =
+        crate::exec::piped(cache, root, Path::new(&row.runner), &row.probe, "")
     else {
         return false;
     };
     if code != 0 {
         return false;
     }
-    serde_json::from_str::<serde_json::Value>(&stdout)
+    batten_facts::json::from_str::<batten_facts::json::Value>(&stdout)
         .ok()
-        .and_then(|value| value.get("ready").and_then(serde_json::Value::as_bool))
+        .and_then(|value| {
+            value
+                .get("ready")
+                .and_then(batten_facts::json::Value::as_bool)
+        })
         .unwrap_or(false)
 }
 
@@ -223,8 +228,8 @@ pub fn prompt(id: &str) -> Option<(&'static str, String)> {
 /// fact may refuse on. A file present with no findings means it ran and pointed
 /// at nothing.
 #[must_use]
-pub fn read(path: &Path) -> Look<Vec<Finding>> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+pub fn read(cache: &crate::config::ParseCache, path: &Path) -> Look<Vec<Finding>> {
+    let Ok(text) = cache.files().source_text(path) else {
         return Look::IsNot;
     };
     let mut findings = Vec::new();
@@ -262,13 +267,14 @@ pub fn read(path: &Path) -> Look<Vec<Finding>> {
 /// never happened.
 #[must_use]
 pub fn resolve(
+    cache: &crate::config::ParseCache,
     root: &Path,
     declared: &[crate::facts::ReviewQuery],
 ) -> Look<BTreeMap<String, Record>> {
     if declared.is_empty() {
         return Look::IsNot;
     }
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Look::CouldNotLook;
     };
     let mut found = BTreeMap::new();
@@ -283,13 +289,13 @@ pub fn resolve(
         let Some(subject_path) = row.path.as_deref() else {
             continue;
         };
-        let Ok(bytes) = std::fs::read(root.join(subject_path)) else {
+        let Ok(digested) = crate::tools::digest_file(root.join(subject_path)) else {
             // COULD NOT READ THE SUBJECT is could-not-look, and it must not
             // dispatch: a review keyed to bytes nobody could read would be a
             // record about a subject that does not exist.
             continue;
         };
-        let subject = digest(&bytes);
+        let subject = digested;
         let path = record_path(&git_dir, &row.id, &prompt_digest, &subject);
         // SPAWN ON MISS, READ ON HIT. The dispatch is the engine's rather than a
         // call somebody has to remember, which is the whole difference from a
@@ -297,8 +303,8 @@ pub fn resolve(
         // `validator-verdict-clean` reads a record nothing ever writes
         // (CLOUD-1265). A hit costs a file read, so the agent runs once per
         // unique subject and every later landing lap is free.
-        if matches!(read(&path), Look::IsNot)
-            && dispatch(root, row, &path, &subject) == Dispatch::NoRunner
+        if matches!(read(cache, &path), Look::IsNot)
+            && dispatch(cache, root, row, &path, &subject) == Dispatch::NoRunner
         {
             // COULD NOT LOOK, FOR THE WHOLE FACT rather than for this row.
             // `input.tree.review` is `null` and every gate over it goes quiet,
@@ -308,7 +314,7 @@ pub fn resolve(
             // skipped", which is a different and false claim.
             return Look::CouldNotLook;
         }
-        let Look::Is(findings) = read(&path) else {
+        let Look::Is(findings) = read(cache, &path) else {
             continue;
         };
         found.insert(
@@ -342,6 +348,7 @@ pub fn resolve(
 /// never inferred from a stream that failed to parse**, and here the stakes are
 /// the whole gate rather than one finding.
 fn dispatch(
+    cache: &crate::config::ParseCache,
     root: &Path,
     row: &crate::facts::ReviewQuery,
     path: &Path,
@@ -402,7 +409,7 @@ fn dispatch(
     // batten's customers run reports `ready` alongside `node`, `npm`, `codex` and
     // `auth`, with `nextSteps` attached. An undeclared probe skips this entirely,
     // so a row that says nothing is judged exactly as before.
-    if !row.probe.is_empty() && !ready(root, row) {
+    if !row.probe.is_empty() && !ready(cache, root, row) {
         return Dispatch::NoRunner;
     }
     // THE PROMPT GOES DOWN THE CHANNEL THE RUNNER ACTUALLY READS. A runner that
@@ -416,7 +423,8 @@ fn dispatch(
             String::new()
         }
     };
-    let Some((code, stdout)) = crate::exec::piped(root, Path::new(&row.runner), &args, &stdin)
+    let Some((code, stdout)) =
+        crate::exec::piped(cache, root, Path::new(&row.runner), &args, &stdin)
     else {
         return Dispatch::NoRunner;
     };
@@ -439,11 +447,11 @@ fn dispatch(
     // failed dispatch.
     let body = pointers_in(&stdout).unwrap_or_default();
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && cache.files().create_dir_all(parent).is_err()
     {
         return Dispatch::Failed;
     }
-    let _ = crate::durable::replace(path, body);
+    let _ = cache.files().replace(path, body.as_bytes());
     Dispatch::Ran
 }
 
@@ -496,11 +504,16 @@ fn pointers_in(stdout: &str) -> Option<String> {
 /// self-assembled payload came back green three times against text in a local
 /// file, once under an id no row carried.
 #[must_use]
-pub fn for_body(root: &Path, row: &crate::facts::ReviewQuery, body: &str) -> Look<Vec<Finding>> {
+pub fn for_body(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &crate::facts::ReviewQuery,
+    body: &str,
+) -> Look<Vec<Finding>> {
     let Some((_, prompt_digest)) = prompt(&row.prompt) else {
         return Look::CouldNotLook;
     };
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Look::CouldNotLook;
     };
     let subject = digest(body.as_bytes());
@@ -508,10 +521,54 @@ pub fn for_body(root: &Path, row: &crate::facts::ReviewQuery, body: &str) -> Loo
     // SPAWN ON MISS, READ ON HIT, and NoRunner stays could-not-look — the same
     // three answers the tree surface gives, because a machine with no reviewer
     // installed cannot be asked whether it reviewed.
-    if matches!(read(&path), Look::IsNot)
-        && dispatch(root, row, &path, &subject) == Dispatch::NoRunner
+    if matches!(read(cache, &path), Look::IsNot)
+        && dispatch(cache, root, row, &path, &subject) == Dispatch::NoRunner
     {
         return Look::CouldNotLook;
     }
-    read(&path)
+    read(cache, &path)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A REVIEW STORE IS FOUND UNDER THE RUN'S CEILING (26 Dec, ring CH1,
+    /// CLOUD-2904): the store directory a review reads is the one the run's
+    /// own environment finds.
+    ///
+    /// Fails by: `resolve` handing git the process slot instead of the run's
+    /// `cache.env()` — the fenced run then finds another repository's store
+    /// and answers from it.
+    #[test]
+    fn a_review_store_is_found_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("review-store-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let row: crate::facts::ReviewQuery =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": "r", "prompt": "p", "runner": "x", "version": "1", "subject": "s",
+            }))
+            .unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let run = |env: batten_ambient::host::HostEnv| {
+            let cache = crate::config::ParseCache::off().with_host_env(env);
+            resolve(&cache, &nested, std::slice::from_ref(&row))
+        };
+        assert!(
+            !matches!(run(open), Look::CouldNotLook),
+            "the premise: an unfenced run finds the store"
+        );
+        assert!(
+            matches!(run(fenced), Look::CouldNotLook),
+            "the run's own ceiling fences the repository"
+        );
+    }
 }

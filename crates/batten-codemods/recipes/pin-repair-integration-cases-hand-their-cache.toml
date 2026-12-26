@@ -1,0 +1,41 @@
+requires = "^1.18"
+summary = "The integration cases of the toolchain pin's repair (AU30): each case calling a spawn the run's parse cache now reaches hands it a fresh cache of its own, never the process's"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/lap_corpus.rs",
+  "crates/batten/tests/it/process_group.rs",
+  "crates/batten/tests/it/step_graph.rs",
+  "crates/batten/tests/it/symbols.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "corpus::spawn_runner",
+    "batten::exec::run_owned_received",
+    "batten::exec::run_in_within",
+    "batten::rules::symbols_launcher",
+  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_case() {
+    let note = "batten::rules::symbols_launcher(&root)"; // a decoy in a string
+    // batten::rules::symbols_launcher(&root) in a comment
+    let _ = gate.symbols_launcher(&root);
+    let _ = other::symbols_launcher(&root);
+    let launcher = batten::rules::symbols_launcher(&root);
+    let said = corpus::spawn_runner(&root, &runner, &ids);
+}
+"""
+after = """
+#[test]
+fn a_case() {
+    let note = "batten::rules::symbols_launcher(&root)"; // a decoy in a string
+    // batten::rules::symbols_launcher(&root) in a comment
+    let _ = gate.symbols_launcher(&root);
+    let _ = other::symbols_launcher(&root);
+    let launcher = batten::rules::symbols_launcher(&batten::loader::config::ParseCache::off(), &root);
+    let said = corpus::spawn_runner(&batten::loader::config::ParseCache::off(), &root, &runner, &ids);
+}
+"""

@@ -1,0 +1,55 @@
+requires = "^1.22"
+summary = "The reclaim report's git directory is read under an environment handed in; every reader holding the run hands `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/reclaim.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "git_dir",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "git_dir",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_note_in",
+    "run_record_boot",
+    "read_boundary",
+    "run_report_once",
+    "run_tally",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn git_dir() -> Option<PathBuf> {
+    let note = "git_dir()";
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), Path::new(".")).ok()
+}
+fn run_tally(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+    git_dir()
+}
+fn elsewhere() -> Option<PathBuf> {
+    git_dir()
+}
+"""
+after = """
+fn git_dir(env: &batten_ambient::host::HostEnv) -> Option<PathBuf> {
+    let note = "git_dir()";
+    crate::git::store_git_dir(env, Path::new(".")).ok()
+}
+fn run_tally(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+    git_dir(&cache.env())
+}
+fn elsewhere() -> Option<PathBuf> {
+    git_dir(&batten_ambient::host::current().unwrap_or_default())
+}
+"""

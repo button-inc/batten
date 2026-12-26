@@ -44,19 +44,19 @@
 
 // The one sanctioned place to write to a stream: this target IS a binary
 // boundary, exactly as `main.rs` is, and its whole output is the report.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::path::Path;
 
 fn main() -> std::process::ExitCode {
+    let cache = batten::loader::config::ParseCache::process();
     // `.` rather than a resolved toplevel: the task layer runs a task from the
     // repository root, and `acquire` canonicalises before it resolves anything
     // against it. A second repository-root resolver is the defect CLOUD-824
     // records one layer over, where a launcher asking git for `--show-toplevel`
     // disagreed with the engine asking for the common dir.
-    match batten::perf::acquire(Path::new(".")) {
+    match batten::perf::acquire(cache, Path::new(".")) {
         Ok(sweep) => {
-            print!("{sweep}");
+            _ = write!(batten::exec::stdout(), "{sweep}");
             std::process::ExitCode::SUCCESS
         }
         // COULD NOT LOOK, in the `::error::` shape the workflow annotates, and
@@ -65,7 +65,7 @@ fn main() -> std::process::ExitCode {
         // CLOUD-1208 hit twice in one session — once publishing a residue-free
         // suite, once a null of 0.750.
         Err(reason) => {
-            eprintln!("::error:: {reason}");
+            _ = writeln!(batten::exec::stderr(), "::error:: {reason}");
             std::process::ExitCode::FAILURE
         }
     }

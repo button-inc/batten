@@ -1,0 +1,16 @@
+requires = "^1.16"
+summary = "land's lap-record writers take the run's filesystem and hand it to the recorder's append (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "append",
+    "record",
+    "record_disk",
+    "record_line",
+    "record_lines",
+    "record_wait",
+    "crate::recorder::append_lap",
+    "crate::recorder::record_wait_entry",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

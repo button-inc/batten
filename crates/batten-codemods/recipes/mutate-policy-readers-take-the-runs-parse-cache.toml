@@ -1,0 +1,11 @@
+requires = "^1.3"
+summary = "The sweep's policy readers take the run's parse cache (AU26, AU31): `registered_modules` resolves through it rather than `ParseCache::process()`, and every call of `policy::case` and `policy_rule_verdict` hands it down"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "registered_modules",
+    "crate::policy::case",
+    "crate::policy::policy_rule_verdict",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

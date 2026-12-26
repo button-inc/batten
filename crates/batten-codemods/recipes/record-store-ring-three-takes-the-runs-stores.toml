@@ -1,0 +1,115 @@
+requires = "^1.16"
+summary = "the record store's next callers take where the run keeps its unit stores (AU31); a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "export_now",
+    "receipts::export_now",
+    "crate::land::receipts::export_now",
+    "held_took",
+    "put_pass_took",
+    "super::put_pass_took",
+    "local_head_validity",
+    "read_key",
+    "record_pass",
+    "answer_red",
+    "chain_terminates",
+    "admission::issue",
+    "crate::admission::issue",
+    "batten::admission::issue",
+    "claim::mint",
+    "crate::claim::mint",
+    "batten::claim::mint",
+    "claim::adopt",
+    "crate::claim::adopt",
+    "batten::claim::adopt",
+    "claim::release",
+    "crate::claim::release",
+    "batten::claim::release",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "open_units",
+    "record::open_units",
+    "crate::record::open_units",
+    "open_units_to_read",
+    "crate::record::open_units_to_read",
+    "run_receipt",
+    "retain_local",
+    "admission::load",
+    "admission::consume",
+    "crate::admission::load",
+    "crate::admission::consume",
+    "receipt_read",
+    "receipt_write",
+    "record_write",
+    "record_at",
+    "closed_records",
+    "slot_read",
+    "slot_write",
+    "local_head_validity",
+    "read_key",
+    "record_pass",
+    "answer_red",
+    "export_now",
+    "crate::land::receipts::export_now",
+    "crate::land::receipts::export_soon",
+    "load_slot",
+    "file_slot",
+    "claim::mint",
+    "claim::adopt",
+    "admission::issue",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "run",
+    "run_override_spend",
+    "retain_at_entry",
+    "run_record",
+    "head_validity",
+    "record_at_start",
+    "record_close",
+    "answer_for",
+    "base_answer",
+    "check",
+    "record_as",
+    "answer_hit",
+    "run_cover",
+    "graph_phase",
+    "claim_check_judged",
+    "run_override_request",
+    "verdicts",
+    "run_step_once",
+    "answered",
+    "run_graph_over",
+    "answered_in_process",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn answer_red(step: &str, key: &str) -> Option<String> {
+    receipt_read(stores, Path::new("."), step, key)
+}
+fn check(cache: &ParseCache, step: &str) -> Option<String> {
+    let note = "answer_red(step, key)"; // a decoy in a string
+    record_at(stores, Path::new("."), step);
+    answer_red(step, "k")
+}
+fn other(step: &str) -> Option<String> {
+    replay::answer_red(step, "k") // a longer path names another function
+}
+"""
+after = """
+fn answer_red(stores: &dyn batten_facts::unit_store::Stores, step: &str, key: &str) -> Option<String> {
+    receipt_read(stores, Path::new("."), step, key)
+}
+fn check(cache: &ParseCache, step: &str) -> Option<String> {
+    let note = "answer_red(step, key)"; // a decoy in a string
+    record_at(cache.stores(), Path::new("."), step);
+    answer_red(cache.stores(), step, "k")
+}
+fn other(step: &str) -> Option<String> {
+    replay::answer_red(step, "k") // a longer path names another function
+}
+"""

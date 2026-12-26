@@ -1,0 +1,43 @@
+requires = "^1.18"
+summary = "The seventh ring of the toolchain pin's repair (AU30) inside mcp: an MCP server's wiring, whose credential resolves through the pinned toolchain, takes the run's parse cache; its callers in other files hand on the cache their own run holds"
+edition = "2024"
+roots = [
+  "crates/batten/src/mcp.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "wiring",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn wiring(files: &dyn Files, source: &str) -> Result<u8> {
+    let note = "wiring(files, source)"; // a decoy in a string
+    // wiring(files, source) in a comment
+    let _ = hook.wiring();
+    credential(cache, files, source)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = wiring(&files, "srv");
+    }
+}
+"""
+after = """
+pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, source: &str) -> Result<u8> {
+    let note = "wiring(files, source)"; // a decoy in a string
+    // wiring(files, source) in a comment
+    let _ = hook.wiring();
+    credential(cache, files, source)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = wiring(&crate::config::ParseCache::off(), &files, "srv");
+    }
+}
+"""

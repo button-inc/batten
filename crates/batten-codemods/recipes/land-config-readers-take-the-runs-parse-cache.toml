@@ -1,0 +1,11 @@
+requires = "^1.3"
+summary = "The land module's readers of the config loader's convenience functions take the run's parse cache (AU26, AU31) and hand it down; their cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "generated_commands",
+    "red_head_owed",
+    "requires_line",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

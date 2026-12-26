@@ -1,0 +1,70 @@
+requires = "^1.22"
+summary = "Callers of the five readers in other modules hand `&cache.env()` where they hold the run (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = [
+  "crates/batten/src/directive_journal.rs",
+  "crates/batten/src/attribution.rs",
+  "crates/batten/src/commit.rs",
+  "crates/batten/src/since.rs",
+  "crates/batten/src/contract.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::directive_journal::directives_owed",
+    "directive_journal::directives_owed",
+    "attribution::read_range",
+    "crate::attribution::read_range",
+    "commit::read_range",
+    "crate::commit::read_range",
+    "contract::surface",
+    "crate::contract::surface",
+    "since::chosen",
+    "crate::since::chosen",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::directive_journal::directives_owed",
+    "directive_journal::directives_owed",
+    "attribution::read_range",
+    "crate::attribution::read_range",
+    "commit::read_range",
+    "crate::commit::read_range",
+    "contract::surface",
+    "crate::contract::surface",
+    "since::chosen",
+    "crate::since::chosen",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "call_document_wanting",
+    "run_attribution_check",
+    "run_commit_check",
+    "report_contract_drift",
+    "narrow_to_change",
+    "run_test_replay",
+    "mutate_incremental",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_commit_check(cache: &crate::config::ParseCache, dir: &Path) -> Option<String> {
+    let note = "commit::read_range(dir)";
+    commit::read_range(dir)
+}
+fn elsewhere(dir: &Path) -> Option<String> {
+    commit::read_range(dir)
+}
+"""
+after = """
+fn run_commit_check(cache: &crate::config::ParseCache, dir: &Path) -> Option<String> {
+    let note = "commit::read_range(dir)";
+    commit::read_range(&cache.env(), dir)
+}
+fn elsewhere(dir: &Path) -> Option<String> {
+    commit::read_range(&batten_ambient::host::current().unwrap_or_default(), dir)
+}
+"""

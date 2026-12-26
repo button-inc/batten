@@ -322,8 +322,9 @@ fn a_config_change_beyond_the_engine_line_is_failure() {
 fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
     // THE RUNNING VERSION, because every load checks the pin against the
     // binary's own version first, and a pin naming another release is an
-    // engine install this case is not about.
-    let version = env!("CARGO_PKG_VERSION");
+    // engine install this case is not about. The ENGINE's version, prerelease
+    // included, never the package's: a branch build reports `-dev…`.
+    let version = batten::ENGINE_VERSION;
     let repo = common::Fixture::new("release-path-inherited")
         .config(&format!(
             "version = 1\nengine = {{ release = \"v{version}\" }}\n"
@@ -345,9 +346,7 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
             "https://github.com/acme/widgets.git",
         ],
     );
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&repo).trim().to_owned();
     let forge = common::scratch("release-path-forge");
     common::write(
         &forge,
@@ -355,19 +354,21 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
         "HTTP/2 201\ncontent-type: application/json\n\n{\"state\":\"success\"}\n",
     );
     common::write(&forge, "routes", "/statuses/\tstatus\n");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "path", &head, "--post"])
-        .output()
+        .streamed_output()
         .expect("run release path");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     assert!(common::stdout(&output).contains("release path: success"));
-    let asked = std::fs::read_to_string(forge.join("status.request")).expect("a status post");
-    let asked: serde_json::Value = serde_json::from_str(&asked).expect("a JSON body");
+    let asked =
+        batten::fsio::stream::source_text(forge.join("status.request")).expect("a status post");
+    let asked: batten_facts::json::Value =
+        batten_facts::json::from_str(&asked).expect("a JSON body");
     assert_eq!(asked["state"], "success");
     assert_eq!(asked["context"], "release-path");
-    let args = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let args = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     assert!(
         args.contains(&format!("statuses/{head}")),
         "the status is posted on the graded head, never HEAD of a merge ref: {args}"
@@ -378,7 +379,7 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
 /// printed is not the status the forge holds.
 #[test]
 fn release_path_reports_a_refused_post_rather_than_posting_it() {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     let repo = common::Fixture::new("release-path-refused-post")
         .config(&format!(
             "version = 1\nengine = {{ release = \"v{version}\" }}\n"
@@ -400,9 +401,7 @@ fn release_path_reports_a_refused_post_rather_than_posting_it() {
             "https://github.com/acme/widgets.git",
         ],
     );
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&repo).trim().to_owned();
     let forge = common::scratch("release-path-refused-forge");
     common::write(
         &forge,
@@ -410,11 +409,11 @@ fn release_path_reports_a_refused_post_rather_than_posting_it() {
         "HTTP/2 500\ncontent-type: application/json\n\n{\"message\":\"no\"}\n",
     );
     common::write(&forge, "routes", "/statuses/\tstatus\n");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "path", &head, "--post"])
-        .output()
+        .streamed_output()
         .expect("run release path");
     assert_eq!(output.status.code(), Some(3), "{}", common::stderr(&output));
     assert!(
@@ -467,7 +466,7 @@ fn with_origin(repo: std::path::PathBuf) -> std::path::PathBuf {
 /// A one-commit repository pinning the running version, so every load's
 /// engine check passes, with its forge remote.
 fn pinned_repo(name: &str) -> std::path::PathBuf {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     with_origin(
         common::Fixture::new(name)
             .config(&format!(
@@ -491,12 +490,12 @@ const ABSENT: &str = "release verify: v9.9.9 is not cut yet";
 fn verify_uncut(name: &str, extra: &[(&str, &str, &str)], flags: &[&str]) -> (Option<i32>, String) {
     let repo = pinned_repo(name);
     let forge = uncut_forge(&format!("{name}-forge"), extra);
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "verify", "v9.9.9"])
         .args(flags)
-        .output()
+        .streamed_output()
         .expect("run release verify");
     (output.status.code(), common::stderr(&output))
 }
@@ -538,7 +537,7 @@ fn a_tag_read_that_failed_otherwise_stays_could_not_look() {
 /// `release path <head> <flags>` on a release-shaped head pinning a release no
 /// forge has cut, with the guard's settings job green: its exit, stdout, stderr.
 fn release_path_uncut(name: &str, flags: &[&str]) -> (Option<i32>, String, String) {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     release_path_uncut_at(name, ("0.0.1", version), &[], flags)
 }
 
@@ -564,9 +563,7 @@ fn release_path_uncut_at(
             .work_commit()
             .build(),
     );
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&repo).trim().to_owned();
     let base = common::git_in(&repo, &["rev-parse", "HEAD~1"])
         .trim()
         .to_owned();
@@ -589,13 +586,13 @@ fn release_path_uncut_at(
             ),
         ],
     );
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(&global)
         .args(["release", "path", &head])
         .args(flags)
-        .output()
+        .streamed_output()
         .expect("run release path");
     (
         output.status.code(),
@@ -616,22 +613,30 @@ fn a_release_head_whose_release_is_not_cut_is_not_sealed_once_settings_are_green
     assert!(stdout.contains("release path: failure"), "{stdout}");
 }
 
-/// THE RELEASE PR AS CI GRADES IT (CLOUD-2549): the trunk's engine, judged by
-/// the trunk's config through `--config-from`, over a head whose own
-/// `batten.toml` pins the NEXT release. Reading the trunk from that file
-/// refused the pin before anything was graded, and exited 3.
+/// THE PIN IS NEVER IGNORED, `--config-from` INCLUDED (CLOUD-2904, owner 4
+/// Dec: batten "never ignores its pin"). A head whose `batten.toml` pins a
+/// release no forge serves yet is refused at the fetch of that pin, naming it,
+/// and graded under no other engine. Replaces CLOUD-2549's case, which graded
+/// such a head under the trunk's engine: under the rule a head pins its dev
+/// prerelease until its last step.
 #[test]
-fn a_release_head_pinning_the_next_release_is_graded_under_config_from() {
-    let version = env!("CARGO_PKG_VERSION");
+fn a_head_pinning_an_unpublished_release_is_refused_under_config_from() {
+    let version = batten::ENGINE_VERSION;
     let (code, stdout, stderr) = release_path_uncut_at(
         "release-path-next-pin",
         (version, "9.9.9"),
         &["--config-from", "{base}"],
         &["--seal", "release-guard.yml"],
     );
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains("release path: failure"), "{stdout}");
-    assert!(!stderr.contains("could not look"), "{stderr}");
+    assert_ne!(code, Some(0), "graded under another engine: {stdout}");
+    assert!(
+        !stdout.contains("release path:"),
+        "nothing graded: {stdout}"
+    );
+    assert!(
+        stderr.contains("fetch"),
+        "the pin's fetch is what refused: {stderr}"
+    );
 }
 
 /// AN UNCUT RELEASE FAILS ONLY UNDER THE SEAL (CLOUD-2518). Every other caller
@@ -920,7 +925,15 @@ fn draft_sums() -> String {
     batten::install::TARGETS
         .iter()
         .fold(String::new(), |mut sums, target| {
-            let _ = writeln!(sums, "{}  batten-v1.0.1-{target}.tar.gz", "a".repeat(64));
+            // NAMED AS THE BAKE NAMES IT: a Windows target ships a `.zip`, so a
+            // hand-spelt `.tar.gz` left the windows-gnu line missing.
+            let _ = writeln!(
+                sums,
+                "{}  {}{}",
+                "a".repeat(64),
+                batten::dist::archive_stem("batten", "1.0.1", target),
+                batten::dist::archive_ext(target)
+            );
             sums
         })
 }
@@ -1125,14 +1138,14 @@ fn release_discard_deletes_a_draft_and_its_tag_over_the_forge() {
         "routes",
         "DELETE \tgone\n/releases/tags/\tmissing\n/releases?\tlist\n",
     );
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "discard", "v1.0.1"])
-        .output()
+        .streamed_output()
         .expect("run release discard");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
-    let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     let deletes: Vec<&str> = asked
         .lines()
         .filter(|line| line.starts_with("DELETE "))

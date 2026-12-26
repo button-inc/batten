@@ -19,6 +19,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use batten::rules::RuleExt as _;
 // THE ONE TARGET THAT STAYS SEPARATE (CLOUD-1210). `evaluator-io-check`
 // probes this file with `cargo test --test policy_modules`, and that task is
 // a governed `mise-tasks/*.sh`: `shell retire partial` gives it exactly two
@@ -34,9 +35,9 @@ mod common;
 use std::fs;
 use std::path::Path;
 
+use batten::config_model::Rule;
 use batten::facts::Look;
 use batten::policy::{self, Violation};
-use batten::rules::Rule;
 use batten::severity::RuleSeverity;
 
 /// A policy row registering `module`, built the way a real config builds one.
@@ -46,7 +47,7 @@ use batten::severity::RuleSeverity;
 /// `batten.toml` goes through and a row that the loader would refuse cannot be
 /// smuggled into a test by hand.
 fn row(id: &str, module: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -94,7 +95,7 @@ fn attributed(rule: &str, verdict: &str) -> Violation {
 /// naming a `Vec` at every one of this file's twenty load sites. A test binary
 /// is a short-lived process and the table is tens of entries.
 fn fixtures(root: &Path) -> policy::Vocabulary<'static> {
-    let table: &'static [batten::verdict::DeclaredVerdict] =
+    let table: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
     policy::Vocabulary {
         patterns: &[],
@@ -272,7 +273,8 @@ deny contains "builtin in theclosure" if {
 "#;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-policy-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-policy-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("scratch");
     dir
 }
@@ -280,14 +282,19 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// ONE LOAD DESCRIBES EACH BUNDLE ONCE (CLOUD-1875). The authoring checks and
 /// `session_facts` all read the same whole-AST description, and each used to
 /// re-serialise it — four per rule per load, so ~572 where 143 would do. A
-/// counter, never a clock: process-global, so this relies on nextest's
-/// process-per-test, as `policy_engine_count` does.
+/// counter, never a clock, and the bundle's own (AU26): a load describes only
+/// through `Bundle::described`, so the bundle it returns holds the whole count,
+/// and no other case's load moves it under `cargo test`'s threads.
 #[test]
 fn a_load_describes_each_bundle_once() {
     let root = scratch("describe-once");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
-    let before = policy::ast_descriptions();
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -297,7 +304,7 @@ fn a_load_describes_each_bundle_once() {
     .expect("load");
     assert_eq!(bundles.len(), 1);
     assert_eq!(
-        policy::ast_descriptions() - before,
+        bundles[0].descriptions(),
         1,
         "one bundle, one description, however many checks read it"
     );
@@ -308,6 +315,11 @@ fn a_module_denies_on_a_fact_and_is_silent_otherwise() {
     let root = scratch("denies");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -340,6 +352,11 @@ fn an_unparseable_input_is_could_not_look_and_never_an_empty_deny_set() {
     let root = scratch("couldnotlook");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -364,6 +381,11 @@ fn a_cyclic_module_is_refused_at_load() {
     let root = scratch("cyclic");
     let path = module_file(&root, "cyclic.rego", CYCLIC);
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-cyclic", &path)],
         fixtures(&root),
@@ -393,6 +415,11 @@ fn a_cyclic_module_is_refused_at_load() {
 fn a_module_that_cannot_be_read_is_refused_at_load() {
     let root = scratch("absent");
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-absent", "nowhere.rego")],
         fixtures(&root),
@@ -411,6 +438,11 @@ fn two_rows_registering_one_module_are_refused_at_load() {
     let root = scratch("duplicate");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("first", &path), row("second", &path)],
         fixtures(&root),
@@ -473,6 +505,11 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     let root = scratch("inline-regex");
     let inline = module_file(&root, "inline.rego", INLINE_REGEX);
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("keys", &inline)],
         fixtures(&root),
@@ -498,6 +535,11 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     // this asserts the deny, not merely the load.
     let declared = module_file(&root, "declared.rego", DECLARED_REGEX);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("keys", &declared)],
         fixtures_with(&root, Box::leak(Box::new([tracker_key()]))),
@@ -519,6 +561,11 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     // through; recursing into each parameter is what closes it.
     let smuggled = module_file(&root, "smuggled.rego", SMUGGLED_REGEX);
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("keys", &smuggled)],
         fixtures(&root),
@@ -540,6 +587,11 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
     let root = scratch("pointer");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -575,13 +627,13 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 ///
 /// # Shown able to fail (CLOUD-418)
 ///
-/// `--features probe-evaluator-io` turns regorus's `http` feature on and the
-/// `http.send` assertion below goes red. That is the whole point of the test and
-/// it is in the diff rather than asserted: `tests/evaluator-io.bats` builds it
-/// both ways and refuses a build that stays green with the feature on. Under the
-/// shipped feature set the probe is off and costs the closure nothing —
-/// `regorus`'s `http` feature is `[]`, gating only the builtin's registration,
-/// so `Cargo.lock` is byte-identical either way.
+/// Not by compiling a second build with `http` on (CLOUD-2907): whether the
+/// final build carries the feature is a fact of the resolve, and
+/// `evaluator-closure-derive` reads it there. Every reached node's activated
+/// features are matched as `<crate>/<feature>` against `evaluator-io-crate`, which
+/// names `regorus/http` and `regorus/jsonschema`, so `layer reach unsafe` refuses
+/// the drift with nothing built. This case is the behaviour on the build that
+/// ships, in process.
 ///
 /// The `jsonschema` half below gets no feature-flipped twin, and the manifest
 /// records why: `regorus/jsonschema` admits a second copy of a crate this
@@ -592,18 +644,21 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 /// The `count` control is the other half of discriminating: it proves the
 /// harness can make a module deny at all, so a `CouldNotLook` above is the
 /// builtin's absence rather than a broken fixture.
+// NO FEATURE-FLIPPED BUILD (CLOUD-2907): the shipped build's features are read
+// from the resolve by `evaluator-closure-derive`; no `batten` feature names
+// `regorus/http`, so the workspace-hack never folds the network builtin in.
 #[test]
-#[cfg_attr(
-    feature = "probe-evaluator-io",
-    ignore = "the probe build turns the IO features ON; tests/evaluator-io.bats \
-              runs this case there and requires it to FAIL"
-)]
 fn no_evaluator_feature_admits_io() {
     let root = scratch("evaluator-io");
 
     // The control first. If this does not deny, nothing below discriminates.
     let included = module_file(&root, "included.rego", REACHES_AN_INCLUDED_BUILTIN);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-included", &included)],
         fixtures(&root),
@@ -624,6 +679,11 @@ fn no_evaluator_feature_admits_io() {
     // over the outcome that matters.
     let network = module_file(&root, "network.rego", REACHES_THE_NETWORK);
     match policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-network", &network)],
         fixtures(&root),
@@ -654,6 +714,11 @@ fn no_evaluator_feature_admits_io() {
     // the pin held while half of it drifted.
     let schema = module_file(&root, "schema.rego", REACHES_JSONSCHEMA);
     match policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-schema", &schema)],
         fixtures(&root),
@@ -690,6 +755,11 @@ fn one_module_carries_two_predicates_that_deny_under_their_own_ids() {
     let root = scratch("two-predicates");
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-two", &path)],
         fixtures(&root),
@@ -750,6 +820,11 @@ fn a_bare_string_deny_still_reports_under_the_registering_row() {
     let root = scratch("bare-string");
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-writes", &path)],
         fixtures(&root),
@@ -785,6 +860,11 @@ fn an_undeclared_violation_id_is_refused_at_load() {
     let root = scratch("undeclared");
     let path = module_file(&root, "undeclared.rego", UNDECLARED_ID);
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-undeclared", &path)],
         fixtures(&root),
@@ -821,6 +901,11 @@ fn two_modules_declaring_one_id_are_refused_at_load() {
     let first = module_file(&root, "collide-a.rego", DECLARES_SHARED_ID_A);
     let second = module_file(&root, "collide-b.rego", DECLARES_SHARED_ID_B);
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-a", &first), row("policy-b", &second)],
         fixtures(&root),
@@ -855,6 +940,11 @@ fn a_waiver_over_one_predicate_does_not_suppress_its_sibling() {
     let root = scratch("waiver-sibling");
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-two", &path)],
         fixtures(&root),
@@ -913,6 +1003,11 @@ violation contains {"rule": "only-on-a-write", "verdict": "reached later probe"}
 "#;
     let path = module_file(&root, "late.rego", source);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-late", &path)],
         fixtures(&root),
@@ -946,11 +1041,16 @@ fn a_predicate_severity_naming_an_unpublished_id_is_refused_at_load() {
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let mut rule = row("policy-two", &path);
     rule.predicate_severity = Some(
-        [("no-such-predicate".to_owned(), RuleSeverity::Warn)]
+        [("no-such-predicate".to_owned(), RuleSeverity::Advise)]
             .into_iter()
             .collect(),
     );
     let err = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[rule],
         fixtures(&root),
@@ -976,11 +1076,16 @@ fn severity_resolves_per_predicate_and_falls_back_to_the_row() {
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let mut rule = row("policy-two", &path);
     rule.predicate_severity = Some(
-        [("no-stray-artifact".to_owned(), RuleSeverity::Warn)]
+        [("no-stray-artifact".to_owned(), RuleSeverity::Advise)]
             .into_iter()
             .collect(),
     );
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[rule.clone()],
         fixtures(&root),
@@ -991,7 +1096,7 @@ fn severity_resolves_per_predicate_and_falls_back_to_the_row() {
 
     assert_eq!(
         rule.severity_for(Some("no-stray-artifact")),
-        RuleSeverity::Warn,
+        RuleSeverity::Advise,
         "the predicate the table names carries its own severity"
     );
     assert_eq!(
@@ -1043,6 +1148,11 @@ violation contains {"rule": "trunk push forced", "verdict": "trunk push forced"}
 "#;
     let path = module_file(&root, "git.rego", source);
     let bundles = policy::load(
+        (
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+        ),
         &root,
         &[row("policy-git", &path)],
         fixtures(&root),
@@ -1113,7 +1223,7 @@ violation contains {"rule": "no-protected-write", "verdict": "path write refused
             ("shared.rego".to_owned(), helper.to_owned()),
             ("consumer.rego".to_owned(), consumer.to_owned()),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("two modules compose into one rule set");
 
@@ -1175,7 +1285,7 @@ fn a_bundle_of_n_modules_is_one_engine_by_construction() {
                 "package batten.c\nimport rego.v1\nrules contains \"c\"\n".to_owned(),
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("three modules, one bundle");
 

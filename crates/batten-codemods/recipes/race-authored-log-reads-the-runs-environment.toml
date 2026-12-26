@@ -1,0 +1,52 @@
+requires = "^1.22"
+summary = "The branch's authored log is read under an environment handed in: its base, merge base and messages; `authored_log` hands the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/race.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "authored_log_from",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::resolve_ref",
+    "crate::git::merge_base",
+    "crate::git::log_messages",
+    "authored_log_from",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "authored_log_from",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "authored_log_from",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "authored_log",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn authored_log_from(root: &Path) -> Option<String> {
+    let note = "crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn authored_log(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    authored_log_from(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    authored_log_from(root)
+}
+"""
+after = """
+fn authored_log_from(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::merge_base(env, root).ok()
+}
+fn authored_log(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    authored_log_from(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    authored_log_from(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

@@ -1,0 +1,63 @@
+requires = "^1.18"
+summary = "The verbs reaching `race::repo_slug` without a run value take the run's parse cache (CLOUD-2904 AU30): the CI signal's non-verdict run, the green-checks fetch, the landed check, the forge record, the release state's bake-in, discard and guard, and the tracker reading with its deferral family"
+edition = "2024"
+roots = [
+  "crates/batten/src/tracker_reading.rs",
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/release_state.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_nonverdict",
+    "crate::ci_signal::run_nonverdict",
+    "checks_green_fetch",
+    "landed_for_real",
+    "run_forge",
+    "run_bake_in",
+    "run_discard_in",
+    "run_guard",
+    "deferral",
+    "reading",
+    "crate::tracker_reading::reading",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]
+
+[[fixtures]]
+before = """
+pub fn reading(family: &str, root: &Path) -> Result<String> {
+    match family {
+        "deferral" => deferral(root),
+        _ => closing_key(cache, root),
+    }
+}
+
+fn deferral(root: &Path) -> Result<String> {
+    Ok(String::new())
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let read = crate::tracker_reading::reading("done", root);
+    let other = crate::land::reading(root);
+    let method = self.reading(root);
+}
+"""
+after = """
+pub fn reading(cache: &crate::config::ParseCache, family: &str, root: &Path) -> Result<String> {
+    match family {
+        "deferral" => deferral(cache, root),
+        _ => closing_key(cache, root),
+    }
+}
+
+fn deferral(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+    Ok(String::new())
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let read = crate::tracker_reading::reading(cache, "done", root);
+    let other = crate::land::reading(root);
+    let method = self.reading(root);
+}
+"""

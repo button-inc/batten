@@ -1,0 +1,63 @@
+requires = "^1.16"
+summary = "a write's prospective text and its introduced shell are read through the run's filesystem: each fact holder hands on its parse cache's filesystem, the hook's own resolvers the one they were handed (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "prospective_facts",
+    "shell_introduced",
+    "shell_introduced_for",
+    "prospective_for",
+    "hook::prospective_facts",
+    "hook::shell_introduced_for",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "prospective_facts",
+    "shell_introduced",
+    "hook::prospective_facts",
+  ], from = [
+    "cache.files()",
+  ], to = "files", within = [
+    "shell_introduced_for",
+    "prospective_for",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn prospective_facts(root: &Path, envelope: &Envelope) -> ProspectiveFacts {
+    Look::CouldNotLook
+}
+pub(crate) fn shell_introduced_for(policy: &Policy, envelope: &Envelope, root: &Path) -> ShellIntroducedFacts {
+    shell_introduced(root, envelope)
+}
+pub fn shell_introduced(root: &Path, envelope: &Envelope) -> ShellIntroducedFacts {
+    let s = "shell_introduced(root, envelope)";
+    Look::CouldNotLook
+}
+fn prospective_for(policy: &Policy, envelope: &Envelope) -> ProspectiveFacts {
+    hook::prospective_facts(root(), envelope)
+}
+fn call_facts(cache: &C, policy: &Policy, envelope: &Envelope) {
+    let a = hook::shell_introduced_for(policy, envelope, root());
+    let b = prospective_for(policy, envelope);
+}
+""", after = """
+pub fn prospective_facts(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &Envelope) -> ProspectiveFacts {
+    Look::CouldNotLook
+}
+pub(crate) fn shell_introduced_for(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope, root: &Path) -> ShellIntroducedFacts {
+    shell_introduced(files, root, envelope)
+}
+pub fn shell_introduced(files: &dyn crate::fsio::files::Files, root: &Path, envelope: &Envelope) -> ShellIntroducedFacts {
+    let s = "shell_introduced(root, envelope)";
+    Look::CouldNotLook
+}
+fn prospective_for(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope) -> ProspectiveFacts {
+    hook::prospective_facts(files, root(), envelope)
+}
+fn call_facts(cache: &C, policy: &Policy, envelope: &Envelope) {
+    let a = hook::shell_introduced_for(cache.files(), policy, envelope, root());
+    let b = prospective_for(cache.files(), policy, envelope);
+}
+""" },
+]

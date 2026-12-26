@@ -1,0 +1,50 @@
+requires = "^1.18"
+summary = "The sixth ring of the toolchain pin's repair inside `exec.rs` (AU30): the environment runners take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_in_with_env",
+    "classify_in_env",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn classify_in_env(root: &Path) -> Option<u8> {
+    let note = "classify_in_env(root)"; // a decoy in a string
+    // classify_in_env(root) in a comment
+    let _ = gate.classify_in_env(root);
+    classify_bounded(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = classify_in_env(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::classify_in_env(Path::new("."));
+    }
+}
+"""
+after = """
+fn classify_in_env(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "classify_in_env(root)"; // a decoy in a string
+    // classify_in_env(root) in a comment
+    let _ = gate.classify_in_env(root);
+    classify_bounded(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = classify_in_env(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::classify_in_env(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

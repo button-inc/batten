@@ -69,7 +69,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{Fixture, batten, stderr, stdout};
+use crate::common::{self, Fixture, batten, stderr, stdout};
 
 use std::path::Path;
 use std::process::Output;
@@ -88,7 +88,9 @@ fn check(root: &Path) -> Output {
     command
         .current_dir(root)
         .args(["bench", "tokens", "--check"]);
-    command.output().expect("run batten bench tokens --check")
+    command
+        .streamed_output()
+        .expect("run batten bench tokens --check")
 }
 
 /// THE REPRODUCTION, and it is the case that proves the port carries the
@@ -143,10 +145,7 @@ fn two_checks_at_once_do_not_measure_each_other() {
     // ONE copy, both runs over it: the property is that two runs against ONE
     // checkout do not see each other's scratch.
     let root = bench_copy("bench-tokens-concurrent");
-    let shared = root.clone();
-    let other = std::thread::spawn(move || check(&shared));
-    let mine = check(&root);
-    let theirs = other.join().expect("the second check ran");
+    let (theirs, mine) = batten_ambient::thread::both(|| check(&root), || check(&root));
     assert_eq!(
         (mine.status.code(), theirs.status.code()),
         (Some(0), Some(0)),
@@ -185,7 +184,7 @@ fn bench_copy(name: &str) -> std::path::PathBuf {
     // Linked under the name the verb looks for: `batten.exe` on Windows, where a
     // bare `batten` is absent.
     std::fs::hard_link(
-        env!("CARGO_BIN_EXE_batten"),
+        common::batten_exe(),
         copy.join(format!(
             "target/debug/batten{}",
             std::env::consts::EXE_SUFFIX
@@ -212,7 +211,7 @@ fn an_unmethodical_table_is_refused() {
     let copy = bench_copy("bench-tokens-unmethodical");
 
     let published = copy.join("bench/tokens/RESULTS.md");
-    let original = std::fs::read_to_string(&published).expect("the copied table");
+    let original = batten::fsio::stream::source_text(&published).expect("the copied table");
     let mut stripped = String::new();
     for line in original
         .lines()
@@ -251,7 +250,7 @@ fn the_retired_programs_are_not_tracked() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     assert!(
         !tasks.contains("token-bench.sh") && !tasks.contains("token-bench-check.sh"),
         "no caller resolves a retired program by path"
@@ -265,7 +264,7 @@ fn the_retired_programs_are_not_tracked() {
 #[test]
 fn the_benchmark_reads_its_inputs_without_a_shell_toolchain() {
     let root = repo();
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     let body = tasks
         .split("[tasks.\"token-bench\"]")
         .nth(1)

@@ -1,0 +1,37 @@
+requires = "^1.18"
+summary = "An environment reader may borrow the run (CLOUD-2904 AU30): `hook::EnvRead` gains a lifetime, so a closure over the run's parse cache (`|key| cache.env().var_os(key)`) is passed where the process reader was; every parameter spelling the alias names its lifetime"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/wiring.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/tests/it/wiring_cases.rs",
+]
+steps = [
+  { primitive = "rewrite-token-paths", from = "hook::EnvRead", to = "hook::EnvRead<'_>" },
+]
+
+[[fixtures]]
+before = """
+/// The process environment, as an [`EnvRead`].
+pub(crate) fn user_config_path_in(home: &Path, env: &EnvRead) -> PathBuf {
+    let note = "env: &hook::EnvRead"; // a decoy in a string
+    home.join(".claude")
+}
+
+fn reclaim_in(files: &dyn Files, env: &hook::EnvRead) -> Result<()> {
+    Ok(())
+}
+"""
+after = """
+/// The process environment, as an [`EnvRead`].
+pub(crate) fn user_config_path_in(home: &Path, env: &EnvRead) -> PathBuf {
+    let note = "env: &hook::EnvRead"; // a decoy in a string
+    home.join(".claude")
+}
+
+fn reclaim_in(files: &dyn Files, env: &hook::EnvRead<'_>) -> Result<()> {
+    Ok(())
+}
+"""

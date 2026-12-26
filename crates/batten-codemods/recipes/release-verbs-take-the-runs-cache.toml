@@ -1,0 +1,41 @@
+requires = "^1.18"
+summary = "The checks verb and the release state's bake and discard take the run's parse cache (CLOUD-2904 AU30), so the repository slug they read under them is the run's"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/release_state.rs",
+  "crates/batten/src/release.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_checks",
+    "run_bake",
+    "crate::release_state::run_bake",
+    "run_discard",
+    "crate::release_state::run_discard",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]
+
+[[fixtures]]
+before = """
+pub fn run_bake(root: &Path) -> Result<ExitCode> {
+    run_bake_in(cache, root)
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let baked = crate::release_state::run_bake(root);
+    let dropped = crate::release_state::run_discard(root);
+    let other = crate::step::run_bake(root);
+}
+"""
+after = """
+pub fn run_bake(cache: &crate::config::ParseCache, root: &Path) -> Result<ExitCode> {
+    run_bake_in(cache, root)
+}
+
+fn holder(cache: &crate::config::ParseCache, root: &Path) {
+    let baked = crate::release_state::run_bake(cache, root);
+    let dropped = crate::release_state::run_discard(cache, root);
+    let other = crate::step::run_bake(root);
+}
+"""

@@ -1,0 +1,35 @@
+requires = "^1.2"
+summary = "every preset `Manifest` literal names the rule documents it ships, empty where it ships none (CLOUD-2904, task #49 step 4)"
+edition = "2024"
+roots = ["crates/batten/src/"]
+steps = [
+  { primitive = "add-struct-field", ty = "Manifest", after = "modules", field = "documents", value = "&[]" },
+]
+fixtures = [
+  { before = """
+// Manifest { modules: &[] }
+fn f() -> Manifest {
+    let s = "Manifest { modules: &[] }";
+    let other = NotManifest { modules: &[], verdicts: &[] };
+    Manifest {
+        modules: &[PresetModule {
+            pointer: "<preset:x>/a.rego",
+        }],
+        verdicts: &[],
+    }
+}
+""", after = """
+// Manifest { modules: &[] }
+fn f() -> Manifest {
+    let s = "Manifest { modules: &[] }";
+    let other = NotManifest { modules: &[], verdicts: &[] };
+    Manifest {
+        modules: &[PresetModule {
+            pointer: "<preset:x>/a.rego",
+        }],
+        documents: &[],
+        verdicts: &[],
+    }
+}
+""" },
+]

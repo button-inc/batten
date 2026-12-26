@@ -1,0 +1,117 @@
+name: dev-prerelease
+#MUTANT-SUITE crates/batten/tests/it/dist.rs
+#MUTANT dev-prerelease-cancels-started|s@^  cancel-in-progress: false$@  cancel-in-progress: true@|a_second_dispatch_never_cancels_a_started_dev_publish
+#MUTANT dev-prerelease-on-push|s@^  workflow_dispatch:$@  pull_request:@|the_dev_publish_runs_only_when_dispatched
+#MUTANT dev-prerelease-unnumbered|s@^      pr: ${{ inputs.pr }}$@      pr: ""@|a_dispatched_build_carries_the_pull_requests_number
+
+# workflow-shell: CLOUD-2903 naming the archive by the build's own identity and
+# publishing it are two bodies no verb owns yet; each reads `batten --version`
+# off the binary it built, so no name is re-derived from the manifest.
+
+# A DEV PRE-RELEASE OF A PULL REQUEST'S HEAD, CUT ON REQUEST BY MANUAL DISPATCH
+# (CLOUD-2903). The owner: "It was supposed to be a github action that can be
+# manually dispatched". Its one input is the pull request's number; nothing
+# else starts it, so no open, push or ready runs it. A branch pins the build
+# it publishes as a release (`engine = { release = "v<identity>" }`) so its own
+# sessions run on that build instead of compiling the tree. A DEV PIN NEVER
+# LANDS: `engine-pin-check` refuses it at land as it refuses a source pin, and
+# the branch pins a published release before it lands.
+#
+# DRAFTS ARE SERVED: a pull request that wants a build wants it while it is
+# still a draft. EVERY LEG THE RELEASE BUILDS (CLOUD-2989): a dev build is the
+# release build of a pull request's head, so what a session installs from it is
+# what the release would ship, on every architecture.
+#
+# THE `dev/` TAG NAMESPACE: the tag is `dev/v<identity less its build
+# metadata>` (`engine::forge_tag`), outside `v*`, so no release reader —
+# `git::newest_version_tag`, the `release-tags` glob, the release guard's tag
+# ruleset, release-plz's `git_only` baseline — ever reads one as a release.
+# The release is created as a DRAFT and published as a non-latest PRE-RELEASE,
+# the shape `release ship other` holds every publish to.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "The number of the pull request whose head to build"
+        required: true
+        type: number
+
+permissions: {}
+
+# A CALLER'S `env:` DOES NOT REACH A CALLED WORKFLOW, and this one calls none;
+# the binding is the same as `dist.yml`'s so each job installs its list only.
+env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
+  # CUT ON REQUEST BY MANUAL DISPATCH, DRAFTS SERVED (CLOUD-2903): a run is
+  # one person asking for one build, and a started run finishes. `ci-hygiene`
+  # reads this declaration in place of a draft guard and a superseding group.
+  CI_SPEND_AUTHORISED: "cut on request by manual dispatch: one pull request head's engine build, drafts served; a dev pin never lands"
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  MISE_EXEC_AUTO_INSTALL: "false"
+
+# One publication per pull request at a time, and A STARTED RUN FINISHES: a
+# second dispatch for the same pull request waits behind the first rather than
+# cancelling it. Each run builds and tags the head it resolved when it started
+# (`resolve`), so a late finish publishes exactly what it built.
+concurrency:
+  group: dev-prerelease-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: resolve pull request ${{ inputs.pr }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2 # budget: grandfathered measured=2026-11-28
+    permissions:
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+    steps:
+      # A fork's head is never published: its token cannot write here, and its
+      # code is not this repository's to ship.
+      - name: Resolve the pull request's head
+        id: head
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          repo=$(gh pr view "$PR" --json headRepository,headRepositoryOwner --jq '.headRepositoryOwner.login + "/" + .headRepository.name')
+          if [ "$repo" != "$GH_REPO" ]; then
+            echo "::error:: pull request $PR's head is in $repo, a fork; a fork's head is never published" >&2
+            exit 1
+          fi
+          sha=$(gh pr view "$PR" --json headRefOid --jq '.headRefOid')
+          printf 'sha=%s\n' "$sha" >>"$GITHUB_OUTPUT"
+
+  # THE RELEASE BUILD, NOT A COPY OF IT (CLOUD-2989): the same reusable
+  # workflow `release-artifacts.yml` calls, so every `dist-workspace.toml`
+  # target builds through the one plan, profile, flags and steps. The callers
+  # differ only in the channel: the release passes its draft's `tag`, this
+  # passes the pull request's number, which names the build's identity
+  # (`BATTEN_BUILD_PR`, job-wide in `dist.yml`) and turns on the dev artifact.
+  # `ci_parity::the_dev_prerelease_builds_exactly_what_the_release_builds`
+  # reddens the day the two diverge.
+  build:
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dist.yml
+    with:
+      sha: ${{ needs.resolve.outputs.sha }}
+      pr: ${{ inputs.pr }}
+
+  # THE PUBLISH HALF IS `dev-publish.yml` (CLOUD-2907), shared with `rust.yml`.
+  publish:
+    needs: [resolve, build]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/dev-publish.yml
+    with:
+      sha: ${{ needs.resolve.outputs.sha }}

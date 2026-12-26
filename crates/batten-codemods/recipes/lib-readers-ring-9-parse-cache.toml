@@ -1,0 +1,29 @@
+requires = "^1.3"
+summary = "The ninth ring toward the run root (AU26, AU31): each engine-root function that calls a config reader taking the run's parse cache takes it too, and inside it every resolve and load names it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "asks_before_the_step",
+    "bound_result",
+    "capture_response",
+    "carry_quietly",
+    "mutate_cargo_runner",
+    "note_session_read",
+    "provisioned_launch",
+    "record_absent_response",
+    "run_attribution",
+    "run_claim_merged",
+    "run_engine",
+    "run_land_ready",
+    "run_land_verify_seen",
+    "run_landed",
+    "run_mutate_cargo",
+    "run_reach_seed",
+    "run_receipt_transfer",
+    "run_the_step",
+    "run_wiring",
+    "spills_within_bound",
+    "the_lap_tree",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+]

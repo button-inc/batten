@@ -1,0 +1,54 @@
+requires = "^1.22"
+summary = "Five readers whose every production caller holds the run read git under an environment handed in: the directive journal's owed count, a commit range's attribution and subjects, an incremental step's chosen base, and the contract surface (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/directive_journal.rs",
+  "crates/batten/src/attribution.rs",
+  "crates/batten/src/commit.rs",
+  "crates/batten/src/since.rs",
+  "crates/batten/src/contract.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "directives_owed",
+    "read_range",
+    "chosen",
+    "surface",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+    "git::current_branch",
+    "git::commit_record",
+    "git::commits_in_range",
+    "git::subjects_in_range",
+    "crate::git::commits_reachable",
+    "crate::git::tree_files_in",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "directives_owed",
+    "read_range",
+    "chosen",
+    "surface",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn read_range(dir: &Path) -> Option<String> {
+    let note = "git::subjects_in_range(&batten_ambient::host::current().unwrap_or_default(), dir)";
+    git::subjects_in_range(&batten_ambient::host::current().unwrap_or_default(), dir).ok()
+}
+fn elsewhere(dir: &Path) -> Option<String> {
+    git::subjects_in_range(&batten_ambient::host::current().unwrap_or_default(), dir).ok()
+}
+"""
+after = """
+pub fn read_range(env: &batten_ambient::host::HostEnv, dir: &Path) -> Option<String> {
+    let note = "git::subjects_in_range(&batten_ambient::host::current().unwrap_or_default(), dir)";
+    git::subjects_in_range(env, dir).ok()
+}
+fn elsewhere(dir: &Path) -> Option<String> {
+    git::subjects_in_range(&batten_ambient::host::current().unwrap_or_default(), dir).ok()
+}
+"""

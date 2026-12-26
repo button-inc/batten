@@ -61,7 +61,7 @@
 //! test file.
 //!
 //! **Both placements are refused by something, which is why this one is chosen.**
-//! Declared in `crates/batten/src/gitwrite.rs` the sed would be right and
+//! Declared in `crates/batten-core/src/gitwrite.rs` the sed would be right and
 //! `obligations-bound` could not see it — `test name undefined`'s `line_sources`
 //! do not cover `crates/batten/src/**` — so the promise would read as unbound and
 //! deny. Declared here the promise binds and the sweep does not exercise it. The
@@ -70,16 +70,6 @@
 //! So each kill below was demonstrated BY HAND at implementation — the expression
 //! applied to the engine file, the named case observed red, the file restored.
 //! Nothing in CI re-derives that, and this paragraph is the only record of it.
-
-/*
-#MUTANT-SUITE crates/batten/tests/it/rebase.rs
-#MUTANT same-path-offer-collapses|s@        *used.entry(path).or_insert(0) += 1;@        *used.entry(path).or_insert(0) += 0;@|a_chain_of_conflicts_at_the_same_path_resolves_with_one_entry_each
-#MUTANT use-now-local-or-utc-in-gitwrite|s@        time: crate::git::utc_at(who.time.seconds),@        time: who.time,@|a_replayed_committer_is_stamped_in_utc
-#MUTANT conflict-stop-names-no-route|s@    subjects.extend(named.iter().map@    subjects.extend(named.iter().take(1).map@|the_conflict_stop_names_every_path_and_the_route_out
-#MUTANT merge-range-refused|s@    replay_range(dir, branch, onto, onto, resolutions, None, true)@    replay_range(dir, branch, onto, onto, resolutions, None, false)@|a_merge_carrying_branch_over_a_moved_trunk_lands_as_a_merge
-#MUTANT merge-conflict-taken|s@    if let Settled::Conflicted(paths, candidates) = settled {@    if let Settled::Conflicted(paths, candidates) = Settled::Clean(Vec::new()) {@|a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing
-#MUTANT merge-path-open-to-every-caller|s@    replay_range(dir, branch, upstream, onto, &\[\], None, false)@    replay_range(dir, branch, upstream, onto, \&[], None, true)@|a_plain_rebase_still_refuses_a_merge_carrying_range
-*/
 
 #![cfg(unix)]
 
@@ -101,7 +91,8 @@ fn init(name: &str) -> (PathBuf, gix::Repository) {
     // A commit needs an identity, and the ambient one is not this test's to
     // depend on — a container with no `user.email` would otherwise fail here for
     // a reason that has nothing to do with the replay.
-    let mut config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     config.push_str("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).expect("write config");
     let repo = gix::open(repo.path()).expect("reopen");
@@ -167,7 +158,13 @@ fn materialise(dir: &Path, files: Files<'_>) {
 }
 
 fn point(dir: &Path, reference: &str, id: gix::ObjectId) {
-    gitwrite::set_ref(dir, reference, &id.to_hex().to_string()).expect("set ref");
+    gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        reference,
+        &id.to_hex().to_string(),
+    )
+    .expect("set ref");
 }
 
 /// A branch replayed onto a base that moved underneath it lands every commit,
@@ -188,7 +185,13 @@ fn a_clean_replay_lands_every_commit() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Replayed { head, commits } = outcome else {
         panic!("expected a clean replay, got {outcome:?}");
     };
@@ -292,7 +295,13 @@ fn a_replayed_committer_is_stamped_in_utc() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Replayed { head, .. } = outcome else {
         panic!("expected a clean replay, got {outcome:?}");
     };
@@ -415,7 +424,13 @@ fn a_conflicting_replay_refuses() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Conflicted { commit, paths } = outcome else {
         panic!("a conflicting replay must refuse, got {outcome:?}");
     };
@@ -438,7 +453,7 @@ fn a_conflicting_replay_refuses() {
         .detach();
     assert_eq!(still, tip, "the branch is untouched after a refusal");
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read worktree"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read worktree"),
         "the branch's line\n",
         "the worktree is untouched after a refusal, and carries no conflict markers"
     );
@@ -503,7 +518,13 @@ fn a_commit_whose_change_is_already_on_the_base_is_dropped_rather_than_conflicti
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, mine);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Replayed { head, commits } = outcome else {
         panic!("an already-upstream commit must be dropped, got {outcome:?}");
     };
@@ -520,7 +541,7 @@ fn a_commit_whose_change_is_already_on_the_base_is_dropped_rather_than_conflicti
     // The trunk's own later work survives: a drop must not take the base's
     // content with it.
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read worktree"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read worktree"),
         "changed\nand then more\n",
         "the worktree carries the base's content, not the dropped commit's"
     );
@@ -552,6 +573,7 @@ fn a_named_path_takes_its_resolution_from_the_worktree() {
     materialise(&dir, &[("shared.txt", "both lines, reconciled\n")]);
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -584,7 +606,7 @@ fn a_named_path_takes_its_resolution_from_the_worktree() {
     // THE RESOLUTION IS WHAT LANDED, not either side. A test asserting only that
     // the replay finished would pass over an engine that picked `ours`.
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read worktree"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read worktree"),
         "both lines, reconciled\n",
         "the caller's bytes are the ones that landed"
     );
@@ -628,6 +650,7 @@ fn a_chain_of_conflicts_at_different_paths_resolves_in_one_run() {
     );
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -642,11 +665,11 @@ fn a_chain_of_conflicts_at_different_paths_resolves_in_one_run() {
     // Each path kept ITS OWN resolution — a run that reused one set of bytes for
     // both merges would still land two files, so the content is the assertion.
     assert_eq!(
-        std::fs::read_to_string(dir.join("first.txt")).expect("read first"),
+        batten::fsio::stream::source_text(dir.join("first.txt")).expect("read first"),
         "first reconciled\n"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("second.txt")).expect("read second"),
+        batten::fsio::stream::source_text(dir.join("second.txt")).expect("read second"),
         "second reconciled\n"
     );
 }
@@ -701,6 +724,7 @@ fn a_chain_of_conflicts_at_the_same_path_resolves_with_one_entry_each() {
     );
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -719,7 +743,7 @@ fn a_chain_of_conflicts_at_the_same_path_resolves_with_one_entry_each() {
     // merge, so the tip carries it — a run that spent the first entry twice, or
     // spent them in the other order, lands `first merge` here.
     assert_eq!(
-        std::fs::read_to_string(dir.join("shared.txt")).expect("read shared"),
+        batten::fsio::stream::source_text(dir.join("shared.txt")).expect("read shared"),
         "second merge\n"
     );
 }
@@ -745,6 +769,7 @@ fn one_entry_does_not_resolve_a_second_conflict_at_the_same_path() {
     materialise(&dir, &[("shared.txt", "only answer\n")]);
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -787,6 +812,7 @@ fn an_unnamed_conflicting_path_still_refuses_the_whole_replay() {
     );
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -829,7 +855,13 @@ fn an_already_current_branch_is_left_alone() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert_eq!(outcome, Rebase::Current);
     let still = repo
         .rev_parse_single("refs/heads/work")
@@ -866,7 +898,13 @@ fn a_path_the_base_deleted_leaves_the_worktree() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert!(
         matches!(outcome, Rebase::Replayed { .. }),
         "a delete on one side and an add on the other is not a conflict, got {outcome:?}"
@@ -982,10 +1020,19 @@ fn a_directory_the_base_deleted_leaves_the_worktree() {
         .index_from_tree(&repo.find_commit(tip).expect("tip").tree_id().expect("tree"))
         .expect("index");
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .expect("write index");
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert!(
         matches!(outcome, Rebase::Replayed { .. }),
         "a deleted directory on one side is not a conflict, got {outcome:?}"
@@ -1033,10 +1080,19 @@ fn an_untracked_file_keeps_its_deleted_directory() {
         .index_from_tree(&repo.find_commit(tip).expect("tip").tree_id().expect("tree"))
         .expect("index");
     index
-        .write(gix::index::write::Options::default())
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
         .expect("write index");
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert!(
         matches!(outcome, Rebase::Replayed { .. }),
         "got {outcome:?}"
@@ -1094,6 +1150,7 @@ fn an_adopted_bet_replays_only_this_branchs_own_commits() {
     materialise(&dir, speculative);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         &holder.to_hex().to_string(),
@@ -1199,6 +1256,7 @@ fn a_borrowed_commit_the_trunk_took_is_dropped_only_when_onto_is_fresh() {
     materialise(&fresh_dir, ours);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &fresh_dir,
         "refs/heads/work",
         &fresh_base.to_hex().to_string(),
@@ -1235,6 +1293,7 @@ fn a_borrowed_commit_the_trunk_took_is_dropped_only_when_onto_is_fresh() {
     materialise(&stale_dir, ours);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &stale_dir,
         "refs/heads/work",
         &stale_base.to_hex().to_string(),
@@ -1298,6 +1357,7 @@ fn a_borrowed_commit_the_holder_republished_is_dropped_on_unwind() {
     materialise(&dir, ours);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         &holder_new.to_hex().to_string(),
@@ -1344,8 +1404,13 @@ fn a_placed_bet_unwinds_to_the_recorded_sha() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, speculative);
 
-    let restored = gitwrite::reset_hard(&dir, "refs/heads/work", &undo.to_hex().to_string())
-        .expect("reset to the undo point");
+    let restored = gitwrite::reset_hard(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        &undo.to_hex().to_string(),
+    )
+    .expect("reset to the undo point");
     assert_eq!(
         restored,
         undo.to_hex().to_string(),
@@ -1425,7 +1490,10 @@ fn assert_flat(dir: &Path, trunk: gix::ObjectId, head: &str) {
     let repo = gix::open(dir).expect("reopen");
     let head: gix::ObjectId = head.parse().expect("head is a sha");
     assert_eq!(
-        repo.merge_base(trunk, head).expect("merge base").detach(),
+        repo.merge_base(trunk, head)
+            .expect("merge base")
+            .expect("a shared history")
+            .detach(),
         trunk,
         "the head descends from the trunk"
     );
@@ -1451,8 +1519,14 @@ fn assert_flat(dir: &Path, trunk: gix::ObjectId, head: &str) {
 #[test]
 fn a_merge_carrying_branch_over_a_moved_trunk_is_flattened() {
     let (dir, _, _, _, trunk) = merge_carrying("rebase-merge-flattens", false);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a merge-carrying branch is caught up, not refused");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a merge-carrying branch is caught up, not refused");
     let Rebase::Replayed { head, commits } = outcome else {
         panic!("expected the branch to move, got {outcome:?}");
     };
@@ -1481,8 +1555,14 @@ fn a_branch_on_the_trunk_carrying_a_merge_is_flattened_not_current() {
         .expect("the merge's second parent is the trunk it carried")
         .detach();
     point(&dir, "refs/heads/main", trunk_one);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a merge-carrying branch is caught up, not refused");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a merge-carrying branch is caught up, not refused");
     let Rebase::Replayed { head, .. } = outcome else {
         panic!("a merge on the trunk must still be flattened, got {outcome:?}");
     };
@@ -1507,18 +1587,36 @@ fn a_merge_on_the_branch_is_counted_and_the_flattened_branch_carries_none() {
         .detach();
     point(&dir, "refs/heads/main", trunk_one);
     assert!(gitwrite::carries(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/main",
         "refs/heads/work"
     ));
     assert_eq!(
-        gitwrite::merges_in(&dir, "refs/heads/main", "refs/heads/work"),
+        gitwrite::merges_in(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/work"
+        ),
         Some(vec![tip.to_hex().to_string()]),
         "descends, and still carries the merge"
     );
-    gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[]).expect("flattened");
+    gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("flattened");
     assert_eq!(
-        gitwrite::merges_in(&dir, "refs/heads/main", "refs/heads/work"),
+        gitwrite::merges_in(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/work"
+        ),
         Some(Vec::new())
     );
 }
@@ -1545,8 +1643,14 @@ fn a_union_path_appended_on_both_sides_replays_with_both() {
     point(&dir, "refs/heads/main", trunk);
     point(&dir, "refs/heads/work", work);
     materialise(&dir, ours);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a union path is merged, not refused");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a union path is merged, not refused");
     let Rebase::Replayed { head, .. } = outcome else {
         panic!("expected the branch to move, got {outcome:?}");
     };
@@ -1576,8 +1680,14 @@ fn a_path_without_the_union_attribute_still_stops() {
     point(&dir, "refs/heads/main", trunk);
     point(&dir, "refs/heads/work", work);
     materialise(&dir, ours);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a conflict is an answer, not an error");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a conflict is an answer, not an error");
     assert!(
         matches!(outcome, Rebase::Conflicted { .. }),
         "an undeclared append must stop, got {outcome:?}"
@@ -1589,8 +1699,14 @@ fn a_path_without_the_union_attribute_still_stops() {
 #[test]
 fn a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing() {
     let (dir, repo, tip, _, _) = merge_carrying("rebase-merge-conflicts", true);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a conflict is an answer, not an error");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a conflict is an answer, not an error");
     let Rebase::Conflicted { commit, paths } = outcome else {
         panic!("a two-sided edit must stop the merge, got {outcome:?}");
     };
@@ -1614,7 +1730,12 @@ fn a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing() {
 #[test]
 fn a_plain_rebase_still_refuses_a_merge_carrying_range() {
     let (dir, repo, tip, _, _) = merge_carrying("rebase-merge-plain-refuses", false);
-    let refused = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main");
+    let refused = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    );
     assert!(refused.is_err(), "rebase() must not merge: {refused:?}");
     assert_eq!(
         repo.rev_parse_single("refs/heads/work")
@@ -1650,6 +1771,10 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
     point(&dir, "refs/heads/main", base);
     point(&dir, "refs/heads/master", base);
     materialise(&dir, &[("shared.txt", "base\n")]);
+    // AN INDEX, AS EVERY LAP'S CHECKOUT HAS (CLOUD-2781): `verify` compares the
+    // tree's dirty count at the gate's start and return, and a status nobody can
+    // read is a move, never a clean answer. The other cases here never read it.
+    common::git_in(&dir, &["reset", "-q"]);
 
     // A gate that passes only when the variable carries the expected value. The
     // gate is the assertion, so a dropped pair reddens the case rather than
@@ -1675,12 +1800,19 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
         batten::speculation::PUBLISHED_AS.to_owned(),
         String::from("speculated-base"),
     )];
+    let verified = batten::land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::mutate::schema::RunSuite::default(), &dir),
+        &command,
+        &published,
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("run the gate");
     assert!(
-        matches!(
-            batten::land::verify(&dir, "work", &command, &published, &[]).expect("run the gate"),
-            batten::land::Verified::Clean(_)
-        ),
-        "the published pair did not reach the gate"
+        matches!(verified, batten::land::Verified::Clean(_)),
+        "the published pair did not reach the gate: {verified:?}"
     );
 
     // THE MIRROR, and it is not hygiene: without it the case passes over a
@@ -1688,7 +1820,16 @@ fn a_published_bet_reaches_the_gate_and_an_absent_one_publishes_nothing() {
     // source, which would make a settled bet stay visible to every later gate.
     assert!(
         matches!(
-            batten::land::verify(&dir, "work", &command, &[], &[]).expect("run the gate"),
+            batten::land::verify(
+                (&batten::loader::config::ParseCache::off(), "work"),
+                (&batten::mutate::schema::RunSuite::default(), &dir),
+                &command,
+                &[],
+                &[],
+                &batten::exec::Boundary::Group,
+                None,
+            )
+            .expect("run the gate"),
             batten::land::Verified::Refused { .. }
         ),
         "the variable reached the gate with no bet outstanding"

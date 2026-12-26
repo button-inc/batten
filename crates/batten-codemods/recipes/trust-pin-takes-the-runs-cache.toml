@@ -1,0 +1,32 @@
+requires = "^1.21"
+summary = "A ref's validated config pin lives under the run's state root, never the process's (CLOUD-2904 AU30): the pin's readers and writer in `trust_pin` take the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/trust_pin.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load",
+    "load_base",
+    "record_pin",
+    "Pin::read",
+    "Pin::path",
+    "Self::path",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn record_pin(files: &dyn Files, dir: &Path, loaded: &Loaded) {
+    let note = "Pin::path(files, dir)";
+    let Some(path) = Pin::path(files, dir) else {
+        return;
+    };
+}
+"""
+after = """
+pub fn record_pin(cache: &crate::config::ParseCache, files: &dyn Files, dir: &Path, loaded: &Loaded) {
+    let note = "Pin::path(files, dir)";
+    let Some(path) = Pin::path(cache, files, dir) else {
+        return;
+    };
+}
+"""

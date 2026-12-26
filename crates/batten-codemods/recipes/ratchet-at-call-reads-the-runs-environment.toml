@@ -1,0 +1,62 @@
+requires = "^1.22"
+summary = "A ratchet judged at the call reads its base's blobs, merge base and changed paths under an environment handed in: the hook's ratchet fact hands the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "changed_set",
+    "count_base",
+    "changed_sets",
+    "ratchets_at_call",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::rev_ids",
+    "crate::git::prefetch_packs",
+    "crate::git::map_blobs",
+    "crate::git::merge_base",
+    "crate::git::blobs_changed_between",
+    "crate::git::blob_ids_at",
+    "changed_set",
+    "count_base",
+    "changed_sets",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "changed_set",
+    "count_base",
+    "changed_sets",
+    "ratchets_at_call",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "changed_set",
+  ], pair = [
+    "env",
+    "root",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "ratchets_at_call",
+  ], pair = [
+    "env",
+    "stores",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn count_base(root: &Path) -> Option<String> {
+    let note = "crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    count_base(root)
+}
+"""
+after = """
+fn count_base(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::merge_base(env, root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    count_base(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

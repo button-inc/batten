@@ -1,0 +1,74 @@
+requires = "^1.16"
+summary = "harness registration and disarm write through the run's filesystem: `register_user`, `register_committed`, `disarm_in` and the startup registration step take it; `init`, `wiring register`, `wiring reclaim`, `startup` and the setup repair hand on the run's parse cache's filesystem, the process-default `disarm` the disk (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/wiring.rs",
+  "crates/batten/src/startup.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "register_user",
+    "register_committed",
+    "disarm_in",
+    "registration",
+    "wiring::register_user",
+    "wiring::register_committed",
+    "wiring::disarm_in",
+    "startup::registration",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "wiring::register_user",
+    "wiring::register_committed",
+  ], from = [
+    "cache.files()",
+  ], to = "files", within = [
+    "registration",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "disarm_in",
+  ], from = [
+    "cache.files()",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "disarm",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn register_user(home: &Path, check: bool) -> Result<U> {
+    todo()
+}
+pub fn disarm(home: &Path) -> Result<D> {
+    disarm_in(home, env)
+}
+pub(crate) fn disarm_in(home: &Path, env: &E) -> Result<D> {
+    todo()
+}
+pub fn registration(root: &Path, repair: bool) -> O {
+    let user = crate::wiring::register_user(&home, !repair);
+}
+fn run_wiring_register(cache: &C) {
+    let done = wiring::register_user(&home, check)?;
+    let (r, w) = startup::registration(here, repair);
+    let s = "wiring::register_user(&home, check)";
+}
+""", after = """
+pub fn register_user(files: &dyn crate::fsio::files::Files, home: &Path, check: bool) -> Result<U> {
+    todo()
+}
+pub fn disarm(home: &Path) -> Result<D> {
+    disarm_in(&crate::fsio::files::Disk, home, env)
+}
+pub(crate) fn disarm_in(files: &dyn crate::fsio::files::Files, home: &Path, env: &E) -> Result<D> {
+    todo()
+}
+pub fn registration(files: &dyn crate::fsio::files::Files, root: &Path, repair: bool) -> O {
+    let user = crate::wiring::register_user(files, &home, !repair);
+}
+fn run_wiring_register(cache: &C) {
+    let done = wiring::register_user(cache.files(), &home, check)?;
+    let (r, w) = startup::registration(cache.files(), here, repair);
+    let s = "wiring::register_user(&home, check)";
+}
+""" },
+]

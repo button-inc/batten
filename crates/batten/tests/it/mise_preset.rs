@@ -16,15 +16,15 @@
 //! tree forever. That failure is invisible to the load-time suite, invisible in
 //! the output, and is precisely the drift the row exists to catch.
 //!
-//! # The case that carries the most
+//! # Behaviours, one case each
 //!
-//! `this_repository_is_clean_today` runs the preset over this checkout, where
-//! all 24 committed workflows declare the version the `[[provision]]` row pins.
-//! `a_drifted_version_in_this_repository_is_refused` is its discriminating twin:
-//! it takes the same real tree, moves one workflow's version, and requires a
-//! finding. Together they say the rule passes the tree it should and fails the
-//! tree it should — which a fixture pair alone cannot, because a fixture
-//! supplies its own pin document and so proves nothing about the glob.
+//! - The pinned version is clean: `a_matching_version_is_clean`.
+//! - Another declared version is refused: `a_step_declaring_another_version_is_refused`.
+//! - No declared version is refused: `a_step_declaring_no_version_is_refused`.
+//! - A tool with no pin is outside the rule: `an_unpinned_tool_is_not_this_rules_business`.
+//! - A quoted version is the version as written: `the_engine_reads_the_version_as_written`.
+//! - `sources` delivers the committed pin table: `a_drifted_version_in_this_repository_is_refused`.
+//! - This checkout is clean: `clean_over_the_tree`, a sweep run by `tree-gates`.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -33,7 +33,8 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
@@ -43,7 +44,7 @@ use batten::rules::{self, Rule};
 /// column this whole file exists to hold. Drop it and every case below still
 /// compiles, the suite still runs, and the deny cases silently stop denying.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "task table other",
         "kind": "policy",
         "scope": "tree",
@@ -72,13 +73,16 @@ fn row() -> Rule {
 /// in-repo module there is nothing to copy into the fixture. That is also what
 /// makes this tier the only place the vendored bytes are exercised at all.
 fn tree(name: &str, pins: &str, workflow: &str) -> PathBuf {
-    let root = common::scratch(&format!("mise-preset-{name}"));
+    let root = common::scratch_repo(&format!("mise-preset-{name}"));
     common::write(&root, "batten.toml", pins);
     common::write(&root, ".github/workflows/ci.yml", workflow);
     root
 }
 
 fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
+    // THROUGH THE SHARED CACHE (CLOUD-2904): the vendored preset's modules are
+    // content-keyed, so a process deciding them again compiles nothing.
+    common::share_compiled_policy();
     // The empty vocabulary is what a consumer hands a preset, and it is the
     // point rather than a shortcut. A preset's verdicts are the binary's own
     // vendored table; its `[[pattern]]` lookups would resolve to undefined for
@@ -87,6 +91,7 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
     // reason — how `job spelling wrong` once shipped two dead predicates under a green
     // `batten policy test` reporting 330 passed.
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -153,8 +158,14 @@ fn bare() -> String {
 // The tree this preset actually defends.
 // ---------------------------------------------------------------------------
 
+/// This checkout is clean: every committed workflow installs the version
+/// `batten.toml` pins. A sweep of the whole tree, run by `tree-gates`.
 #[test]
-fn this_repository_is_clean_today() {
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn clean_over_the_tree() {
+    // ITS OWN STATE ROOT (CLOUD-2936): the policy load writes its cache, and
+    // against the developer's store one recording wrote it and the next read it.
+    common::scratch_state_root();
     let root = common::at_root(".")
         .canonicalize()
         .expect("this checkout is where the manifest says it is");
@@ -173,15 +184,20 @@ fn a_drifted_version_in_this_repository_is_refused() {
     // keep passing over a row that never reads the consumer's. This one copies
     // the real checkout's workflows and real pin table, moves ONE version, and
     // requires the finding.
-    let real = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
-    let root = common::scratch("mise-preset-real-drift");
-    let pins = std::fs::read_to_string(real.join("batten.toml")).expect("the committed authority");
+    //
+    // THE REAL FILES COME FROM THE COMMITTED-TREE FIXTURE (owner, 2026-11-27,
+    // CLOUD-2904): the committed `batten.toml` and workflow, never the live
+    // checkout's working copy. The drift is written into a repository of the
+    // case's own, because the committed fixture is shared by every case in
+    // this process and must not be edited.
+    let real = common::committed_repo();
+    let root = common::scratch_repo("mise-preset-real-drift");
+    let pins = batten::fsio::stream::source_text(real.join("batten.toml"))
+        .expect("the committed authority");
     common::write(&root, "batten.toml", &pins);
 
     let from = real.join(".github/workflows/ci.yml");
-    let workflow = std::fs::read_to_string(&from).expect("the committed workflow");
+    let workflow = batten::fsio::stream::source_text(&from).expect("the committed workflow");
     // The pin the sweep landed, moved to a version the provision row does not
     // name. Asserted rather than assumed: if the committed spelling ever
     // changes, this case must fail loudly rather than silently replacing nothing

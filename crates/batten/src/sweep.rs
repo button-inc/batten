@@ -159,13 +159,15 @@ pub fn malformed(gates: &[SweepGate]) -> Option<String> {
 /// shapes the retired task's `jq -s` slurp accepted. `None` is "not JSON", which
 /// is could-not-look rather than an empty set.
 #[must_use]
-pub fn payload_set(text: &str) -> Option<Vec<serde_json::Value>> {
+pub fn payload_set(text: &str) -> Option<Vec<batten_facts::json::Value>> {
     let mut values = Vec::new();
-    for value in serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>() {
+    for value in
+        batten_facts::json::Deserializer::from_str(text).into_iter::<batten_facts::json::Value>()
+    {
         values.push(value.ok()?);
     }
     Some(match values.as_slice() {
-        [serde_json::Value::Array(inner)] => inner.clone(),
+        [batten_facts::json::Value::Array(inner)] => inner.clone(),
         _ => values,
     })
 }
@@ -196,7 +198,7 @@ pub fn prepare(text: &str) -> std::result::Result<(String, usize), &'static str>
         );
     }
     let issues = set.len();
-    Ok((serde_json::Value::Array(set).to_string(), issues))
+    Ok((batten_facts::json::Value::Array(set).to_string(), issues))
 }
 
 /// Run every declared gate over `payload` and report the set.
@@ -209,6 +211,7 @@ pub fn prepare(text: &str) -> std::result::Result<(String, usize), &'static str>
 ///
 /// Only when a write to `out` or `err` fails. Every gate failure is a lane.
 pub fn run(
+    cache: &crate::config::ParseCache,
     root: &Path,
     gates: &[SweepGate],
     payload: &str,
@@ -220,6 +223,7 @@ pub fn run(
     let mut lanes = Vec::with_capacity(gates.len());
     for gate in gates {
         let answer = crate::exec::piped_argv(
+            cache,
             root,
             &gate.run,
             payload,
@@ -378,7 +382,10 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(
-            Path::new("."),
+            &crate::config::ParseCache::off(),
+            &crate::fixture_root::fixture_root(
+                "a_refusing_gates_report_is_forwarded_whole_and_summarised",
+            ),
             &[refusing, quiet],
             "[]",
             1,
@@ -399,11 +406,4 @@ The composer's own mutations. Each removes one sentence of CLOUD-921, or cuts
 the payload set off from the gates it feeds, and the named case is the compiled
 tier that stops discriminating.
 
-#MUTANT-SUITE crates/batten/tests/it/board_sweep.rs
-#MUTANT sweep-refusal-laundered|s@ExitCode::combine(count(Lane::Refused), @ExitCode::combine(0, @|a_refusal_outranks_a_clone_scoped_abstention
-#MUTANT sweep-could-not-look-laundered|s@, count(Lane::CouldNotLook))@, 0)@|a_board_scoped_could_not_look_outranks_a_refusal
-#MUTANT sweep-abstention-is-clean|s@        ExitCode::Success if count(Lane::Abstained) > 0 => ExitCode::Internal,@        ExitCode::Success if false => ExitCode::Internal,@|an_abstaining_gate_is_not_a_clean_board
-#MUTANT sweep-gate-fed-nothing|s@^            payload,$@            "",@|the_payload_set_reaches_every_gate_on_stdin
-#MUTANT sweep-unclassified-is-refusal|s@        _ => Lane::CouldNotLook,@        _ => Lane::Refused,@|a_gate_exiting_outside_its_table_is_not_laundered_into_the_refusal_lane
-#MUTANT sweep-empty-set-is-clean|s@    if set.is_empty() {@    if false {@|an_empty_payload_set_is_could_not_look
 */

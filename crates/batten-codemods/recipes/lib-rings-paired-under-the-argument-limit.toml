@@ -1,0 +1,45 @@
+requires = "^1.3"
+summary = "The later rings' parse cache rides with the argument it belongs beside (AU26, AU31), so no threaded function exceeds clippy's argument limit: with the forge fixture, the hook call's loads, the root or repository it reads under, or the input it was handed"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "run_claim_race",
+    "run_land_ready",
+    "run_land_replay",
+    "run_land_verify_gate",
+    "run_landed",
+    "run_landed_abandoned",
+    "run_receipt",
+  ], pair = [
+    "cache",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "config_for_dispatch",
+    "hook_config_or_floor",
+    "write_records_for",
+  ], pair = [
+    "cache",
+    "loads",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "board_check_over",
+    "run_commit_check",
+  ], pair = [
+    "cache",
+    "root",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "wiring_reclaim_on",
+  ], pair = [
+    "cache",
+    "repo",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_board_check",
+  ], pair = [
+    "cache",
+    "input",
+  ] },
+]

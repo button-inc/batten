@@ -24,7 +24,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, git_in, pin_origin_main, run, run_with_stdin, stderr, stdout};
+use common::{Fixture, pin_origin_main, run, run_with_stdin, stderr, stdout};
 
 /// The class the gate refuses under, and the rule id beside it. Both are the
 /// engine's own tokens rather than strings chosen here, so a rename that broke
@@ -121,20 +121,18 @@ fn a_local_override_may_not_grade_a_native_gate() {
 /// pushed. Needed wherever a case wants a range deeper than one commit.
 fn pushed(dir: &Path, name: &str) {
     common::write(dir, name, "shared\n");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "work that is on the remote"]);
+    crate::common::commit_all(dir, "work that is on the remote");
     pin_origin_main(dir);
 }
 
 /// Commit one more file, leaving it on no remote.
 fn unpushed(dir: &Path, name: &str) {
     common::write(dir, name, "local only\n");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "work that exists only here"]);
+    crate::common::commit_all(dir, "work that exists only here");
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded}}}}}"
@@ -495,8 +493,7 @@ fn a_repository_with_no_remote_refuses_nothing_it_should_not() {
         .file("guarded.txt", "guarded\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "only commit"]);
+    crate::common::commit_all(&dir, "only commit");
     unpushed(&dir, "local.txt");
     let (code, cause) = adjudicate(&dir, "git reset --hard HEAD~1");
     // THE HONEST ANSWER IS A DENY, and this case pins which one it is rather

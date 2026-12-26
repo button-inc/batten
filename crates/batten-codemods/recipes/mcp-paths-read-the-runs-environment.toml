@@ -1,0 +1,70 @@
+requires = "^1.19"
+summary = "A declared MCP source's path placeholders are read from the run's environment (CLOUD-2904 AU30): `expand` and `resolved_path` read `env.var`, and every reader between them and a run's cache (`server_map`, `entry_in`, `located`, `bound_in`, `answers`, `bound`) takes the environment first; `wiring` binds it from the cache it holds"
+edition = "2024"
+roots = ["crates/batten/src/mcp.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "expand",
+    "resolved_path",
+    "server_map",
+    "entry_in",
+    "located",
+    "bound_in",
+    "answers",
+    "bound",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "expand",
+    "resolved_path",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "wiring",
+  ], statement = "let env = &cache.env();" },
+]
+
+[[fixtures]]
+before = """
+fn expand(path: &str) -> Option<String> {
+    let note = "batten_ambient::host::var(name)";
+    batten_ambient::host::var(path)
+}
+
+pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, server: &str) -> Option<String> {
+    let found = located(files, server)?;
+    Some(found)
+}
+
+fn located(files: &dyn Files, server: &str) -> Option<String> {
+    expand(server)
+}
+
+fn elsewhere() -> Option<String> {
+    let kept = batten_ambient::host::var("HOME");
+    let other = shape::expand("x");
+    kept
+}
+"""
+after = """
+fn expand(env: &batten_ambient::host::HostEnv, path: &str) -> Option<String> {
+    let note = "batten_ambient::host::var(name)";
+    env.var(path)
+}
+
+pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, server: &str) -> Option<String> {
+    let env = &cache.env();
+    let found = located(env, files, server)?;
+    Some(found)
+}
+
+fn located(env: &batten_ambient::host::HostEnv, files: &dyn Files, server: &str) -> Option<String> {
+    expand(env, server)
+}
+
+fn elsewhere() -> Option<String> {
+    let kept = batten_ambient::host::var("HOME");
+    let other = shape::expand("x");
+    kept
+}
+"""

@@ -1,0 +1,84 @@
+requires = "^1.20"
+summary = "The engine's readers of a repository's resolved configuration and stamped identity take the environment, and a holder of the run's parse cache hands its own (CLOUD-2904 AU30): the commit gate's hooks directory, the doctor and wiring links to it, the rule run's git facts, the override request, the attribution check and signing repair, the carried producer and the signer posture reading"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/wiring.rs",
+  "crates/batten/src/record.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "hooks_dir",
+    "crate::doctor::hooks_dir",
+    "diagnose_commit_gate",
+    "doctor::diagnose_commit_gate",
+    "run_doctor_commit_gate",
+    "link_commit_gate",
+    "wiring::link_commit_gate",
+    "repository_state_facts",
+    "git_facts_within",
+    "git_facts",
+    "attribution::read_message",
+    "attribution::producer",
+    "git::config_value",
+    "git::config_facts",
+    "crate::signer_posture::read",
+    "signer_posture::repair",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::doctor::hooks_dir",
+    "run_doctor_commit_gate",
+    "wiring::link_commit_gate",
+    "git_facts_within",
+    "attribution::read_message",
+    "attribution::producer",
+    "git::config_value",
+    "crate::signer_posture::read",
+    "signer_posture::repair",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "run_attribution_check",
+    "run_override_request",
+    "link_git_hooks",
+    "run_wiring",
+    "run",
+    "carry",
+    "publish_in_flight",
+    "derive_reading",
+    "run_attribution_signing",
+    "run_doctor",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn hooks_dir(dir: &Path) -> Option<PathBuf> {
+    let note = "git::config_value(dir, key)";
+    git::config_value(dir, "core.hooksPath").ok().flatten().map(PathBuf::from)
+}
+
+fn run_doctor(cache: &ParseCache, json: bool) -> u8 {
+    run_doctor_commit_gate(json)
+}
+
+fn run_doctor_commit_gate(json: bool) -> u8 {
+    u8::from(hooks_dir(Path::new(".")).is_some() && json)
+}
+"""
+after = """
+pub(crate) fn hooks_dir(env: &batten_ambient::host::HostEnv, dir: &Path) -> Option<PathBuf> {
+    let note = "git::config_value(dir, key)";
+    git::config_value(env, dir, "core.hooksPath").ok().flatten().map(PathBuf::from)
+}
+
+fn run_doctor(cache: &ParseCache, json: bool) -> u8 {
+    run_doctor_commit_gate(&cache.env(), json)
+}
+
+fn run_doctor_commit_gate(env: &batten_ambient::host::HostEnv, json: bool) -> u8 {
+    u8::from(hooks_dir(env, Path::new(".")).is_some() && json)
+}
+"""

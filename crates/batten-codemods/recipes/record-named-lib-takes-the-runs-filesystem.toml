@@ -1,0 +1,40 @@
+requires = "^1.16"
+summary = "lib's named-record producers (engine outdated and update, pr unsubscribed, record decide, attestation, release) take the run's filesystem from its parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record::store_named",
+    "record::load_named",
+    "record::clear_named",
+    "record::clear_kind",
+    "record::stored_derived",
+    "record::restore_derived",
+    "attestation::run",
+    "release::run_record",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "record_freshness",
+    "clear_outdated",
+    "notice_once",
+    "engine_outdated",
+    "run_outdated",
+    "engine_update",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "record::store_named",
+    "record::clear_named",
+    "attestation::run",
+    "release::run_record",
+    "run_outdated",
+    "engine_update",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+    "release_assets_missing",
+    "run_pr_unsubscribed",
+    "run_record_decide",
+    "run_engine",
+  ] },
+]

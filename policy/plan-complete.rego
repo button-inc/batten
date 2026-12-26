@@ -26,7 +26,7 @@
 #
 # WHAT IT DOES NOT DO (rule 3): it reads a status token and nothing else. It does
 # not judge whether an entry was worth doing, whether its text is honest, or
-# whether the work behind `completed` happened. Those are model verdicts and no
+# whether the work behind `completed` happened. Those are gated-model verdicts and no
 # gate here makes one. The author closes the entry, drops it, or spends an
 # admission whose articulation says why it is not this branch's to finish — and
 # that articulation is hash-bound into the commit message, where a reviewer reads
@@ -36,9 +36,9 @@
 # token. The id is the agent's own text, so the finding carries it as an
 # `artifact` subject rather than as prose, and the entry's description never
 # enters the store at all.
-#MUTANT-SUITE crates/batten/tests/it/plan_complete.rs
-#MUTANT unfinished-entry-unread|s@^\tnot done(entry_row.status)$@\tfalse@|an_unfinished_entry_stops_the_lap
-#MUTANT no-plan-at-all-unpriced|s@^\tcount(changed) > 0$@\tfalse@|a_branch_that_recorded_no_plan_is_refused
+#MUTANT-SUITE policy:policy/plan-complete.rego
+#MUTANT unfinished-entry-unread|s@^\tnot done(entry_row.status)$@\tfalse@|test_an_unfinished_entry_is_refused
+#MUTANT no-plan-at-all-unpriced|s@^\tcount(changed) > 0$@\tfalse@|test_a_branch_that_recorded_no_plan_is_refused
 
 # METADATA
 # description: |

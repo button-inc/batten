@@ -10,6 +10,11 @@ yanked = "deny"
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The workspace-hack (CLOUD-2907 A1) is `publish = false` and names the
+# vendored regorus by path, with no version hakari could write. This exempts
+# path dependencies of UNPUBLISHED crates only, so every published member's
+# path dependency still has to carry a version.
+allow-wildcard-paths = true
 # No `skip-tree`, and the empty state is the point: the one exemption this file
 # carried was for `windows-sys@0.59`, arriving via `home` under etcetera 0.10 —
 # the newest release that still built under the old 1.85 floor. Since the floor

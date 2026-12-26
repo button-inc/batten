@@ -1,0 +1,43 @@
+requires = "^1.18"
+summary = "The ninth ring of the toolchain pin's repair (AU30) inside exec: run, which spawns through the pinned toolchain, takes the run's parse cache (every other module's run is left alone)"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub fn run(command: &[String]) -> Result<u8> {
+    let note = "run(command)"; // a decoy in a string
+    // run(command) in a comment
+    let _ = runner.run(command);
+    run_with(cache, command)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = run(&[]);
+    }
+}
+"""
+after = """
+pub fn run(cache: &crate::config::ParseCache, command: &[String]) -> Result<u8> {
+    let note = "run(command)"; // a decoy in a string
+    // run(command) in a comment
+    let _ = runner.run(command);
+    run_with(cache, command)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = run(&crate::config::ParseCache::off(), &[]);
+    }
+}
+"""

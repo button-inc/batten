@@ -41,8 +41,8 @@ fn singleton(dir: &Path, args: &[&str]) -> Output {
     command
         .args(args)
         .current_dir(dir)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
-        .output()
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .streamed_output()
         .expect("run batten singleton")
 }
 
@@ -59,7 +59,8 @@ fn an_unheld_task_is_acquired_and_the_pid_file_names_the_caller() {
     let output = singleton(&repo, &["acquire", "land", "4242"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
-    let pid = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let pid =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(pid.trim(), "4242");
 }
 
@@ -80,7 +81,8 @@ fn a_second_acquire_is_refused_while_the_first_is_alive_and_names_the_live_pid()
     assert_eq!(second.status.code(), Some(2), "{}", stdout(&second));
     assert!(stderr(&second).contains(&live), "{}", stderr(&second));
     // And the lock still names the FIRST caller: a refused acquire takes nothing.
-    let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let held =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(held.trim(), live);
 }
 
@@ -95,8 +97,8 @@ fn the_refusal_names_the_holders_phase_when_the_registry_knows_it() {
     register
         .args(["task", "register", "land", &live, "ci-wait(lap 1)"])
         .current_dir(&repo)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
-        .output()
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .streamed_output()
         .expect("register the holder");
     singleton(&repo, &["acquire", "land", &live]);
 
@@ -145,13 +147,15 @@ fn a_lock_whose_holder_is_dead_is_reclaimed_rather_than_waited_out() {
     {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(stdout(&output).contains("reclaimed"), "{}", stdout(&output));
-        let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+        let held =
+            batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
         assert_eq!(held.trim(), "4242");
     }
     #[cfg(not(unix))]
     {
         assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-        let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+        let held =
+            batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
         assert_eq!(
             held.trim(),
             corpse,
@@ -188,7 +192,8 @@ fn a_lock_naming_no_pid_is_reclaimed_after_the_recheck() {
             "{shape}: {}",
             stdout(&output)
         );
-        let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+        let held =
+            batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
         assert_eq!(held.trim(), "4242", "{shape}");
     }
 }
@@ -226,7 +231,8 @@ fn a_live_holder_is_never_reclaimed_however_long_the_recheck_is() {
 
     let output = singleton(&repo, &["acquire", "land", "4242", "--recheck-ms", "250"]);
     assert_eq!(output.status.code(), Some(2), "a live holder was robbed");
-    let held = std::fs::read_to_string(lock(&repo, "land").join("pid")).expect("a pid file");
+    let held =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
     assert_eq!(held.trim(), live);
 }
 
@@ -367,8 +373,8 @@ fn the_lock_is_a_directory_rather_than_a_flock_file() {
 // had just given one owner, so the port removes a duplicate reader rather than
 // relocating one. It shares `pid_exists` for the same reason.
 //
-// carried: mise-tasks/singleton.sh crates/batten/src/task.rs kind:verb crates/batten/tests/it/singleton.rs
-// carried: tests/singleton.bats crates/batten/src/task.rs kind:verb crates/batten/tests/it/singleton.rs
+// carried: mise-tasks/singleton.sh crates/batten-base/src/task.rs kind:verb crates/batten/tests/it/singleton.rs
+// carried: tests/singleton.bats crates/batten-base/src/task.rs kind:verb crates/batten/tests/it/singleton.rs
 //
 // carried: "an unheld task is acquired, and the pid file names the caller" crates/batten/tests/it/singleton.rs
 // carried: "THE ACCEPTANCE CASE: a second acquire is refused while the first is alive, and names the live pid" crates/batten/tests/it/singleton.rs
@@ -377,7 +383,7 @@ fn the_lock_is_a_directory_rather_than_a_flock_file() {
 // carried: "singleton.bats::a lock whose holder is dead is reclaimed, not waited out" crates/batten/tests/it/singleton.rs
 // carried: "singleton.bats::AN EMPTY PID FILE IS HELD, NEVER FREE — absence of evidence is not evidence" crates/batten/tests/it/singleton.rs
 // carried: "a lock directory with no pid file at all is held too" crates/batten/tests/it/singleton.rs
-// carried: "TWO SIGHTINGS: a lock that changed hands under the reclaim is not stolen" crates/batten/src/task.rs kind:mechanism
+// carried: "TWO SIGHTINGS: a lock that changed hands under the reclaim is not stolen" crates/batten-base/src/task.rs kind:mechanism
 // carried: "release frees the lock for the next caller" crates/batten/tests/it/singleton.rs
 // carried: "release of a lock that was never taken is a no-op, not a failure" crates/batten/tests/it/singleton.rs
 // carried: "tasks are locked independently — a held land does not block another task" crates/batten/tests/it/singleton.rs
@@ -393,3 +399,51 @@ fn the_lock_is_a_directory_rather_than_a_flock_file() {
 // WITHDRAWN — one case the port cannot express, and it is the environment's.
 //
 // withdrawn: "THE PROPERTY: a killed holder does not block the next run indefinitely" crates/batten/tests/it/singleton.rs the shell drove this by SIGKILLing a real holder it had spawned. `clippy::disallowed_types` makes this crate's spawn an inventory row, and a test that spawns a process only to kill it buys nothing the reclaim case above does not already prove over an unassignable pid — which is a genuine "no such process" rather than a race. The property is the reclaim case's; what is withdrawn is the spawn-and-kill route to it
+
+/// **A LAP KILLED WAITING ON THE SINGLETON LEAVES THE HOLDER UNTOUCHED**
+/// (CLOUD-2970 part 9). A waiter killed with `SIGKILL` at whatever instant —
+/// before its first sighting, between two, or after its refusal — must leave
+/// the live holder's lock as it found it, and the next waiter must still be
+/// refused by it.
+///
+/// Fails by: a waiter that writes its own pid before the second sighting, so
+/// a kill between the two leaves the lock naming a dead waiter.
+#[test]
+fn a_lap_killed_waiting_on_the_singleton_leaves_the_holder_untouched() {
+    let repo = lock_repo("singleton-killed-waiter");
+    let live = std::process::id().to_string();
+    singleton(&repo, &["acquire", "land", &live]);
+
+    let mut waiter = batten();
+    let mut waiting = waiter
+        .args([
+            "singleton",
+            "acquire",
+            "land",
+            "4242",
+            "--recheck-ms",
+            "60000",
+        ])
+        .current_dir(&repo)
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the waiter");
+    waiting.kill().expect("SIGKILL the waiter");
+    let _ = waiting.wait();
+
+    let held =
+        batten::fsio::stream::source_text(lock(&repo, "land").join("pid")).expect("a pid file");
+    assert_eq!(
+        held.trim(),
+        live,
+        "the killed waiter touched the holder's lock"
+    );
+    let next = singleton(&repo, &["acquire", "land", "4343", "--recheck-ms", "1"]);
+    assert_eq!(
+        next.status.code(),
+        Some(2),
+        "the holder still refuses the next waiter"
+    );
+}

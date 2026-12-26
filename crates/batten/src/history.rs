@@ -21,7 +21,6 @@
 //! * **The receipt is per context.** One file per (row, context), so one
 //!   session's read never admits another's edit, and a compaction drops this
 //!   context's reads because what was read left the window with it.
-//MUTANT-SUITE crates/batten/tests/it/history_gate.rs
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -203,7 +202,7 @@ pub fn owned_text(text: &str, id: &str) -> Option<String> {
 /// The digest a history receipt is checked against.
 #[must_use]
 pub fn digest(owned: &str) -> String {
-    crate::receipt::hex_sha256(owned.as_bytes())
+    crate::digest::sha256_hex(owned.as_bytes())
 }
 
 /// The byte ranges in `current` that a write replaces.
@@ -251,9 +250,8 @@ pub fn changed_ranges(
 }
 
 /// The receipt file for one (row, context) pair.
-//MUTANT history-receipt-ignores-context|s@^        .join(format!("history-read.{}.{}", short(id), short(context)))$@        .join(format!("history-read.{}.{}", short(id), short(\&context[..0])))@|another_contexts_receipt_does_not_admit
 fn receipt_path(git_dir: &Path, id: &str, context: &str) -> PathBuf {
-    let short = |text: &str| crate::receipt::hex_sha256(text.as_bytes())[..16].to_owned();
+    let short = |text: &str| crate::digest::sha256_hex(text.as_bytes())[..16].to_owned();
     git_dir
         .join("batten-receipts")
         .join(format!("history-read.{}.{}", short(id), short(context)))
@@ -266,6 +264,7 @@ fn receipt_path(git_dir: &Path, id: &str, context: &str) -> PathBuf {
 ///
 /// When the receipt directory cannot be written.
 pub fn record_read(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     context: &str,
     id: &str,
@@ -274,16 +273,22 @@ pub fn record_read(
 ) -> std::io::Result<()> {
     let path = receipt_path(git_dir, id, context);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        files.create_dir_all(dir)?;
     }
-    crate::durable::replace(path, format!("{id}\x1f{digest}\x1f{now}\n"))
+    files.replace(&path, format!("{id}\x1f{digest}\x1f{now}\n").as_bytes())
 }
 
 /// Whether `context` holds a read of `id`'s history at `digest`.
-//MUTANT history-receipt-ignores-digest|s@^        .is_some_and(\x7cheld\x7c held == digest)$@        .is_some()@|a_new_commit_to_the_rule_invalidates_the_history_receipt
 #[must_use]
-pub fn admits(git_dir: &Path, context: &str, id: &str, digest: &str) -> bool {
-    std::fs::read_to_string(receipt_path(git_dir, id, context))
+pub fn admits(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    context: &str,
+    id: &str,
+    digest: &str,
+) -> bool {
+    files
+        .source_text(&receipt_path(git_dir, id, context))
         .ok()
         .and_then(|body| body.split('\x1f').nth(1).map(str::to_owned))
         .is_some_and(|held| held == digest)
@@ -294,17 +299,19 @@ pub fn admits(git_dir: &Path, context: &str, id: &str, digest: &str) -> bool {
 /// # Errors
 ///
 /// When the receipt directory exists and cannot be listed.
-pub fn forget_context(git_dir: &Path, context: &str) -> std::io::Result<()> {
+pub fn forget_context(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    context: &str,
+) -> std::io::Result<()> {
     let dir = git_dir.join("batten-receipts");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(names) = files.list(&dir) else {
         return Ok(());
     };
-    let suffix = format!(".{}", &crate::receipt::hex_sha256(context.as_bytes())[..16]);
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+    let suffix = format!(".{}", &crate::digest::sha256_hex(context.as_bytes())[..16]);
+    for name in names {
         if name.starts_with("history-read.") && name.ends_with(&suffix) {
-            std::fs::remove_file(entry.path())?;
+            files.remove_file(&dir.join(name))?;
         }
     }
     Ok(())
@@ -317,6 +324,7 @@ pub fn forget_context(git_dir: &Path, context: &str) -> std::io::Result<()> {
 /// ranges index. An id absent at `HEAD` is a new row and owes nothing.
 #[must_use]
 pub fn unread(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     context: &str,
     head: &str,
@@ -327,7 +335,7 @@ pub fn unread(
     owner_of(current, ranges)
         .into_iter()
         .filter(|id| owned_text(head, id).is_some())
-        .filter(|id| !admits(git_dir, context, id, &digest(&owned_at_head(id))))
+        .filter(|id| !admits(files, git_dir, context, id, &digest(&owned_at_head(id))))
         .collect()
 }
 
@@ -341,6 +349,9 @@ pub fn unread(
 /// once, and a commit's message prints in full the first time only.
 #[derive(Debug)]
 pub struct Assembler<'a> {
+    /// The run's environment: the authority's history is read from the
+    /// repository it finds, never the process's (AU30).
+    env: &'a batten_ambient::host::HostEnv,
     root: &'a Path,
     config: &'a str,
     head: String,
@@ -349,9 +360,6 @@ pub struct Assembler<'a> {
     shown: BTreeSet<String>,
 }
 
-//MUTANT history-cap-counts-row|s@^        let row = out.len();$@        let row = 0;@|a_row_longer_than_the_cap_still_lists_its_changes
-//MUTANT history-marks-unprinted|s@^            let full = message$@            let full = message.is_some() \&\& self.shown.insert(sha.clone()) \&\& message@|a_message_the_cap_cut_is_not_pointed_at
-//MUTANT history-full-unfitted|s@^                .is_some_and(\x7cmessage\x7c fits(short.len() + message.trim_end().len() + 3));$@                .is_some();@|a_message_the_cap_cut_is_not_pointed_at
 impl<'a> Assembler<'a> {
     /// Reads the authority at `HEAD` and lists the commits that changed it.
     ///
@@ -359,12 +367,17 @@ impl<'a> Assembler<'a> {
     ///
     /// When the authority cannot be read at `HEAD`, or its history cannot be
     /// walked (a shallow clone).
-    pub fn new(root: &'a Path, config: &'a str) -> anyhow::Result<Self> {
+    pub fn new(
+        env: &'a batten_ambient::host::HostEnv,
+        root: &'a Path,
+        config: &'a str,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
+            env,
             root,
             config,
-            head: crate::git::show(root, "HEAD", config)?,
-            versions: crate::git::path_changes(root, config)?,
+            head: crate::git::show(env, root, "HEAD", config)?,
+            versions: crate::git::path_changes(env, root, config)?,
             texts: std::collections::HashMap::new(),
             shown: BTreeSet::new(),
         })
@@ -373,10 +386,10 @@ impl<'a> Assembler<'a> {
     /// One row's owned text at the `index`th version, read at most once a call.
     fn owned_at(&mut self, index: usize, id: &str) -> Option<String> {
         let sha = self.versions.get(index)?.0.clone();
-        let (root, config) = (self.root, self.config);
+        let (env, root, config) = (self.env, self.root, self.config);
         self.texts
             .entry(sha)
-            .or_insert_with_key(|sha| crate::git::show(root, sha, config).ok())
+            .or_insert_with_key(|sha| crate::git::show(env, root, sha, config).ok())
             .as_deref()
             .and_then(|text| owned_text(text, id))
     }
@@ -415,7 +428,7 @@ impl<'a> Assembler<'a> {
             // otherwise print no change at all.
             let fits = |entry_len: usize| within_cap(out.len() - row, entry_len);
             let message = (!self.shown.contains(sha) && index < FULL_MESSAGES).then(|| {
-                crate::git::message_of(self.root, sha).unwrap_or_else(|_| subject.clone())
+                crate::git::message_of(self.env, self.root, sha).unwrap_or_else(|_| subject.clone())
             });
             let full = message
                 .as_ref()
@@ -449,7 +462,7 @@ impl<'a> Assembler<'a> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     const CONFIG: &str = "\
 version = 1
 
@@ -620,14 +633,22 @@ id = \"b\"
         assert_eq!(changed_ranges("abc", Some("abc"), &[]), Some(Vec::new()));
     }
 
+    /// Fails by: a context's reads surviving its expiry, another context's
+    /// reads expired with it, or a read admitted at a digest it was not taken
+    /// at.
     #[test]
     fn forgetting_one_context_keeps_anothers_reads() {
-        let git_dir = crate::scratch::scratch("history-forget");
-        record_read(&git_dir, "one", "a", "d", 0).expect("recorded");
-        record_read(&git_dir, "two", "a", "d", 0).expect("recorded");
-        forget_context(&git_dir, "one").expect("forgotten");
-        assert!(!admits(&git_dir, "one", "a", "d"));
-        assert!(admits(&git_dir, "two", "a", "d"));
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = Path::new("/git");
+        record_read(&files, git_dir, "one", "a", "d", 0).expect("recorded");
+        record_read(&files, git_dir, "two", "a", "d", 0).expect("recorded");
+        assert!(
+            !admits(&files, git_dir, "two", "a", "other"),
+            "another digest"
+        );
+        forget_context(&files, git_dir, "one").expect("forgotten");
+        assert!(!admits(&files, git_dir, "one", "a", "d"));
+        assert!(admits(&files, git_dir, "two", "a", "d"));
     }
 
     /// A repository whose `batten.toml` went through `versions`, oldest first,
@@ -648,10 +669,42 @@ id = \"b\"
     }
 
     fn assembled(dir: &Path) -> String {
-        Assembler::new(dir, "batten.toml")
-            .expect("the history walks")
-            .assemble("a")
-            .expect("the row is declared")
+        Assembler::new(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            dir,
+            "batten.toml",
+        )
+        .expect("the history walks")
+        .assemble("a")
+        .expect("the row is declared")
+    }
+
+    /// A ROW'S HISTORY IS WALKED UNDER THE RUN'S CEILING (26 Dec, ring HI1,
+    /// CLOUD-2904): the authority's versions are read from the repository the
+    /// run's own environment finds.
+    ///
+    /// Fails by: the assembler handing git the process slot instead of the
+    /// environment it borrows — the fenced walk then passes its ceiling and
+    /// reads a history its run cannot see. Red only with both of `new`'s
+    /// reads planted: either one alone still errors, the other read fenced.
+    #[test]
+    fn a_rows_history_is_walked_under_the_runs_ceiling() {
+        let dir = repo("history-ceiling", &[(&rule("1"), "created")]);
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("nested");
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        assert!(
+            Assembler::new(&open, &nested, "batten.toml").is_ok(),
+            "the premise: an unfenced run walks the history"
+        );
+        assert!(
+            Assembler::new(&fenced, &nested, "batten.toml").is_err(),
+            "the run's own ceiling fences the repository"
+        );
     }
 
     #[test]

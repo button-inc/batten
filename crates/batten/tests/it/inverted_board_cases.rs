@@ -37,8 +37,6 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// One inversion: the suite, the name that went, and the name that replaced it.
@@ -73,14 +71,14 @@ const LEDGERS: &[(&str, &str)] = &[("tests/ready-lint.bats", "crates/batten/test
 /// (CLOUD-1771 retired the §8 sentence parser two of these successors asserted),
 /// which is a statement about the case, not its removal from the suite.
 fn declared(suite: &str) -> Vec<String> {
-    if let Ok(text) = fs::read_to_string(at_root(suite)) {
+    if let Ok(text) = batten::fsio::stream::source_text(at_root(suite)) {
         return case_names(&text);
     }
     let (_, ledger) = LEDGERS
         .iter()
         .find(|(retired, _)| *retired == suite)
         .unwrap_or_else(|| panic!("{suite} is gone and no ledger names where its cases went"));
-    fs::read_to_string(at_root(ledger))
+    batten::fsio::stream::source_text(at_root(ledger))
         .unwrap()
         .lines()
         .filter_map(|line| {

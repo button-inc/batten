@@ -1,0 +1,57 @@
+requires = "^1.16"
+summary = "A clone's lease identity, the lease column's adjudication and the heartbeat take the filesystem their bookkeeping is kept in (AU31), so `lease::Local` borrows the run's own instead of reaching the disk; the cases over a real repository hand the disk"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "identity",
+    "adjudicate",
+    "beat",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+pub fn identity(root: &Path) -> std::result::Result<(Local, String), String> {
+    Err(String::new())
+}
+pub fn beat(fixture: &Fixture, root: &Path, now: i64) -> Beat {
+    let Ok((_, holder)) = identity(root) else {
+        return Beat::Quiet;
+    };
+    Beat::Quiet
+}
+pub fn heartbeat(&self) -> u64 {
+    self.beat
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_beat_is_quiet() {
+        let note = "beat(fixture, &dir, 0)"; // a decoy in a string
+        assert_eq!(beat(stand.forge(), &dir, 0), Beat::Quiet);
+    }
+}
+"""
+after = """
+pub fn identity(files: &dyn crate::fsio::files::Files, root: &Path) -> std::result::Result<(Local, String), String> {
+    Err(String::new())
+}
+pub fn beat(files: &dyn crate::fsio::files::Files, fixture: &Fixture, root: &Path, now: i64) -> Beat {
+    let Ok((_, holder)) = identity(files, root) else {
+        return Beat::Quiet;
+    };
+    Beat::Quiet
+}
+pub fn heartbeat(&self) -> u64 {
+    self.beat
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_beat_is_quiet() {
+        let note = "beat(fixture, &dir, 0)"; // a decoy in a string
+        assert_eq!(beat(&crate::fsio::files::Disk, stand.forge(), &dir, 0), Beat::Quiet);
+    }
+}
+"""

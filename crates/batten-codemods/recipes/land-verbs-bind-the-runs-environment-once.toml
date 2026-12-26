@@ -1,0 +1,49 @@
+requires = "^1.22"
+summary = "`run_land_lap` and `run_land_wait` bind the run's environment once and hand `&env` to every reader, so each stays under clippy's line limit (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "run_land_lap",
+    "run_land_wait",
+  ], statement = "let env = cache.env();" },
+  { primitive = "respell-leading-argument", functions = [
+    "land::record_disk",
+    "land::record_wait",
+    "land::record_red_head",
+    "land::clear_red_head",
+    "git::head_commit",
+    "git::resolve_ref",
+    "lap_env::var",
+    "crate::recorder::record_wait_entry",
+    "crate::lease::tracking_ref",
+  ], from = [
+    "&cache.env()",
+  ], to = "&env", within = [
+    "run_land_lap",
+    "run_land_wait",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let note = "land::clear_red_head(&cache.env(), cache.files(), root)";
+    land::clear_red_head(&cache.env(), cache.files(), root)?;
+    git::head_commit(&cache.env(), root)
+}
+fn elsewhere(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    land::clear_red_head(&cache.env(), cache.files(), root)
+}
+"""
+after = """
+fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let env = cache.env();
+    let note = "land::clear_red_head(&cache.env(), cache.files(), root)";
+    land::clear_red_head(&env, cache.files(), root)?;
+    git::head_commit(&env, root)
+}
+fn elsewhere(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    land::clear_red_head(&cache.env(), cache.files(), root)
+}
+"""

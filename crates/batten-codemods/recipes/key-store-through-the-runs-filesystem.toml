@@ -1,0 +1,46 @@
+requires = "^1.16"
+summary = "The secret-identity key store and its custody ledger read and write through the run's filesystem (AU31): every key-store function takes it as its first argument"
+edition = "2024"
+roots = ["crates/batten/src/secrets.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load_or_mint",
+    "load_or_mint_at",
+    "custody_at",
+    "custody",
+    "read",
+    "mint",
+    "create_dir_private",
+    "write_private",
+    "replace_private",
+    "append_event",
+    "events",
+    "events_at",
+    "joins",
+    "rotate",
+    "rotate_at",
+    "record_join",
+    "retire",
+    "record_orphan",
+    "orphaned_key_ids",
+    "generation_lines",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn retire(path: &Path) -> Result<Option<String>> {
+    let note = "read(path)"; // a decoy in a string
+    let Some(held) = read(path)? else { return Ok(None) };
+    other::read(path);
+    Ok(Some(held))
+}
+"""
+after = """
+fn retire(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<Option<String>> {
+    let note = "read(path)"; // a decoy in a string
+    let Some(held) = read(files, path)? else { return Ok(None) };
+    other::read(path);
+    Ok(Some(held))
+}
+"""

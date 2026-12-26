@@ -102,7 +102,7 @@ fn every_corpus_input_still_satisfies_every_property() {
         );
 
         for input in seeds.iter().chain(crashes.iter()) {
-            let data = fs::read(input).expect("read a corpus input");
+            let data = batten::fsio::stream::source_bytes(input).expect("read a corpus input");
             // The path is the pointer a failure needs, and a panic inside
             // `exercise` carries only its own message — so name the file first.
             // Cheap enough to do unconditionally: the corpus is small by

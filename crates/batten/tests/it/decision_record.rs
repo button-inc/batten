@@ -96,7 +96,7 @@ fn every_record_carries_the_epoch_and_all_three_provenance_fields() {
     // declares nothing" from "this record predates the field".
     for caller in [declared(), Caller::undeclared()] {
         let line = record_at(&"b".repeat(64), caller).to_line().unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let parsed: batten_facts::json::Value = batten_facts::json::from_str(&line).unwrap();
 
         assert_eq!(parsed["configEpoch"].as_str().unwrap().len(), 64);
         let caller = &parsed["caller"];
@@ -111,7 +111,7 @@ fn every_record_carries_the_epoch_and_all_three_provenance_fields() {
     let undeclared = record_at(&"b".repeat(64), Caller::undeclared())
         .to_line()
         .unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&undeclared).unwrap();
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&undeclared).unwrap();
     for field in ["modelId", "harness", "session"] {
         assert_eq!(parsed["caller"][field].as_str(), Some(UNKNOWN));
     }
@@ -125,7 +125,12 @@ fn the_epoch_stamp_join_round_trips_against_a_changed_config() {
     // from a literal — a test that typed its own hash would assert nothing about
     // the join.
     let fixture = Fixture::new("decision-epoch-join").config("version = 1\n");
-    let before = epoch::compute(fixture.path(), None).unwrap();
+    let before = epoch::compute(
+        &batten::loader::config::ParseCache::off(),
+        fixture.path(),
+        None,
+    )
+    .unwrap();
     let first = record_at(&before, declared());
     assert_eq!(first.config_epoch, before);
 
@@ -134,7 +139,12 @@ fn the_epoch_stamp_join_round_trips_against_a_changed_config() {
         "version = 1\nstrictness = \"strict\"\n",
     )
     .unwrap();
-    let after = epoch::compute(fixture.path(), None).unwrap();
+    let after = epoch::compute(
+        &batten::loader::config::ParseCache::off(),
+        fixture.path(),
+        None,
+    )
+    .unwrap();
     let second = record_at(&after, declared());
 
     assert_ne!(
@@ -145,7 +155,12 @@ fn the_epoch_stamp_join_round_trips_against_a_changed_config() {
     // Round-trippable in the direction a consumer reads it: the stamped value is
     // exactly what recomputing the surface yields.
     assert_eq!(
-        epoch::compute(fixture.path(), None).unwrap(),
+        epoch::compute(
+            &batten::loader::config::ParseCache::off(),
+            fixture.path(),
+            None
+        )
+        .unwrap(),
         second.config_epoch
     );
 }
@@ -197,7 +212,8 @@ fn the_subject_pointer_is_the_finding_identity_and_carries_its_version() {
     let fingerprint =
         code_fingerprint("r", "src/a.rs", "let x = 1;", SpanNormalization::Collapsed).unwrap();
     let record = record_at(&"d".repeat(64), declared());
-    let parsed: serde_json::Value = serde_json::from_str(&record.to_line().unwrap()).unwrap();
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&record.to_line().unwrap()).unwrap();
 
     assert_eq!(parsed["subject"]["kind"].as_str(), Some("identified"));
     assert_eq!(
@@ -213,7 +229,8 @@ fn the_subject_pointer_is_the_finding_identity_and_carries_its_version() {
     // hash minted here.
     let mut unattributed = record;
     unattributed.subject = Subject::Unattributed;
-    let parsed: serde_json::Value = serde_json::from_str(&unattributed.to_line().unwrap()).unwrap();
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&unattributed.to_line().unwrap()).unwrap();
     assert_eq!(parsed["subject"]["kind"].as_str(), Some("unattributed"));
     assert!(parsed["subject"]["identity"].is_null());
 }
@@ -260,7 +277,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
         &record_at(&"2".repeat(64), declared()),
     )
     .unwrap();
-    let snapshot = fs::read_to_string(&shard).unwrap();
+    let snapshot = batten::fsio::stream::source_text(&shard).unwrap();
     assert_eq!(snapshot.lines().count(), 2);
 
     // A genuine append preserves the prefix.
@@ -270,7 +287,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
         &record_at(&"3".repeat(64), declared()),
     )
     .unwrap();
-    let grown = fs::read_to_string(&shard).unwrap();
+    let grown = batten::fsio::stream::source_text(&shard).unwrap();
     assert_eq!(verify_append_only(&snapshot, &grown), None);
 
     // Rewriting a landed row is refused, and named by line.

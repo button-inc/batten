@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "Integration cases of the suppression-marker scan pass the disk filesystem (AU31): their tree is a real git repository"
+edition = "2024"
+roots = ["crates/batten/tests/it/primitives.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::markers::find",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "files", test_arg = "&batten::fsio::files::Disk" },
+]

@@ -1,0 +1,84 @@
+requires = "^1.18"
+summary = "The fifth ring of the toolchain pin's repair (AU30): the uniquely named spawners in attestation, dist, doctor, land, lib, mcp, resume, record, recorder, sbom, step and tokens take the run's parse cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/tokens.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "archive_verdicts",
+    "unzip",
+    "read_package",
+    "rustup",
+    "rustlib_dir",
+    "admits_the_landing",
+    "built_engine",
+    "attests",
+    "note_declared",
+    "hand_off",
+    "place_download",
+    "runs_here",
+    "engine_tools_outdated",
+    "wake_state",
+    "helped",
+    "compiler_version",
+    "request_seed",
+    "graph_for",
+    "run_program",
+    "spawn_code",
+    "archived_binaries",
+    "run_miss_now",
+    "run_published",
+    "spawn_node",
+    "run_arm",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn run_arm(root: &Path) -> Option<u8> {
+    let note = "run_arm(root)"; // a decoy in a string
+    // run_arm(root) in a comment
+    let _ = gate.run_arm(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = run_arm(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::run_arm(Path::new("."));
+    }
+}
+"""
+after = """
+fn run_arm(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+    let note = "run_arm(root)"; // a decoy in a string
+    // run_arm(root) in a comment
+    let _ = gate.run_arm(root);
+    crate::exec::piped_argv(cache, root)
+}
+fn caller(cache: &crate::config::ParseCache, root: &Path) {
+    let _ = run_arm(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::run_arm(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

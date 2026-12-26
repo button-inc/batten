@@ -1,0 +1,63 @@
+requires = "^1.21"
+summary = "The index git names and every working-tree reading over it read the environment handed in (CLOUD-2904 AU30): `current_index` honours the caller's `GIT_INDEX_FILE`, not the process's, and `working_tree_changes`, `uncommitted`, `unstaged`, `changed_paths`, `staged_paths`, `status_fact` and `index_commit` take the environment and hand it down; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten-core/src/git.rs", "crates/batten-core/src/gitwrite.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "current_index",
+    "crate::git::current_index",
+    "working_tree_changes",
+    "uncommitted",
+    "crate::git::uncommitted",
+    "crate::git::staged_paths",
+    "unstaged",
+    "changed_paths",
+    "staged_paths",
+    "status_fact",
+    "crate::git::status_fact",
+    "index_commit",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "current_index",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn current_index(repo: &gix::Repository) -> Result<File> {
+    if let Some(named) = batten_ambient::host::var("GIT_INDEX_FILE") {
+        return open(named);
+    }
+    let note = "batten_ambient::host::var(name)";
+    repo.index()
+}
+
+fn working_tree_changes(dir: &Path) -> Result<usize> {
+    let repo = open(dir)?;
+    Ok(current_index(&repo)?.len() + batten_ambient::host::var("X").map_or(0, |_| 1))
+}
+
+pub fn uncommitted(dir: &Path) -> Result<usize> {
+    working_tree_changes(dir)
+}
+"""
+after = """
+pub fn current_index(env: &batten_ambient::host::HostEnv, repo: &gix::Repository) -> Result<File> {
+    if let Some(named) = env.var("GIT_INDEX_FILE") {
+        return open(named);
+    }
+    let note = "batten_ambient::host::var(name)";
+    repo.index()
+}
+
+fn working_tree_changes(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<usize> {
+    let repo = open(dir)?;
+    Ok(current_index(env, &repo)?.len() + batten_ambient::host::var("X").map_or(0, |_| 1))
+}
+
+pub fn uncommitted(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<usize> {
+    working_tree_changes(env, dir)
+}
+"""

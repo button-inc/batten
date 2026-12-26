@@ -1,0 +1,90 @@
+requires = "^1.16"
+summary = "Each store case that needs no git repository owns a fresh in-memory filesystem (AU31): bound at entry, its scratch directory made there, handed to every store call, its fixture files written there; the git-backed cases keep the disk"
+edition = "2024"
+roots = ["crates/batten/src/store.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "resolving_an_address_names_each_outcome_apart",
+    "a_store_directory_that_is_a_file_cannot_be_looked_into",
+    "a_record_and_its_marker_round_trip_and_fail_closed",
+    "adopting_records_a_migration_only_when_material_moved",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "files.scratch", within = [
+    "resolving_an_address_names_each_outcome_apart",
+    "a_store_directory_that_is_a_file_cannot_be_looked_into",
+    "a_record_and_its_marker_round_trip_and_fail_closed",
+    "adopting_records_a_migration_only_when_material_moved",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "resolve_address",
+    "write_record",
+    "read_record",
+    "read_marker",
+    "write_marker",
+    "commit",
+  ], from = [
+    "&crate::fsio::files::Disk",
+  ], to = "&files", within = [
+    "resolving_an_address_names_each_outcome_apart",
+    "a_store_directory_that_is_a_file_cannot_be_looked_into",
+    "a_record_and_its_marker_round_trip_and_fail_closed",
+    "adopting_records_a_migration_only_when_material_moved",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "resolving_an_address_names_each_outcome_apart",
+    "a_store_directory_that_is_a_file_cannot_be_looked_into",
+    "a_record_and_its_marker_round_trip_and_fail_closed",
+    "adopting_records_a_migration_only_when_material_moved",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.replace_at", within = [
+    "resolving_an_address_names_each_outcome_apart",
+    "a_store_directory_that_is_a_file_cannot_be_looked_into",
+    "a_record_and_its_marker_round_trip_and_fail_closed",
+    "adopting_records_a_migration_only_when_material_moved",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+#[test]
+fn a_record_and_its_marker_round_trip_and_fail_closed() {
+    let dir = crate::scratch::scratch("store-record-roundtrip");
+    let s = "std::fs::write(p, b)";
+    write_record(&crate::fsio::files::Disk, &dir, &record).unwrap();
+    std::fs::create_dir_all(&common).unwrap();
+    std::fs::write(Path::new(&common).join(MARKER_FILE), "  \\n").unwrap();
+}
+#[test]
+fn a_minted_store_is_found_again_followed_and_migrated() {
+    let dir = crate::scratch::scratch("store-lifecycle");
+    let opened = resolve(&crate::fsio::files::Disk, &repo).unwrap();
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+#[test]
+fn a_record_and_its_marker_round_trip_and_fail_closed() {
+    let files = crate::fsio::files::Memory::new();
+    let dir = files.scratch("store-record-roundtrip");
+    let s = "std::fs::write(p, b)";
+    write_record(&files, &dir, &record).unwrap();
+    files.create_dir_all_at(&common).unwrap();
+    files.replace_at(Path::new(&common).join(MARKER_FILE), "  \\n").unwrap();
+}
+#[test]
+fn a_minted_store_is_found_again_followed_and_migrated() {
+    let dir = crate::scratch::scratch("store-lifecycle");
+    let opened = resolve(&crate::fsio::files::Disk, &repo).unwrap();
+}
+""" },
+]

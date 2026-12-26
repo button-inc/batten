@@ -67,14 +67,20 @@ use crate::facts::{CaptureQuery, Format};
 ///
 /// Returns the response's text, so the caller parses it through the crate's one
 /// [`crate::rules::parse_node`] call site rather than through a second mapping.
-fn find_by_key_at(root: &Path, key: &str, key_at: &str) -> Option<String> {
+fn find_by_key_at(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    key: &str,
+    key_at: &str,
+) -> Option<String> {
     let selector = crate::capture::Selector {
         tools: &[],
         key,
         key_at,
     };
-    let resolved = crate::capture::find_any_tool(root, &selector).ok()??;
-    let bytes = crate::capture::read(root, &resolved.capture).ok()?;
+    let resolved = crate::capture::find_any_tool(cache, files, root, &selector).ok()??;
+    let bytes = crate::capture::read(cache, files, root, &resolved.capture).ok()?;
     String::from_utf8(bytes).ok()
 }
 
@@ -120,15 +126,17 @@ const RESPONSES: &str = "response";
 /// unreadable one stay apart for a reason a caller cannot accidentally cause.
 #[must_use]
 pub fn reduce(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     declared: &[CaptureQuery],
-) -> Option<BTreeMap<String, serde_json::Value>> {
+) -> Option<BTreeMap<String, batten_facts::json::Value>> {
     // ABSOLUTE, because `state::derive_repo_name` refuses a relative root and
     // `check` does not promise one. A failure here is a store that could not be
     // addressed, which is could-not-look and never an empty answer.
-    let root = std::fs::canonicalize(root).ok()?;
+    let root = files.canonicalize(root).ok()?;
     let root = root.as_path();
-    let captures = crate::capture::list(root).ok()?;
+    let captures = crate::capture::list(cache, files, root).ok()?;
     // Read once per capture rather than once per (capture, row): a store holding
     // hundreds of responses and a config declaring several rows would otherwise
     // re-read the same bytes per row, which is the acquisition cost CLOUD-851
@@ -138,7 +146,7 @@ pub fn reduce(
         if capture.stream != RESPONSES {
             continue;
         }
-        let Ok(bytes) = crate::capture::read(root, capture) else {
+        let Ok(bytes) = crate::capture::read(cache, files, root, capture) else {
             continue;
         };
         let Ok(text) = String::from_utf8(bytes) else {
@@ -170,7 +178,7 @@ pub fn reduce(
             // are matched with `any`, so an empty slice is "no tool matches" —
             // hence the dedicated resolver below rather than a `find` call with
             // a fabricated list.
-            let Some(text) = find_by_key_at(root, &row.key, key_at) else {
+            let Some(text) = find_by_key_at(cache, files, root, &row.key, key_at) else {
                 // NOTHING CAPTURED CARRIES THIS KEY AT THIS PATH. Absent, never
                 // a falsy answer — the could-not-look arm the module reads.
                 continue;
@@ -207,7 +215,7 @@ pub fn reduce(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use crate::facts::{Format, Look, Node, Reduction, TOKEN_MAX};
-
+    #[cfg(test)]
     fn node(text: &str) -> Node {
         match Format::Json.read(text) {
             Look::Is(node) => node,
@@ -228,7 +236,7 @@ mod tests {
         );
         assert_eq!(
             Reduction::Token.apply(&parsed.at("state")),
-            Some(serde_json::json!("todo")),
+            Some(batten_facts::json::json!("todo")),
             "a bounded whitespace-free value is a token"
         );
     }
@@ -250,19 +258,19 @@ mod tests {
         let parsed = node(r#"{"labels": ["a", "b"]}"#);
         assert_eq!(
             Reduction::Present.apply(&parsed.at("nothing")),
-            Some(serde_json::json!(false))
+            Some(batten_facts::json::json!(false))
         );
         assert_eq!(
             Reduction::Count.apply(&parsed.at("nothing")),
-            Some(serde_json::json!(0))
+            Some(batten_facts::json::json!(0))
         );
         assert_eq!(
             Reduction::Count.apply(&parsed.at("labels")),
-            Some(serde_json::json!(2))
+            Some(batten_facts::json::json!(2))
         );
         assert_eq!(
             Reduction::Present.apply(&parsed.at("labels")),
-            Some(serde_json::json!(true))
+            Some(batten_facts::json::json!(true))
         );
     }
 
@@ -283,23 +291,28 @@ mod tests {
         let dir = crate::scratch::scratch("captured-reduce");
         crate::testing::contain_state(&dir.join("state"));
         std::fs::create_dir_all(dir.join("repo")).unwrap();
-        // The store is keyed under the resolved spelling, as the hook writes it,
-        // and `reduce` is handed an unresolved one, so resolving it is its own
-        // job on every platform, not only where the temp dir is a symlink.
+        // `reduce` is handed an unresolved spelling of the root the hook wrote
+        // under. The store is named from the canonical root, so both spellings
+        // address one store, on every platform, not only where the temp dir is a
+        // symlink.
         let given = dir.join("repo").join("..").join("repo");
         let root = crate::git::canonical(&given);
-        assert_ne!(
+        assert_eq!(
             crate::state::repo_state_dir(&root).unwrap(),
             crate::state::repo_state_dir(&given).unwrap(),
-            "the unresolved spelling addresses another store"
+            "an unresolved spelling must name the store its resolved one does"
         );
         let stored = crate::capture::store(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
             &root,
             Stream::Response,
             br#"{"id": "CLOUD-1", "state": "todo"}"#,
         )
         .unwrap();
         crate::capture::record_call(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
             &root,
             &CallRow {
                 order: 0,
@@ -319,17 +332,23 @@ mod tests {
         // DECOYS THAT DO NOT MENTION THE KEY, one of which sorts ahead of the
         // record in handle order, so containment is what selects it.
         let first_is_a_decoy = || {
-            crate::capture::list(&root)
-                .unwrap()
-                .iter()
-                .find(|capture| capture.stream == "response")
-                .is_some_and(|capture| capture.digest != stored.digest)
+            crate::capture::list(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
+                &root,
+            )
+            .unwrap()
+            .iter()
+            .find(|capture| capture.stream == "response")
+            .is_some_and(|capture| capture.digest != stored.digest)
         };
         for pad in 0..64 {
             if first_is_a_decoy() {
                 break;
             }
             crate::capture::store(
+                &crate::config::ParseCache::off(),
+                &crate::fsio::files::Disk,
                 &root,
                 Stream::Response,
                 format!(r#"{{"pad": {pad}, "state": "wrong"}}"#).as_bytes(),
@@ -348,6 +367,8 @@ mod tests {
             reduce: Reduction::Token,
         };
         let found = super::reduce(
+            &crate::config::ParseCache::off(),
+            &crate::fsio::files::Disk,
             &given,
             &[
                 row("by-path", "CLOUD-1", Some("id")),
@@ -359,8 +380,8 @@ mod tests {
         assert_eq!(
             found,
             std::collections::BTreeMap::from([
-                ("by-path".to_owned(), serde_json::json!("todo")),
-                ("by-text".to_owned(), serde_json::json!("todo")),
+                ("by-path".to_owned(), batten_facts::json::json!("todo")),
+                ("by-text".to_owned(), batten_facts::json::json!("todo")),
             ])
         );
     }

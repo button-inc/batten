@@ -1,0 +1,17 @@
+requires = "^1.16"
+summary = "The unsubscribe receipt store mints and reads through the run's filesystem (AU31): its five functions take the run's parse cache, and each of its cases owns one over a fresh in-memory filesystem"
+edition = "2024"
+roots = ["crates/batten/src/unsubscribe.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_receipt_is_this_sessions_for_this_pr",
+    "only_an_accepted_answer_is_attested",
+  ], statement = "let cache = held_cache();" },
+  { primitive = "add-leading-argument", functions = [
+    "ask_endpoint",
+    "drop_subscription",
+    "mint",
+    "reading",
+    "record",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]

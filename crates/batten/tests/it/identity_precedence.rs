@@ -33,18 +33,21 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
 /// The always-loaded instruction surface the record has to live on.
 const INSTRUCTIONS: &str = "AGENTS.md";
 
-/// The path-scoped file that carries the detail behind the record.
+/// The path-scoped file the always-loaded record routes to.
 const DETAIL: &str = "rules/commits.md";
 
+/// Where the detail itself lives since the rules were split by what each
+/// governs: commit identity is its own part, which [`DETAIL`] names.
+const IDENTITY: &str = "rules/identity.md";
+
 fn read(path: &str) -> String {
-    fs::read_to_string(at_root(path)).unwrap_or_else(|error| panic!("read {path}: {error}"))
+    batten::fsio::stream::source_text(at_root(path))
+        .unwrap_or_else(|error| panic!("read {path}: {error}"))
 }
 
 #[test]
@@ -79,11 +82,15 @@ fn the_always_loaded_surface_records_which_authority_governs_commit_identity() {
         instructions.contains(DETAIL),
         "{INSTRUCTIONS} must route to {DETAIL} for the detail"
     );
+    assert!(
+        read(DETAIL).contains(IDENTITY),
+        "{DETAIL} must route to {IDENTITY}, where the detail lives"
+    );
 }
 
 #[test]
 fn the_detail_states_why_the_hooks_predicate_cannot_be_satisfied() {
-    let detail = read(DETAIL);
+    let detail = read(IDENTITY);
 
     // The three measured facts, each of which someone otherwise re-derives. The
     // first is the one that makes the clash irreducible rather than a setting
@@ -111,7 +118,7 @@ fn the_detail_states_why_the_hooks_predicate_cannot_be_satisfied() {
     ] {
         assert!(
             detail.contains(phrase),
-            "{DETAIL} must still carry the measured finding \"{phrase}\""
+            "{IDENTITY} must still carry the measured finding \"{phrase}\""
         );
     }
 
@@ -119,6 +126,6 @@ fn the_detail_states_why_the_hooks_predicate_cannot_be_satisfied() {
     // arrives here knows the prose is not the only thing holding the line.
     assert!(
         detail.contains("remedy carry refused"),
-        "{DETAIL} must name the row that refuses the prescription in the tree"
+        "{IDENTITY} must name the row that refuses the prescription in the tree"
     );
 }

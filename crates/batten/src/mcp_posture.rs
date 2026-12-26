@@ -51,19 +51,20 @@ pub struct Session {
 /// A settings file that exists and will not parse — could-not-look, which must
 /// never read as a clean session — and a failed write.
 pub fn run(inputs: &Inputs<'_>, session: &Session, err: &mut dyn Write) -> Result<ExitCode> {
+    let files = inputs.files;
     let settings = inputs.settings_label();
-    if !inputs.settings.is_file() {
+    if !inputs.settings_is_file() {
         writeln!(err, "mcp posture: no {settings} — nothing to check")?;
         return Ok(ExitCode::Success);
     }
-    let text = std::fs::read_to_string(inputs.settings)?;
+    let text = files.source_text(inputs.settings)?;
     let Ok(document) = crate::rules::parse_node(Format::Json, &text) else {
         anyhow::bail!(
             "mcp posture: {settings} is not readable JSON, so nothing about it was judged"
         );
     };
     let mut findings = unenforceable(inputs, &settings);
-    findings.extend(unattached(&document, session, err)?);
+    findings.extend(unattached(files, &document, session, err)?);
     for finding in &findings {
         writeln!(err, "mcp posture: {finding}")?;
     }
@@ -75,12 +76,12 @@ pub fn run(inputs: &Inputs<'_>, session: &Session, err: &mut dyn Write) -> Resul
 ///
 /// One finding per governed name, with a count. A name whose wiring this host
 /// did not inject answers nothing — no generated config means no verdict.
-//MUTANT-SUITE crates/batten/tests/it/mcp_attach.rs
-//MUTANT unenforceable-finding-dropped|s@^        if bound.unenforceable == 0 {$@        if true {@|an_allow_rule_whose_tool_the_connector_sets_to_ask_is_unenforceable
 fn unenforceable(inputs: &Inputs<'_>, settings: &str) -> Vec<String> {
     let mut findings = Vec::new();
     for alias in &inputs.config.permission_aliases {
         let Ok(bound) = mcp::bound_in(
+            inputs.env,
+            inputs.files,
             inputs.config,
             inputs.repo_root,
             alias,
@@ -130,8 +131,12 @@ const LOG_DIR_PREFIX: &str = "mcp-logs-";
 /// routine stderr chatter, not an outcome. A missing log ROOT is not a live
 /// session and answers nothing; a root missing one server's directory is the
 /// defect.
-//MUTANT absent-root-judged|s@^    let Some(root) = session.logs.as_deref().filter(.root. root.is_dir()) else@    let Some(root) = session.logs.as_deref() else@|a_missing_log_root_is_not_a_live_session
-fn unattached(document: &Node, session: &Session, err: &mut dyn Write) -> Result<Vec<String>> {
+fn unattached(
+    files: &dyn crate::fsio::files::Files,
+    document: &Node,
+    session: &Session,
+    err: &mut dyn Write,
+) -> Result<Vec<String>> {
     let servers: Vec<String> = match document.at("enabledMcpjsonServers") {
         Look::Is(Node::List(items)) => items
             .iter()
@@ -145,7 +150,12 @@ fn unattached(document: &Node, session: &Session, err: &mut dyn Write) -> Result
     if servers.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(root) = session.logs.as_deref().filter(|root| root.is_dir()) else {
+    let is_dir = |path: &Path| {
+        files
+            .meta(path)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir)
+    };
+    let Some(root) = session.logs.as_deref().filter(|root| is_dir(root)) else {
         writeln!(
             err,
             "mcp posture: no MCP log tree for this project — not a live session, attach not judged"
@@ -155,13 +165,13 @@ fn unattached(document: &Node, session: &Session, err: &mut dyn Write) -> Result
     let mut findings = Vec::new();
     for server in &servers {
         let dir = root.join(format!("{LOG_DIR_PREFIX}{server}"));
-        if !dir.is_dir() {
+        if !is_dir(&dir) {
             findings.push(format!(
                 "{server} no-log — enabled, but this session logged no connection attempt for it"
             ));
             continue;
         }
-        let Some((name, log)) = newest_log(&dir) else {
+        let Some((name, log)) = newest_log(files, &dir) else {
             findings.push(format!(
                 "{server} no-log — its log directory holds no readable connection log"
             ));
@@ -171,7 +181,7 @@ fn unattached(document: &Node, session: &Session, err: &mut dyn Write) -> Result
             Some(Outcome::Attached) => {}
             Some(Outcome::Failed(code)) => findings.push(format!(
                 "{server} {code} — {}",
-                spawn_verdict(server, &name, session.spawns.as_deref())
+                spawn_verdict(files, server, &name, session.spawns.as_deref())
             )),
             None => findings.push(format!(
                 "{server} no-outcome — its newest log records no connection result"
@@ -182,19 +192,23 @@ fn unattached(document: &Node, session: &Session, err: &mut dyn Write) -> Result
 }
 
 /// The newest `.jsonl` log in `dir` by NAME, with its name, or `None`.
-fn newest_log(dir: &Path) -> Option<(String, String)> {
-    let newest = std::fs::read_dir(dir)
+fn newest_log(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<(String, String)> {
+    let newest = files
+        .list(dir)
         .ok()?
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.path().is_file())
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .into_iter()
+        .filter(|name| {
+            files
+                .meta(&dir.join(name))
+                .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::File)
+        })
         .filter(|name| {
             Path::new(name)
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl"))
         })
         .max()?;
-    let text = std::fs::read_to_string(dir.join(&newest)).ok()?;
+    let text = files.source_text(&dir.join(&newest)).ok()?;
     Some((newest, text))
 }
 
@@ -203,10 +217,9 @@ fn newest_log(dir: &Path) -> Option<(String, String)> {
 /// A line that is not a JSON record is skipped rather than ending the read: a
 /// log the host was still writing ends in a torn line, and the outcomes before
 /// it are still the session's.
-//MUTANT last-outcome-ignored|s@^        .next_back()$@        .next()@|a_failure_followed_by_a_reconnect_passes
 fn last_outcome(log: &str) -> Option<Outcome> {
     log.lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
         .filter_map(|record| {
             let debug = record.get("debug")?.as_str()?.to_owned();
             if debug.starts_with(CONNECTED) {
@@ -244,11 +257,13 @@ const AFTER_ATTEMPT: i64 = 35;
 /// Its silence means something only once it has recorded the server at all, so
 /// an absent ledger, or one that never saw this server, is `unrecorded` and
 /// never `never-spawned` — a verdict from nothing.
-//MUTANT spawn-window-ignored|s@ && (start - BEFORE_ATTEMPT..=start + AFTER_ATTEMPT).contains(.at)$@@|a_timeout_with_no_spawn_record_for_that_attempt_reads_as_never_spawned
-//MUTANT launch-failure-read-as-unresponsive|s@^    if let Some(line) = failed {$@    if let Some(line) = failed.filter(\x7c_\x7c false) {@|a_launch_the_spawn_could_not_exec_reads_as_launch_failed
-//MUTANT ledger-wiring-inverted|s@^    if !records.iter().any(@    if records.iter().any(@|a_timeout_with_a_matching_spawn_record_reads_as_spawned_and_unresponsive
-fn spawn_verdict(server: &str, log_name: &str, spawns: Option<&Path>) -> String {
-    let Some(text) = spawns.and_then(|path| std::fs::read_to_string(path).ok()) else {
+fn spawn_verdict(
+    files: &dyn crate::fsio::files::Files,
+    server: &str,
+    log_name: &str,
+    spawns: Option<&Path>,
+) -> String {
+    let Some(text) = spawns.and_then(|path| files.source_text(path).ok()) else {
         return String::from(
             "unrecorded (no spawn ledger; launch the server through `batten mcp spawn` to tell a \
              launch that never happened from one that hung)",
@@ -289,8 +304,7 @@ fn spawn_verdict(server: &str, log_name: &str, spawns: Option<&Path>) -> String 
             "launch-failed (the ledger recorded the launch line failing to exec at {}:{line})",
             spawns
                 .map(Path::display)
-                .map(|path| path.to_string())
-                .unwrap_or_default()
+                .map_or_default(|path| path.to_string())
         );
     }
     let hits = records
@@ -327,7 +341,7 @@ fn attempt_start(log_name: &str) -> Option<i64> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     #[test]
     fn a_log_name_is_the_attempts_utc_start() {
         assert_eq!(
@@ -356,9 +370,11 @@ mod tests {
     const ATTEMPT: &str = "1970-01-01T00-01-40-873Z.jsonl";
 
     /// A ledger holding `lines`, each `<at>\t<server>[\t<marker>]`.
-    fn ledger(name: &str, lines: &[String]) -> PathBuf {
-        let path = crate::scratch::scratch(name).join("spawns.tsv");
-        std::fs::write(&path, lines.join("\n")).unwrap();
+    fn ledger(files: &dyn crate::fsio::files::Files, name: &str, lines: &[String]) -> PathBuf {
+        let dir = Path::new("/ledgers").join(name);
+        let path = dir.join("spawns.tsv");
+        files.create_dir_all(&dir).unwrap();
+        files.replace(&path, lines.join("\n").as_bytes()).unwrap();
         path
     }
 
@@ -366,6 +382,7 @@ mod tests {
     /// so a launch a second outside it counts, or one on its edge does not.
     #[test]
     fn a_launch_counts_only_inside_the_attempts_window() {
+        let files = crate::fsio::files::Memory::new();
         for (at, verdict) in [
             (94, "never-spawned"),
             (95, "spawned-and-unresponsive"),
@@ -373,11 +390,12 @@ mod tests {
             (136, "never-spawned"),
         ] {
             let path = ledger(
+                &files,
                 &format!("mcp-window-{at}"),
                 &[format!("{at}\ts"), String::from("1\tother")],
             );
             assert!(
-                spawn_verdict("s", ATTEMPT, Some(&path)).starts_with(verdict),
+                spawn_verdict(&files, "s", ATTEMPT, Some(&path)).starts_with(verdict),
                 "a launch at {at} reads {verdict}"
             );
         }
@@ -387,10 +405,15 @@ mod tests {
     /// launch inside it, or the failure's line misnumbered.
     #[test]
     fn an_exec_failure_names_its_line_and_only_inside_the_window() {
+        let files = crate::fsio::files::Memory::new();
         let failed = |at: i64| format!("{at}\ts\t{}", crate::mcp::EXEC_FAILED);
-        let path = ledger("mcp-exec-failed", &[String::from("100\ts"), failed(100)]);
+        let path = ledger(
+            &files,
+            "mcp-exec-failed",
+            &[String::from("100\ts"), failed(100)],
+        );
         assert_eq!(
-            spawn_verdict("s", ATTEMPT, Some(&path)),
+            spawn_verdict(&files, "s", ATTEMPT, Some(&path)),
             format!(
                 "launch-failed (the ledger recorded the launch line failing to exec at {}:2)",
                 path.display()
@@ -398,11 +421,13 @@ mod tests {
         );
         for outside in [94, 136] {
             let path = ledger(
+                &files,
                 &format!("mcp-exec-outside-{outside}"),
                 &[String::from("100\ts"), failed(outside)],
             );
             assert!(
-                spawn_verdict("s", ATTEMPT, Some(&path)).starts_with("spawned-and-unresponsive"),
+                spawn_verdict(&files, "s", ATTEMPT, Some(&path))
+                    .starts_with("spawned-and-unresponsive"),
                 "a failure at {outside} is another attempt's"
             );
         }
@@ -412,15 +437,18 @@ mod tests {
     /// with none is judged for a server nobody named.
     #[test]
     fn an_empty_server_name_enables_nothing() {
+        let files = crate::fsio::files::Memory::new();
         let document =
             crate::rules::parse_node(Format::Json, r#"{"enabledMcpjsonServers": [""]}"#).unwrap();
+        let logs = PathBuf::from("/logs");
+        crate::fsio::files::Files::create_dir_all(&files, &logs).unwrap();
         let session = Session {
-            logs: Some(crate::scratch::scratch("mcp-empty-name")),
+            logs: Some(logs),
             spawns: None,
         };
         let mut err = Vec::new();
         assert!(
-            unattached(&document, &session, &mut err)
+            unattached(&files, &document, &session, &mut err)
                 .unwrap()
                 .is_empty()
         );

@@ -52,8 +52,201 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
+/// Read each declared recorder's branch-keyed record, skipping any that is not
+/// there or cannot be read.
+///
+/// A skipped record is ABSENT from the map rather than present and empty, which
+/// is the could-not-look channel this whole model keeps open: the gate reading
+/// this passes on absence, so a fabricated empty list would be a measured
+/// nothing and would silently satisfy a predicate about the record's contents.
+///
+/// Keyed by the RECORD, not by the recorder row. Several rows may write one
+/// file — that many-to-one is the recorder model's own — so reading per row
+/// would open the same file once per row and project the same lines under
+/// several names.
+/// The recorder could-not-look lines this branch accumulated (CLOUD-1126).
+///
+/// **Last write wins per recorder, deliberately.** The store is append-only, so a
+/// row blocked twice appears twice; a reader wants the current answer rather than
+/// a history, and the later line is the one the branch is living with. A recorder
+/// that was blocked and later answered still appears here — this channel records
+/// that a call could not be looked at, not that the row never succeeded, and
+/// collapsing those would make the entry mean something no writer wrote.
+///
+/// A malformed line is skipped rather than judged, matching every other record
+/// reader here: the writer already refused a bad line, so anything unparseable at
+/// read time is a torn store and not an author's claim.
+pub(crate) fn recorder_blocked(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &std::path::Path,
+    branch: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
+    let path = crate::recorder::blocked_path(git_dir, branch, claim.as_deref());
+    let Ok(text) = files.open(&path).map(crate::fsio::stream::lines_of) else {
+        return std::collections::BTreeMap::new();
+    };
+    text.map_while(Result::ok)
+        .filter_map(|line| {
+            let (recorder, reason) = line.split_once(' ')?;
+            (!recorder.is_empty() && !reason.is_empty())
+                .then(|| (recorder.to_owned(), reason.to_owned()))
+        })
+        .collect()
+}
+
+// THE PROJECTION'S OWN DISCRIMINATION (CLOUD-1810). The first mutation is the
+// defect this row fixed, restored: with the declared names dropped from the
+// chain, a `record named` family reaches no module and its rule reports clean.
+// The second replaces the declaration with a hardcoded name, which is the
+// ambient sweep this table exists to refuse — it passes the present case and
+// only a case asserting that an UNDECLARED family stays unprojected can see it.
+pub(crate) fn recorder_records(
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &std::path::Path,
+    branch: &str,
+    recorders: &[crate::config_model::RecorderDeclared],
+    // The verb-written families this repository declares (CLOUD-1810). A THIRD
+    // source beside the two below rather than an extension of either, because the
+    // three differ in who writes them: a `[[recorder]]` row is filled from a
+    // mediated tool call, `verb_written` names the stores the ENGINE owns both
+    // halves of, and these are filled by a producer calling `record named`.
+    //
+    // Without it a `record named` family was in no source at all, so its key never
+    // reached `input.tree.records`, every rule beneath it was undefined, and the
+    // row reading it reported clean over a record that said otherwise.
+    families: &[crate::config_model::RecordDeclared],
+    verb_written: &[&str],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut found: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    // The declared stores first, then the engine's own. Order decides nothing —
+    // the names cannot collide, because a `[[recorder]]` naming a verb-written
+    // record would be a second writer for one store and `config lint` refuses it
+    // — but reading declared config first keeps the consumer's table the one a
+    // reader looks at when a name is ambiguous.
+    let names = recorders
+        .iter()
+        .map(|recorder| recorder.record.as_str())
+        .chain(families.iter().map(|family| family.record.as_str()))
+        .chain(verb_written.iter().copied());
+    // THE SAME PARTITION THE WRITER USED (CLOUD-1300). A branch name outlives the
+    // branch it described, so reading by name alone let this attempt read the
+    // previous one's lines — and the dangerous direction is the silent one, where a
+    // key from a merged PR's record exempts a row the current PR does not close.
+    // Resolved once, for `append_all`'s reason: every record on this run belongs to
+    // one attempt.
+    //
+    // It partitions the VERB-WRITTEN stores too, and that is the merge of these two
+    // changes rather than either one: the engine's own records are keyed by branch
+    // exactly as a declared recorder's are, so leaving them unpartitioned would have
+    // reopened the defect on the half that arrived later.
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
+    for name in names {
+        if found.contains_key(name) {
+            continue;
+        }
+        // THE CLAIM RECEIPT IS NEVER PARTITIONED BY ITS OWN TOKEN, and it cannot
+        // be: `claimed_token` DERIVES the partition from that very file, so
+        // keying it by the answer it produces is circular — the reader looks for
+        // `claim.<branch>.<token>`, finds nothing, and the record vanishes.
+        //
+        // Measured rather than reasoned: `plan-complete`'s anti-vacuity arm went
+        // red when this was missed. That module asks whether the branch pulled a
+        // row before it asks whether the row was planned, so an unreadable claim
+        // record does not merely lose one key — it stops the predicate deciding
+        // at all, which is a gate switched off rather than a finding moved.
+        let partition = if name == "claim" {
+            None
+        } else {
+            claim.as_deref()
+        };
+        let path = crate::recorder::record_path(git_dir, name, branch, partition);
+        // ABSENT STAYS ABSENT, and that is the three-valued read this whole
+        // surface rests on: an unreadable store leaves the key out of the map so
+        // a module sees *does not hold*, where an empty file is a key whose value
+        // is the empty list — "nothing was recorded" rather than "nothing looked".
+        let Ok(text) = files.open(&path).map(crate::fsio::stream::lines_of) else {
+            continue;
+        };
+        found.insert(name.to_owned(), text.map_while(Result::ok).collect());
+    }
+    found
+}
+
+/// The record stores a run projects: the recorder and family lines, and the
+/// blocked rows (CLOUD-1126) — both read UNCONDITIONALLY for `VERB_WRITTEN`'s
+/// reason, since the engine owns both the writer and the reader, so there is no
+/// declaration a consumer could forget and nothing to make the read conditional
+/// on. The tree half reads both too: their exact contents are folded into its
+/// inputs digest by [`recorded_for_digest`] (CLOUD-2329).
+pub(crate) fn recorded_stores(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    recorders: &[crate::config_model::RecorderDeclared],
+    families: &[crate::config_model::RecordDeclared],
+) -> (
+    std::collections::BTreeMap<String, Vec<String>>,
+    std::collections::BTreeMap<String, String>,
+) {
+    match (
+        crate::git::store_git_dir(env, root),
+        crate::lap_tree::record_key(env, root),
+    ) {
+        (Ok(git_dir), Ok(branch)) => (
+            recorder_records(
+                stores,
+                files,
+                &git_dir,
+                &branch,
+                recorders,
+                families,
+                crate::config_check::record::VERB_WRITTEN,
+            ),
+            recorder_blocked(stores, files, &git_dir, &branch),
+        ),
+        _ => (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        ),
+    }
+}
+
+/// The recorder stores a run at `root` reads, as one canonical string for the
+/// tree half's inputs digest. Without a loadable config the engine's own
+/// verb-written stores are still read, as [`recorded_stores`] reads them
+/// whatever the consumer declared.
+pub(crate) fn recorded_for_digest(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+) -> Option<String> {
+    let config = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE)).ok();
+    let files = cache.files();
+    let (records, blocked) = match &config {
+        Some(config) => recorded_stores(
+            &cache.env(),
+            cache.stores(),
+            files,
+            root,
+            config.recorders(),
+            config.records(),
+        ),
+        None => recorded_stores(&cache.env(), cache.stores(), files, root, &[], &[]),
+    };
+    batten_facts::json::to_string(&(records, blocked)).ok()
+}
+
+#[cfg(test)]
+use crate::config_check::recorder::validate;
+use crate::config_model::{
+    Ask, Column, Program, Read, RecordKey, Recorded, RecorderDeclared as Declared, Value,
+};
 
 /// The token every unresolvable value renders as.
 ///
@@ -63,376 +256,6 @@ use serde::{Deserialize, Serialize};
 /// *looked and found nothing*. Collapsing those is the CLOUD-251 shape every
 /// record here is careful to avoid.
 pub const ABSENT: &str = "-";
-
-/// How a record is filed.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum RecordKey {
-    /// Filed under the current branch, so every commit on it continues to serve
-    /// the same record.
-    Branch,
-}
-
-/// One recorder this repository declares.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Declared {
-    /// What this row is called. Unique across the table, and never the file — a
-    /// record is written by SEVERAL rows (one per tool, and one per create/groom
-    /// path), so keying uniqueness on the file would make the natural
-    /// declaration unwritable.
-    pub name: String,
-    /// The record this row appends to — the file, and the file the rule that
-    /// reads it names.
-    ///
-    /// Deliberately many-to-one. The censused record carries a line per board
-    /// write whatever tool made it, so the rows that write it differ in their
-    /// selector and their columns while naming one destination.
-    pub record: String,
-    /// Which tool's result records, matched by [`crate::rules::selects_tool_name`].
-    ///
-    /// A tool name, never a field shape, for [`crate::mint::Declared::tool`]'s
-    /// measured reason: a connector is exposed under more than one name over its
-    /// lifetime (CLOUD-178), and a write response and a read payload are
-    /// shape-identical across the fields either carries.
-    pub tool: String,
-    /// What the record is filed under.
-    pub key: RecordKey,
-    /// Paths into the RESULT that must resolve for anything to be written.
-    ///
-    /// The success predicate, exactly as [`crate::mint::satisfied`] is: a result
-    /// that does not carry these is a call that did not do the thing, and
-    /// recording it would put a row in the journal for work nobody did.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires: Vec<String>,
-    /// Paths into the INPUT that must NOT resolve for anything to be written.
-    ///
-    /// The censused use is telling a create from an update: an update carries an
-    /// id the create cannot, so a recorder that only wants creates declares the
-    /// id here rather than needing a negation operator in the expression
-    /// language.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub refused_when_input: Vec<String>,
-    /// Paths into the RESULT that must NOT resolve for anything to be written
-    /// (CLOUD-2214).
-    ///
-    /// The censused use is a backgrounded runner call: its result carries
-    /// `backgroundTaskId`, and its `stdout` is the host's placeholder rather than
-    /// the command's output, so reading it records a measurement of nothing — a
-    /// `closes 0` over a PR body nobody saw.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub refused_when_result: Vec<String>,
-    /// Input paths whose value must MATCH a declared pattern, by pattern id.
-    ///
-    /// **The selector a tool name cannot express.** [`Declared::tool`] narrows to
-    /// a tool, which is enough while the tool's identity is the whole question —
-    /// a board write is any `save_issue` at all. It is not enough for a general
-    /// runner: every shell call arrives as one tool, so a row wanting *the
-    /// command that fetched the pull request body* has a tool name that matches
-    /// every command in the session and a result shape identical for all of them.
-    ///
-    /// The value is a `[[pattern]]` id rather than an inline regex, for the
-    /// reason `rules/policy-modules.md` gives for a module: one concept,
-    /// one spelling, refused at load rather than duplicated at leisure. An
-    /// undeclared id fails the load and says which recorder named it.
-    ///
-    /// Reads the INPUT, never the result, and that is the safe direction here
-    /// even though [`Value::Input`] is the forgeable half elsewhere: this decides
-    /// only WHETHER to record, and the columns still take their values from what
-    /// the far end returned. A caller who spoofs the command string buys a record
-    /// of a call whose own result is what gets written down.
-    ///
-    /// A path that does not resolve to a scalar refuses the row, on the
-    /// could-not-look rule the rest of this module keeps: a selector that cannot
-    /// read its subject has not matched it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub requires_input_matching: BTreeMap<String, String>,
-    /// Write only when the record ALREADY carries a line whose column
-    /// `column` equals this expression's value.
-    ///
-    /// **The narrow exception that keeps a remedy reachable.** A gate that
-    /// refuses a subject recorded in a bad state has to tell the author how to
-    /// clear it, and "fix the subject and re-run" only works if the fix is
-    /// recorded too. But recording every later write would let a row this branch
-    /// never filed be re-judged on its own say-so — so the exception is bounded
-    /// to subjects this record already names, which is exactly the set this
-    /// branch is answerable for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requires_recorded: Option<Recorded>,
-    /// The columns, in order, space-joined into one line.
-    ///
-    /// **Every column renders exactly one whitespace-free token.** A record a
-    /// positional reader can parse cannot have a variable-width field before its
-    /// last, and the shell recorder this replaces learned that the hard way — its
-    /// fifth column swallowed the sixth until the join moved to write time. So
-    /// [`render_column`] folds whitespace rather than trusting a template not to
-    /// produce any.
-    pub columns: Vec<Column>,
-}
-
-/// A precondition on what the record already holds.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Recorded {
-    /// Every column that must match, keyed by position from zero.
-    ///
-    /// **A map rather than one column, and the reason is measured.** The
-    /// censused record carries a line per board write whatever KIND it was, so a
-    /// precondition on the subject alone matches a comment line about that
-    /// subject — and a comment is not this branch having filed the row. The
-    /// retired shell anchored on the kind and the whole id field together; this
-    /// is that anchor, generalised.
-    pub matches: BTreeMap<usize, Value>,
-}
-
-/// One column of a record.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Column {
-    /// What this column is called. Never read by the engine — it is what makes
-    /// the config legible and what a finding can point at.
-    pub name: String,
-    /// The expression whose value this column carries.
-    pub value: Value,
-    /// Remove, from this column's whitespace-separated tokens, every token the
-    /// named expression yields.
-    ///
-    /// The censused use is *"the rows the stored body cites that the caller
-    /// passed as no relation"* — a set difference between what a program emitted
-    /// and what the input carried. Expressed as a column operation rather than a
-    /// [`Value`] variant because it is about the rendered tokens, not about the
-    /// JSON.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minus: Option<Value>,
-    /// Drop this token if it equals the value of the named expression.
-    ///
-    /// The row's own key is not an edge to anywhere; without this the censused
-    /// column counts every row as citing itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub without: Option<Value>,
-    /// Render as `<count><separator><joined>` rather than as the tokens alone.
-    ///
-    /// **A count and a pointer, never the payload** (non-negotiable rule 4). The
-    /// separator is the consumer's because the reader of the record is the
-    /// consumer's too.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub counted_with: Option<String>,
-    /// Render `0` rather than [`ABSENT`] when the expression resolved and yielded
-    /// no tokens.
-    ///
-    /// **Zero is a count; `-` is could-not-look.** Collapsing the two is the one
-    /// mistake this record shape cannot afford, because a gate downstream passes
-    /// on `-` by design and would then pass on a real measurement of nothing.
-    #[serde(default)]
-    pub zero_is_a_count: bool,
-}
-
-/// An expression over the tool envelope and the programs this repository owns.
-///
-/// **Closed, for [`crate::mint::Piece`]'s reason**: an unrecognised form is a
-/// load error, never a value that silently renders as itself and writes a record
-/// nobody can read.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub enum Value {
-    /// A constant the consumer wrote. What a `kind` column is made of.
-    Literal(String),
-    /// The branch this record is being written on (CLOUD-1280).
-    ///
-    /// **The record is already branch-keyed and this exposes what the writer
-    /// holds** — [`crate::lib`]'s `write_records` resolves the branch to choose
-    /// the record's own path and, until this variant, never handed it to an
-    /// expression. So a column could name what the LEASE says and nothing it
-    /// could compare that against.
-    ///
-    /// The measured need is one row of a port rather than a general convenience.
-    /// `land-lock status` grades the lease against the CLONE (`mine`), which is
-    /// the question a developer's checkout asks; `authorises` grades it against
-    /// the BRANCH and admits one case `status` cannot — the successor a rival
-    /// reserved behind the holder (CLOUD-369). A predicate without this variant
-    /// therefore refuses a reserved successor that the bash it replaces allows,
-    /// which is a fail-CLOSED deviation and exactly the laundering CLOUD-1269
-    /// forbids: *"a port that quietly makes it fail closed has laundered a
-    /// stop-the-world into a gate."*
-    ///
-    /// **Could-not-look is a real answer here and is spelled `None`**: a detached
-    /// HEAD has no branch, which is a state rather than an error, and rendering
-    /// some placeholder would let a comparison against it succeed by accident.
-    ///
-    /// Names nothing (non-negotiable rule 1): it yields whatever ref the clone is
-    /// standing on, so a consumer's trunk name never reaches the crate.
-    Branch,
-    /// The scalar at a dotted path into the tool RESULT.
-    Result(String),
-    /// The scalar at a dotted path into the tool INPUT.
-    ///
-    /// Separate from [`Value::Result`] rather than one path with a prefix,
-    /// because the two differ in TRUST and the difference is the whole reason the
-    /// censused recorder is unforgeable: the result is what the far end stored,
-    /// the input is what the caller asked for. A consumer choosing between them
-    /// is choosing whose word to take, and that choice should be spelled.
-    Input(String),
-    /// A JSON object built from named sub-expressions.
-    Object(BTreeMap<String, Value>),
-    /// Every string the named iterating INPUT paths yield, space-joined.
-    ///
-    /// [`Value::Wrap`]'s plain sibling, and both are needed rather than one
-    /// being a special case of the other. `Wrap` builds the OBJECT shape a
-    /// program reads on stdin; this builds the TOKEN list a column operation
-    /// compares against. Using `Wrap` for a `minus` compares against
-    /// `{"id":"X"}` and removes nothing — measured, and silently, because a set
-    /// difference that subtracts nothing looks exactly like one with nothing to
-    /// subtract.
-    ///
-    /// A list rather than one path because the censused use unions three
-    /// relation directions, and a union spelled as three columns would be three
-    /// columns nobody wanted.
-    Inputs(Vec<String>),
-    /// Each string an iterating INPUT path yields, wrapped as `{<key>: value}`.
-    ///
-    /// The shape a relation list takes in the payload the censused verdict
-    /// program reads. Generic because the key is the consumer's.
-    Wrap {
-        /// The iterating input path, e.g. `blockedBy[]`.
-        from: String,
-        /// The object key each element is filed under.
-        key: String,
-    },
-    /// The lines of another expression's value from a label matching `select`
-    /// until the next label matching `label`.
-    ///
-    /// **Both patterns are `[[pattern]]` ids, never inline regexes**, which is the
-    /// same load-time refusal `rules/policy-modules.md` records for a
-    /// policy module and for the same measured reason: one concept, one spelling.
-    /// The censused use narrows a body to one clause of a structured block, and
-    /// that block's grammar already has exactly one definition elsewhere.
-    Section {
-        /// The expression whose text is narrowed.
-        from: Box<Value>,
-        /// The pattern id every label matches — what ENDS a span.
-        label: String,
-        /// The pattern id the wanted label matches — what STARTS the span.
-        select: String,
-    },
-    /// What a declared program said about another expression's value.
-    ///
-    /// The id field is `run` rather than `program`, which is not cosmetic: this
-    /// enum is externally tagged, so the variant's own key is already `program`
-    /// and a field of the same name nests one inside the other for a reader.
-    Program {
-        /// The program id, resolved through the consumer's `[program]` table.
-        run: String,
-        /// The expression whose rendered value is handed to the program on stdin.
-        stdin: Box<Value>,
-        /// What to read back.
-        read: Read,
-    },
-    /// What a **compiled** authority said about another expression's value
-    /// (CLOUD-1100).
-    ///
-    /// [`Value::Program`]'s in-process twin, and deliberately its twin rather
-    /// than its replacement: a `[program]` row names a path the CONSUMER owns, an
-    /// authority names a predicate the CRATE owns. Switching a column from one to
-    /// the other buys the same verdict without a spawn, which is what lets a
-    /// grammar the crate already parses stop being resolved by executing a shell
-    /// program on every board write.
-    ///
-    /// **[`Read`] is reused unchanged, and that is the whole compatibility
-    /// story.** The authority answers in the spawned program's own status
-    /// contract (see [`crate::ready::adjudicate`], which documents the inversion
-    /// CLOUD-909 records), so a column switching `program` for `authority` keeps
-    /// its `read` table byte-for-byte and keeps recording the same tokens.
-    Authority {
-        /// Which compiled authority decides.
-        ask: Ask,
-        /// The expression whose value the authority judges. Handed over as JSON
-        /// rather than as text: nothing is being written to a pipe, so the
-        /// serialize-and-reparse round trip a spawn needs would only be a second
-        /// place for the shape to change.
-        stdin: Box<Value>,
-        /// What to read back.
-        read: Read,
-    },
-}
-
-/// A compiled authority a recorder column may ask.
-///
-/// **Closed, and a name rather than a path**, which is what keeps rule 1 intact:
-/// this enum's one variant says *the Definition-of-Ready grammar* and nothing
-/// here names a tracker, a tool or a board. [`crate::mint::Authority`] is its
-/// twin on the template side and the two resolve the same names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub enum Ask {
-    /// [`crate::ready`] — the Ready-block grammar over a tracker payload.
-    Ready,
-    /// [`crate::lease::Asked::Status`] — does the landing lease authorise this
-    /// clone right now? Answers in the engine's exit table, so the consumer's
-    /// `status` map reads `0` authorising / `2` held elsewhere and leaves `3`
-    /// unmapped, which is where the lease's fail-open asymmetry lives.
-    ///
-    /// **Named for the practice rather than for a program** (non-negotiable rule
-    /// 1): "a landing lease" is a word about trunk-based landing, where
-    /// `land-lock` was one repository's file name.
-    LeaseStatus,
-    /// [`crate::lease::Asked::Successor`] — which branch the live holder
-    /// admitted behind it, on stdout, or nothing where no reservation stands.
-    LeaseSuccessor,
-    /// [`crate::ready::named_paths`] — which tracked paths an issue body names.
-    ///
-    /// **Named for the question rather than for the retired program** (rule 1):
-    /// "the paths this row names" is a statement about a tracker body, where
-    /// `board-diff-overlap` was one repository's file name for a sensor that
-    /// also had a second mode nothing reached.
-    NamedPaths,
-    /// The keys a text names in CLOSING form, one per line on stdout — the
-    /// grammar's own [`crate::ready::Grammar::keys_closed_in`] (CLOUD-1717).
-    ///
-    /// **It replaces a spawn of the program whose `--list` mode was the only
-    /// home of the closing-verb regex.** That program is retired, and a second
-    /// copy of the verb set here would be one concept with two spellings; the
-    /// grammar already owns it, including the disclaimer a regex never saw
-    /// (`does not close CLOUD-1` names the key and closes nothing).
-    ClosingKeys,
-}
-
-/// What a recorder reads back from a program it ran.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub enum Read {
-    /// The exit status, mapped through a table the consumer wrote.
-    ///
-    /// **An unmapped status is [`ABSENT`], never a default verdict**, and the
-    /// censused reason is exact: the program this replaces exits `0` for pass,
-    /// `1` for a judgement and `2` for *could not judge*, so folding anything
-    /// non-zero into the refusal would record a verdict about the ENVIRONMENT
-    /// wearing the mask of a verdict about the subject.
-    Status(BTreeMap<String, String>),
-    /// Standard output, whole.
-    Stdout,
-    /// The remainder of the first stdout line carrying this prefix.
-    ///
-    /// **Absent is could-not-look; present-and-empty is the honest zero.** The
-    /// censused producer emits its line BEFORE it branches on a verdict, so a
-    /// missing line means it never got that far, and a present empty one means it
-    /// looked and found nothing.
-    StdoutLine(String),
-}
-
-/// One program a recorder may run.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Program {
-    /// The path, repo-relative. Resolved against the repository root rather than
-    /// the cwd for [`crate::lib`]'s measured reason: a hook inherits the cwd of
-    /// the tool call, which is not required to be inside this project.
-    pub path: String,
-    /// Arguments, before stdin is written.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub args: Vec<String>,
-}
 
 /// What one recorder row made of this call: not its subject, its subject but
 /// unanswerable, or a row that applies (CLOUD-1126).
@@ -513,7 +336,6 @@ pub fn satisfied(declared: &Declared, context: &Context<'_>) -> bool {
 /// which tool names are runners, and that is a consumer fact — a core carrying
 /// the list would violate rule 1. The declaration a consumer CAN make is
 /// `requires_input_matching`, and every row here over a runner carries one.
-//MUTANT background-result-recorded|s@^            .refused_when_result$@            .refused_when_input@|a_backgrounded_result_is_not_recorded
 #[must_use]
 pub fn outcome(declared: &Declared, context: &Context<'_>) -> Outcome {
     let selected = declared
@@ -562,22 +384,24 @@ pub fn outcome(declared: &Declared, context: &Context<'_>) -> Outcome {
 /// never write a JSON fragment into a record a positional reader parses —
 /// [`crate::mint::scalar`]'s rule, and it matters more here because this record's
 /// columns are positional by construction.
-fn scalar(value: &serde_json::Value, path: &str) -> Option<String> {
+fn scalar(value: &batten_facts::json::Value, path: &str) -> Option<String> {
     let mut current = value;
     for segment in path.split('.') {
         current = current.get(segment)?;
     }
     match current {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => Some(current.to_string()),
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            None
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Bool(_) | batten_facts::json::Value::Number(_) => {
+            Some(current.to_string())
         }
+        batten_facts::json::Value::Null
+        | batten_facts::json::Value::Array(_)
+        | batten_facts::json::Value::Object(_) => None,
     }
 }
 
 /// Every string an iterating path yields.
-fn strings(value: &serde_json::Value, path: &str) -> Vec<String> {
+fn strings(value: &batten_facts::json::Value, path: &str) -> Vec<String> {
     let (name, iterate) = match path.strip_suffix("[]") {
         Some(name) => (name, true),
         None => (path, false),
@@ -592,15 +416,12 @@ fn strings(value: &serde_json::Value, path: &str) -> Vec<String> {
     if !iterate {
         return current.as_str().map(str::to_owned).into_iter().collect();
     }
-    current
-        .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+    current.as_array().map_or_default(|values| {
+        values
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 /// What an expression is evaluated against.
@@ -611,13 +432,13 @@ fn strings(value: &serde_json::Value, path: &str) -> Vec<String> {
 #[derive(Debug)]
 pub struct Context<'a> {
     /// What the far end stored. The unforgeable half.
-    pub result: &'a serde_json::Value,
+    pub result: &'a batten_facts::json::Value,
     /// What the caller asked for.
-    pub input: &'a serde_json::Value,
+    pub input: &'a batten_facts::json::Value,
     /// The programs the committed config declares, by id.
     pub programs: &'a BTreeMap<String, Program>,
     /// The patterns the committed config declares, by id.
-    pub patterns: &'a BTreeMap<String, regex::Regex>,
+    pub patterns: &'a crate::pattern::CompiledPatterns,
     /// The Ready grammar those patterns resolve to, where they resolve at all.
     ///
     /// `None` is could-not-look and never a clean answer: a consumer whose
@@ -627,6 +448,9 @@ pub struct Context<'a> {
     /// boundary, for [`Context`]'s own reason — [`evaluate`] stays a pure
     /// function of its inputs.
     pub grammar: Option<&'a crate::ready::Grammar>,
+    /// The run's parse cache, whose filesystem an [`Ask::Ready`] column's review
+    /// records are read through.
+    pub cache: &'a crate::config::ParseCache,
     /// Where a relative program path resolves against.
     pub root: &'a Path,
     /// The branch the record is keyed by, where the clone is on one.
@@ -640,11 +464,15 @@ pub struct Context<'a> {
     ///
     /// **The clock is the BOUNDARY'S, never the decision's**, which is the same
     /// rule `.claude/rules/policy-modules.md` states for why no policy module
-    /// sees a timestamp and `crate::rules::Rule::max_age` states for a receipt's
+    /// sees a timestamp and `crate::config_model::Rule::max_age` states for a receipt's
     /// age. Carried here rather than read inside [`evaluate`] for [`Context`]'s
     /// whole reason — the function stays a pure function of its inputs — and it
     /// is what makes two evaluations over one lease produce one answer.
     pub now: i64,
+    /// The lease reading this evaluation's columns pair
+    /// ([`crate::lease::adjudicate`]): built with the context, so two columns
+    /// grading the lease read it once, and another evaluation reads its own.
+    pub lease: crate::lease::Paired,
 }
 
 /// Evaluate one expression, or `None` where it could not be resolved.
@@ -655,37 +483,42 @@ pub struct Context<'a> {
 /// (an empty-but-present relation set asserts *this row has no blockers*, which is
 /// a claim nothing here checked).
 #[must_use]
-pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Value> {
+pub fn evaluate(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    value: &Value,
+    context: &Context<'_>,
+) -> Option<batten_facts::json::Value> {
     match value {
-        Value::Literal(text) => Some(serde_json::Value::String(text.clone())),
+        Value::Literal(text) => Some(batten_facts::json::Value::String(text.clone())),
         Value::Branch => context
             .branch
-            .map(|branch| serde_json::Value::String(branch.to_owned())),
-        Value::Inputs(paths) => Some(serde_json::Value::String(
+            .map(|branch| batten_facts::json::Value::String(branch.to_owned())),
+        Value::Inputs(paths) => Some(batten_facts::json::Value::String(
             paths
                 .iter()
                 .flat_map(|path| strings(context.input, path))
                 .collect::<Vec<String>>()
                 .join(" "),
         )),
-        Value::Result(path) => scalar(context.result, path).map(serde_json::Value::String),
-        Value::Input(path) => scalar(context.input, path).map(serde_json::Value::String),
+        Value::Result(path) => scalar(context.result, path).map(batten_facts::json::Value::String),
+        Value::Input(path) => scalar(context.input, path).map(batten_facts::json::Value::String),
         Value::Object(fields) => {
-            let mut object = serde_json::Map::new();
+            let mut object = batten_facts::json::Map::new();
             for (key, expression) in fields {
-                if let Some(rendered) = evaluate(expression, context) {
+                if let Some(rendered) = evaluate(cache, fixture, expression, context) {
                     object.insert(key.clone(), rendered);
                 }
             }
-            Some(serde_json::Value::Object(object))
+            Some(batten_facts::json::Value::Object(object))
         }
-        Value::Wrap { from, key } => Some(serde_json::Value::Array(
+        Value::Wrap { from, key } => Some(batten_facts::json::Value::Array(
             strings(context.input, from)
                 .into_iter()
                 .map(|element| {
-                    let mut object = serde_json::Map::new();
-                    object.insert(key.clone(), serde_json::Value::String(element));
-                    serde_json::Value::Object(object)
+                    let mut object = batten_facts::json::Map::new();
+                    object.insert(key.clone(), batten_facts::json::Value::String(element));
+                    batten_facts::json::Value::Object(object)
                 })
                 .collect(),
         )),
@@ -694,25 +527,30 @@ pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Valu
             label,
             select,
         } => {
-            let text = as_text(&evaluate(from, context)?)?;
+            let text = as_text(&evaluate(cache, fixture, from, context)?)?;
             let label = context.patterns.get(label)?;
             let select = context.patterns.get(select)?;
             let span = section(&text, label, select);
             if span.is_empty() {
                 return None;
             }
-            Some(serde_json::Value::String(span))
+            Some(batten_facts::json::Value::String(span))
         }
         Value::Program { run, stdin, read } => {
             let declared = context.programs.get(run)?;
-            let payload = as_text(&evaluate(stdin, context)?)?;
-            let (status, out) = run_program(context.root, declared, &payload)?;
+            let payload = as_text(&evaluate(cache, fixture, stdin, context)?)?;
+            let (status, out) = run_program(cache, context.root, declared, &payload)?;
             read_back(read, status, &out)
         }
         Value::Authority { ask, stdin, read } => {
-            let payload = evaluate(stdin, context)?;
+            let payload = evaluate(cache, fixture, stdin, context)?;
             let (status, out) = match ask {
-                Ask::Ready => crate::ready::adjudicate(context.grammar?, &payload, context.root)?,
+                Ask::Ready => crate::ready::adjudicate(
+                    context.cache,
+                    context.grammar?,
+                    &payload,
+                    context.root,
+                )?,
                 // THE PAYLOAD IS UNREAD ON BOTH LEASE ARMS, and that is a
                 // property of the subject rather than an oversight: the lease
                 // lives on a remote ref, so there is nothing about a tool result
@@ -720,11 +558,19 @@ pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Valu
                 // column whose expression could not resolve must record
                 // could-not-look rather than quietly answering about the lease.
                 Ask::LeaseStatus => crate::lease::adjudicate(
+                    &context.cache.env(),
+                    &context.lease,
+                    context.cache.files(),
+                    fixture,
                     crate::lease::Asked::Status,
                     context.root,
                     context.now,
                 )?,
                 Ask::LeaseSuccessor => crate::lease::adjudicate(
+                    &context.cache.env(),
+                    &context.lease,
+                    context.cache.files(),
+                    fixture,
                     crate::lease::Asked::Successor,
                     context.root,
                     context.now,
@@ -754,17 +600,17 @@ pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Valu
 /// switched from one to the other must keep its `read` table's meaning exactly,
 /// and two copies of this match is where that guarantee would quietly stop
 /// holding.
-fn read_back(read: &Read, status: i32, out: &str) -> Option<serde_json::Value> {
+fn read_back(read: &Read, status: i32, out: &str) -> Option<batten_facts::json::Value> {
     match read {
         Read::Status(map) => map
             .get(&status.to_string())
             .cloned()
-            .map(serde_json::Value::String),
-        Read::Stdout => Some(serde_json::Value::String(out.to_owned())),
+            .map(batten_facts::json::Value::String),
+        Read::Stdout => Some(batten_facts::json::Value::String(out.to_owned())),
         Read::StdoutLine(prefix) => out
             .lines()
             .find_map(|line| line.strip_prefix(prefix.as_str()))
-            .map(|rest| serde_json::Value::String(rest.to_owned())),
+            .map(|rest| batten_facts::json::Value::String(rest.to_owned())),
     }
 }
 
@@ -773,11 +619,11 @@ fn read_back(read: &Read, status: i32, out: &str) -> Option<serde_json::Value> {
 /// A string is itself; anything else is its compact JSON. That split is what lets
 /// one `stdin` slot carry both a bare body and an assembled payload without the
 /// consumer declaring which.
-fn as_text(value: &serde_json::Value) -> Option<String> {
+fn as_text(value: &batten_facts::json::Value) -> Option<String> {
     match value {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Null => None,
-        other => serde_json::to_string(other).ok(),
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Null => None,
+        other => batten_facts::json::to_string(other).ok(),
     }
 }
 
@@ -815,8 +661,19 @@ fn section(text: &str, label: &regex::Regex, select: &regex::Regex) -> String {
 /// module assembled — so almost every tool result reaches none of it. It stays a
 /// spawn rather than becoming a port because the censused program is the single
 /// authority on a grammar 19 other files share.
-fn run_program(root: &Path, program: &Program, payload: &str) -> Option<(i32, String)> {
-    crate::exec::piped(root, Path::new(&program.path), &program.args, payload)
+fn run_program(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    program: &Program,
+    payload: &str,
+) -> Option<(i32, String)> {
+    crate::exec::piped(
+        cache,
+        root,
+        Path::new(&program.path),
+        &program.args,
+        payload,
+    )
 }
 
 /// One column's rendered token.
@@ -825,8 +682,13 @@ fn run_program(root: &Path, program: &Program, payload: &str) -> Option<(i32, St
 /// column is one field however many tokens it carries — the property that lets a
 /// record grow a column without the previous one swallowing it.
 #[must_use]
-pub fn render_column(column: &Column, context: &Context<'_>) -> String {
-    let Some(value) = evaluate(&column.value, context) else {
+pub fn render_column(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    column: &Column,
+    context: &Context<'_>,
+) -> String {
+    let Some(value) = evaluate(cache, fixture, &column.value, context) else {
         return String::from(ABSENT);
     };
     let Some(text) = as_text(&value) else {
@@ -834,17 +696,16 @@ pub fn render_column(column: &Column, context: &Context<'_>) -> String {
     };
     let mut tokens: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
     if let Some(minus) = &column.minus {
-        let removed: Vec<String> = evaluate(minus, context)
+        let removed: Vec<String> = evaluate(cache, fixture, minus, context)
             .as_ref()
             .and_then(as_text)
-            .map(|text| text.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_default();
+            .map_or_default(|text| text.split_whitespace().map(str::to_owned).collect());
         tokens.retain(|token| !removed.contains(token));
     }
     if let Some(dropped) = column
         .without
         .as_ref()
-        .and_then(|without| evaluate(without, context))
+        .and_then(|without| evaluate(cache, fixture, without, context))
         .as_ref()
         .and_then(as_text)
     {
@@ -864,7 +725,12 @@ pub fn render_column(column: &Column, context: &Context<'_>) -> String {
 
 /// The whole record line this result earns, or `None` where it earns none.
 #[must_use]
-pub fn render(declared: &Declared, context: &Context<'_>) -> Option<String> {
+pub fn render(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    declared: &Declared,
+    context: &Context<'_>,
+) -> Option<String> {
     if !satisfied(declared, context) {
         return None;
     }
@@ -872,242 +738,67 @@ pub fn render(declared: &Declared, context: &Context<'_>) -> Option<String> {
         declared
             .columns
             .iter()
-            .map(|column| render_column(column, context))
+            .map(|column| render_column(cache, fixture, column, context))
             .collect::<Vec<String>>()
             .join(" "),
     )
 }
 
-/// Refuse, at LOAD, every recorder that could not have written what it claims.
+/// The `[[pattern]]` ids `rows` can read while they are evaluated, the Ready
+/// grammar's among them where a row asks an authority that needs it.
 ///
-/// The refusals below are all of the same kind and it is the kind this repository
-/// keeps choosing: a declaration naming something the tree does not carry is a
-/// gate that runs, resolves nothing, and reports clean. A recorder is worse than
-/// a rule that way, because it has no verdict at all — a column that silently
-/// renders `-` forever looks exactly like a column that looked and could not see.
-///
-/// # Errors
-///
-/// Returns a [`crate::error::UsageError`] (→ exit `1`) naming the recorder, the
-/// column and the missing id.
-pub fn validate(
-    recorders: &[Declared],
-    programs: &BTreeMap<String, Program>,
-    patterns: &std::collections::BTreeSet<String>,
-) -> Result<()> {
-    let mut seen = std::collections::BTreeSet::new();
-    for recorder in recorders {
-        validate_shape(recorder, &mut seen, patterns)?;
-        if let Some(recorded) = &recorder.requires_recorded {
-            for value in recorded.matches.values() {
-                validate_value(
-                    &recorder.name,
-                    "requires-recorded",
-                    value,
-                    programs,
-                    patterns,
-                )?;
-            }
-        }
-        for column in &recorder.columns {
-            for value in [
-                Some(&column.value),
-                column.minus.as_ref(),
-                column.without.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                validate_value(&recorder.name, &column.name, value, programs, patterns)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The shape refusals, split out of [`validate`] when it hit its own line
-/// ceiling. The seam is the one the function already had: everything here is a
-/// property of the ROW — its name, its selectors, its column count — and
-/// everything left behind walks the expressions inside a column.
-fn validate_shape(
-    recorder: &Declared,
-    seen: &mut std::collections::BTreeSet<String>,
-    patterns: &std::collections::BTreeSet<String>,
-) -> Result<()> {
-    if recorder.name.trim().is_empty() {
-        return Err(crate::error::UsageError::raise(
-            "a `[[recorder]]` row carries an empty `name`, so nothing can point at it",
-        ));
-    }
-    if recorder.record.trim().is_empty() {
-        return Err(crate::error::UsageError::raise(format!(
-            "recorder {:?} names no `record`, so it would write nowhere",
-            recorder.name
-        )));
-    }
-    if !seen.insert(recorder.name.clone()) {
-        return Err(crate::error::UsageError::raise(format!(
-            "two `[[recorder]]` rows are named {:?}, so a finding could not say \
-             which one wrote a line",
-            recorder.name
-        )));
-    }
-    if recorder.tool.trim().is_empty() {
-        return Err(crate::error::UsageError::raise(format!(
-            "recorder {:?} selects on an empty `tool`, which matches nothing",
-            recorder.name
-        )));
-    }
-    // A SELECTOR IS NOT A GLOB, and a row that thinks it is fails SILENTLY.
-    //
-    // `rules::selects_tool_name` matches the whole name or its final
-    // `__`-delimited segment (CLOUD-178, so a connector renamed over its
-    // lifetime still matches). A `*save_issue` written by habit from a shell
-    // `case` pattern therefore matches nothing at all — and a recorder that
-    // never fires is byte-identical, on every surface, to a tool nobody
-    // called. Measured here: the whole table was dead and only the cases
-    // asserting a row WAS written could see it, because the ones asserting
-    // none passed vacuously.
-    //
-    // Refused at load for that asymmetry: the failure has no loud direction
-    // at runtime, so the only place it can be caught is before the run.
-    if let Some(found) = recorder
-        .tool
-        .find(['*', '?', '['])
-        .and_then(|at| recorder.tool.get(at..=at))
-    {
-        return Err(crate::error::UsageError::raise(format!(
-            "recorder {:?} selects on tool {:?}, which carries {found:?} — a tool \
-             selector is matched whole or by its final `__`-delimited segment, \
-             never as a glob, so this row would match nothing and record silently",
-            recorder.name, recorder.tool
-        )));
-    }
-    for (path, pattern) in &recorder.requires_input_matching {
-        if path.trim().is_empty() {
-            return Err(crate::error::UsageError::raise(format!(
-                "recorder {:?} matches on an empty input path, which reads nothing \
-                 and so never selects",
-                recorder.name
-            )));
-        }
-        if !patterns.contains(pattern) {
-            return Err(crate::error::UsageError::raise(format!(
-                "recorder {:?} selects on input {path:?} matching pattern {pattern:?}, \
-                 which no `[[pattern]]` row declares — the row would never fire and \
-                 a recorder that never fires is indistinguishable from a tool nobody \
-                 called",
-                recorder.name
-            )));
-        }
-    }
-    if recorder.columns.is_empty() {
-        return Err(crate::error::UsageError::raise(format!(
-            "recorder {:?} declares no columns, so it would append blank lines",
-            recorder.name
-        )));
-    }
-    if let Some(recorded) = &recorder.requires_recorded {
-        if recorded.matches.is_empty() {
-            return Err(crate::error::UsageError::raise(format!(
-                "recorder {:?} gates on an empty `requires-recorded`, which every \
-                 existing line satisfies — a precondition matching anything is not one",
-                recorder.name
-            )));
-        }
-        for column in recorded.matches.keys() {
-            if *column >= recorder.columns.len() {
-                return Err(crate::error::UsageError::raise(format!(
-                    "recorder {:?} gates on column {column} of an existing line, but \
-                     it declares only {} column(s) — the comparison could never hold",
-                    recorder.name,
-                    recorder.columns.len()
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Every id one expression names, checked against what the config declares.
-fn validate_value(
-    recorder: &str,
-    column: &str,
-    value: &Value,
-    programs: &BTreeMap<String, Program>,
-    patterns: &std::collections::BTreeSet<String>,
-) -> Result<()> {
-    match value {
-        Value::Literal(_)
-        | Value::Branch
-        | Value::Result(_)
-        | Value::Input(_)
-        | Value::Inputs(_)
-        | Value::Wrap { .. } => Ok(()),
-        Value::Object(fields) => fields
-            .values()
-            .try_for_each(|value| validate_value(recorder, column, value, programs, patterns)),
-        Value::Section {
-            from,
-            label,
-            select,
-        } => {
-            for id in [label, select] {
-                if !patterns.contains(id) {
-                    return Err(crate::error::UsageError::raise(format!(
-                        "recorder {recorder:?} column {column:?} narrows on pattern {id:?}, \
-                         which no `[[pattern]]` row declares — an inline regex is refused here \
-                         for the reason a policy module's is, so the id must exist"
-                    )));
+/// WHAT LETS A CALL COMPILE ONLY THE PATTERNS IT USES. Compiling the whole
+/// table for every call a row selects was a quarter of a `PostToolUse` on this
+/// repository's table (2026-11-15). The walk is over the rows' serialised form,
+/// so a [`Value`] variant added later that names a pattern under `section`'s
+/// keys is found without this function being taught it; an id it misses is a
+/// column recording could-not-look, never a wrong token.
+#[must_use]
+pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
+    fn walk(value: &batten_facts::json::Value, ids: &mut std::collections::BTreeSet<String>) {
+        match value {
+            batten_facts::json::Value::Object(fields) => {
+                if let Some(section) = fields.get("section") {
+                    for key in ["label", "select"] {
+                        if let Some(id) =
+                            section.get(key).and_then(batten_facts::json::Value::as_str)
+                        {
+                            ids.insert(id.to_owned());
+                        }
+                    }
+                }
+                if let Some(ask) = fields
+                    .get("authority")
+                    .and_then(|authority| authority.get("ask"))
+                    .and_then(batten_facts::json::Value::as_str)
+                    && matches!(ask, "ready" | "closing-keys")
+                {
+                    ids.extend(
+                        crate::ready::REQUIRED_PATTERNS
+                            .iter()
+                            .map(|id| (*id).to_owned()),
+                    );
+                }
+                for nested in fields.values() {
+                    walk(nested, ids);
                 }
             }
-            validate_value(recorder, column, from, programs, patterns)
-        }
-        Value::Program { run, stdin, read } => {
-            if !programs.contains_key(run) {
-                return Err(crate::error::UsageError::raise(format!(
-                    "recorder {recorder:?} column {column:?} runs program {run:?}, \
-                     which no `[program]` row declares"
-                )));
+            batten_facts::json::Value::Array(items) => {
+                for item in items {
+                    walk(item, ids);
+                }
             }
-            validate_status_table(recorder, column, run, read)?;
-            validate_value(recorder, column, stdin, programs, patterns)
-        }
-        // NO ID TO RESOLVE, and that is the point of the variant rather than a
-        // gap in this function: `ask` is a closed enum, so serde has already
-        // refused an authority no build carries. What still needs checking is the
-        // status table, which is the consumer's either way.
-        Value::Authority { ask, stdin, read } => {
-            validate_status_table(recorder, column, &format!("{ask:?}").to_lowercase(), read)?;
-            validate_value(recorder, column, stdin, programs, patterns)
+            _ => {}
         }
     }
-}
-
-/// A `read = { status = … }` table that can actually decide something.
-///
-/// Shared by the spawning and the compiled arms: an empty table records
-/// could-not-look for every status, and a key that is not an exit code can never
-/// match one.
-fn validate_status_table(recorder: &str, column: &str, source: &str, read: &Read) -> Result<()> {
-    let Read::Status(map) = read else {
-        return Ok(());
-    };
-    if map.is_empty() {
-        return Err(crate::error::UsageError::raise(format!(
-            "recorder {recorder:?} column {column:?} reads {source:?}'s status through an empty \
-             table, so every status would record as could-not-look"
-        )));
-    }
-    for status in map.keys() {
-        if status.parse::<i32>().is_err() {
-            return Err(crate::error::UsageError::raise(format!(
-                "recorder {recorder:?} column {column:?} maps status {status:?}, which is not an \
-                 exit code"
-            )));
+    let mut ids = std::collections::BTreeSet::new();
+    for row in rows {
+        ids.extend(row.requires_input_matching.values().cloned());
+        if let Ok(serialised) = batten_facts::json::to_value(row) {
+            walk(&serialised, &mut ids);
         }
     }
-    Ok(())
+    ids
 }
 
 /// Append every record this result earns, and report how many were written.
@@ -1120,8 +811,14 @@ fn validate_status_table(recorder: &str, column: &str, source: &str, read: &Read
 /// Every failure is silent per the module doc. The return value is for a caller
 /// that wants to count, never for a verdict — a recorder decides nothing.
 pub fn append_all(
+    (cache, stores, files, git_dir): (
+        &crate::config::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
+        &Path,
+    ),
+    fixture: &crate::rest::Fixture,
     recorders: &[Declared],
-    git_dir: &Path,
     branch: &str,
     context: &Context<'_>,
     selects: impl Fn(&str, &str) -> bool,
@@ -1132,7 +829,8 @@ pub fn append_all(
     // per row: every row on this call writes under the same attempt, and re-reading
     // the receipt per row would let a claim minted mid-loop split one call's lines
     // across two files.
-    let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
     // THE SNAPSHOT IS TAKEN ONCE, BEFORE ANY APPEND, and that is a correctness
     // property rather than an economy. Several rows write one record, so a row
     // evaluated later in this loop would otherwise read what an earlier row just
@@ -1151,11 +849,13 @@ pub fn append_all(
         if !snapshots.contains_key(&recorder.record) {
             snapshots.insert(
                 recorder.record.clone(),
-                std::fs::read_to_string(&path).unwrap_or_default(),
+                files.source_text(&path).unwrap_or_default(),
             );
         }
         if let Some(recorded) = &recorder.requires_recorded
             && !already_recorded(
+                cache,
+                fixture,
                 snapshots.get(&recorder.record).map_or("", String::as_str),
                 recorded,
                 context,
@@ -1169,15 +869,16 @@ pub fn append_all(
         // reads the record, and its absence looks exactly like a clean run.
         if let Outcome::Blocked(reason) = outcome(recorder, context) {
             append(
+                files,
                 &blocked_path(git_dir, branch, claim.as_deref()),
                 &format!("{} {reason}", recorder.name),
             );
             continue;
         }
-        let Some(line) = render(recorder, context) else {
+        let Some(line) = render(cache, fixture, recorder, context) else {
             continue;
         };
-        if append(&path, &line).is_some() {
+        if append(files, &path, &line).is_some() {
             written += 1;
         }
     }
@@ -1197,12 +898,42 @@ pub fn append_all(
 /// of what the call produced.
 #[must_use]
 pub fn blocked_path(git_dir: &Path, branch: &str, claim: Option<&str>) -> std::path::PathBuf {
+    git_dir
+        .join("batten-receipts")
+        .join(receipt_name("recorder-blocked", branch, claim))
+}
+
+/// The longest receipt name written whole (CLOUD-2706), well under the
+/// 255-byte component limit every filesystem here has.
+const MAX_RECEIPT_NAME: usize = 200;
+
+/// `<record>.<branch>.<claim>`, or `<record>.<branch>` for an unclaimed branch.
+///
+/// **A CLAIM TOO LONG FOR A FILE NAME IS DIGESTED (CLOUD-2706).** The claim joins
+/// every key the branch claimed, and one PR carrying a bundle of rows is the
+/// shape the workflow prescribes: 34 keys passed the 255-byte limit and every
+/// claim-keyed write exited 3. The digest is deterministic, so writers and
+/// readers agree, and the name keeps its `<record>.<branch>.` prefix, which is
+/// what `land`'s branch sweep matches. A name within the limit is unchanged.
+fn receipt_name(record: &str, branch: &str, claim: Option<&str>) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
     let branch = branch.replace('/', "-");
-    let name = match claim {
-        Some(claim) => format!("recorder-blocked.{branch}.{claim}"),
-        None => format!("recorder-blocked.{branch}"),
-    };
-    git_dir.join("batten-receipts").join(name)
+    match claim {
+        Some(claim) => {
+            let whole = format!("{record}.{branch}.{claim}");
+            if whole.len() <= MAX_RECEIPT_NAME {
+                return whole;
+            }
+            let digest = sha2::Sha256::digest(claim.as_bytes());
+            let hex = digest.iter().take(8).fold(String::new(), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            });
+            format!("{record}.{branch}.claim-{hex}")
+        }
+        None => format!("{record}.{branch}"),
+    }
 }
 
 /// Where a branch-keyed record lives.
@@ -1229,12 +960,9 @@ pub fn record_path(
     branch: &str,
     claim: Option<&str>,
 ) -> std::path::PathBuf {
-    let branch = branch.replace('/', "-");
-    let name = match claim {
-        Some(claim) => format!("{record}.{branch}.{claim}"),
-        None => format!("{record}.{branch}"),
-    };
-    git_dir.join("batten-receipts").join(name)
+    git_dir
+        .join("batten-receipts")
+        .join(receipt_name(record, branch, claim))
 }
 
 /// Whether the snapshot already carries a line matching EVERY named column.
@@ -1247,12 +975,18 @@ pub fn record_path(
 ///
 /// Every column must match, never any: the columns together are the anchor, and
 /// matching on one of them is what let a comment line stand in for a filing.
-fn already_recorded(snapshot: &str, recorded: &Recorded, context: &Context<'_>) -> bool {
+fn already_recorded(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    snapshot: &str,
+    recorded: &Recorded,
+    context: &Context<'_>,
+) -> bool {
     let wanted: Option<Vec<(usize, String)>> = recorded
         .matches
         .iter()
         .map(|(column, value)| {
-            evaluate(value, context)
+            evaluate(cache, fixture, value, context)
                 .as_ref()
                 .and_then(as_text)
                 .map(|text| (*column, text))
@@ -1270,9 +1004,117 @@ fn already_recorded(snapshot: &str, recorded: &Recorded, context: &Context<'_>) 
 }
 
 /// Append one line, creating the store if it does not exist.
-fn append(path: &Path, line: &str) -> Option<()> {
-    std::fs::create_dir_all(path.parent()?).ok()?;
-    crate::durable::append(path, line).ok()
+fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> Option<()> {
+    files.create_dir_all(path.parent()?).ok()?;
+    files.append(path, line).ok()
+}
+
+// MOVED FROM `land` (modules-ratchet): `record` and `step` marking a wait
+// through `crate::land` joined `land` to the crate's main cycle.
+
+/// Write a wait's entry line (CLOUD-2970 part 9) to the lap record of the
+/// branch `root`'s `HEAD` names: `wait ci <sha>`, `wait step-lock <step>` and
+/// the rest. A detached `HEAD` writes nothing, and so does a record that
+/// cannot be written: the line marks the wait, it never stops it.
+pub fn record_wait_entry(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    line: &str,
+) {
+    if let Ok(Some(branch)) = crate::git::current_branch(env, root) {
+        // EVERY WAIT IS TIMED (plan step 8, 8 Dec): laps of four 0.5 s hits
+        // took 109–291 s, and the record named its waits (`decide-lock`, `push
+        // receipts`, `read receipts`) with no time, so none could be priced.
+        // The `at` line goes first, so the wait stays the record's last line.
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        let _ = append_lap(
+            env,
+            stores,
+            files,
+            root,
+            &branch,
+            &[format!("at {at}"), format!("wait {line}")],
+        );
+    }
+}
+
+/// Append one `line` to the lap record of the branch `root` laps, a lap
+/// worktree's detached `HEAD` included ([`crate::lap_tree::keyed_branch`]).
+/// Best effort: a record that cannot be written loses the line, never the run.
+pub fn record_lap_line(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    line: &str,
+) {
+    if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(env, root) {
+        let _ = append_lap(env, stores, files, root, &branch, &[line.to_owned()]);
+    }
+}
+
+/// Append `lines` to this branch's lap record.
+///
+/// ONE WRITER FOR BOTH FAMILIES, because the store is shared: a replay outcome
+/// and a wait outcome go to the same file and are told apart by their KIND
+/// column, so two writers computing the path separately would be two authorities
+/// over one location.
+///
+/// A DETACHED HEAD HAS NOTHING TO KEY ON, exactly as the claim receipt does not,
+/// so the write is skipped rather than failing the lap. The work itself happened
+/// either way, and turning "nowhere to write this down" into "the lap failed"
+/// would report a verdict about the clone as a verdict about the branch.
+///
+/// ONE OPEN FOR THE WHOLE BATCH, which is what makes `land::record_wait`'s both-arms
+/// signature mean something: a race's two lines land together or not at all,
+/// rather than leaving a record with a winner and no loser — the exact shape a
+/// lap reading both sides would also produce.
+///
+/// The one public door is `land::record_disk`: the watcher's lines reach the record
+/// through it as each collection ends, so the record keeps one writer.
+pub(crate) fn append_lap(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    lines: &[String],
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
+        return Ok(());
+    };
+    let claim =
+        crate::claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), branch);
+    let path = record_path(
+        &git_dir,
+        crate::config_model::LAP_RECORD,
+        branch,
+        claim.as_deref(),
+    );
+    let directory = path.parent().unwrap_or(root);
+    files
+        .create_dir_all(directory)
+        .with_context(|| format!("land: create the record store {}", directory.display()))?;
+    let text: String = lines.iter().fold(String::new(), |mut text, line| {
+        text.push_str(line);
+        text.push('\n');
+        text
+    });
+    if text.is_empty() {
+        return Ok(());
+    }
+    // CRASH-ONLY, SO UNSYNCED (CLOUD-3126): a killed lap's next lap reads
+    // this record from the page cache, which a kill leaves whole; only a power
+    // loss can lose a line, and a lost line costs one re-run lap. An fsync per
+    // line was about 11 of a lap's 70 (strace, 12 Dec).
+    files
+        .append_whole_lines_as(&path, &text, crate::durable::Persist::Atomic)
+        .with_context(|| format!("land: append to the lap record {}", path.display()))
 }
 
 #[cfg(test)]
@@ -1282,6 +1124,29 @@ fn append(path: &Path, line: &str) -> Option<()> {
 )]
 mod outcome_tests {
     use super::*;
+    #[cfg(test)]
+    /// A claim of a whole bundle of keys stays a legal file name (CLOUD-2706).
+    #[test]
+    fn a_claim_too_long_for_a_file_name_is_digested() {
+        let keys: Vec<String> = (1560..1594).map(|n| format!("CLOUD-{n}")).collect();
+        let claim = keys.join("-");
+        let name = |claim: &str| {
+            record_path(
+                Path::new("/g"),
+                "pr-unsubscribed",
+                "claude/bundle",
+                Some(claim),
+            )
+            .file_name()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
+        };
+        let long = name(&claim);
+        assert!(long.len() <= MAX_RECEIPT_NAME, "{long}");
+        assert!(long.starts_with("pr-unsubscribed.claude-bundle."), "{long}");
+        assert_eq!(long, name(&claim), "the same claim names the same file");
+        assert_ne!(long, name(&format!("{claim}-CLOUD-9999")));
+        assert_eq!(name("CLOUD-1"), "pr-unsubscribed.claude-bundle.CLOUD-1");
+    }
 
     fn declared(requires: &[&str], matching: &[(&str, &str)]) -> Declared {
         Declared {
@@ -1301,6 +1166,54 @@ mod outcome_tests {
         }
     }
 
+    /// Fails by: a pattern a selected row reads left uncompiled — its column
+    /// would record could-not-look — or the Ready grammar's ids missing for a
+    /// row that asks it.
+    #[test]
+    fn a_rows_pattern_ids_are_every_one_it_can_read() {
+        let mut row = declared(&[], &[("command", "fetch")]);
+        let column: Column = batten_facts::json::from_value(batten_facts::json::json!({
+            "name": "c",
+            "value": {"section": {"from": {"result": "body"}, "label": "lab", "select": "sel"}},
+        }))
+        .expect("a test literal parses");
+        row.columns.push(column);
+        let ids = pattern_ids(&[&row]);
+        let expected: std::collections::BTreeSet<String> = ["fetch", "lab", "sel"]
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect();
+        assert_eq!(ids, expected);
+
+        let mut asking = declared(&[], &[]);
+        asking.columns.push(
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "name": "r",
+                "value": {"authority": {"ask": "ready", "stdin": {"result": "body"},
+                                        "read": {"status": {"0": "ready"}}}},
+            }))
+            .expect("a test literal parses"),
+        );
+        let asked = pattern_ids(&[&asking]);
+        for id in crate::ready::REQUIRED_PATTERNS {
+            assert!(asked.contains(*id), "{id} is compiled for a Ready column");
+        }
+        // THE LIST IS WHAT THE GRAMMAR ASSEMBLES FROM, or the call that compiles
+        // only it records could-not-look for every closing body.
+        let only_required: Vec<_> = crate::ready::committed_patterns()
+            .into_iter()
+            .filter(|row| crate::ready::REQUIRED_PATTERNS.contains(&row.id.as_str()))
+            .collect();
+        assert!(
+            crate::ready::Grammar::resolve(&only_required).is_ok(),
+            "the Ready grammar assembles from REQUIRED_PATTERNS alone"
+        );
+        assert!(
+            pattern_ids(&[&declared(&[], &[])]).is_empty(),
+            "a row naming no pattern compiles none"
+        );
+    }
+
     /// CLOUD-1126's three-valued read, over the two arms that used to be one.
     ///
     /// The measured shape: the row selects a command and reads its `stdout`. A
@@ -1309,45 +1222,49 @@ mod outcome_tests {
     /// file a finding for every unrelated tool call in the session.
     #[test]
     fn a_selected_call_that_does_not_answer_is_blocked_and_an_unselected_one_is_not() {
-        let mut patterns = std::collections::BTreeMap::new();
-        patterns.insert(
-            "fetch".to_owned(),
-            regex::Regex::new("gh pr view").expect("a test literal compiles"),
+        let fixture = crate::fixture_root::fixture_root(
+            "a_selected_call_that_does_not_answer_is_blocked_and_an_unselected_one_is_not",
         );
+        let patterns = crate::pattern::CompiledPatterns::new([("fetch", "gh pr view")]);
         let programs = std::collections::BTreeMap::new();
-        let selected = serde_json::json!({"command": "gh pr view --json body"});
-        let unselected = serde_json::json!({"command": "ls -la"});
-        let empty = serde_json::json!({});
-        let answered = serde_json::json!({"stdout": "Closes CLOUD-1"});
+        let selected = batten_facts::json::json!({"command": "gh pr view --json body"});
+        let unselected = batten_facts::json::json!({"command": "ls -la"});
+        let empty = batten_facts::json::json!({});
+        let answered = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let row = declared(&["stdout"], &[("command", "fetch")]);
 
-        let context =
-            |input: &'static serde_json::Value, result: &'static serde_json::Value| Context {
-                input,
-                result,
-                branch: Some("work"),
-                root: Path::new("."),
-                patterns: &patterns,
-                programs: &programs,
-                grammar: None,
-                // FIXED, because this row grades no lifetime. `now` reached
-                // `Context` on trunk while this case was on a branch, and the
-                // rebase merged the two without a textual conflict; the value
-                // is unread here, so a clock would only make the case
-                // non-deterministic for nothing.
-                now: 0,
-            };
+        let cache = crate::config::ParseCache::off();
+        let context = |input: &'static batten_facts::json::Value,
+                       result: &'static batten_facts::json::Value| Context {
+            input,
+            result,
+            branch: Some("work"),
+            root: &fixture,
+            patterns: &patterns,
+            programs: &programs,
+            grammar: None,
+            cache: &cache,
+            // FIXED, because this row grades no lifetime. `now` reached
+            // `Context` on trunk while this case was on a branch, and the
+            // rebase merged the two without a textual conflict; the value
+            // is unread here, so a clock would only make the case
+            // non-deterministic for nothing.
+            now: 0,
+            lease: crate::lease::Paired::default(),
+        };
         let _ = &context;
 
         let blocked = Context {
             input: &selected,
             result: &empty,
             branch: Some("work"),
-            root: Path::new("."),
+            root: &fixture,
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &crate::config::ParseCache::off(),
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(
             outcome(&row, &blocked),
@@ -1359,11 +1276,13 @@ mod outcome_tests {
             input: &unselected,
             result: &empty,
             branch: Some("work"),
-            root: Path::new("."),
+            root: &fixture,
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &crate::config::ParseCache::off(),
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(
             outcome(&row, &missed),
@@ -1376,11 +1295,13 @@ mod outcome_tests {
             input: &selected,
             result: &answered,
             branch: Some("work"),
-            root: Path::new("."),
+            root: &fixture,
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &crate::config::ParseCache::off(),
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(outcome(&row, &applies), Outcome::Applies);
         assert!(satisfied(&row, &applies));
@@ -1391,29 +1312,29 @@ mod outcome_tests {
     /// a row refusing `backgroundTaskId` does not read it as the command's.
     #[test]
     fn a_backgrounded_result_is_not_recorded() {
-        let mut patterns = std::collections::BTreeMap::new();
-        patterns.insert(
-            "fetch".to_owned(),
-            regex::Regex::new("gh pr view").expect("a test literal compiles"),
-        );
+        let fixture = crate::fixture_root::fixture_root("a_backgrounded_result_is_not_recorded");
+        let patterns = crate::pattern::CompiledPatterns::new([("fetch", "gh pr view")]);
         let programs = std::collections::BTreeMap::new();
-        let input = serde_json::json!({"command": "gh pr view --json body"});
-        let backgrounded = serde_json::json!({
+        let input = batten_facts::json::json!({"command": "gh pr view --json body"});
+        let backgrounded = batten_facts::json::json!({
             "stdout": "Command running in background with ID: b1.",
             "backgroundTaskId": "b1",
         });
-        let foreground = serde_json::json!({"stdout": "Closes CLOUD-1"});
+        let foreground = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let mut row = declared(&["stdout"], &[("command", "fetch")]);
         row.refused_when_result = vec!["backgroundTaskId".to_owned()];
+        let cache = crate::config::ParseCache::off();
         let context = |result| Context {
             input: &input,
             result,
             branch: Some("work"),
-            root: Path::new("."),
+            root: &fixture,
             patterns: &patterns,
             programs: &programs,
             grammar: None,
+            cache: &cache,
             now: 0,
+            lease: crate::lease::Paired::default(),
         };
         assert_eq!(outcome(&row, &context(&backgrounded)), Outcome::NotSelected);
         assert_eq!(outcome(&row, &context(&foreground)), Outcome::Applies);
@@ -1422,10 +1343,11 @@ mod outcome_tests {
     /// A context over `input` and `result` with the given tables, rooted at
     /// `root`. `now` is fixed: nothing here grades a lifetime.
     fn context_over<'a>(
-        input: &'a serde_json::Value,
-        result: &'a serde_json::Value,
+        cache: &'a crate::config::ParseCache,
+        input: &'a batten_facts::json::Value,
+        result: &'a batten_facts::json::Value,
         programs: &'a BTreeMap<String, Program>,
-        patterns: &'a BTreeMap<String, regex::Regex>,
+        patterns: &'a crate::pattern::CompiledPatterns,
         root: &'a Path,
     ) -> Context<'a> {
         Context {
@@ -1434,9 +1356,11 @@ mod outcome_tests {
             programs,
             patterns,
             grammar: None,
+            cache,
             root,
             branch: Some("work"),
             now: 0,
+            lease: crate::lease::Paired::default(),
         }
     }
 
@@ -1465,7 +1389,7 @@ mod outcome_tests {
     /// yield other than exactly the strings the path selects.
     #[test]
     fn strings_yields_exactly_what_the_path_selects() {
-        let value = serde_json::json!({"a": {"list": ["x", 1, "y"], "one": "s"}});
+        let value = batten_facts::json::json!({"a": {"list": ["x", 1, "y"], "one": "s"}});
         assert_eq!(strings(&value, "a.list[]"), vec!["x", "y"]);
         assert_eq!(strings(&value, "a.one"), vec!["s"]);
         assert_eq!(strings(&value, "a.one[]"), Vec::<String>::new());
@@ -1476,10 +1400,13 @@ mod outcome_tests {
     /// a section that keeps the wrong span.
     #[test]
     fn text_and_section_read_exactly_their_span() {
-        assert_eq!(as_text(&serde_json::json!("body")), Some("body".to_owned()));
-        assert_eq!(as_text(&serde_json::Value::Null), None);
         assert_eq!(
-            as_text(&serde_json::json!({"k": 1})),
+            as_text(&batten_facts::json::json!("body")),
+            Some("body".to_owned())
+        );
+        assert_eq!(as_text(&batten_facts::json::Value::Null), None);
+        assert_eq!(
+            as_text(&batten_facts::json::json!({"k": 1})),
             Some(r#"{"k":1}"#.to_owned())
         );
         let label = regex::Regex::new("^## ").expect("a test literal compiles");
@@ -1492,29 +1419,44 @@ mod outcome_tests {
     /// table that answers for a status it does not map.
     #[test]
     fn evaluate_and_read_back_answer_exactly() {
+        let cache = crate::config::ParseCache::off();
+        let fixture = crate::fixture_root::fixture_root("evaluate_and_read_back_answer_exactly");
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
-        let input = serde_json::json!({"ids": ["A", "B"]});
-        let result = serde_json::json!({"id": "R"});
-        let root = Path::new(".");
-        let context = context_over(&input, &result, &programs, &patterns, root);
+        let patterns = crate::pattern::CompiledPatterns::default();
+        let input = batten_facts::json::json!({"ids": ["A", "B"]});
+        let result = batten_facts::json::json!({"id": "R"});
+        let root = &fixture;
+        let context = context_over(&cache, &input, &result, &programs, &patterns, root);
         assert_eq!(
-            evaluate(&Value::Literal("k".to_owned()), &context),
-            Some(serde_json::json!("k"))
+            evaluate(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &Value::Literal("k".to_owned()),
+                &context
+            ),
+            Some(batten_facts::json::json!("k"))
         );
         assert_eq!(
-            evaluate(&Value::Inputs(vec!["ids[]".to_owned()]), &context),
-            Some(serde_json::json!("A B"))
+            evaluate(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &Value::Inputs(vec!["ids[]".to_owned()]),
+                &context
+            ),
+            Some(batten_facts::json::json!("A B"))
         );
         let mut map = BTreeMap::new();
         map.insert("0".to_owned(), "pass".to_owned());
         let status = Read::Status(map);
-        assert_eq!(read_back(&status, 0, ""), Some(serde_json::json!("pass")));
+        assert_eq!(
+            read_back(&status, 0, ""),
+            Some(batten_facts::json::json!("pass"))
+        );
         assert_eq!(read_back(&status, 1, ""), None);
         let line = Read::StdoutLine("n=".to_owned());
         assert_eq!(
             read_back(&line, 0, "x\nn=3\n"),
-            Some(serde_json::json!("3"))
+            Some(batten_facts::json::json!("3"))
         );
         assert_eq!(read_back(&line, 0, "x\n"), None);
     }
@@ -1536,7 +1478,7 @@ mod outcome_tests {
             args: Vec::new(),
         };
         assert_eq!(
-            run_program(&dir, &program, "payload"),
+            run_program(&crate::config::ParseCache::off(), &dir, &program, "payload"),
             Some((3, "payload".to_owned()))
         );
     }
@@ -1546,27 +1488,79 @@ mod outcome_tests {
     /// joined columns.
     #[test]
     fn a_column_renders_its_tokens_after_every_set_operation() {
+        let cache = crate::config::ParseCache::off();
+        let fixture = crate::fixture_root::fixture_root(
+            "a_column_renders_its_tokens_after_every_set_operation",
+        );
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
-        let input = serde_json::json!({});
-        let result = serde_json::json!({});
-        let context = context_over(&input, &result, &programs, &patterns, Path::new("."));
+        let patterns = crate::pattern::CompiledPatterns::default();
+        let input = batten_facts::json::json!({});
+        let result = batten_facts::json::json!({});
+        let context = context_over(&cache, &input, &result, &programs, &patterns, &fixture);
         let mut col = column(Value::Literal("a b c d".to_owned()));
         col.minus = Some(Value::Literal("b".to_owned()));
         col.without = Some(Value::Literal("c".to_owned()));
-        assert_eq!(render_column(&col, &context), "a,d");
+        assert_eq!(
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
+            "a,d"
+        );
         col.counted_with = Some(":".to_owned());
-        assert_eq!(render_column(&col, &context), "2:a,d");
+        assert_eq!(
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
+            "2:a,d"
+        );
         col.minus = Some(Value::Literal("a b d".to_owned()));
-        assert_eq!(render_column(&col, &context), ABSENT);
+        assert_eq!(
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
+            ABSENT
+        );
         col.zero_is_a_count = true;
-        assert_eq!(render_column(&col, &context), "0");
+        assert_eq!(
+            render_column(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &col,
+                &context
+            ),
+            "0"
+        );
 
         let mut row = literal_row("r", "rec", "Bash", "one");
         row.columns.push(column(Value::Literal("two".to_owned())));
-        assert_eq!(render(&row, &context), Some("one two".to_owned()));
+        assert_eq!(
+            render(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &row,
+                &context
+            ),
+            Some("one two".to_owned())
+        );
         row.requires = vec!["absent".to_owned()];
-        assert_eq!(render(&row, &context), None);
+        assert_eq!(
+            render(
+                &crate::config::ParseCache::off(),
+                &crate::rest::Fixture::live(),
+                &row,
+                &context
+            ),
+            None
+        );
     }
 
     /// Fails by: any load refusal admitting what it refuses, or refusing the
@@ -1662,11 +1656,15 @@ mod outcome_tests {
     /// columns, or misses the line carrying all of them.
     #[test]
     fn already_recorded_needs_every_named_column_on_one_line() {
+        let cache = crate::config::ParseCache::off();
+        let fixture = crate::fixture_root::fixture_root(
+            "already_recorded_needs_every_named_column_on_one_line",
+        );
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
-        let input = serde_json::json!({});
-        let result = serde_json::json!({});
-        let context = context_over(&input, &result, &programs, &patterns, Path::new("."));
+        let patterns = crate::pattern::CompiledPatterns::default();
+        let input = batten_facts::json::json!({});
+        let result = batten_facts::json::json!({});
+        let context = context_over(&cache, &input, &result, &programs, &patterns, &fixture);
         let recorded = Recorded {
             matches: [
                 (0, Value::Literal("issue".to_owned())),
@@ -1675,16 +1673,71 @@ mod outcome_tests {
             .into(),
         };
         assert!(already_recorded(
+            &crate::config::ParseCache::off(),
+            &crate::rest::Fixture::live(),
             "comment K-1\nissue K-1 x\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
+            &crate::config::ParseCache::off(),
+            &crate::rest::Fixture::live(),
             "comment K-1\nissue K-2\n",
             &recorded,
             &context
         ));
-        assert!(!already_recorded("", &recorded, &context));
+        assert!(!already_recorded(
+            &crate::config::ParseCache::off(),
+            &crate::rest::Fixture::live(),
+            "",
+            &recorded,
+            &context
+        ));
+    }
+
+    /// A LAP RECORD IS PLACED UNDER THE RUN'S CEILING (26 Dec, ring RE1,
+    /// CLOUD-2904): the record store is found in the repository the run's own
+    /// environment finds, and nowhere else.
+    ///
+    /// Fails by: `append_lap` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then walks past its ceiling
+    /// and writes a record into a repository it cannot see.
+    #[test]
+    fn a_lap_record_is_placed_under_the_runs_ceiling() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("recorder-lap-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        let path = record_path(
+            &root.join(".git"),
+            crate::config_model::LAP_RECORD,
+            "main",
+            None,
+        );
+        let written = |env: &batten_ambient::host::HostEnv| {
+            let files = crate::fsio::files::Memory::new();
+            append_lap(
+                env,
+                &batten_facts::unit_store::InMemory::default(),
+                &files,
+                &nested,
+                "main",
+                &["line".to_owned()],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+            files.is_file(&path)
+        };
+        assert!(
+            written(&open),
+            "the premise: an unfenced run writes its record"
+        );
+        assert!(!written(&fenced), "the run's own ceiling fences the store");
     }
 
     /// Fails by: a row selected that should not be, a snapshot that is not
@@ -1692,12 +1745,16 @@ mod outcome_tests {
     /// that is not the number of lines written.
     #[test]
     fn append_all_writes_each_earned_line_against_the_snapshot_and_counts_them() {
-        let git_dir = crate::scratch::scratch("recorder-append-all");
+        use crate::fsio::files::Files as _;
+        let cache = crate::config::ParseCache::off();
+        // THE RECORD IS THE CASE'S OWN, in memory (AU31).
+        let files = crate::fsio::files::Memory::new();
+        let git_dir = std::path::PathBuf::from("/recorder-append-all/.git");
         let programs = BTreeMap::new();
-        let patterns = BTreeMap::new();
-        let input = serde_json::json!({});
-        let result = serde_json::json!({});
-        let context = context_over(&input, &result, &programs, &patterns, &git_dir);
+        let patterns = crate::pattern::CompiledPatterns::default();
+        let input = batten_facts::json::json!({});
+        let result = batten_facts::json::json!({});
+        let context = context_over(&cache, &input, &result, &programs, &patterns, &git_dir);
         let mut follow = literal_row("follow", "rec", "Bash", "two");
         follow.requires_recorded = Some(Recorded {
             matches: [(0, Value::Literal("one".to_owned()))].into(),
@@ -1713,19 +1770,42 @@ mod outcome_tests {
         // Empty record: `follow`'s precondition reads the snapshot taken before
         // `first` appended, so only `first` writes.
         assert_eq!(
-            append_all(&rows, &git_dir, "main", &context, selects, "Bash"),
+            append_all(
+                (
+                    &crate::config::ParseCache::off(),
+                    &batten_facts::unit_store::OnDisk,
+                    &files,
+                    &git_dir
+                ),
+                &crate::rest::Fixture::live(),
+                &rows,
+                "main",
+                &context,
+                selects,
+                "Bash"
+            ),
             1
         );
-        assert_eq!(std::fs::read_to_string(&path).expect("record"), "one\n");
+        assert_eq!(files.source_text(&path).expect("record"), "one\n");
 
         // Now the snapshot carries `one`, so both earn a line.
         assert_eq!(
-            append_all(&rows, &git_dir, "main", &context, selects, "Bash"),
+            append_all(
+                (
+                    &crate::config::ParseCache::off(),
+                    &batten_facts::unit_store::OnDisk,
+                    &files,
+                    &git_dir
+                ),
+                &crate::rest::Fixture::live(),
+                &rows,
+                "main",
+                &context,
+                selects,
+                "Bash"
+            ),
             2
         );
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("record"),
-            "one\none\ntwo\n"
-        );
+        assert_eq!(files.source_text(&path).expect("record"), "one\none\ntwo\n");
     }
 }

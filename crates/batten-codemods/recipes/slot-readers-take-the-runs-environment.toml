@@ -1,0 +1,112 @@
+requires = "^1.22"
+summary = "Eight readers whose every production caller holds the run read git under an environment handed in: the owner's ledger since a fork point, a CI signal's settled records, a defects row at a revision, a tracked surface at a ref, the reference ratchets, the previous release tag, a sighting context's store and a landing's state; their holders hand `&cache.env()` or the environment they hold (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/asked.rs",
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/defects.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/release.rs",
+  "crates/batten/src/sighting.rs",
+  "crates/batten/src/worktree.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "added_since",
+    "settle",
+    "at_rev",
+    "read_tracked",
+    "reference_ratchets",
+    "run_previous",
+    "context_dir",
+    "landing_or_shallow",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::for_each_blob_at_rev",
+    "crate::git::merge_base",
+    "crate::record::clear_named",
+    "crate::record::store_named",
+    "crate::git::show",
+    "git::show",
+    "crate::git::list_tree",
+    "crate::git::previous_tag",
+    "crate::git::store_git_dir",
+    "git::landing",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "added_since",
+    "settle",
+    "at_rev",
+    "read_tracked",
+    "reference_ratchets",
+    "run_previous",
+    "context_dir",
+    "landing_or_shallow",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "added_since",
+    "settle",
+    "at_rev",
+    "read_tracked",
+    "reference_ratchets",
+    "run_previous",
+    "context_dir",
+    "landing_or_shallow",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_divergence",
+    "run_nonverdict",
+    "gate",
+    "describe",
+    "for_rule",
+    "admission_entries",
+    "run_from",
+    "run",
+    "peek",
+    "forget_sightings",
+    "first_sighting",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "added_since",
+    "settle",
+    "at_rev",
+    "read_tracked",
+    "reference_ratchets",
+    "run_previous",
+    "context_dir",
+    "landing_or_shallow",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "status",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn at_rev(root: &Path) -> Option<String> {
+    let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn gate(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    at_rev(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    at_rev(root)
+}
+"""
+after = """
+fn at_rev(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::show(env, root).ok()
+}
+fn gate(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    at_rev(&cache.env(), root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    at_rev(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

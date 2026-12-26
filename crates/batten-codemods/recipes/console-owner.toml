@@ -1,0 +1,25 @@
+requires = "^1.2"
+summary = "every write to the process's stdout or stderr goes through `exec::stdout()` / `exec::stderr()`, the one owner, which lands in an in-process caller's collection when one is open: a direct write escaped it, so an in-process run said less than a spawned one (#1276, CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/"]
+# The binary crate's own root names the library `batten`; its three sites
+# were respelled with it, and a `bases` rule ahead of `src/` would spell this
+# recipe's decoy wrong.
+skip = ["crates/batten/src/main.rs"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::io::stdout",
+    "io::stdout",
+  ], to = "{base}::exec::stdout" },
+  { primitive = "redirect-calls", from = [
+    "std::io::stderr",
+    "io::stderr",
+  ], to = "{base}::exec::stderr" },
+]
+fixtures = [
+  { before = "fn f() { let o = io::stdout().lock(); let s = \"std::io::stderr()\"; g(&mut std::io::stderr()); }\n", after = "fn f() { let o = crate::exec::stdout().lock(); let s = \"std::io::stderr()\"; g(&mut crate::exec::stderr()); }\n" },
+]

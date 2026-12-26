@@ -1,0 +1,120 @@
+requires = "^1.16"
+summary = "The lib.rs readers whose every caller holds the run's parse cache or filesystem take that filesystem (AU31): sixteen are handed their caller's `cache.files()`, three their caller's `files`, and their whole-text reads, replacements, appends, directory creations and removals go through it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "engine_pin",
+    "engine_gate",
+    "read_ledger",
+    "derive_row",
+    "foreign_singleton",
+    "paths_at_head",
+    "record_directive",
+    "unread_session_block",
+    "land_under_way",
+    "forget_dispatch",
+    "recover_spilled",
+    "clear_minted",
+    "run_judges",
+    "release_baseline",
+    "bats_suites",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "notice_enabled",
+    "notice_due",
+    "change_share",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "engine_pin",
+    "engine_gate",
+    "read_ledger",
+    "derive_row",
+    "recover_spilled",
+    "release_baseline",
+    "notice_enabled",
+    "notice_due",
+    "change_share",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "durable::replace",
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "engine_pin",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "record_directive",
+    "unread_session_block",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::append",
+  ], to = "files.append", within = [
+    "record_directive",
+    "unread_session_block",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "forget_dispatch",
+    "clear_minted",
+  ] },
+]
+fixtures = [
+  { before = """
+fn run_engine(cache: &crate::config::ParseCache) {
+    let _ = engine_pin(root());
+}
+fn engine_pin(root: &Path) -> Result<()> {
+    let text = crate::fsio::stream::source_text(&root.join("batten.toml"))?;
+    durable::replace(&root.join("batten.toml"), text)?;
+    Ok(())
+}
+fn lap_published(files: &dyn crate::fsio::files::Files, root: &Path) -> usize {
+    change_share(root)
+}
+fn change_share(root: &Path) -> usize {
+    ["a"].iter().filter_map(|path| crate::fsio::stream::source_text(root.join(path)).ok()).count()
+}
+fn record_directive(journal: &Path, line: &str) {
+    let _ = std::fs::create_dir_all(journal.parent().unwrap());
+    let _ = crate::durable::append(journal, line);
+}
+fn other(root: &Path) -> String {
+    crate::fsio::stream::source_text(root).unwrap_or_default()
+}
+#[test]
+fn a_pin_is_rewritten() {
+    let _ = engine_pin(Path::new("."));
+}
+""", after = """
+fn run_engine(cache: &crate::config::ParseCache) {
+    let _ = engine_pin(cache.files(), root());
+}
+fn engine_pin(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<()> {
+    let text = files.source_text_at(&root.join("batten.toml"))?;
+    files.replace_at(&root.join("batten.toml"), text)?;
+    Ok(())
+}
+fn lap_published(files: &dyn crate::fsio::files::Files, root: &Path) -> usize {
+    change_share(files, root)
+}
+fn change_share(files: &dyn crate::fsio::files::Files, root: &Path) -> usize {
+    ["a"].iter().filter_map(|path| files.source_text_at(root.join(path)).ok()).count()
+}
+fn record_directive(files: &dyn crate::fsio::files::Files, journal: &Path, line: &str) {
+    let _ = files.create_dir_all_at(journal.parent().unwrap());
+    let _ = files.append(journal, line);
+}
+fn other(root: &Path) -> String {
+    crate::fsio::stream::source_text(root).unwrap_or_default()
+}
+#[test]
+fn a_pin_is_rewritten() {
+    let _ = engine_pin(&crate::fsio::files::Disk, Path::new("."));
+}
+""" },
+]

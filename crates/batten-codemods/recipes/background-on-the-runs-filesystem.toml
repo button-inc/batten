@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "Deferred background calls are kept and resolved through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten-base/src/background.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "defer",
+    "resolve",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

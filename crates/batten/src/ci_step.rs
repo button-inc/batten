@@ -50,6 +50,7 @@
 //! readers will act on nothing.
 
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
 
@@ -219,14 +220,20 @@ fn append_to(named: Option<std::ffi::OsString>, var: &str, text: &str) -> Result
 /// that cannot be started; a [`crate::Passthrough`] carrying an unmapped
 /// non-zero code; an I/O error when an output, summary or save file will not
 /// take its write.
-pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    request: &StepRequest,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let map = mapping(&request.on)?;
     if !map.is_empty() && request.verdict.is_none() {
         return Err(UsageError::raise(
             "ci step: --on maps a code to a value, and needs --verdict to name its key",
         ));
     }
-    if let Some(name) = missing(&request.require_env, |name| std::env::var(name).ok()) {
+    if let Some(name) = missing(&request.require_env, |name: &str| cache.env().var(name)) {
         writeln!(
             err,
             "::error:: ci step: {name} is unset or empty, and this step requires it"
@@ -234,13 +241,14 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
         return Ok(ExitCode::Violation);
     }
     let command = argv(&request.command, &request.arg_env, |name| {
-        std::env::var(name).ok()
+        cache.env().var(name)
     })?;
     let Some(program) = command.first() else {
         return Err(UsageError::raise("ci step: no command after `--`"));
     };
     let stdin = match request.stdin {
-        Some(ref path) => std::fs::read_to_string(path)
+        Some(ref path) => files
+            .source_text(Path::new(path))
             .map_err(|e| UsageError::raise(format!("ci step: --stdin {path}: {e}")))?,
         None => String::new(),
     };
@@ -251,6 +259,7 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
     // as they arrive and never fold into a value a later step reads. The cost,
     // stated: stdout is echoed once the command finishes rather than line by line.
     let (code, stdout) = crate::exec::piped_argv(
+        cache,
         std::path::Path::new("."),
         &command,
         &stdin,
@@ -271,7 +280,13 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
         crate::durable::replace(path, &stdout)
             .with_context(|| format!("ci step: --save {path}"))?;
     }
-    let runner = |var: &str, text: &str| append_to(std::env::var_os(var), var, text);
+    let runner = |var: &str, text: &str| {
+        append_to(
+            cache.env().var(var).map(std::ffi::OsString::from),
+            var,
+            text,
+        )
+    };
     if request.outputs {
         let mut lines = String::new();
         for line in stdout.lines().filter(|line| output_line(line)) {
@@ -304,22 +319,17 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-//MUTANT-SUITE crates/batten/src/ci_step.rs
-//MUTANT key-unchecked|s@        && chars.all(\x7cc\x7c c.is_ascii_alphanumeric() \x7c\x7c c == '_' \x7c\x7c c == '-')@        \&\& true@|only_a_key_value_line_is_an_output
-//MUTANT tail-unbounded|s@lines.len().saturating_sub(SUMMARY_TAIL)@0@|a_summary_keeps_the_tail_of_a_long_log
-//MUTANT empty-passed|s@        match lookup(name).filter(\x7cvalue\x7c !value.is_empty()) {@        match lookup(name) {@|an_env_argument_is_one_word_and_an_empty_one_is_refused
-//MUTANT require-empty-passed|s@        .find(\x7cname\x7c lookup(name).is_none_or(\x7cvalue\x7c value.is_empty()))@        .find(\x7cname\x7c lookup(name).is_none())@|a_required_variable_must_be_set_and_non_empty
-//MUTANT capture-blank|s@        .find(\x7cline\x7c !line.is_empty())@        .next()@|a_capture_is_the_first_non_blank_line_or_empty
 mod tests {
     use super::*;
-
+    use crate::fsio::files::{Files as _, Memory};
+    #[cfg(test)]
     #[test]
     fn a_runner_file_takes_the_text_only_where_one_is_named() {
         let dir = crate::scratch::scratch("ci-step-append");
         let file = dir.join("output");
         append_to(Some(file.clone().into_os_string()), OUTPUT_VAR, "k=v\n").unwrap();
         append_to(Some(file.clone().into_os_string()), OUTPUT_VAR, "").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "k=v\n");
+        assert_eq!(crate::fsio::stream::source_text(&file).unwrap(), "k=v\n");
         append_to(Some(std::ffi::OsString::new()), OUTPUT_VAR, "k=v\n").unwrap();
         append_to(None, OUTPUT_VAR, "k=v\n").unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
@@ -401,11 +411,51 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&request, &mut out, &mut err).unwrap(),
+            run(
+                &crate::config::ParseCache::off(),
+                &Memory::new(),
+                &request,
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Success
         );
         assert!(String::from_utf8(out).unwrap().starts_with("cargo "));
         assert!(err.is_empty());
+    }
+
+    /// THE RUN'S ENVIRONMENT (CLOUD-2904 AU30): a required variable is judged
+    /// by what the run states, each way. Fails by: the process read, which
+    /// holds neither statement and refuses both. A satisfied requirement goes
+    /// on to read `--stdin` from the run's empty store, so nothing is spawned.
+    #[test]
+    fn a_required_variable_is_judged_by_the_runs_environment() {
+        let request = StepRequest {
+            require_env: vec!["AU30_REQUIRED".to_owned()],
+            stdin: Some("/absent".to_owned()),
+            command: passing(),
+            ..StepRequest::default()
+        };
+        let stated = |value: Option<&str>| {
+            let env = batten_ambient::host::HostEnv::default();
+            crate::config::ParseCache::off().with_host_env(match value {
+                Some(value) => env.set("AU30_REQUIRED", value),
+                None => env.unset("AU30_REQUIRED"),
+            })
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let unset = run(&stated(None), &Memory::new(), &request, &mut out, &mut err);
+        assert_eq!(unset.unwrap(), ExitCode::Violation);
+        let set = run(
+            &stated(Some("x")),
+            &Memory::new(),
+            &request,
+            &mut out,
+            &mut err,
+        );
+        let refusal = set.expect_err("a satisfied requirement reads --stdin next");
+        assert!(refusal.to_string().contains("--stdin /absent"), "{refusal}");
     }
 
     /// A row mapping a code the command did not exit with maps nothing.
@@ -419,7 +469,14 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&request, &mut out, &mut err).unwrap(),
+            run(
+                &crate::config::ParseCache::off(),
+                &Memory::new(),
+                &request,
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Success
         );
         assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
@@ -433,7 +490,53 @@ mod tests {
             ..StepRequest::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(run(&request, &mut out, &mut err).is_err());
+        assert!(
+            run(
+                &crate::config::ParseCache::off(),
+                &Memory::new(),
+                &request,
+                &mut out,
+                &mut err
+            )
+            .is_err()
+        );
+        assert!(out.is_empty(), "nothing ran");
+    }
+
+    /// Fails by: `--stdin` read from the process's disk instead of the run's
+    /// filesystem — the stored file is then missing and the command never
+    /// sees it, or a missing one is not refused before the command runs.
+    #[test]
+    fn the_stdin_file_is_read_through_the_run_s_filesystem() {
+        let files = Memory::new();
+        files.create_dir_all(Path::new("/ci")).unwrap();
+        files.replace(Path::new("/ci/in.txt"), b"piped\n").unwrap();
+        let cat = |stdin: &str| StepRequest {
+            command: vec!["cat".to_owned()],
+            stdin: Some(stdin.to_owned()),
+            ..StepRequest::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(
+            &crate::config::ParseCache::off(),
+            &files,
+            &cat("/ci/in.txt"),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(String::from_utf8(out).unwrap(), "piped\n");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let missing = run(
+            &crate::config::ParseCache::off(),
+            &files,
+            &cat("/ci/absent.txt"),
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert!(missing.downcast_ref::<UsageError>().is_some());
         assert!(out.is_empty(), "nothing ran");
     }
 

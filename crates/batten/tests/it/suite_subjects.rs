@@ -26,13 +26,14 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "suite retire unclear",
         "kind": "policy",
         "scope": "tree",
@@ -58,7 +59,7 @@ fn install_module(root: &Path) {
 
 /// A scratch tree carrying the named suites, plus the committed module.
 fn tree(name: &str, suites: &[(&str, &str)]) -> PathBuf {
-    let root = common::scratch(&format!("suite-subjects-{name}"));
+    let root = common::scratch_repo(&format!("suite-subjects-{name}"));
     for (path, body) in suites {
         common::write(&root, path, body);
     }
@@ -78,6 +79,7 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
 fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Option<usize>)> {
     let verdicts = common::verdicts_in(vocabulary_root);
     rules::run_static(
+        &batten::loader::config::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -173,7 +175,7 @@ fn this_repository_is_clean_today() {
     // reason `findings` states; the scratch name is this case's own, because
     // nextest runs each case in its own process and a shared name is a wipe under
     // another process's read.
-    let only = common::scratch("suite-subjects-vocabulary-real-tree");
+    let only = common::scratch_repo("suite-subjects-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(

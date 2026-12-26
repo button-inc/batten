@@ -1,0 +1,25 @@
+requires = "^1.16"
+summary = "The lap corpus reads and writes its stage ratchets and reads the cases file through the run's filesystem (AU31): `land corpus` passes the run's parse cache's filesystem; the corpus cases pass the disk their fixtures write"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/lap_corpus.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "held_ratchets",
+    "refused_loosening",
+    "triggered",
+    "run_lap",
+    "run_from",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "lap_corpus::run",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "corpus::held_ratchets",
+    "corpus::refused_loosening",
+    "corpus::run_lap",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

@@ -1,0 +1,50 @@
+requires = "^1.22"
+summary = "Callers of a collection's trees in other modules hand the run's environment: the disk watcher its settings', the admission's pre-pass `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = ["crates/batten/src/collect.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "collect::trees",
+    "collect::worktree_trees",
+    "batten::collect::trees",
+    "batten::collect::worktree_trees",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "collect::trees",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&settings.env", within = [
+    "watch_on",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "collect::worktree_trees",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "collect_before_admitting",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn collect_before_admitting(cache: &crate::config::ParseCache, repo: &Path) -> usize {
+    let note = "collect::worktree_trees(&repo, root)";
+    collect::worktree_trees(repo, "target").len()
+}
+fn elsewhere(repo: &Path) -> usize {
+    collect::worktree_trees(repo, "target").len()
+}
+"""
+after = """
+fn collect_before_admitting(cache: &crate::config::ParseCache, repo: &Path) -> usize {
+    let note = "collect::worktree_trees(&repo, root)";
+    collect::worktree_trees(&cache.env(), repo, "target").len()
+}
+fn elsewhere(repo: &Path) -> usize {
+    collect::worktree_trees(&batten_ambient::host::current().unwrap_or_default(), repo, "target").len()
+}
+"""

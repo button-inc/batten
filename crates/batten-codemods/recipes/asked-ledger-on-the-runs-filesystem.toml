@@ -1,0 +1,13 @@
+requires = "^1.16"
+summary = "The owner's answer ledger reads, lists and appends through the run's filesystem (AU31); the module's own cases pass the disk they write"
+edition = "2024"
+roots = ["crates/batten/src/asked.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "owner_admits",
+    "ledger_roots",
+    "record",
+    "added_since",
+    "ledger_entries",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

@@ -1,0 +1,22 @@
+requires = "^1.3"
+summary = "Ring ring-4 of the config readers in lib.rs (AU26, AU31): each function calling a reader that now takes the run's parse cache takes it too and hands it down; other modules' readers are named qualified; cases each own a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "arm_sequence",
+    "epoch::describe",
+    "epoch::describe_cached",
+    "land::replay_onto",
+    "perf::gate",
+    "receipt::run_record",
+    "receipt::run_verified",
+    "run_land_entry_gates",
+    "run_lease",
+    "run_lease_guard",
+    "run_lease_guard_unleased",
+    "run_semver",
+    "super::introduced_arms",
+    "worktree_answer",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

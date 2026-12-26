@@ -1,0 +1,110 @@
+requires = "^1.22"
+summary = "A `receipt.rs` reader handing `git` the process slot takes the run's parse cache and hands `cache.env()`; every caller holds it or is one step from a holder (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/receipt.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "sourced_store_in",
+    "super::sourced_store_in",
+    "receipt::sourced_store_in",
+    "crate::receipt::sourced_store_in",
+    "sourced_subject",
+    "super::sourced_subject",
+    "receipt::sourced_subject",
+    "crate::receipt::sourced_subject",
+    "record_sourced_in",
+    "super::record_sourced_in",
+    "receipt::record_sourced_in",
+    "crate::receipt::record_sourced_in",
+    "delta_subject",
+    "super::delta_subject",
+    "receipt::delta_subject",
+    "crate::receipt::delta_subject",
+    "branch_facts",
+    "super::branch_facts",
+    "receipt::branch_facts",
+    "crate::receipt::branch_facts",
+    "own_commit_count",
+    "super::own_commit_count",
+    "receipt::own_commit_count",
+    "crate::receipt::own_commit_count",
+    "branch_validity",
+    "super::branch_validity",
+    "receipt::branch_validity",
+    "crate::receipt::branch_validity",
+    "moved_forward",
+    "super::moved_forward",
+    "receipt::moved_forward",
+    "crate::receipt::moved_forward",
+    "sourced_store",
+    "super::sourced_store",
+    "receipt::sourced_store",
+    "crate::receipt::sourced_store",
+    "record_sourced",
+    "super::record_sourced",
+    "receipt::record_sourced",
+    "crate::receipt::record_sourced",
+    "record_one_agent_fact",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::common_dir",
+    "crate::git::current_branch",
+    "crate::git::git_dir",
+    "crate::git::head_commit",
+    "crate::git::store_git_dir",
+    "crate::gitwrite::link_detached",
+    "git::branch_patch_id",
+    "git::commit_count",
+    "git::current_branch",
+    "git::head_commit",
+    "git::resolve_ref",
+    "crate::git::branch_patch_id",
+    "crate::git::commit_count",
+    "crate::git::resolve_ref",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "sourced_store_in",
+    "sourced_subject",
+    "record_sourced_in",
+    "delta_subject",
+    "branch_facts",
+    "own_commit_count",
+    "branch_validity",
+    "moved_forward",
+    "sourced_store",
+    "record_sourced",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "branch_validity",
+  ], pair = [
+    "cache",
+    "files",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn branch_facts(root: &Path) -> Option<String> {
+    let note = "git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn verdicts(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    branch_facts(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""
+after = """
+fn branch_facts(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    git::head_commit(&cache.env(), root).ok()
+}
+fn verdicts(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    branch_facts(cache, root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""

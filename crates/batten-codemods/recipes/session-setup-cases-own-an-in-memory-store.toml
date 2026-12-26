@@ -1,0 +1,116 @@
+requires = "^1.16"
+summary = "Each session-setup record case owns a fresh in-memory filesystem (AU31): `left` writes a task's record through the store it is handed, and every case binds a store at entry, makes its scratch directory there, and hands it to every reader in place of the disk"
+edition = "2024"
+roots = ["crates/batten/src/session_setup.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "left",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "left",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.replace_at", within = [
+    "left",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "left",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "the_install_outcome_is_this_sessions",
+    "the_state_is_this_sessions_and_survives_the_reap",
+    "the_repair_is_the_task_only_where_one_is_owed",
+    "prepare_owes_a_dispatch_per_session",
+    "a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash",
+    "a_finished_task_with_no_outcome_says_nothing",
+    "an_outcome_beside_a_spent_crash_marker_is_still_surfaced",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "files.scratch", within = [
+    "the_install_outcome_is_this_sessions",
+    "the_state_is_this_sessions_and_survives_the_reap",
+    "the_repair_is_the_task_only_where_one_is_owed",
+    "prepare_owes_a_dispatch_per_session",
+    "a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash",
+    "a_finished_task_with_no_outcome_says_nothing",
+    "an_outcome_beside_a_spent_crash_marker_is_still_surfaced",
+  ] },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "the_install_outcome_is_this_sessions",
+    "the_state_is_this_sessions_and_survives_the_reap",
+    "the_repair_is_the_task_only_where_one_is_owed",
+    "prepare_owes_a_dispatch_per_session",
+    "a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash",
+    "a_finished_task_with_no_outcome_says_nothing",
+    "an_outcome_beside_a_spent_crash_marker_is_still_surfaced",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.replace_at", within = [
+    "the_install_outcome_is_this_sessions",
+    "the_state_is_this_sessions_and_survives_the_reap",
+    "an_outcome_beside_a_spent_crash_marker_is_still_surfaced",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "prepare_owes_a_dispatch_per_session",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+fn left(git_dir: &Path, session: &str) {
+    std::fs::create_dir_all(git_dir).unwrap_or_default();
+    std::fs::write(git_dir.join("session"), session).unwrap_or_default();
+    let _ = std::fs::remove_file(git_dir.join("done"));
+}
+#[test]
+fn the_install_outcome_is_this_sessions() {
+    let git_dir = crate::scratch::scratch("installed");
+    left(&git_dir, "s1");
+    std::fs::write(git_dir.join("installed"), "s1\\tok").unwrap_or_default();
+    assert!(installed(&crate::fsio::files::Disk, &git_dir));
+}
+#[test]
+fn a_linked_worktrees_git_dir_keys_its_own_record() {
+    let base = crate::scratch::scratch("dir-of");
+    std::fs::write(base.join("x"), "y").unwrap_or_default();
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+fn left(files: &dyn crate::fsio::files::Files, git_dir: &Path, session: &str) {
+    files.create_dir_all_at(git_dir).unwrap_or_default();
+    files.replace_at(git_dir.join("session"), session).unwrap_or_default();
+    let _ = files.remove_file_at(git_dir.join("done"));
+}
+#[test]
+fn the_install_outcome_is_this_sessions() {
+    let files = crate::fsio::files::Memory::new();
+    let git_dir = files.scratch("installed");
+    left(&files, &git_dir, "s1");
+    files.replace_at(git_dir.join("installed"), "s1\\tok").unwrap_or_default();
+    assert!(installed(&files, &git_dir));
+}
+#[test]
+fn a_linked_worktrees_git_dir_keys_its_own_record() {
+    let base = crate::scratch::scratch("dir-of");
+    std::fs::write(base.join("x"), "y").unwrap_or_default();
+}
+""" },
+]

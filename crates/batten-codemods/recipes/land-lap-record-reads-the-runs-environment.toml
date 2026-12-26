@@ -1,0 +1,144 @@
+requires = "^1.22"
+summary = "A branch's lap record, its admitted heads, its red head and its pushed head are read under the run's environment: the readers take it, callers holding the run hand `&cache.env()`, callers holding the forge hand `&fixture.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "append_lap_record",
+    "super::append_lap_record",
+    "branch_lap_lines",
+    "super::branch_lap_lines",
+    "tip_contains",
+    "super::tip_contains",
+    "head_admitted",
+    "super::head_admitted",
+    "red_head_path",
+    "super::red_head_path",
+    "read_red_head",
+    "super::read_red_head",
+    "record_red_head",
+    "super::record_red_head",
+    "clear_red_head",
+    "super::clear_red_head",
+    "red_head_fact",
+    "super::red_head_fact",
+    "record",
+    "super::record",
+    "record_disk",
+    "super::record_disk",
+    "record_line",
+    "super::record_line",
+    "record_lines",
+    "super::record_lines",
+    "record_wait",
+    "super::record_wait",
+    "last_verified",
+    "super::last_verified",
+    "verify_log",
+    "super::verify_log",
+    "carries",
+    "super::carries",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::recorder::append_lap",
+    "crate::git::store_git_dir",
+    "crate::git::commits_in_range",
+    "crate::git::patches_contained",
+    "crate::git::current_branch",
+    "append_lap_record",
+    "branch_lap_lines",
+    "tip_contains",
+    "red_head_path",
+    "read_red_head",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "append_lap_record",
+    "branch_lap_lines",
+    "tip_contains",
+    "head_admitted",
+    "red_head_path",
+    "read_red_head",
+    "record_red_head",
+    "clear_red_head",
+    "red_head_fact",
+    "record",
+    "record_disk",
+    "record_line",
+    "record_lines",
+    "record_wait",
+    "last_verified",
+    "verify_log",
+    "carries",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "append_lap_record",
+    "branch_lap_lines",
+    "tip_contains",
+    "red_head_path",
+    "read_red_head",
+    "clear_red_head",
+    "record",
+    "record_line",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "replay_onto",
+    "replay_onto_proposing",
+    "red_head_owed",
+    "catch_up",
+    "trunk_replay",
+    "verified_by_receipt",
+    "verify",
+    "record_watch",
+    "branch_moved_since",
+    "retire_branch",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "append_lap_record",
+    "head_admitted",
+    "last_verified",
+    "crate::git::head_commit",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&fixture.env()", within = [
+    "push_verified",
+    "push_commit",
+    "settle_race",
+    "push_head",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn red_head_path(root: &Path, branch: &str) -> Option<PathBuf> {
+    let note = "crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    let git_dir = crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()?;
+    Some(git_dir.join(branch))
+}
+fn red_head_owed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    red_head_path(root, "main").is_some()
+}
+fn push_head(fixture: &crate::rest::Fixture, root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn elsewhere(root: &Path) -> bool {
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).is_ok()
+}
+"""
+after = """
+fn red_head_path(env: &batten_ambient::host::HostEnv, root: &Path, branch: &str) -> Option<PathBuf> {
+    let note = "crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
+    Some(git_dir.join(branch))
+}
+fn red_head_owed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    red_head_path(&cache.env(), root, "main").is_some()
+}
+fn push_head(fixture: &crate::rest::Fixture, root: &Path) -> Option<String> {
+    crate::git::head_commit(&fixture.env(), root).ok()
+}
+fn elsewhere(root: &Path) -> bool {
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).is_ok()
+}
+"""

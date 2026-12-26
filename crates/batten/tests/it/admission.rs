@@ -72,9 +72,8 @@ precondition = "the prose IS the deliverable and cannot wait for the next change
 fn fixture(name: &str) -> PathBuf {
     let root = common::scratch(&format!("admission-{name}"));
     common::write(&root, "batten.toml", AUTHORITY);
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&root);
+    crate::common::commit_all(&root, "seed");
     // THE STORE OUTLIVES THE CHECKOUT, and that is the design rather than a
     // leak: an override record is an out-of-tree receipt, so `common::scratch`
     // recreating the tree does not clear it. A case is therefore not isolated by
@@ -141,9 +140,15 @@ fn situation<'a>(subject: &'a str, anchor: &'a str, epoch: &'a str) -> Situation
 }
 
 fn refusal(root: &Path, admission: &str, expected: &Situation<'_>) -> Refused {
-    admission::consume(root, admission, expected)
-        .expect("the store answered")
-        .expect_err("the presentation was refused")
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        root,
+        admission,
+        expected,
+    )
+    .expect("the store answered")
+    .expect_err("the presentation was refused")
 }
 
 /// CLOUD-1997: the subject a reader copies off the refusal line binds exactly as
@@ -172,6 +177,8 @@ fn a_subject_copied_from_the_refusal_line_binds_as_the_refusal_does() {
     assert_eq!(admission::subject_as_bound("docs/a b.md"), "docs/a b.md");
     let root = fixture("copied-subject");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding(
             &admission::subject_as_bound("verify commit"),
@@ -182,6 +189,8 @@ fn a_subject_copied_from_the_refusal_line_binds_as_the_refusal_does() {
     )
     .expect("issued");
     let spent = admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         &issued,
         &situation("verify,commit", "call:head1", "epoch1"),
@@ -199,6 +208,8 @@ fn an_admission_bound_to_another_subject_is_refused() {
     // than beside it: an override earned for one diff must not release another.
     let root = fixture("other-subject");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs,b.rs", "head1", "epoch1", "the notes wait"),
     )
@@ -217,6 +228,8 @@ fn an_admission_bound_to_another_anchor_is_refused() {
     // longer name.
     let root = fixture("other-anchor");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait for a head"),
     )
@@ -236,6 +249,8 @@ fn an_admission_does_not_survive_the_config_generation_it_was_taken_under() {
     // repaired, rather than outliving it.
     let root = fixture("other-epoch");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait for an epoch"),
     )
@@ -255,21 +270,75 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     // text rather than a second attempt.
     let root = fixture("spent");
     let situation = situation("a.rs", "call:head1", "epoch1");
-    let issued = admission::issue(&root, binding("a.rs", "head1", "epoch1", "the notes wait"))
-        .expect("issued");
+    let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "head1", "epoch1", "the notes wait"),
+    )
+    .expect("issued");
 
-    let spent = admission::consume(&root, &issued, &situation)
-        .expect("the store answered")
-        .expect("the first consume wins");
+    let spent = admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("the first consume wins");
     assert_eq!(spent.state, State::Spent);
 
     assert_eq!(refusal(&root, &issued, &situation), Refused::Spent);
 
     // Re-issuing the identical articulation is idempotent on the address, and
     // does NOT reset the record — that would be the replay this exists to stop.
-    let again = admission::issue(&root, binding("a.rs", "head1", "epoch1", "the notes wait"))
-        .expect("issued");
+    let again = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "head1", "epoch1", "the notes wait"),
+    )
+    .expect("issued");
     assert_eq!(again, issued);
+    assert_eq!(refusal(&root, &again, &situation), Refused::Spent);
+}
+
+/// A SPEND CROSSES CONTAINERS AS A UNIT-STORE ROW (CLOUD-1544): with the
+/// record's file gone, as in a container that pulled only the store's rows,
+/// the address still reads spent, and re-issuing it does not mint it fresh.
+///
+/// Fails by: the spend writing the file alone, or `load` reading the file
+/// alone, either of which makes an override spent elsewhere spendable here.
+#[test]
+fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
+    let root = fixture("spent-row");
+    let situation = situation("a.rs", "call:head1", "epoch1");
+    let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "head1", "epoch1", "the row carries it"),
+    )
+    .expect("issued");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("the first consume wins");
+    std::fs::remove_file(admission::record_path(&root, &issued).expect("path")).expect("drop");
+    assert_eq!(refusal(&root, &issued, &situation), Refused::Spent);
+    let again = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "head1", "epoch1", "the row carries it"),
+    )
+    .expect("issued");
     assert_eq!(refusal(&root, &again, &situation), Refused::Spent);
 }
 
@@ -280,21 +349,40 @@ fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     // re-articulation would be impossible rather than merely expensive.
     let root = fixture("re-articulated");
     let situation = situation("a.rs", "call:head1", "epoch1");
-    let first = admission::issue(&root, binding("a.rs", "head1", "epoch1", "the notes wait"))
-        .expect("issued");
-    admission::consume(&root, &first, &situation)
-        .expect("the store answered")
-        .expect("spent");
+    let first = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "head1", "epoch1", "the notes wait"),
+    )
+    .expect("issued");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &first,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("spent");
 
     let second = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the release window closes today"),
     )
     .expect("issued");
     assert_ne!(second, first, "different reasoning is a different address");
-    admission::consume(&root, &second, &situation)
-        .expect("the store answered")
-        .expect("the fresh articulation is consumable");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &second,
+        &situation,
+    )
+    .expect("the store answered")
+    .expect("the fresh articulation is consumable");
 }
 
 #[test]
@@ -305,6 +393,8 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
     // depended on the record's contents.
     let root = fixture("tampered");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, edited later"),
     )
@@ -312,7 +402,8 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
 
     let path = admission::record_path(&root, &issued).expect("record path");
     let mut record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     record
         .binding
         .answers
@@ -320,7 +411,7 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
     assert!(!record.recomputes(), "the edit broke the address");
     std::fs::write(
         &path,
-        serde_json::to_vec_pretty(&record).expect("serialize"),
+        batten_facts::json::to_vec_pretty(&record).expect("serialize"),
     )
     .expect("write");
 
@@ -370,7 +461,7 @@ fn a_cycle_cannot_be_constructed_without_breaking_an_address() {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("store dir");
         std::fs::write(
             &path,
-            serde_json::to_vec_pretty(&record).expect("serialize"),
+            batten_facts::json::to_vec_pretty(&record).expect("serialize"),
         )
         .expect("write");
     }
@@ -397,7 +488,13 @@ fn a_prev_that_resolves_to_nothing_is_refused_rather_than_treated_as_a_terminus(
     let root = fixture("broken-link");
     let mut orphan = binding("a.rs", "head1", "epoch1", "first");
     orphan.prev = Some("0".repeat(64));
-    let issued = admission::issue(&root, orphan).expect("issued");
+    let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        orphan,
+    )
+    .expect("issued");
     assert_eq!(
         refusal(&root, &issued, &situation("a.rs", "call:head1", "epoch1")),
         Refused::ChainBroken
@@ -428,37 +525,36 @@ fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     // reporting a fault would send them looking for a broken store.
     let root = fixture("concurrent");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, raced"),
     )
     .expect("issued");
 
-    let outcomes: Vec<Result<Record, Refused>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let root = root.clone();
-                let issued = issued.clone();
-                scope.spawn(move || {
-                    admission::consume(
-                        &root,
-                        &issued,
-                        &Situation {
-                            rule: "diff ship early",
-                            verdict: "diff ship early",
-                            subject: "a.rs",
-                            anchor: "call:head1",
-                            epoch: "epoch1",
-                        },
-                    )
-                    .expect("the store answered")
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("the thread finished"))
-            .collect()
-    });
+    // EIGHT CONSUMERS AT ONCE, one worker each, so all eight race the same
+    // compare-and-set.
+    let racers = [(); 8];
+    let outcomes: Vec<Result<Record, Refused>> =
+        batten_ambient::thread::fan_out(&racers, racers.len(), &|()| {
+            admission::consume(
+                &batten_facts::unit_store::OnDisk,
+                &batten::fsio::files::Disk,
+                &root,
+                &issued,
+                &Situation {
+                    rule: "diff ship early",
+                    verdict: "diff ship early",
+                    subject: "a.rs",
+                    anchor: "call:head1",
+                    epoch: "epoch1",
+                },
+            )
+            .expect("the store answered")
+        })
+        .into_iter()
+        .map(|outcome| outcome.expect("the consumer finished"))
+        .collect();
 
     assert_eq!(
         outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
@@ -480,17 +576,31 @@ fn a_crash_between_issuance_and_consumption_leaves_the_record_consumable() {
     // reopened from scratch is exactly what a crashed process leaves behind.
     let root = fixture("crash");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, interrupted"),
     )
     .expect("issued");
     // Nothing else happens — the "crash" is the absence of a consume — and a
     // fresh read of the store finds the record where it was.
-    let record = admission::load(&root, &issued).expect("the record survived");
+    let record = admission::load(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+    )
+    .expect("the record survived");
     assert_eq!(record.state, State::Issued);
-    admission::consume(&root, &issued, &situation("a.rs", "call:head1", "epoch1"))
-        .expect("the store answered")
-        .expect("still consumable after the crash");
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+        &situation("a.rs", "call:head1", "epoch1"),
+    )
+    .expect("the store answered")
+    .expect("still consumable after the crash");
 }
 
 // ---------------------------------------------------------------------------
@@ -542,17 +652,35 @@ fn an_unanswered_question_yields_no_admission_and_prints_what_to_answer() {
 #[test]
 fn the_chain_head_is_the_record_nothing_names_as_prev() {
     let root = fixture("chain-head");
-    let first = admission::issue(&root, binding("a.rs", "head1", "epoch1", "the first link"))
-        .expect("issued");
+    let first = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "head1", "epoch1", "the first link"),
+    )
+    .expect("issued");
     let mut later = binding("a.rs", "head1", "epoch1", "the second link");
     later.prev = Some(first.clone());
-    let second = admission::issue(&root, later).expect("issued");
-    admission::issue(&root, binding("b.rs", "head1", "epoch1", "another subject")).expect("issued");
+    let second = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        later,
+    )
+    .expect("issued");
+    admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("b.rs", "head1", "epoch1", "another subject"),
+    )
+    .expect("issued");
     let store = admission::store_dir(&root).expect("the store resolves");
     std::fs::write(store.join("notes.txt"), "not a record").expect("write");
 
     let head = |rule: &str, subject: &str| {
-        admission::chain_head(&root, rule, subject).expect("the store answered")
+        admission::chain_head(&batten::fsio::files::Disk, &root, rule, subject)
+            .expect("the store answered")
     };
     assert_eq!(head("diff ship early", "a.rs"), Some(second));
     assert_eq!(head("diff ship early", "nobody.rs"), None);
@@ -565,14 +693,30 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
 fn a_block_admits_only_the_situation_all_five_terms_name() {
     let root = fixture("block-terms");
     let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "every term binds the block"),
     )
     .expect("issued");
-    admission::consume(&root, &issued, &situation("a.rs", "call:head1", "epoch1"))
-        .expect("the store answered")
-        .expect("spent");
-    let block = admission::block(&admission::load(&root, &issued).expect("the spent record"));
+    admission::consume(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+        &situation("a.rs", "call:head1", "epoch1"),
+    )
+    .expect("the store answered")
+    .expect("spent");
+    let block = admission::block(
+        &admission::load(
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &root,
+            &issued,
+        )
+        .expect("the spent record"),
+    );
     let terms = [
         "diff ship early",
         "diff ship early",
@@ -721,7 +865,13 @@ fn a_correctly_answered_override_completes_end_to_end() {
         "and nothing else: {issued:?}"
     );
 
-    let record = admission::load(&root, &issued).expect("the store holds it");
+    let record = admission::load(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        &issued,
+    )
+    .expect("the store holds it");
     assert_eq!(record.state, State::Issued);
     assert!(record.recomputes(), "and it verifies against its own key");
     assert_eq!(record.binding.subject, "a.rs,b.rs");
@@ -743,8 +893,13 @@ fn an_admission_for_one_class_is_not_presentable_against_another() {
     // one rule can refuse under more than one class, and an override earned for
     // one of them must not release the other.
     let root = fixture("other-class");
-    let issued = admission::issue(&root, binding("a.rs", "HEAD1", "E1", "the class term"))
-        .expect("the admission issues");
+    let issued = admission::issue(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        &root,
+        binding("a.rs", "HEAD1", "E1", "the class term"),
+    )
+    .expect("the admission issues");
 
     let elsewhere = Situation {
         verdict: "shell edit refused",
@@ -1061,9 +1216,8 @@ fn admits_fixture_of(name: &str, module: &str, files: &[&str]) -> PathBuf {
     for file in files {
         common::write(&root, file, "fn main() {}\n");
     }
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&root);
+    crate::common::commit_all(&root, "seed");
     // The store outlives the checkout, for `fixture`'s reason.
     if let Ok(store) = admission::store_dir(&root) {
         let _ = std::fs::remove_dir_all(&store);
@@ -1173,7 +1327,13 @@ fn spend_block_for(root: &Path, subject: &str, reason: &str) -> (String, String)
     let address = spend_for(root, subject, reason);
     // The block `spend` printed, rendered from the record it left rather than
     // scraped off stdout: same bytes, one renderer.
-    let record = admission::load(root, &address).expect("the spent record is in the store");
+    let record = admission::load(
+        &batten_facts::unit_store::OnDisk,
+        &batten::fsio::files::Disk,
+        root,
+        &address,
+    )
+    .expect("the spent record is in the store");
     (address, admission::block(&record))
 }
 
@@ -1239,8 +1399,8 @@ fn a_spent_block_in_the_head_commit_admits_with_no_store() {
 /// the forge, so its message is never an author's, and the branch head is its
 /// second parent. `ci.yml:252` already records that this is what CI checks out.
 fn merge_ref_over(root: &Path, carried: &str, message: &str) {
-    let base = common::git_in(root, &["rev-parse", "HEAD"]);
-    common::git_in(root, &["checkout", "-q", "-b", "pr"]);
+    let base = crate::common::head(root);
+    crate::common::branch_here(root, "pr");
     common::git_in(root, &["commit", "-q", "--allow-empty", "-m", carried]);
     common::git_in(root, &["checkout", "-q", &base]);
     common::git_in(root, &["merge", "-q", "--no-ff", "-m", message, "pr"]);
@@ -1670,7 +1830,8 @@ fn a_mint_for_a_rule_that_produced_no_finding_still_falls_back_to_the_call() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Call { .. }),
         "and it binds the HEAD exactly as every binding did: {:?}",
@@ -1703,8 +1864,7 @@ fn an_admission_does_not_survive_a_change_to_the_finding_it_was_taken_against() 
     // commit no longer expires it. Nothing about the finding moved, so the answer
     // is exactly as true as when it was given.
     common::write(&root, "c.rs", "fn later() {}\n");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "an unrelated commit"]);
+    crate::common::commit_all(&root, "an unrelated commit");
     let moved = common::run(&root, &["check"]);
     assert_eq!(
         moved.status.code(),
@@ -1778,7 +1938,8 @@ fn a_mint_for_a_mediated_rule_anchors_the_call_not_a_tree_finding() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Call { .. }),
         "a mediated rule mints the arm the hook queries, not a tree finding's: {:?}",
@@ -1826,8 +1987,7 @@ fn a_mediated_admission_spends_after_the_tree_moves_under_it() {
     // anchor names the HEAD it was minted at, so this is precisely the state a
     // re-deriving spend could not reproduce.
     common::write(&root, "c.rs", "fn later() {}\n");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "an unrelated commit"]);
+    crate::common::commit_all(&root, "an unrelated commit");
 
     let spent = common::run(
         &root,
@@ -1878,8 +2038,7 @@ violation contains {
 fn admits_fixture_with_predicate(name: &str) -> PathBuf {
     let root = admits_fixture(name);
     common::write(&root, "policy-admits/under.rego", UNDER_A_ROW);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "a predicate under the row"]);
+    crate::common::commit_all(&root, "a predicate under the row");
     root
 }
 
@@ -1942,7 +2101,8 @@ fn a_mint_for_a_policy_predicate_anchors_the_finding_not_the_call() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
+            .expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Finding(_)),
         "a policy predicate's mint anchors the finding it answers, never the HEAD: {:?}",
@@ -2015,4 +2175,107 @@ fn an_admission_requested_under_config_from_spends_under_it() {
         "the spend presents the epoch the request bound: {}",
         String::from_utf8_lossy(&spent.stderr)
     );
+}
+
+// ─── A MINT UNDER THE ROW ID (CLOUD-2779) ────────────────────────────────────
+//
+// The inverse of `a_mint_for_a_policy_predicate_anchors_the_finding_not_the_call`.
+// Measured on #1276: `issue file held` for CLOUD-2826 minted with `--rule 'issue
+// file other'` — the ROW id, which the remedy line prints — at two HEADs. The row
+// selected its module, the module fired under `issue file held`, no finding
+// carried `issue file other`, and the zero arm read that as "nothing fired" and
+// bound `call:<head>`. `apply_admissions` binds `finding.rule` and a `finding:`
+// anchor, so both spends were queried by nothing; the re-mint after each commit
+// was this no-op repeated, not an anchor voiding.
+
+/// Only the predicate whose id is not the row's, so nothing the row produces
+/// carries the row id.
+fn row_id_fixture(name: &str) -> PathBuf {
+    admits_fixture_of(name, UNDER_A_ROW, &["a.rs", "b.rs"])
+}
+
+/// Fails by: against the binary as it stood, the mint exits 0 and stores a
+/// `call:` record that admits nothing.
+#[test]
+fn a_mint_under_a_row_id_whose_finding_carries_another_rule_refuses_naming_it() {
+    let root = row_id_fixture("row-id-mint");
+    let refused = common::run_with_stdin(
+        &root,
+        &[
+            "override",
+            "request",
+            "--rule",
+            "always-refuses",
+            "--verdict",
+            "always probe probe",
+            "--subject",
+            "b.rs",
+        ],
+        "precondition=the refusal is the fixture's point\nlost=minted under the row id\n\
+         rejected-route=admits fix probe has nothing to change\n",
+    );
+    let said = common::stderr(&refused);
+    assert_eq!(
+        refused.status.code(),
+        Some(batten::exit::ExitCode::Usage.code()),
+        "a subject whose finding carries another rule refuses: {said}"
+    );
+    assert!(
+        said.contains("--rule 'predicate-under-a-row'"),
+        "it names the route under the rule the finding carries: {said}"
+    );
+    assert_eq!(
+        records_in(&root),
+        0,
+        "a refused mint writes no record: {said}"
+    );
+}
+
+/// The held-row shape: an artifact-subject finding is a `Scope` fingerprint, so
+/// its admission is anchored on `(rule, subject)` and an unrelated commit
+/// leaves it bound (CLOUD-1125). Pinned beside the case above because the
+/// measured re-mints were blamed on this anchor and were the row-id no-op.
+#[test]
+fn an_unrelated_commit_leaves_a_predicate_admission_valid() {
+    let root = row_id_fixture("row-id-survives");
+    let issued = common::run_with_stdin(
+        &root,
+        &[
+            "override",
+            "request",
+            "--rule",
+            "predicate-under-a-row",
+            "--verdict",
+            "always probe probe",
+            "--subject",
+            "b.rs",
+        ],
+        "precondition=the refusal is the fixture's point\nlost=held across commits\n\
+         rejected-route=admits fix probe has nothing to change\n",
+    );
+    let address = String::from_utf8_lossy(&issued.stdout).trim().to_owned();
+    assert_eq!(address.len(), 64, "issued: {}", common::stderr(&issued));
+    let spent = common::run(
+        &root,
+        &[
+            "override",
+            "spend",
+            "--admission",
+            &address,
+            "--rule",
+            "predicate-under-a-row",
+            "--verdict",
+            "always probe probe",
+            "--subject",
+            "b.rs",
+        ],
+    );
+    assert_eq!(spent.status.code(), Some(0), "{}", common::stderr(&spent));
+    let ok = Some(batten::exit::ExitCode::Success.code());
+    let admitted = common::run(&root, &["check"]);
+    assert_eq!(admitted.status.code(), ok, "{}", common::stderr(&admitted));
+    common::write(&root, "c.rs", "fn later() {}\n");
+    crate::common::commit_all(&root, "an unrelated commit");
+    let moved = common::run(&root, &["check"]);
+    assert_eq!(moved.status.code(), ok, "{}", common::stderr(&moved));
 }

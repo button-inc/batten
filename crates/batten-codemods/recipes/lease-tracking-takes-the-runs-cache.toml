@@ -1,0 +1,85 @@
+requires = "^1.19"
+summary = "The landing's readers of a remote-tracking ref hand the run's environment (CLOUD-2904 AU30): the functions between `lease::tracking_ref`/`tracking_prefix`/`remote_name` and a holder of the run's parse cache take it"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/land.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "note_the_cooldown",
+    "retire_the_branch",
+    "record_landed_trunk",
+    "land::record_landed_trunk",
+    "prune",
+    "replay_proposing",
+    "land::replay_proposing",
+    "trunk_watched",
+    "stale",
+    "land::stale",
+    "retire_branch",
+    "land::retire_branch",
+    "advance",
+    "land::advance",
+    "verify_raced",
+    "land::verify_raced",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "join-tuple-argument", functions = [
+    "replay_proposing",
+    "land::replay_proposing",
+    "verify_raced",
+    "land::verify_raced",
+  ], first = "cache", at = 0 },
+  { primitive = "pair-arguments", functions = [
+    "retire_the_branch",
+  ], pair = [
+    "cache",
+    "files",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "lease::tracking_ref",
+    "crate::lease::tracking_ref",
+    "lease::tracking_prefix",
+    "crate::lease::tracking_prefix",
+    "lease::remote_name",
+    "crate::lease::remote_name",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn prune(root: &Path, advertised: &[String]) {
+    let note = "crate::lease::tracking_prefix()";
+    let prefix = crate::lease::tracking_prefix();
+    let other = engine::stale(root);
+}
+
+pub(crate) fn advance(root: &Path, reference: &str) -> Result<String> {
+    let tracking = crate::lease::tracking_ref(reference);
+    prune(root, &[]);
+    Ok(tracking)
+}
+
+fn run_land_linear(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+    let other = shape::advance(root, "main");
+    land::advance(root, "main")
+}
+"""
+after = """
+fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) {
+    let note = "crate::lease::tracking_prefix()";
+    let prefix = crate::lease::tracking_prefix(&cache.env());
+    let other = engine::stale(root);
+}
+
+pub(crate) fn advance(cache: &crate::config::ParseCache, root: &Path, reference: &str) -> Result<String> {
+    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
+    prune(cache, root, &[]);
+    Ok(tracking)
+}
+
+fn run_land_linear(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+    let other = shape::advance(root, "main");
+    land::advance(cache, root, "main")
+}
+"""

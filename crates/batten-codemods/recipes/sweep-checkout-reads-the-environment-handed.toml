@@ -1,0 +1,36 @@
+requires = "^1.21"
+summary = "A sweep's checkout listing reads the working tree under the environment the run states (CLOUD-2904 AU30): `cover::checkout_files`, `rust_sources`, `pristine` and `source_digest` take it as `host_env` (the sweep's `env` names a child's variables) and hand it to `git::changed_paths`; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten/src/mutate/cover.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "checkout_files",
+    "rust_sources",
+    "pristine",
+    "source_digest",
+    "crate::git::changed_paths",
+    "git::changed_paths",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "host_env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn checkout_files(root: &Path) -> Result<Vec<String>> {
+    let note = "checkout_files(root)";
+    Ok(crate::git::changed_paths(root)?.into_iter().collect())
+}
+
+fn rust_sources(root: &Path) -> Result<Vec<String>> {
+    Ok(checkout_files(root)?.into_iter().filter(|path| is_rust(path)).collect())
+}
+"""
+after = """
+fn checkout_files(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
+    let note = "checkout_files(root)";
+    Ok(crate::git::changed_paths(host_env, root)?.into_iter().collect())
+}
+
+fn rust_sources(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
+    Ok(checkout_files(host_env, root)?.into_iter().filter(|path| is_rust(path)).collect())
+}
+"""

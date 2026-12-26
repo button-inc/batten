@@ -1,0 +1,61 @@
+requires = "^1.22"
+summary = "Functions already holding the run's parse cache hand git its environment, `&cache.env()`, where they handed the process slot: the epoch's state directory, the git hook's upstream, the landing's object writes, ref set, graft, replays and regenerated commit, `config lint`'s moves and tracked paths, a review store's directory and a receipt pull's wait entry (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/githook.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lint.rs",
+  "crates/batten/src/review.rs",
+  "crates/batten/src/land/receipts.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+    "crate::git::upstream_of_head",
+    "crate::git::resolve_ref",
+    "gitwrite::write_objects",
+    "gitwrite::set_ref",
+    "gitwrite::graft",
+    "gitwrite::replay_detached",
+    "gitwrite::rebase_resolving",
+    "gitwrite::commit_regenerated",
+    "crate::git::moves_since",
+    "crate::git::tracked_paths",
+    "crate::git::store_git_dir",
+    "crate::recorder::record_wait_entry",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "state_dir",
+    "run",
+    "advance",
+    "catch_up",
+    "replay_onto",
+    "regenerate",
+    "resolve",
+    "attempt",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn advance(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let note = "gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)?;
+    other::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+fn elsewhere(root: &Path) -> Result<()> {
+    gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""
+after = """
+fn advance(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let note = "gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    gitwrite::set_ref(&cache.env(), root)?;
+    other::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+fn elsewhere(root: &Path) -> Result<()> {
+    gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

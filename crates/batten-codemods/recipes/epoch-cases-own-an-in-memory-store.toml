@@ -1,0 +1,148 @@
+requires = "^1.16"
+summary = "Each epoch surface case owns a fresh in-memory filesystem (AU31): the fixture helpers write their repository into the store they are handed, and the epoch is computed through a parse cache over that store; the cases whose subject is the cache entry under the clone's state directory keep their disk helpers"
+edition = "2024"
+roots = ["crates/batten/src/epoch.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "admission_fixture",
+    "repo",
+    "admission_epoch",
+    "epoch",
+  ], param = "files: &crate::fsio::files::Memory", arg = "files", test_arg = "&files" },
+  { primitive = "bind-at-entry", within = [
+    "admission_epoch",
+    "epoch",
+    "an_admission_binds_no_engine_version",
+    "the_same_surface_hashes_the_same_twice",
+    "changing_a_tracked_file_changes_the_epoch",
+    "a_line_ending_difference_does_not_change_the_epoch",
+    "an_unreadable_tracked_path_is_refused_by_name",
+    "the_epoch_is_lowercase_hex_of_the_expected_width",
+  ], statement = "let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));" },
+  { primitive = "bind-at-entry", within = [
+    "an_admission_binds_no_engine_version",
+    "an_unrelated_change_keeps_an_admission_bound",
+    "a_change_to_what_it_admits_unbinds_an_admission",
+    "the_same_surface_hashes_the_same_twice",
+    "changing_a_tracked_file_changes_the_epoch",
+    "a_line_ending_difference_does_not_change_the_epoch",
+    "an_unreadable_tracked_path_is_refused_by_name",
+    "the_epoch_is_lowercase_hex_of_the_expected_width",
+    "an_unrelated_verb_row_or_tracked_file_leaves_the_epoch",
+    "only_a_recorder_row_for_a_store_it_reads_moves_the_epoch",
+    "its_own_row_or_module_moves_the_epoch",
+    "a_moduleless_row_naming_the_config_keeps_its_projection",
+    "an_unnamed_read_or_a_declared_document_still_moves_the_epoch",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "crate::config::ParseCache::off",
+  ], to = "cache_off", within = [
+    "admission_epoch",
+    "epoch",
+    "an_admission_binds_no_engine_version",
+    "the_same_surface_hashes_the_same_twice",
+    "changing_a_tracked_file_changes_the_epoch",
+    "a_line_ending_difference_does_not_change_the_epoch",
+    "an_unreadable_tracked_path_is_refused_by_name",
+    "the_epoch_is_lowercase_hex_of_the_expected_width",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "files.scratch", within = [
+    "admission_fixture",
+    "repo",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "repo",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "admission_fixture",
+    "repo",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::write",
+  ], to = "files.replace_at", within = [
+    "admission_fixture",
+    "repo",
+    "an_unrelated_change_keeps_an_admission_bound",
+    "a_change_to_what_it_admits_unbinds_an_admission",
+    "changing_a_tracked_file_changes_the_epoch",
+    "a_line_ending_difference_does_not_change_the_epoch",
+    "an_unreadable_tracked_path_is_refused_by_name",
+    "an_unrelated_verb_row_or_tracked_file_leaves_the_epoch",
+    "only_a_recorder_row_for_a_store_it_reads_moves_the_epoch",
+    "its_own_row_or_module_moves_the_epoch",
+    "a_moduleless_row_naming_the_config_keeps_its_projection",
+    "an_unnamed_read_or_a_declared_document_still_moves_the_epoch",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::Files as _;", method = "remove_dir_all" },
+]
+fixtures = [
+  { before = """
+fn repo(name: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("batten.toml"), text).unwrap();
+    dir
+}
+fn repo_on_disk(name: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    fs::write(dir.join("batten.toml"), text).unwrap();
+    dir
+}
+fn epoch(dir: &Path) -> String {
+    for_rule(&crate::config::ParseCache::off(), dir).unwrap()
+}
+#[test]
+fn changing_a_tracked_file_changes_the_epoch() {
+    let dir = repo("changes", "version = 1\\n");
+    let before = compute(&crate::config::ParseCache::off(), &dir).unwrap();
+    fs::write(dir.join("batten.toml"), "version = 2\\n").unwrap();
+    assert_ne!(epoch(&dir), before);
+}
+#[test]
+fn the_cached_epoch_is_the_uncached_one() {
+    let dir = repo_on_disk("cached", "version = 1\\n");
+    let _ = describe(&crate::config::ParseCache::off(), &dir);
+}
+""", after = """
+use crate::fsio::files::Files as _;
+use crate::fsio::files::FilesAt as _;
+fn repo(files: &crate::fsio::files::Memory, name: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    let _ = files.remove_dir_all(&dir);
+    files.create_dir_all_at(&dir).unwrap();
+    files.replace_at(dir.join("batten.toml"), text).unwrap();
+    dir
+}
+fn repo_on_disk(name: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(name);
+    fs::write(dir.join("batten.toml"), text).unwrap();
+    dir
+}
+fn epoch(files: &crate::fsio::files::Memory, dir: &Path) -> String {
+    let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+    for_rule(&cache_off(), dir).unwrap()
+}
+#[test]
+fn changing_a_tracked_file_changes_the_epoch() {
+    let files = crate::fsio::files::Memory::new();
+    let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+    let dir = repo(&files, "changes", "version = 1\\n");
+    let before = compute(&cache_off(), &dir).unwrap();
+    files.replace_at(dir.join("batten.toml"), "version = 2\\n").unwrap();
+    assert_ne!(epoch(&files, &dir), before);
+}
+#[test]
+fn the_cached_epoch_is_the_uncached_one() {
+    let dir = repo_on_disk("cached", "version = 1\\n");
+    let _ = describe(&crate::config::ParseCache::off(), &dir);
+}
+""" },
+]

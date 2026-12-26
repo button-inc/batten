@@ -146,7 +146,7 @@ honour early and cheaply) while the eviction itself is **unilateral and fenced**
 Non-negotiable rule 1: batten adjudicates for six harnesses (`Harness`,
 `crates/batten/src/hook.rs`) and runs on agent containers, CI runners and
 developer machines. So **"a GitHub Action" must not appear in `crates/batten`.**
-The core defines _an executor whose binary version is attested_ and _which
+The core defines _an executor whose binary version is provenance-verified_ and _which
 decisions require one_; a consumer's `batten.toml` names the instantiation.
 
 In this repository that instantiation already half-exists: five workflows run

@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "The doctor verbs in the library hand the run's parse cache to the diagnoses (AU26, AU31): each verb handler takes the cache and passes it on; another module's functions are named qualified"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "doctor::diagnose_hooks",
+    "run_diagnose",
+    "run_doctor_config",
+    "run_doctor_hooks",
+    "run_doctor_session",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "&config::ParseCache::off()" },
+]

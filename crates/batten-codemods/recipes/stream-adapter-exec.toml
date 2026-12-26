@@ -1,0 +1,37 @@
+requires = "^1.2"
+summary = "`Streamed`, `StreamedChild` and `Keep` move from `stream` to `capture` (#1276; CLOUD-2793)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "rewrite-paths", from = "{base}::stream::Streamed", to = "{base}::capture::Streamed" },
+  { primitive = "rewrite-paths", from = "{base}::stream::StreamedChild", to = "{base}::capture::StreamedChild" },
+  { primitive = "rewrite-paths", from = "{base}::stream::Keep", to = "{base}::capture::Keep" },
+]
+# Exactly the three items move: a prefix-sharing item (`StreamedX`, `pump`)
+# and a string stay; a use alias and a struct literal's fields survive.
+fixtures = [
+  { before = '''
+use crate::stream::Streamed as _;
+use crate::stream::StreamedChild as _;
+use crate::stream::pump;
+fn run() {
+    let k = crate::stream::Keep { stdin: true, ..crate::stream::Keep::NONE };
+    let s = "crate::stream::Keep";
+    let x = crate::stream::StreamedX;
+}
+''', after = '''
+use crate::capture::Streamed as _;
+use crate::capture::StreamedChild as _;
+use crate::stream::pump;
+fn run() {
+    let k = crate::capture::Keep { stdin: true, ..crate::capture::Keep::NONE };
+    let s = "crate::stream::Keep";
+    let x = crate::stream::StreamedX;
+}
+''' },
+]

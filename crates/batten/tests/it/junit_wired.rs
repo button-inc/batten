@@ -29,7 +29,7 @@ fn junit_path(config: &toml::Table, profile: &str) -> Option<String> {
 
 /// The committed nextest config, parsed.
 fn nextest_config() -> toml::Table {
-    std::fs::read_to_string(common::at_root(".config/nextest.toml"))
+    batten::fsio::stream::source_text(common::at_root(".config/nextest.toml"))
         .expect("read the committed nextest config")
         .parse()
         .expect("the nextest config is TOML")
@@ -93,7 +93,7 @@ fn every_report_lands_where_record_suites_reads_it() {
 #[test]
 fn a_subset_gate_never_overwrites_the_full_suites_report() {
     let nextest = nextest_config();
-    let manifest: toml::Table = std::fs::read_to_string(common::at_root("mise.toml"))
+    let manifest: toml::Table = batten::fsio::stream::source_text(common::at_root("mise.toml"))
         .expect("read the manifest")
         .parse()
         .expect("the manifest is TOML");
@@ -153,11 +153,11 @@ fn run_left(name: &str, report: Option<&str>) -> std::path::PathBuf {
 
 /// `batten record suites` in `dir`, reading the default profile's report.
 fn record(dir: &Path) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(["record", "suites"])
         .env("NEXTEST_PROFILE", "default")
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten record suites")
 }
 

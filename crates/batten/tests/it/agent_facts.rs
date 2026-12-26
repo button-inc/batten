@@ -20,8 +20,8 @@ use batten::facts::{self, Look, Returns, Sourced};
 /// rather than passing a bare string, because the bare-string reading is what
 /// CLOUD-992 measured to be wrong: the buffer arrives as a MEMBER of an object,
 /// and a suite that passes the member directly cannot see that.
-fn shell(stdout: &str) -> serde_json::Value {
-    serde_json::json!({ "stdout": stdout, "stderr": "" })
+fn shell(stdout: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({ "stdout": stdout, "stderr": "" })
 }
 
 /// A record for a command that ran and reported `rows`.
@@ -125,7 +125,7 @@ fn no_byte_of_the_buffer_reaches_the_stored_record() {
     // can carry anything, which makes the result buffer the likeliest field in
     // the envelope to hold a secret.
     let secret = "ghp_PLANTEDSECRETVALUE";
-    let buffer = serde_json::json!([
+    let buffer = batten_facts::json::json!([
         { "type": "text", "text": format!("[{{\"title\":\"{secret}\"}}]") }
     ]);
 
@@ -153,11 +153,11 @@ fn no_buffer_is_ever_reported_as_zero_unless_it_really_carried_nothing() {
     // to an array preserves that just as refusing did: an opaque buffer is one
     // row, never none, so a `rows == 0` predicate stays fail-closed.
     for wrapped in [
-        serde_json::json!({ "stdout": "whatever" }),
-        serde_json::json!("a string"),
-        serde_json::json!(7),
-        serde_json::json!(true),
-        serde_json::json!([{ "type": "text", "text": "not json" }]),
+        batten_facts::json::json!({ "stdout": "whatever" }),
+        batten_facts::json::json!("a string"),
+        batten_facts::json::json!(7),
+        batten_facts::json::json!(true),
+        batten_facts::json::json!([{ "type": "text", "text": "not json" }]),
     ] {
         assert_eq!(
             facts::rows_in(&wrapped),
@@ -175,10 +175,10 @@ fn only_an_absent_or_empty_buffer_is_could_not_look() {
     // indistinguishable, so `0` would let an unreviewed head through and `1`
     // would deny a gate forever. Only could-not-look states what is known.
     for unknowable in [
-        serde_json::Value::Null,
-        serde_json::json!(""),
-        serde_json::json!("   \n\t "),
-        serde_json::json!([{ "type": "text", "text": "" }]),
+        batten_facts::json::Value::Null,
+        batten_facts::json::json!(""),
+        batten_facts::json::json!("   \n\t "),
+        batten_facts::json::json!([{ "type": "text", "text": "" }]),
     ] {
         assert_eq!(
             facts::rows_in(&unknowable),
@@ -195,19 +195,27 @@ fn a_shell_buffer_carrying_json_is_counted_without_the_command_projecting_it() {
     // `--jq '[…]'`. Real lengths, not 1, or the suite would pass over a change
     // that made everything read as one row.
     assert_eq!(
-        facts::rows_in(&serde_json::json!("[{\"n\":1},{\"n\":2},{\"n\":3}]")),
+        facts::rows_in(&batten_facts::json::json!(
+            "[{\"n\":1},{\"n\":2},{\"n\":3}]"
+        )),
         Look::Is(3)
     );
     // An empty JSON array in text is a genuine zero — the reading a review gate
     // needs for "reviewed and addressed".
-    assert_eq!(facts::rows_in(&serde_json::json!("[]")), Look::Is(0));
+    assert_eq!(
+        facts::rows_in(&batten_facts::json::json!("[]")),
+        Look::Is(0)
+    );
     // A single JSON object in text is one element, wrapped.
-    assert_eq!(facts::rows_in(&serde_json::json!("{\"n\":1}")), Look::Is(1));
+    assert_eq!(
+        facts::rows_in(&batten_facts::json::json!("{\"n\":1}")),
+        Look::Is(1)
+    );
     // And an envelope AGGREGATES its blocks rather than reading the first: two
     // arrays of two and one sum to three. Without this the loop could return any
     // single block's count and the suite would not notice.
     assert_eq!(
-        facts::rows_in(&serde_json::json!([
+        facts::rows_in(&batten_facts::json::json!([
             { "type": "text", "text": "[{\"n\":1},{\"n\":2}]" },
             { "type": "text", "text": "[{\"n\":3}]" }
         ])),
@@ -226,7 +234,7 @@ fn a_mixed_array_is_a_row_array_and_never_an_envelope() {
     // A row that merely LOOKS like a content block is an ordinary row: a tool
     // emitting `{"type":"text", …}` records is not thereby emitting an envelope.
     assert_eq!(
-        facts::rows_in(&serde_json::json!([
+        facts::rows_in(&batten_facts::json::json!([
             { "type": "text", "text": "[]" },
             { "id": 1 }
         ])),
@@ -236,13 +244,13 @@ fn a_mixed_array_is_a_row_array_and_never_an_envelope() {
     // The same shape with a genuine zero-row envelope beside it: still two rows,
     // because the array is not an envelope at all.
     assert_eq!(
-        facts::rows_in(&serde_json::json!([{ "id": 1 }, { "type": "text", "text": "[]" }])),
+        facts::rows_in(&batten_facts::json::json!([{ "id": 1 }, { "type": "text", "text": "[]" }])),
         Look::Is(2)
     );
     // A one-item array that IS wholly content blocks keeps envelope semantics —
     // the narrowing must not cost the shape an MCP tool actually returns.
     assert_eq!(
-        facts::rows_in(&serde_json::json!([{ "type": "text", "text": "[]" }])),
+        facts::rows_in(&batten_facts::json::json!([{ "type": "text", "text": "[]" }])),
         Look::Is(0)
     );
     // A `text` that is not a STRING is not a content block, so its array is not
@@ -250,7 +258,7 @@ fn a_mixed_array_is_a_row_array_and_never_an_envelope() {
     // loop then skipped it, answering `Is(0)` for a buffer half of which was
     // never read (CodeRabbit on PR #672, confirmed).
     assert_eq!(
-        facts::rows_in(&serde_json::json!([
+        facts::rows_in(&batten_facts::json::json!([
             { "type": "text", "text": "[]" },
             { "type": "text", "text": 7 }
         ])),
@@ -259,7 +267,7 @@ fn a_mixed_array_is_a_row_array_and_never_an_envelope() {
     );
     // Likewise a block with no `text` field at all.
     assert_eq!(
-        facts::rows_in(&serde_json::json!([
+        facts::rows_in(&batten_facts::json::json!([
             { "type": "text", "text": "[]" },
             { "type": "text" }
         ])),
@@ -280,30 +288,33 @@ fn a_shell_tools_buffer_is_a_member_of_its_envelope_and_is_counted_there() {
     // That is the whole capability failing, and no buffer-shaped test could see
     // it, because the buffer was never the value under test.
     assert_eq!(
-        facts::rows_in(&serde_json::json!({ "stdout": "[1,2,3]\n", "stderr": "" })),
+        facts::rows_in(&batten_facts::json::json!({ "stdout": "[1,2,3]\n", "stderr": "" })),
         Look::Is(3),
         "the count is what the command printed, not the envelope wrapping it"
     );
     // The reading a review gate needs: an empty JSON array on stdout is a
     // genuine zero, which is what makes `rows == 0` mean "reviewed and clear".
     assert_eq!(
-        facts::rows_in(&serde_json::json!({ "stdout": "[]", "stderr": "" })),
+        facts::rows_in(&batten_facts::json::json!({ "stdout": "[]", "stderr": "" })),
         Look::Is(0)
     );
     // Prose on stdout is one opaque row — fail-closed, never zero.
     assert_eq!(
-        facts::rows_in(&serde_json::json!({ "stdout": "gh version 2.97.0\n" })),
+        facts::rows_in(&batten_facts::json::json!({ "stdout": "gh version 2.97.0\n" })),
         Look::Is(1)
     );
     // A command that printed nothing at all is could-not-look, exactly as an
     // empty bare buffer is. `0` here would let an unreviewed head through.
     assert_eq!(
-        facts::rows_in(&serde_json::json!({ "stdout": "", "stderr": "" })),
+        facts::rows_in(&batten_facts::json::json!({ "stdout": "", "stderr": "" })),
         Look::CouldNotLook
     );
     // An object with no stream member is NOT an envelope — it is a single JSON
     // row, and stays one element wrapped.
-    assert_eq!(facts::rows_in(&serde_json::json!({ "n": 1 })), Look::Is(1));
+    assert_eq!(
+        facts::rows_in(&batten_facts::json::json!({ "n": 1 })),
+        Look::Is(1)
+    );
 }
 
 #[test]
@@ -314,11 +325,11 @@ fn one_unreadable_block_condemns_the_whole_envelope() {
     // so the buffer as a whole is could-not-look — never the sum of the rest,
     // which is what silently under-counted before.
     for envelope in [
-        serde_json::json!([
+        batten_facts::json::json!([
             { "type": "text", "text": "[{\"n\":1},{\"n\":2},{\"n\":3}]" },
             { "type": "text", "text": "" }
         ]),
-        serde_json::json!([
+        batten_facts::json::json!([
             { "type": "text", "text": "   \n\t " },
             { "type": "text", "text": "[{\"n\":1}]" }
         ]),
@@ -335,20 +346,20 @@ fn one_unreadable_block_condemns_the_whole_envelope() {
 fn both_measured_buffer_shapes_are_read() {
     // A bare row array...
     assert_eq!(
-        facts::rows_in(&serde_json::json!([{ "a": 1 }, { "a": 2 }])),
+        facts::rows_in(&batten_facts::json::json!([{ "a": 1 }, { "a": 2 }])),
         Look::Is(2)
     );
     // ...an empty one, which is a genuine zero rather than an unread shape...
-    assert_eq!(facts::rows_in(&serde_json::json!([])), Look::Is(0));
+    assert_eq!(facts::rows_in(&batten_facts::json::json!([])), Look::Is(0));
     // ...and the content-block envelope an MCP tool actually returns, which
     // `tests/board-write-record.bats` measured and this borrows rather than
     // re-deriving.
     assert_eq!(
-        facts::rows_in(&serde_json::json!([{ "type": "text", "text": "[]" }])),
+        facts::rows_in(&batten_facts::json::json!([{ "type": "text", "text": "[]" }])),
         Look::Is(0)
     );
     assert_eq!(
-        facts::rows_in(&serde_json::json!([
+        facts::rows_in(&batten_facts::json::json!([
             { "type": "text", "text": "[{\"n\":1},{\"n\":2},{\"n\":3}]" }
         ])),
         Look::Is(3)
@@ -519,9 +530,9 @@ fn the_declared_reading_sees_an_mcp_envelope_too_not_only_a_shell_one() {
     // content-block envelope carrying a JSON array satisfies `json-array` just
     // as a shell envelope does — otherwise the field would silently mean
     // "shell only" and an MCP-sourced fact could never declare a shape.
-    let mcp = serde_json::json!([{ "type": "text", "text": "[{\"n\":1},{\"n\":2}]" }]);
+    let mcp = batten_facts::json::json!([{ "type": "text", "text": "[{\"n\":1},{\"n\":2}]" }]);
     assert_eq!(facts::rows_declared(&mcp, Returns::JsonArray), Look::Is(2));
-    let mcp_prose = serde_json::json!([{ "type": "text", "text": "not json" }]);
+    let mcp_prose = batten_facts::json::json!([{ "type": "text", "text": "not json" }]);
     assert_eq!(
         facts::rows_declared(&mcp_prose, Returns::JsonArray),
         Look::CouldNotLook
@@ -588,11 +599,11 @@ fn guarding(
 }
 
 /// The measured shape: a thread as `pull_request_read` reports one.
-fn threads(resolved: &[bool]) -> serde_json::Value {
-    serde_json::json!({
+fn threads(resolved: &[bool]) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "review_threads": resolved
             .iter()
-            .map(|is_resolved| serde_json::json!({
+            .map(|is_resolved| batten_facts::json::json!({
                 "id": "PRRT_PLANTED", "is_resolved": is_resolved, "is_outdated": false,
             }))
             .collect::<Vec<_>>(),
@@ -645,7 +656,7 @@ fn an_absent_counts_path_is_could_not_look_and_never_zero() {
         &[("is_resolved", facts::Literal::Bool(false))],
         Returns::Json,
     );
-    let elsewhere = serde_json::json!({ "files": [{ "filename": "src/lib.rs" }] });
+    let elsewhere = batten_facts::json::json!({ "files": [{ "filename": "src/lib.rs" }] });
     assert_eq!(facts::counted(&elsewhere, &declared), Look::CouldNotLook);
 }
 
@@ -658,7 +669,7 @@ fn a_counts_path_that_is_not_an_array_is_could_not_look() {
         &[("is_resolved", facts::Literal::Bool(false))],
         Returns::Json,
     );
-    let reshaped = serde_json::json!({ "review_threads": { "total": 0 } });
+    let reshaped = batten_facts::json::json!({ "review_threads": { "total": 0 } });
     assert_eq!(facts::counted(&reshaped, &declared), Look::CouldNotLook);
 }
 
@@ -672,7 +683,7 @@ fn a_path_selecting_several_collections_is_could_not_look() {
         &[("is_resolved", facts::Literal::Bool(false))],
         Returns::Json,
     );
-    let paged = serde_json::json!({
+    let paged = batten_facts::json::json!({
         "pages": [
             { "review_threads": [{ "is_resolved": false }] },
             { "review_threads": [{ "is_resolved": false }] },
@@ -701,7 +712,7 @@ fn a_row_declaring_no_counts_behaves_exactly_as_it_did_before() {
     let mut declared = counting("review_threads", &[], Returns::JsonArray);
     declared.counts = None;
     declared.matching.clear();
-    let array = serde_json::json!(["PRRT_a", "PRRT_b"]);
+    let array = batten_facts::json::json!(["PRRT_a", "PRRT_b"]);
     assert_eq!(
         facts::counted(&array, &declared),
         facts::rows_declared(&array, Returns::JsonArray)
@@ -768,7 +779,10 @@ fn the_declared_shape_decides_before_the_path_does() {
     // And the same row over the shape it declares, or the arm above would pass
     // over a row that reads nothing at all.
     assert_eq!(
-        facts::counted(&serde_json::json!([{ "state": "COMMENTED" }]), &strict),
+        facts::counted(
+            &batten_facts::json::json!([{ "state": "COMMENTED" }]),
+            &strict
+        ),
         Look::Is(1)
     );
 }
@@ -791,7 +805,7 @@ fn a_named_path_beside_a_json_array_contract_is_refused_at_load() {
     // could meet answers anything but could-not-look.
     for payload in [
         threads(&[false, false]),
-        serde_json::json!([{ "review_threads": [] }]),
+        batten_facts::json::json!([{ "review_threads": [] }]),
     ] {
         assert_eq!(facts::counted(&payload, &refused), Look::CouldNotLook);
     }
@@ -826,9 +840,9 @@ fn under_the_root_spelling_both_reachable_contracts_are_equally_strict() {
     // refused first. So `json-array` -> `json` under `counts` loosens nothing.
     for payload in [
         threads(&[false, true]),
-        serde_json::json!([{ "state": "COMMENTED" }, { "state": "APPROVED" }]),
-        serde_json::json!("prose"),
-        serde_json::json!(7),
+        batten_facts::json::json!([{ "state": "COMMENTED" }, { "state": "APPROVED" }]),
+        batten_facts::json::json!("prose"),
+        batten_facts::json::json!(7),
     ] {
         assert_eq!(
             facts::counted(&payload, &counting(".", &[], Returns::JsonArray)),
@@ -840,7 +854,7 @@ fn under_the_root_spelling_both_reachable_contracts_are_equally_strict() {
     // or the loop above would hold over a reader that answers nothing.
     assert_eq!(
         facts::counted(
-            &serde_json::json!([{ "state": "COMMENTED" }]),
+            &batten_facts::json::json!([{ "state": "COMMENTED" }]),
             &counting(".", &[], Returns::JsonArray)
         ),
         Look::Is(1)
@@ -856,21 +870,21 @@ fn when_selects_the_invocation_and_an_absent_clause_selects_every_one() {
     // which is what makes the addition a narrowing rather than a change.
     let mut declared = counting(".", &[], Returns::JsonArray);
     assert!(
-        declared.selected_by(&serde_json::json!({ "method": "get_files" })),
+        declared.selected_by(&batten_facts::json::json!({ "method": "get_files" })),
         "no clause selects every invocation"
     );
     declared.called_with.insert(
         "method".to_owned(),
         facts::Literal::Text("get_reviews".to_owned()),
     );
-    assert!(declared.selected_by(&serde_json::json!({ "method": "get_reviews" })));
-    assert!(!declared.selected_by(&serde_json::json!({ "method": "get_files" })));
+    assert!(declared.selected_by(&batten_facts::json::json!({ "method": "get_reviews" })));
+    assert!(!declared.selected_by(&batten_facts::json::json!({ "method": "get_files" })));
     // AN INPUT THAT DOES NOT CARRY THE PATH DOES NOT SELECT, which is the
     // opposite direction from a `blocking` clause's and the only safe one here:
     // reading an absent `method` as a match would put back the over-selection this
     // column exists to remove.
-    assert!(!declared.selected_by(&serde_json::json!({})));
-    assert!(!declared.selected_by(&serde_json::Value::Null));
+    assert!(!declared.selected_by(&batten_facts::json::json!({})));
+    assert!(!declared.selected_by(&batten_facts::json::Value::Null));
 }
 
 #[test]
@@ -945,7 +959,7 @@ fn the_mcp_envelope_is_lifted_before_the_path_is_walked() {
         &[("is_resolved", facts::Literal::Bool(false))],
         Returns::Json,
     );
-    let wrapped = serde_json::json!({
+    let wrapped = batten_facts::json::json!({
         "content": [{
             "type": "text",
             "text": threads(&[false, true, false]).to_string(),
@@ -966,7 +980,7 @@ fn no_matched_element_reaches_the_verdict() {
         &[("kind", facts::Literal::Text("token".to_owned()))],
         Returns::Json,
     );
-    let result = serde_json::json!({ "rows": [{ "kind": "token", "value": secret }] });
+    let result = batten_facts::json::json!({ "rows": [{ "kind": "token", "value": secret }] });
     let verdict = facts::counted(&result, &declared);
     assert_eq!(verdict, Look::Is(1));
     let rendered = format!("{verdict:?}");
@@ -979,9 +993,9 @@ fn no_matched_element_reaches_the_verdict() {
 // ---------------------------------------------------------------------------
 
 /// The measured payload, with the page flag the guard reads.
-fn paged(resolved: &[bool], truncated: bool) -> serde_json::Value {
+fn paged(resolved: &[bool], truncated: bool) -> batten_facts::json::Value {
     let mut payload = threads(resolved);
-    payload["pageInfo"] = serde_json::json!({ "hasNextPage": truncated });
+    payload["pageInfo"] = batten_facts::json::json!({ "hasNextPage": truncated });
     payload
 }
 
@@ -1087,7 +1101,7 @@ fn no_value_at_a_guard_path_reaches_the_verdict() {
         &[("token", facts::Literal::Text(secret.to_owned()))],
     );
     let mut payload = threads(&[true]);
-    payload["token"] = serde_json::json!(secret);
+    payload["token"] = batten_facts::json::json!(secret);
     let verdict = facts::counted(&payload, &declared);
     assert_eq!(
         verdict,
@@ -1108,14 +1122,14 @@ fn the_root_spelling_counts_a_bare_top_level_array() {
     // answers with a bare array rather than an object, so there is no member to
     // name and the collection IS the payload.
     let declared = counting(".", &[], Returns::JsonArray);
-    let reviews = serde_json::json!([
+    let reviews = batten_facts::json::json!([
         { "state": "CHANGES_REQUESTED", "user": { "login": "a" } },
         { "state": "COMMENTED", "user": { "login": "b" } },
     ]);
     assert_eq!(facts::counted(&reviews, &declared), Look::Is(2));
     // And an empty array is the genuine zero the consuming predicate rests on.
     assert_eq!(
-        facts::counted(&serde_json::json!([]), &declared),
+        facts::counted(&batten_facts::json::json!([]), &declared),
         Look::Is(0)
     );
 }
@@ -1129,7 +1143,7 @@ fn the_root_spelling_still_takes_a_where_clause() {
         &[("state", facts::Literal::Text("APPROVED".to_owned()))],
         Returns::JsonArray,
     );
-    let reviews = serde_json::json!([
+    let reviews = batten_facts::json::json!([
         { "state": "APPROVED" },
         { "state": "COMMENTED" },
         { "state": "APPROVED" },

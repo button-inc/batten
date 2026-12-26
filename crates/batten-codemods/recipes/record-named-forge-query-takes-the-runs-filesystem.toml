@@ -1,0 +1,23 @@
+requires = "^1.16"
+summary = "a declared forge query reads and writes its named record through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/forge_query.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record::store_named",
+    "record::load_named",
+    "record::clear_named",
+    "record::clear_kind",
+    "record::stored_derived",
+    "record::restore_derived",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::store_named",
+    "crate::record::load_named",
+    "crate::record::clear_named",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+  ] },
+]

@@ -64,10 +64,6 @@
 //! records the identical gap. Until it lands the named case is proven by
 //! `verify` rather than by a survivor.
 
-/*
-#MUTANT same-commit-spend-passes|s@                .any(|line| line.trim_start().starts_with(token.as_str()))@                .any(|_unread| false)@|a_commit_that_adds_an_arm_and_spends_it_is_refused
-#MUTANT unparseable-parent-reads-empty|s@^        return None;$@        return Some(arms);@|a_commit_whose_parent_config_cannot_be_parsed_is_unjudged
-*/
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -154,8 +150,7 @@ fn fixture(name: &str, withdrawn: bool) -> PathBuf {
 /// the commit under test is created without this clause having a say. That is the
 /// point — the case judges it afterwards, the way the range tier in CI does.
 fn commit(dir: &Path, message: &str) {
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", message]);
+    crate::common::commit_all(dir, message);
 }
 
 /// `batten commit check <range>`, as (exit code, stdout).

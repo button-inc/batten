@@ -1,0 +1,72 @@
+requires = "^1.16"
+summary = "Each MCP grant case owns a fresh in-memory filesystem (AU31): bound at entry, its scratch directory made there, its permission settings written there through `settings` bound over it, and the store handed to every call in place of the disk"
+edition = "2024"
+roots = ["crates/batten/src/mcp.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_census_checks_a_per_tool_grant_against_the_declared_names",
+    "an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts",
+    "a_grant_is_the_bare_rule_or_a_declared_tool_by_name",
+  ], statement = "let settings = |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);" },
+  { primitive = "bind-at-entry", within = [
+    "a_census_checks_a_per_tool_grant_against_the_declared_names",
+    "an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts",
+    "a_grant_is_the_bare_rule_or_a_declared_tool_by_name",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "scratch",
+  ], to = "files.scratch", within = [
+    "a_census_checks_a_per_tool_grant_against_the_declared_names",
+    "an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts",
+    "a_grant_is_the_bare_rule_or_a_declared_tool_by_name",
+  ] },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+    "a_census_checks_a_per_tool_grant_against_the_declared_names",
+    "an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts",
+    "a_grant_is_the_bare_rule_or_a_declared_tool_by_name",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "files.replace_at", within = [
+    "a_census_checks_a_per_tool_grant_against_the_declared_names",
+    "an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts",
+    "a_grant_is_the_bare_rule_or_a_declared_tool_by_name",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+#[test]
+fn a_grant_is_the_bare_rule_or_a_declared_tool_by_name() {
+    let dir = scratch("granted");
+    std::fs::write(dir.join("c.toml"), "x").unwrap();
+    let path = settings(&dir, "1.json", &["mcp__srv"]);
+    let _ = granted_in(&crate::fsio::files::Disk, &[path], "srv");
+}
+#[test]
+fn a_server_answers_without_its_helper_being_run() {
+    let dir = scratch("answers");
+    let _ = answers(&crate::fsio::files::Disk, &dir);
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+#[test]
+fn a_grant_is_the_bare_rule_or_a_declared_tool_by_name() {
+    let files = crate::fsio::files::Memory::new();
+    let settings = |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
+    let dir = files.scratch("granted");
+    files.replace_at(dir.join("c.toml"), "x").unwrap();
+    let path = settings(&dir, "1.json", &["mcp__srv"]);
+    let _ = granted_in(&files, &[path], "srv");
+}
+#[test]
+fn a_server_answers_without_its_helper_being_run() {
+    let dir = scratch("answers");
+    let _ = answers(&crate::fsio::files::Disk, &dir);
+}
+""" },
+]

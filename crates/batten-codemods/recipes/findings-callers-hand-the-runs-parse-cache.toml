@@ -1,0 +1,34 @@
+requires = "^1.3"
+summary = "Every caller of the findings store hands it the run's parse cache (AU31), so the store reads and writes through the run's filesystem"
+edition = "2024"
+roots = [
+  "crates/batten/src/journal.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/stop.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::findings::load_one",
+    "crate::findings::is_recorded",
+    "crate::findings::save_one",
+    "crate::findings::forget",
+    "crate::findings::load_all",
+    "crate::findings::any",
+    "crate::findings::record",
+    "crate::findings::record_advisory",
+    "crate::findings::record_sequence",
+    "crate::findings::gc",
+    "findings::load_one",
+    "findings::is_recorded",
+    "findings::save_one",
+    "findings::forget",
+    "findings::load_all",
+    "findings::any",
+    "findings::record",
+    "findings::record_advisory",
+    "findings::record_sequence",
+    "findings::gc",
+    "super::findings::load_all",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

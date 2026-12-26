@@ -1,0 +1,84 @@
+requires = "^1.16"
+summary = "The shell reach states and reads every script a command runs through the run's filesystem (AU31): the stage carries it, and each reach entry takes it from its caller — the hook's facts, the call's parse cache — instead of the disk"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/taskset.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "Stage::call",
+  ], to = "call_stage" },
+  { primitive = "bind-at-entry", within = [
+    "call_document_wanting",
+  ], statement = "let files = facts.files;" },
+  { primitive = "bind-at-entry", within = [
+    "stage_script",
+    "reach_argv",
+  ], statement = "let files = stage.files;" },
+  { primitive = "bind-at-entry", within = [
+    "answer_permission_event",
+    "call_facts",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "script_file_text",
+    "shebang_script",
+    "call_stage",
+    "program_reach",
+    "command_programs",
+    "hook::command_programs",
+    "task_programs",
+    "hook::task_programs",
+    "crate::hook::task_programs",
+    "pushes_git",
+    "hook::pushes_git",
+    "destructive_reset_target",
+    "hook::destructive_reset_target",
+    "step_programs",
+    "permission_subject",
+    "hook::permission_subject",
+    "tasks_started",
+    "hook::tasks_started",
+    "singleton_task_started",
+    "hook::singleton_task_started",
+    "destructive_call_facts",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+
+[[fixtures]]
+before = """
+fn script_file_text(operand: &str) -> Option<String> {
+    None
+}
+fn stage_script(operand: &str, stage: Stage<'_>) -> Option<String> {
+    let note = "script_file_text(operand)"; // a decoy in a string
+    script_file_text(operand)
+}
+fn program_reach(command: &str) -> Vec<String> {
+    reach_into(command, Stage::call())
+}
+#[test]
+fn a_case() {
+    assert!(script_file_text("x").is_none());
+    let _ = program_reach("ls");
+}
+"""
+after = """
+fn script_file_text(files: &dyn crate::fsio::files::Files, operand: &str) -> Option<String> {
+    None
+}
+fn stage_script(operand: &str, stage: Stage<'_>) -> Option<String> {
+    let files = stage.files;
+    let note = "script_file_text(operand)"; // a decoy in a string
+    script_file_text(files, operand)
+}
+fn program_reach(files: &dyn crate::fsio::files::Files, command: &str) -> Vec<String> {
+    reach_into(command, call_stage(files))
+}
+#[test]
+fn a_case() {
+    assert!(script_file_text(&crate::fsio::files::Disk, "x").is_none());
+    let _ = program_reach(&crate::fsio::files::Disk, "ls");
+}
+"""

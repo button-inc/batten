@@ -52,7 +52,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use common::{batten, stderr};
+use common::stderr;
 
 /// A repository whose committed authority is `config`.
 ///
@@ -71,12 +71,12 @@ fn scratch(name: &str, config: &str) -> PathBuf {
 }
 
 fn check(dir: &std::path::Path) -> std::process::Output {
-    batten()
+    crate::common::in_process()
         .arg("check")
         .current_dir(dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten check")
 }
 
@@ -103,10 +103,12 @@ fn an_unknown_key_names_the_rebuild() {
     // The parse error still leads: it carries the line, and the note is an
     // addition rather than a replacement.
     assert!(said.contains("invalid config"), "got: {said}");
-    // THE POINTER THE DEFECT WAS MISSING. Naming the task is the whole remedy;
-    // an agent that reads only "invalid config" edits the wrong file.
+    // THE POINTER THE DEFECT WAS MISSING. Naming the install is the whole
+    // remedy; an agent that reads only "invalid config" edits the wrong file.
+    // The pinned engine's install, never a tree build (CLOUD-2840): under a
+    // release pin a build is the engine nobody pinned.
     assert!(
-        said.contains("mise run install:local"),
+        said.contains("batten engine install"),
         "the rebuild must be named, or the reader edits a file that is correct: {said}"
     );
     // BOTH READINGS, because the parser cannot decide between them and a
@@ -129,7 +131,15 @@ fn a_floor_above_this_build_is_reported_on_load() {
         "floor-above",
         "version = 1\nmin_batten_version = \"999.0.0\"\n",
     );
-    let output = check(&dir);
+    // PROCESS-BOUNDARY: the floor is read by `enter` before any verb parses,
+    // and an in-process run starts past it (`Entry::in_process`).
+    let output = common::batten()
+        .arg("check")
+        .current_dir(&dir)
+        .env_remove("BATTEN_STRICTNESS")
+        .env_remove("BATTEN_CONFIG_FROM")
+        .streamed_output()
+        .expect("run batten check");
     let said = stderr(&output);
     assert!(
         said.contains("requires batten 999.0.0 or newer"),
@@ -155,7 +165,7 @@ fn a_malformed_config_does_not_mention_a_rebuild() {
     assert_eq!(output.status.code(), Some(1), "got: {said}");
     assert!(said.contains("invalid config"), "got: {said}");
     assert!(
-        !said.contains("mise run install:local"),
+        !said.contains("batten engine install"),
         "a syntax error is not a version skew, and sending the reader to rebuild \
          a current binary is this defect with the subject swapped: {said}"
     );
@@ -176,7 +186,7 @@ fn a_schema_fault_that_names_no_unknown_key_does_not_mention_a_rebuild() {
     assert_eq!(output.status.code(), Some(1), "got: {said}");
     assert!(said.contains("invalid config"), "got: {said}");
     assert!(
-        !said.contains("mise run install:local"),
+        !said.contains("batten engine install"),
         "a type fault is not a version skew: {said}"
     );
 }
@@ -194,14 +204,12 @@ id = "readable-handler"
 on = "user-prompt-submit"
 run = ["true"]
 owner = "CLOUD-1775"
-expires = "2027-02-28"
 
 [[hook.handler]]
 id = "from-a-newer-schema"
 on = "user-prompt-submit"
 run = ["true"]
 owner = "CLOUD-1775"
-expires = "2027-02-28"
 this_key_does_not_exist_in_any_version = true
 "#;
 
@@ -253,12 +261,12 @@ fn an_unknown_key_in_a_dotted_row_costs_the_row_not_the_file() {
 fn the_dropped_handler_is_named_and_its_neighbour_survives() {
     let dir = scratch("dotted-row-named", HANDLERS);
 
-    let out = batten()
+    let out = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
     assert!(
@@ -317,12 +325,12 @@ this_key_does_not_exist_in_any_version = true
 "#,
     );
 
-    let out = batten()
+    let out = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
     assert!(
@@ -377,41 +385,24 @@ fn the_parser_still_words_an_unknown_key_the_way_the_predicate_expects() {
     );
 }
 
-// --- the derivation's cost on a failing load (CLOUD-1876) --------------------
+// --- the derivation's cost (CLOUD-1876) --------------------------------------
 //
-// A counter, never a clock (`rules/rust.md`): `config::schema_derivations` is
-// read as a delta around one call. It is process-global, so these rely on
-// nextest's process-per-test, as `policy_engine_count` does.
+// A counter, never a clock (`rules/rust.md`), on the `SchemaDerivation` the
+// case owns (AU26): no other case can derive into it, under either runner.
+// The read-before-derive case is a unit case beside the private check
+// (`config::tests::a_failing_load_with_no_committed_schema_derives_nothing`).
 
-/// A config that fails to deserialize, beside no committed schema, derives
-/// nothing: absent already answers `false`, and reading first is what lets it
-/// say so without paying for a whole-schema derivation.
+/// Derived once per value, and the same bytes every call (§6).
 #[test]
-fn a_failing_load_with_no_committed_schema_derives_nothing() {
-    let dir = common::scratch("schema-skew-absent");
-    let source = dir.join("batten.toml");
-    let before = ::batten::config::schema_derivations();
-    let parsed = ::batten::config::parse(
-        "version = 1\nnot_a_key = true\n",
-        source.to_str().expect("utf-8 path"),
-    );
-    assert!(
-        parsed.is_err(),
-        "an unknown top-level key must not deserialize"
-    );
-    assert_eq!(
-        ::batten::config::schema_derivations(),
-        before,
-        "no sibling schema file, so no derivation"
-    );
-}
-
-/// Derived once per process, and the same bytes every call (§6).
-#[test]
-fn the_schema_is_derived_once_per_process() {
-    let before = ::batten::config::schema_derivations();
-    let first = ::batten::config::schema().expect("derives");
-    let second = ::batten::config::schema().expect("derives");
+fn the_schema_is_derived_once_per_derivation() {
+    let derivation = ::batten::loader::config::SchemaDerivation::new();
+    let first = derivation.schema().expect("derives");
+    let second = derivation.schema().expect("derives");
     assert_eq!(first, second, "byte-stable across calls");
-    assert_eq!(::batten::config::schema_derivations() - before, 1);
+    assert_eq!(derivation.derivations(), 1);
+    assert_eq!(
+        first,
+        ::batten::loader::config::schema().expect("derives"),
+        "the process's shared derivation answers the same bytes"
+    );
 }

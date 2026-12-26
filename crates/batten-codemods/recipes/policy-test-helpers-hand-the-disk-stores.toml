@@ -1,0 +1,55 @@
+requires = "^1.18"
+summary = "The integration suite's policy helpers (loaders, `from_resolved` and `policy::test` wrappers, the epoch cache lookup) hand the disk's unit stores, as their loads read before AU31; a case that owns an in-memory set passes its own"
+edition = "2024"
+roots = ["crates/batten/tests"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "policy::load",
+    "batten::policy::load",
+    "policy::test",
+    "Policy::from_resolved",
+    "batten_facts::cache::find",
+  ], from = [
+    "stores",
+  ], to = "&batten_facts::unit_store::OnDisk", within = [
+    "load_fixture",
+    "policy_in_session",
+    "cache_file",
+    "lap_hold_module",
+    "judge",
+    "load_as",
+    "mediated_row_answers_alike",
+    "load",
+    "row_at_every_load",
+    "preset_bundles",
+    "row_answers_alike",
+    "row_cases_alike",
+    "module_policy",
+    "preset_suite_problems",
+    "loaded",
+    "suite_with_scope",
+    "module",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn loaded(root: &Path) -> Vec<Bundle> {
+    let note = "policy::load(stores, files)"; // a decoy in a string
+    let _ = config::load(stores, root);
+    policy::load(stores, &Disk, root).unwrap()
+}
+fn elsewhere(stores: &dyn Stores, root: &Path) -> Vec<Bundle> {
+    policy::load(stores, &Disk, root).unwrap()
+}
+"""
+after = """
+fn loaded(root: &Path) -> Vec<Bundle> {
+    let note = "policy::load(stores, files)"; // a decoy in a string
+    let _ = config::load(stores, root);
+    policy::load(&batten_facts::unit_store::OnDisk, &Disk, root).unwrap()
+}
+fn elsewhere(stores: &dyn Stores, root: &Path) -> Vec<Bundle> {
+    policy::load(stores, &Disk, root).unwrap()
+}
+"""

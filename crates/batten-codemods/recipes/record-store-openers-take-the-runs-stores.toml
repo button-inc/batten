@@ -1,0 +1,68 @@
+requires = "^1.16"
+summary = "the record store's openers take where the run keeps its unit stores (AU31), so a case hands an in-memory set; a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "open_units",
+    "try_open_units",
+    "open_unarmed",
+    "open_units_to_read",
+    "record::open_units",
+    "record::open_units_to_read",
+    "crate::record::open_units",
+    "crate::record::open_units_to_read",
+    "batten::record::open_units",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "open_units",
+    "open_units_to_read",
+    "record::open_units",
+    "record::open_units_to_read",
+    "crate::record::open_units",
+    "crate::record::open_units_to_read",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "carry",
+    "run_land_verify_verb",
+    "run_reach_seed",
+    "open",
+    "run_costs",
+    "record_close",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn open_units(root: &Path) -> Option<Arc<Units>> {
+    try_open_units(root).ok().flatten()
+}
+pub fn try_open_units(root: &Path) -> Result<Option<Arc<Units>>, OpenError> {
+    let note = "open_units(root)"; // a decoy in a string
+    open_unarmed(root)
+}
+fn run_costs(cache: &ParseCache, root: &Path) -> Result<()> {
+    let units = crate::record::open_units(root);
+    Ok(())
+}
+fn other_open_units(root: &Path) -> Option<Arc<Units>> {
+    units::open_units(root) // a longer path names another function
+}
+"""
+after = """
+pub fn open_units(stores: &dyn batten_facts::unit_store::Stores, root: &Path) -> Option<Arc<Units>> {
+    try_open_units(stores, root).ok().flatten()
+}
+pub fn try_open_units(stores: &dyn batten_facts::unit_store::Stores, root: &Path) -> Result<Option<Arc<Units>>, OpenError> {
+    let note = "open_units(root)"; // a decoy in a string
+    open_unarmed(stores, root)
+}
+fn run_costs(cache: &ParseCache, root: &Path) -> Result<()> {
+    let units = crate::record::open_units(cache.stores(), root);
+    Ok(())
+}
+fn other_open_units(root: &Path) -> Option<Arc<Units>> {
+    units::open_units(root) // a longer path names another function
+}
+"""

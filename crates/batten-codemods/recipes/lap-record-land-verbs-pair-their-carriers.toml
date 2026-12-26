@@ -1,0 +1,21 @@
+requires = "^1.9"
+summary = "The land verbs that gained the run's parse cache stay under clippy's argument limit: the cache paired with the forge fixture, or the two writers paired (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "settle_the_bet",
+    "unwind_the_bet",
+  ], pair = [
+    "cache",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "honour_the_notice",
+    "run_land_wait",
+    "run_on_stop",
+  ], pair = [
+    "out",
+    "err",
+  ] },
+]

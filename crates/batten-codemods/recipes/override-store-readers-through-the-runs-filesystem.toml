@@ -1,0 +1,49 @@
+requires = "^1.16"
+summary = "the override verbs and the hook's admission readers hand the override store the run's filesystem from their parse cache (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "admission::load",
+    "admission::issued_at",
+    "admission::issue",
+    "admission::consume",
+    "admission::chain_head",
+    "admission::holds_any",
+    "admission::admitted",
+    "admission::admitted_path",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "admission::load",
+    "admission::issued_at",
+    "admission::issue",
+    "admission::consume",
+    "admission::chain_head",
+    "admission::holds_any",
+    "admission::admitted",
+    "admission::admitted_path",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run_override_spend",
+    "run_override_request",
+    "admit_mediated",
+    "write_admitted",
+    "apply_admissions",
+  ] },
+]
+fixtures = [
+  { before = """
+fn run_override_spend(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let s = "admission::consume(root, a, e)";
+    admission::consume(root, admission, &expected)?;
+    Ok(())
+}
+""", after = """
+fn run_override_spend(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let s = "admission::consume(root, a, e)";
+    admission::consume(cache.files(), root, admission, &expected)?;
+    Ok(())
+}
+""" },
+]

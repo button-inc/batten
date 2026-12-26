@@ -10,7 +10,7 @@
 //!
 //! **Claude Code emits a batch event** — CLOUD-187 wired a hook on
 //! `PostToolBatch` and measured it firing — and four of the five surveyed hosts
-//! do not. Since CLOUD-389 both paths exist: [`crate::hook::Event::PostToolBatch`]
+//! do not. Since CLOUD-389 both paths exist: [`crate::config_model::Event::PostToolBatch`]
 //! is in Claude Code's capability row, and
 //! [`crate::hook::Capabilities::degrade`] hands the boundary-seeking caller that
 //! event where the host declares it and `PostToolUse` where it does not. Which
@@ -135,7 +135,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::emission;
@@ -153,19 +152,6 @@ pub const WAKE_SCHEMA: u32 = 1;
 /// store.
 const DRAIN_DIR: &str = "drain";
 
-/// The coalescing window, in milliseconds, when the config declares none.
-///
-/// A batch of tool calls lands in well under a second on every host surveyed, so
-/// this is sized to span one comfortably while staying far below the interval at
-/// which an agent would notice a finding arriving late. It is a **default, not a
-/// constant**: the §7 obligation is that pacing comes from config, and this is
-/// only what an absent `[drain]` table resolves to.
-pub const DEFAULT_INTERVAL_MS: u64 = 2_000;
-
-/// Consecutive empty drains before wakes stop paying for one, when the config
-/// declares none.
-pub const DEFAULT_EMPTY_POLL_GIVEUP: u32 = 3;
-
 /// What a drain says when its payload is byte-identical to the last one it
 /// emitted (CLOUD-166).
 ///
@@ -177,7 +163,7 @@ pub const DEFAULT_EMPTY_POLL_GIVEUP: u32 = 3;
 /// `unchanged` rather than resending itself.
 ///
 /// One fixed token, so its cost is constant whatever the finding count and
-/// [`crate::budget::estimate_tokens`] over it is the same number every time. It
+/// [`crate::token_estimate::estimate_tokens`] over it is the same number every time. It
 /// is deliberately **not** emitted for an empty payload: "nothing to say" and
 /// "the same thing as before" are different facts, and collapsing them would
 /// make the marker meaningless.
@@ -186,160 +172,8 @@ pub const DEFAULT_EMPTY_POLL_GIVEUP: u32 = 3;
 /// for theirs (CLOUD-2145). Not a finding, so no severity word.
 pub const UNCHANGED: &str = "batten unchanged";
 
-/// Distinct identities one rule may spend entries on in a single drain, when the
-/// config declares none.
-///
-/// Ten because the cap is a **rule-health** threshold rather than a display
-/// preference: a check that fires on more than ten distinct identities inside
-/// one changed scope is telling the operator something about itself, and the
-/// summary line is the honest way to say it in one line instead of eleven.
-pub const DEFAULT_CARDINALITY_CAP: usize = 10;
-
-/// The rendered payload's token ceiling, when the config declares none.
-///
-/// Sized to a payload an agent reads rather than skims — roughly forty pointer
-/// lines — and small enough that the drain firing on every batch boundary of a
-/// long session stays a rounding error against the context it is protecting.
-pub const DEFAULT_TOKEN_BUDGET: usize = 1_024;
-
-/// How many of a subject's evaluations the flap ratio is computed over, when the
-/// config declares none (CLOUD-165).
-///
-/// Eight because the window has to be long enough that an ordinary raise-then-fix
-/// — one transition — stays far under any useful threshold, and short enough that
-/// an identity which has *stopped* oscillating is believed again within a few
-/// evaluations. Nagios ships twenty-one state slots for a check evaluated on a
-/// timer; a window counted in evaluation boundaries needs fewer, because every
-/// entry in it is a real scan rather than a poll.
-pub const DEFAULT_FLAP_WINDOW: usize = 8;
-
-/// The flap threshold as state changes per hundred adjacent evaluations, when the
-/// config declares none.
-///
-/// Fifty: half the transitions the window could possibly hold. A raise, a fix and
-/// a regression inside eight evaluations scores well under it; a check alternating
-/// on every scan scores one hundred. Nagios's defaults bracket the same region
-/// from either side, and the integer spelling is what keeps the comparison behind
-/// a suppression exact.
-pub const DEFAULT_FLAP_PERCENT: u32 = 50;
-
-/// How many times a **flapping** identity may be emitted inside its window,
-/// before the drain stops repeating it.
-///
-/// Three, and the number matters less than what it bounds: an oscillation says
-/// everything it has to say in the first couple of emissions, and the rest is the
-/// flood this policy exists to stop. A steady identity is never capped by it, so
-/// this is not a rate limit on the drain (see [`crate::emission::Assessment::decide`]).
-pub const DEFAULT_EMIT_CAP: usize = 3;
-
-/// The `[drain]` table: how often the advisory drain may wake, when it stops
-/// asking, and how much it may say when it does.
-///
-/// Every key here bounds **the engine's own output**, which is why none of them
-/// is layered raise-only by [`crate::resolve`]: "raise" has no meaning for an
-/// interval — a longer one is quieter and a shorter one is louder — and a cap on
-/// what Batten prints about itself is not a policy bar a local file could
-/// weaken. The committed authority sets them, and a local file does not move
-/// them.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DrainConfig {
-    /// The coalescing window in milliseconds. Every wake inside it after a drain
-    /// is masked.
-    ///
-    /// `0` disables coalescing: every wake drains. That is a legitimate setting
-    /// — it is what a host that really does deliver one wake per batch would
-    /// want — and not a disabled feature, which is why it is spelled as the
-    /// bottom of the range rather than as an `enabled` flag.
-    #[serde(default = "default_interval_ms")]
-    pub interval_ms: u64,
-    /// How many consecutive silent drains before wakes stop draining until the
-    /// store moves.
-    ///
-    /// `0` means the give-up applies immediately once a drain says nothing, so a
-    /// quiet session pays a format read per wake and nothing more.
-    #[serde(default = "default_empty_poll_giveup")]
-    pub empty_poll_giveup: u32,
-    /// Distinct identities one rule may spend entries on in a single drain.
-    ///
-    /// A rule over it renders one `rule R: K+ findings` summary line instead,
-    /// and never `K` entries. `0` caps every rule that surfaced anything, which
-    /// is the honest bottom of the range — a drain of nothing but summary lines
-    /// — rather than a disabled feature.
-    #[serde(default = "default_cardinality_cap")]
-    pub cardinality_cap: usize,
-    /// The rendered payload's ceiling, in estimated tokens.
-    ///
-    /// Applied after the cap, over the payload as a whole. `0` means the drain
-    /// says nothing at all, which is a legitimate setting for a host that reads
-    /// findings some other way and not a disabled feature.
-    #[serde(default = "default_token_budget")]
-    pub token_budget: usize,
-    /// How many of a subject's evaluations the flap ratio is computed over
-    /// (CLOUD-165), counted in evaluation boundaries and never in wall-clock time.
-    ///
-    /// `0` and `1` both mean no window can hold a transition, so nothing is ever
-    /// annotated flapping and nothing is ever flap-suppressed — the honest bottom
-    /// of the range, and the setting a consumer uses to turn the policy off
-    /// without a second key that could disagree with this one.
-    #[serde(default = "default_flap_window")]
-    pub flap_window: usize,
-    /// The flap threshold, as state changes per hundred adjacent evaluations.
-    ///
-    /// `0` annotates every identity with two evaluations in its window, and `101`
-    /// or above annotates none, both of which are the range's honest ends rather
-    /// than special cases.
-    #[serde(default = "default_flap_percent")]
-    pub flap_percent: u32,
-    /// How many times a flapping identity may be emitted inside its window.
-    ///
-    /// `0` withholds a flapping identity outright. A steady one is unaffected at
-    /// any value, because the cap and the annotation are read as a conjunction.
-    #[serde(default = "default_emit_cap")]
-    pub emit_cap: usize,
-}
-
-fn default_interval_ms() -> u64 {
-    DEFAULT_INTERVAL_MS
-}
-
-fn default_empty_poll_giveup() -> u32 {
-    DEFAULT_EMPTY_POLL_GIVEUP
-}
-
-fn default_cardinality_cap() -> usize {
-    DEFAULT_CARDINALITY_CAP
-}
-
-fn default_token_budget() -> usize {
-    DEFAULT_TOKEN_BUDGET
-}
-
-fn default_flap_window() -> usize {
-    DEFAULT_FLAP_WINDOW
-}
-
-fn default_flap_percent() -> u32 {
-    DEFAULT_FLAP_PERCENT
-}
-
-fn default_emit_cap() -> usize {
-    DEFAULT_EMIT_CAP
-}
-
-impl Default for DrainConfig {
-    fn default() -> Self {
-        DrainConfig {
-            interval_ms: DEFAULT_INTERVAL_MS,
-            empty_poll_giveup: DEFAULT_EMPTY_POLL_GIVEUP,
-            cardinality_cap: DEFAULT_CARDINALITY_CAP,
-            token_budget: DEFAULT_TOKEN_BUDGET,
-            flap_window: DEFAULT_FLAP_WINDOW,
-            flap_percent: DEFAULT_FLAP_PERCENT,
-            emit_cap: DEFAULT_EMIT_CAP,
-        }
-    }
-}
+// The `[drain]` section lives with the model (CLOUD-2789).
+use crate::config_model::DrainConfig;
 
 /// What a wake resolves to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -591,7 +425,6 @@ struct Group<'a> {
 /// a drain the size of what changed. A count that ROSE is news again, which is
 /// CLOUD-82's re-raise; a count that fell is not, because re-raising on a fix
 /// punishes the fix.
-//MUTANT told-relisted|s@^    let told = previous.get(\&surfaced.record.identity.fingerprint.to_hex());$@    let told = None::<\&u64>;@|a_finding_told_earlier_is_counted_not_relisted
 fn already_told(surfaced: &Surfaced<'_>, previous: &BTreeMap<String, u64>) -> bool {
     let told = previous.get(&surfaced.record.identity.fingerprint.to_hex());
     match (told, surfaced.instance.occurrences) {
@@ -715,14 +548,12 @@ fn locations(listed: &[Surfaced<'_>], previous: &BTreeMap<String, u64>) -> Strin
 /// how many are new and how many were told earlier — and then the command that
 /// returns exactly that rule's set. Everything listed and nothing told is the
 /// locations alone, the count being their number.
-//MUTANT drain-severity-from-tier|s@^    let severity = group.severity.finding_severity();$@    let severity = crate::refusal::Severity::of_tier(group.tier);@|every_line_is_a_pointer_and_never_a_payload
-//MUTANT location-cap-unread|s@^    let listed = group.fresh.len().min(cap);$@    let listed = group.fresh.len();@|a_rule_past_its_location_cap_points_at_the_rest
 fn group_line(group: &Group<'_>, cap: usize, previous: &BTreeMap<String, u64>) -> (String, usize) {
     let listed = group.fresh.len().min(cap);
     // THE RULE'S OWN SEVERITY (CLOUD-2145), never the advisory tier's: one rule
     // reads with one word whether `check` or a drain shows it.
     let severity = group.severity.finding_severity();
-    let mut line = crate::refusal::head(severity, group.rule);
+    let mut line = crate::grammar::head(severity, group.rule);
     line.push_str(" at");
     if listed > 0 {
         let _ = write!(line, " {}", locations(&group.fresh[..listed], previous));
@@ -760,31 +591,28 @@ fn told_line(groups: &[&Group<'_>]) -> String {
 /// budget, with the class's own route to the rest. Rendered through the one
 /// projection, so it is headed like every finding and is the ONLY line saying
 /// so — the definition is a lookup the legend names.
-//MUTANT-SUITE crates/batten/tests/it/advisory_drain.rs
-//MUTANT drain-cut-unreported|s@^        crate::verdict::Native::DrainFitBroken,$@        crate::verdict::Native::CallGrantNow,@|an_over_budget_payload_is_cut_and_points_at_the_journal
-//MUTANT-SUITE crates/batten/src/drain.rs
 fn budget_summary(withheld: usize, budget: usize) -> String {
     crate::refusal::Refusal::engine(
-        crate::verdict::Native::DrainFitBroken,
+        crate::error::Native::DrainFitBroken,
         &[crate::verdict::artifact(&format!(
             "{withheld} line(s) past {budget} tokens"
         ))],
         crate::refusal::Fix::None,
     )
-    .with_severity(crate::refusal::Severity::Note)
+    .with_severity(crate::grammar::Severity::Note)
     .render_finding(crate::refusal::Arm::Pointer)
 }
 
 /// Whether `lines` plus `candidate` still fits the budget.
 ///
-/// Measured over the joined payload with [`crate::budget::estimate_tokens`],
+/// Measured over the joined payload with [`crate::token_estimate::estimate_tokens`],
 /// which is the same estimator `[budget]` gates instruction files with. A second
 /// estimator here would let the two disagree about what a token is.
 fn within(lines: &[String], candidate: &str, reserve: Option<&str>, budget: usize) -> bool {
     let mut payload: Vec<&str> = lines.iter().map(String::as_str).collect();
     payload.push(candidate);
     payload.extend(reserve);
-    crate::budget::estimate_tokens(&payload.join("\n")) <= budget
+    crate::token_estimate::estimate_tokens(&payload.join("\n")) <= budget
 }
 
 /// Run one drain cycle over a store snapshot. Pure.
@@ -887,7 +715,7 @@ fn state_lines(shown: &BTreeMap<String, Surfaced<'_>>) -> Vec<String> {
                 || "-".to_owned(),
                 |disposition| disposition.as_str().to_owned(),
             );
-            let presentation = serde_json::to_string(&surfaced.record.presentation)
+            let presentation = batten_facts::json::to_string(&surfaced.record.presentation)
                 .unwrap_or_else(|_| "?".to_owned());
             format!("{key} {disposition} {presentation}")
         })
@@ -1003,10 +831,6 @@ struct Clamped {
 /// **What is anchored is what was told.** A listed identity and a told one
 /// anchor the next drain's delta; an elided or cut one does not, so it is news
 /// again next time — which is how the list pages as the agent fixes it.
-//MUTANT backlog-relisted|s@^        if group.fresh.is_empty() {$@        if false {@|a_drain_s_size_follows_the_turn_not_the_backlog
-//MUTANT budget-cut-dropped|s@^    let whole = within(\&\[\], \&candidates.join("\\n"), None, config.token_budget);$@    let whole = true;@|an_over_budget_drain_is_cut_to_the_budget_with_a_journal_pointer
-//MUTANT budget-first-line-exempt|s@^        let fits = cut == 0 \&\& room;$@        let fits = cut == 0 \&\& (room \x7c\x7c lines.is_empty());@|a_drain_never_renders_past_its_token_budget
-//MUTANT budget-pointer-dropped|s@^        lines.push(budget_summary(cut, config.token_budget));$@        let _ = cut;@|an_over_budget_drain_is_cut_to_the_budget_with_a_journal_pointer
 fn clamp(groups: &[Group<'_>], config: &DrainConfig, previous: &BTreeMap<String, u64>) -> Clamped {
     let mut candidates: Vec<String> = Vec::new();
     let mut owners: Vec<Option<(usize, usize)>> = Vec::new();
@@ -1115,11 +939,11 @@ fn wake_path(store_dir: &Path, session: &str) -> PathBuf {
 /// being wrong is one extra drain, where refusing would make a garbled bookkeeping
 /// file the reason findings stop being surfaced.
 #[must_use]
-pub fn load_wake(store_dir: &Path, session: &str) -> WakeState {
-    let Ok(text) = std::fs::read_to_string(wake_path(store_dir, session)) else {
+pub fn load_wake(cache: &crate::config::ParseCache, store_dir: &Path, session: &str) -> WakeState {
+    let Ok(text) = cache.files().source_text(&wake_path(store_dir, session)) else {
         return WakeState::default();
     };
-    serde_json::from_str::<WakeState>(&text)
+    batten_facts::json::from_str::<WakeState>(&text)
         .ok()
         .filter(|state| state.schema == WAKE_SCHEMA)
         .unwrap_or_default()
@@ -1131,15 +955,27 @@ pub fn load_wake(store_dir: &Path, session: &str) -> WakeState {
 /// # Errors
 ///
 /// Returns an error when the state cannot be written or published.
-pub fn save_wake(store_dir: &Path, session: &str, state: &WakeState) -> Result<()> {
+pub fn save_wake(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    session: &str,
+    state: &WakeState,
+) -> Result<()> {
+    let files = cache.files();
     let dir = drain_dir(store_dir);
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all(&dir)
         .with_context(|| format!("create the drain state directory {}", dir.display()))?;
     let path = wake_path(store_dir, session);
     let temp = dir.join(format!("{}.tmp", std::process::id()));
-    crate::durable::replace(&temp, format!("{}\n", serde_json::to_string_pretty(state)?))
+    files
+        .replace(
+            &temp,
+            format!("{}\n", batten_facts::json::to_string_pretty(state)?).as_bytes(),
+        )
         .with_context(|| format!("write the drain state {}", temp.display()))?;
-    std::fs::rename(&temp, &path)
+    files
+        .rename(&temp, &path)
         .with_context(|| format!("publish the drain state {}", path.display()))?;
     Ok(())
 }
@@ -1167,6 +1003,7 @@ pub fn save_wake(store_dir: &Path, session: &str, state: &WakeState) -> Result<(
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn record_suppressions(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     shard: &str,
     withheld: &[FindingRecord],
@@ -1178,6 +1015,7 @@ pub fn record_suppressions(
             continue;
         }
         journal::append(
+            cache,
             store_dir,
             shard,
             &journal::Entry {
@@ -1217,20 +1055,28 @@ pub fn record_suppressions(
 /// # Errors
 ///
 /// Returns an error when a shard cannot be appended to.
-pub fn journal_suppressions(store_dir: &Path, shard: &str, cycle: &Drained) -> Result<usize> {
+pub fn journal_suppressions(
+    cache: &crate::config::ParseCache,
+    store_dir: &Path,
+    shard: &str,
+    cycle: &Drained,
+) -> Result<usize> {
     let scoped = record_suppressions(
+        cache,
         store_dir,
         shard,
         &cycle.scope_filtered,
         NotShown::DrainSuppressed,
     )?;
     let cut = record_suppressions(
+        cache,
         store_dir,
         shard,
         &cycle.budget_withheld,
         NotShown::OverTokenBudget,
     )?;
     let elided = record_suppressions(
+        cache,
         store_dir,
         shard,
         &cycle.cap_elided,
@@ -1261,6 +1107,7 @@ pub fn journal_suppressions(store_dir: &Path, shard: &str, cycle: &Drained) -> R
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn record_emissions(
+    cache: &crate::config::ParseCache,
     store_dir: &Path,
     shard: &str,
     records: &[FindingRecord],
@@ -1272,6 +1119,7 @@ pub fn record_emissions(
         .filter(|record| emitted.contains_key(&record.identity.fingerprint.to_hex()))
     {
         journal::append(
+            cache,
             store_dir,
             shard,
             &journal::Entry {
@@ -1307,9 +1155,43 @@ pub fn render(drained: &Drained) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::findings::{Check, FINDINGS_SCHEMA, Instance, Remediation};
     use crate::identity::{SpanNormalization, StoredIdentity, code_fingerprint};
     use crate::severity::{AdvisoryTier, RuleSeverity};
+
+    /// The store's path on the case's own in-memory filesystem.
+    fn store(name: &str) -> PathBuf {
+        PathBuf::from(format!("/batten-drain-case/{name}"))
+    }
+
+    /// The case's parse cache, over a fresh in-memory filesystem (AU31).
+    fn held_cache() -> crate::config::ParseCache {
+        crate::config::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    }
+
+    /// `path` holding `bytes`, written through the case's filesystem.
+    fn write_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> std::io::Result<()> {
+        cache.files().replace(path.as_ref(), bytes.as_ref())
+    }
+
+    /// The text at `path`, read through the case's filesystem.
+    fn text_in(
+        cache: &crate::config::ParseCache,
+        path: impl AsRef<Path>,
+    ) -> std::io::Result<String> {
+        cache.files().source_text(path.as_ref())
+    }
+
+    /// `path` and its parents made, through the case's filesystem.
+    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+        cache.files().create_dir_all(path.as_ref())
+    }
 
     fn record(kind: FindingKind, rule: &str, path: &str, span: &str) -> FindingRecord {
         FindingRecord {
@@ -1710,18 +1592,19 @@ mod tests {
 
     #[test]
     fn a_suppression_already_recorded_is_not_journalled_again() {
+        let cache = held_cache();
         // A finding outside the changed scope stays outside it for as long as
         // the agent works elsewhere, so an unconditional append writes one entry
         // per identity per drain — and shards are replayed whole into the merged
         // log, so that is not disk, it is every cursor delta from then on. An
         // entry saying what the record already says carries no information.
-        let dir = std::env::temp_dir().join(format!("batten-suppress-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = store("suppress");
+        dir_in(&cache, &dir).unwrap();
 
         let fresh = record(FindingKind::Code, "r", "src/a.rs", "TODO");
         assert_eq!(
             record_suppressions(
+                &cache,
                 &dir,
                 "shard",
                 std::slice::from_ref(&fresh),
@@ -1736,7 +1619,8 @@ mod tests {
             ..fresh.clone()
         };
         assert_eq!(
-            record_suppressions(&dir, "shard", &[already], NotShown::DrainSuppressed).unwrap(),
+            record_suppressions(&cache, &dir, "shard", &[already], NotShown::DrainSuppressed)
+                .unwrap(),
             0,
             "saying it again is not"
         );
@@ -1747,11 +1631,10 @@ mod tests {
             ..fresh
         };
         assert_eq!(
-            record_suppressions(&dir, "shard", &[capped], NotShown::DrainSuppressed).unwrap(),
+            record_suppressions(&cache, &dir, "shard", &[capped], NotShown::DrainSuppressed)
+                .unwrap(),
             1
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2053,9 +1936,9 @@ mod tests {
             let drained = cycle(&records, &scope, None, &config, &BTreeMap::new(), &[]);
             let rendered = drained.lines.join("\n");
             assert!(
-                crate::budget::estimate_tokens(&rendered) <= budget,
+                crate::token_estimate::estimate_tokens(&rendered) <= budget,
                 "{case}: {} tokens over a budget of {budget}: {rendered}",
-                crate::budget::estimate_tokens(&rendered)
+                crate::token_estimate::estimate_tokens(&rendered)
             );
             let last = drained.lines.last().expect("a closing line");
             assert!(
@@ -2116,7 +1999,7 @@ mod tests {
             drained.lines
         );
         assert!(
-            crate::budget::estimate_tokens(&render(&drained)) <= 60,
+            crate::token_estimate::estimate_tokens(&render(&drained)) <= 60,
             "the response is within its budget: {:?}",
             drained.lines
         );
@@ -2289,13 +2172,13 @@ mod tests {
 
     #[test]
     fn each_withholding_is_journalled_under_its_own_reason() {
+        let cache = held_cache();
         // The cap reports and withholds nothing; the scope filter and the token
         // budget's cut (CLOUD-2175) each withhold, and each is journalled under
         // its own `NotShown` reason — so every in-scope identity is either
         // shown or journalled as cut, and none is lost.
-        let dir = std::env::temp_dir().join(format!("batten-reasons-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = store("reasons");
+        dir_in(&cache, &dir).unwrap();
 
         let mut records = spread("noisy", 4);
         records.extend(spread("quiet", 2));
@@ -2320,12 +2203,10 @@ mod tests {
             "every in-scope identity was listed, elided or cut, never lost"
         );
         assert_eq!(
-            journal_suppressions(&dir, "shard", &drained).unwrap(),
+            journal_suppressions(&cache, &dir, "shard", &drained).unwrap(),
             1 + drained.cap_elided.len() + drained.budget_withheld.len(),
             "the scoped one, every elided one and every cut one are journalled"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- (g) CLOUD-166: the resultId is a report id, not a set hash ---------
@@ -2411,40 +2292,38 @@ mod tests {
             "one line, so one pointer-free token"
         );
         assert_eq!(
-            crate::budget::estimate_tokens(UNCHANGED),
-            crate::budget::estimate_tokens(UNCHANGED)
+            crate::token_estimate::estimate_tokens(UNCHANGED),
+            crate::token_estimate::estimate_tokens(UNCHANGED)
         );
     }
 
     #[test]
     fn wake_state_round_trips_and_a_foreign_schema_reads_as_fresh() {
+        let cache = held_cache();
         // A corrupt or future bookkeeping file must not be able to stop findings
         // being surfaced: unreadable resolves to a state that drains.
-        let dir = std::env::temp_dir().join(format!("batten-drain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = store("wake");
+        dir_in(&cache, &dir).unwrap();
 
         let mut state = WakeState::default();
         state.drained(1_234, 7, &folded("abc"), true);
-        save_wake(&dir, "session-1", &state).unwrap();
-        assert_eq!(load_wake(&dir, "session-1"), state);
+        save_wake(&cache, &dir, "session-1", &state).unwrap();
+        assert_eq!(load_wake(&cache, &dir, "session-1"), state);
 
         // A different session shares nothing.
-        assert_eq!(load_wake(&dir, "session-2"), WakeState::default());
+        assert_eq!(load_wake(&cache, &dir, "session-2"), WakeState::default());
 
         // A future schema reads as fresh rather than as an error.
         let path = wake_path(&dir, "session-1");
-        let mut future: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        future["schema"] = serde_json::json!(WAKE_SCHEMA + 1);
-        std::fs::write(&path, future.to_string()).unwrap();
-        assert_eq!(load_wake(&dir, "session-1"), WakeState::default());
+        let mut future: batten_facts::json::Value =
+            batten_facts::json::from_str(&text_in(&cache, &path).unwrap()).unwrap();
+        future["schema"] = batten_facts::json::json!(WAKE_SCHEMA + 1);
+        write_in(&cache, &path, future.to_string()).unwrap();
+        assert_eq!(load_wake(&cache, &dir, "session-1"), WakeState::default());
 
         // So does a torn one.
-        std::fs::write(&path, "{not json").unwrap();
-        assert_eq!(load_wake(&dir, "session-1"), WakeState::default());
-
-        let _ = std::fs::remove_dir_all(&dir);
+        write_in(&cache, &path, "{not json").unwrap();
+        assert_eq!(load_wake(&cache, &dir, "session-1"), WakeState::default());
     }
 
     #[test]
@@ -2478,7 +2357,7 @@ mod tests {
     /// its shipped constant, so an absent key and an absent table disagree.
     #[test]
     fn an_empty_drain_table_resolves_to_the_shipped_defaults() {
-        let empty: DrainConfig = serde_json::from_str("{}").unwrap();
+        let empty: DrainConfig = batten_facts::json::from_str("{}").unwrap();
         assert_eq!(empty, DrainConfig::default());
         assert_eq!(
             (
@@ -2654,19 +2533,19 @@ mod tests {
     /// journalling an identity the payload never emitted.
     #[test]
     fn record_emissions_journals_exactly_the_emitted_identities() {
-        let dir = crate::scratch::scratch("drain-emitted");
-        assert!(dir.is_dir(), "scratch");
+        let cache = held_cache();
+        let dir = store("emitted");
         let records = spread("r", 3);
         let emitted: BTreeMap<String, u64> = records[..2]
             .iter()
             .map(|one| (one.identity.fingerprint.to_hex(), 1))
             .collect();
         assert_eq!(
-            record_emissions(&dir, "shard", &records, &emitted).unwrap(),
+            record_emissions(&cache, &dir, "shard", &records, &emitted).unwrap(),
             2
         );
-        journal::merge(&dir).unwrap();
-        let mut journalled: Vec<(String, Presentation)> = journal::all(&dir)
+        journal::merge(&cache, &dir).unwrap();
+        let mut journalled: Vec<(String, Presentation)> = journal::all(&cache, &dir)
             .into_iter()
             .map(|entry| (entry.identity, entry.presentation))
             .collect();

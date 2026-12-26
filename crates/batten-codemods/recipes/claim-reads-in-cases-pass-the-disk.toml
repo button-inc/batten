@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "Integration cases hand a claim read and a mint the real filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::claim::claimed_token",
+    "batten::claim::mint",
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+]

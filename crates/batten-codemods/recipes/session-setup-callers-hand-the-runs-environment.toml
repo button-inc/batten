@@ -1,0 +1,42 @@
+requires = "^1.21"
+summary = "The engine's callers of the session-setup record hand the run's environment (CLOUD-2904 AU30): every qualified call holds the run's parse cache, the four hook readers that did not take it"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "session_setup::started",
+    "session_setup::prepare",
+    "session_setup::state",
+    "session_setup::installed",
+    "session_setup::parent_record",
+    "session_setup::run",
+    "session_setup::surface",
+    "session_setup::owes_task",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "add-leading-argument", functions = [
+    "prepare_session_setup",
+    "session_parent_for",
+    "annotate_peer_messages",
+    "surface_session_setup",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn collect_batch_advice(cache: &ParseCache, files: &dyn Files) {
+    let note = "surface_session_setup(files)";
+    surface_session_setup(files);
+}
+fn surface_session_setup(files: &dyn Files) {
+    session_setup::surface(files, git_dir);
+}
+"""
+after = """
+fn collect_batch_advice(cache: &ParseCache, files: &dyn Files) {
+    let note = "surface_session_setup(files)";
+    surface_session_setup(cache, files);
+}
+fn surface_session_setup(cache: &crate::config::ParseCache, files: &dyn Files) {
+    session_setup::surface(&cache.env(), files, git_dir);
+}
+"""

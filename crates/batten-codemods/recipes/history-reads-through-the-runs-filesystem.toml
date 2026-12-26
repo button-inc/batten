@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "A session's history-read receipts are written, read and expired through the run's filesystem (AU31): `history::record_read`, `admits`, `forget_context` and `unread` take it, and the store's case owns an in-memory store"
+edition = "2024"
+roots = ["crates/batten/src/history.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_read",
+    "admits",
+    "forget_context",
+    "unread",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]

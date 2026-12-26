@@ -57,10 +57,6 @@ use crate::exit::ExitCode;
 // The producer's mutation rows. Each breaks one arm that turns a WORLD fact into
 // a recorded reading, and each is caught by the compiled-binary case it names —
 // the module deciding over the record cannot see a producer that lied to it.
-//MUTANT-SUITE crates/batten/tests/it/attestation.rs
-//MUTANT unverified-read-as-verified|s@^                    Some(_) => "unverified",$@                    Some(_) => "verified",@|the_producer_records_an_archive_the_verifier_refuses
-//MUTANT gap-probe-unread|s@^        404 => return Produced@        999 => return Produced@|a_platform_gap_is_recorded_as_a_gap_and_judges_nothing
-//MUTANT credential-unchecked|s@^    if crate::rest::declared_credential().is_none() {$@    if false {@|no_credential_is_could_not_look_and_removes_a_stale_record
 
 /// The verb, as a could-not-look line names it.
 const VERB: &str = "record attestation";
@@ -105,21 +101,30 @@ fn could(why: &str) -> Produced {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
     tag: Option<&str>,
     binary: &str,
     verifier: Option<&str>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let binary = crate::record::safe_component("binary", binary)?;
+    let binary = crate::config_check::record::safe_component("binary", binary)?;
     let verifier = verifier_of(verifier);
     let root = Path::new(".");
-    match produce(root, tag, &binary, verifier) {
+    match produce(cache, fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
-            crate::record::store_named(VERB, FAMILY, &body)?;
+            crate::record::store_named(
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                FAMILY,
+                &body,
+            )?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(VERB, FAMILY)?;
+            crate::record::clear_named(&cache.env(), cache.stores(), cache.files(), VERB, FAMILY)?;
             writeln!(err, "batten: {VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -136,21 +141,28 @@ fn verifier_of(verifier: Option<&str>) -> &str {
 }
 
 /// The reading, from the probe to the last archive's verdict.
-fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Produced {
+fn produce(
+    cache: &crate::config::ParseCache,
+    fixture: &crate::rest::Fixture,
+    root: &Path,
+    tag: Option<&str>,
+    binary: &str,
+    verifier: &str,
+) -> Produced {
     // THE CREDENTIAL FIRST, before anything is asked. Unauthenticated, a private
     // repository answers 404 on the probe — which is the platform-gap answer — so
     // a run with no credential would record a gap that is really a denial and
     // silence every finding.
-    if crate::rest::declared_credential().is_none() {
+    if fixture.credential().is_none() {
         return could(
             "no declared forge credential is set, so a 404 could not be told from a denial",
         );
     }
-    let Some(slug) = crate::repo_slug(root) else {
+    let Some(slug) = crate::race::repo_slug(cache, root) else {
         return could("no forge remote names a repository to ask about");
     };
     let probe = format!("repos/{slug}/attestations/sha256:{ZERO_DIGEST}");
-    let Some(answer) = crate::rest::get(&probe, None) else {
+    let Some(answer) = crate::rest::get(fixture, &probe, None) else {
         return could("the attestations endpoint could not be reached");
     };
     match answer.status {
@@ -165,7 +177,7 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
     }
     let tag = match tag.map(str::trim).filter(|tag| !tag.is_empty()) {
         Some(tag) => tag.to_owned(),
-        None => match latest_tag(&slug) {
+        None => match latest_tag(fixture, &slug) {
             Some(tag) => tag,
             None => return could("no tag was given and no latest release could be read"),
         },
@@ -175,7 +187,7 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
     if std::fs::create_dir_all(&scratch).is_err() {
         return could("no scratch directory could be made to download into");
     }
-    let verdicts = archive_verdicts(root, &scratch, &slug, &tag, binary, verifier);
+    let verdicts = archive_verdicts(cache, root, &scratch, &slug, &tag, binary, verifier);
     let _ = std::fs::remove_dir_all(&scratch);
     match verdicts {
         Ok(lines) => Produced::Recorded(format!("posture\t200\n{lines}")),
@@ -184,15 +196,15 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
 }
 
 /// The latest release's tag, or `None` where it could not be read.
-fn latest_tag(slug: &str) -> Option<String> {
-    let answer = crate::rest::get(&format!("repos/{slug}/releases/latest"), None)?;
+fn latest_tag(fixture: &crate::rest::Fixture, slug: &str) -> Option<String> {
+    let answer = crate::rest::get(fixture, &format!("repos/{slug}/releases/latest"), None)?;
     if !answer.is_reading() {
         return None;
     }
-    let parsed: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     parsed
         .get("tag_name")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .map(ToOwned::to_owned)
@@ -209,6 +221,7 @@ fn word(path: &Path) -> String {
 /// one line: a posture line plus a short archive list is a window the module
 /// reads as complete.
 fn archive_verdicts(
+    cache: &crate::config::ParseCache,
     root: &Path,
     scratch: &Path,
     slug: &str,
@@ -231,7 +244,7 @@ fn archive_verdicts(
         "--pattern".to_owned(),
         format!("*{}", ARCHIVES[1]),
     ];
-    match crate::exec::piped_argv(root, &argv, "", Diagnostics::Drop, &[]) {
+    match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
         Some((0, _)) => {}
         _ => {
             return Err(format!(
@@ -263,7 +276,7 @@ fn archive_verdicts(
         std::fs::create_dir_all(&into)
             .map_err(|_| format!("could not make a directory to extract {name} into"))?;
         let found = if name.ends_with(ARCHIVES[1]) {
-            unzip(root, &archive, &into, binary)
+            unzip(cache, root, &archive, &into, binary)
         } else {
             untar(&archive, &into, binary)
         }
@@ -279,7 +292,7 @@ fn archive_verdicts(
                     "--repo".to_owned(),
                     slug.to_owned(),
                 ];
-                match crate::exec::piped_argv(root, &verify, "", Diagnostics::Drop, &[]) {
+                match crate::exec::piped_argv(cache, root, &verify, "", Diagnostics::Drop, &[]) {
                     Some((0, _)) => "verified",
                     Some(_) => "unverified",
                     None => {
@@ -330,6 +343,7 @@ fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Optio
 
 /// Unpack a `.zip` with the system's `unzip`, then find the binary in it.
 fn unzip(
+    cache: &crate::config::ParseCache,
     root: &Path,
     archive: &Path,
     into: &Path,
@@ -343,7 +357,7 @@ fn unzip(
         "-d".to_owned(),
         word(into),
     ];
-    match crate::exec::piped_argv(root, &argv, "", Diagnostics::Drop, &[]) {
+    match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
         Some((0, _)) => Ok(find(into, binary)),
         _ => Err(()),
     }
@@ -377,7 +391,7 @@ fn find(dir: &Path, binary: &str) -> Option<PathBuf> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{find, is_binary, untar, unzip, verifier_of};
-
+    #[cfg(test)]
     fn scratch(name: &str) -> std::path::PathBuf {
         crate::scratch::scratch(&format!("attestation-unit-{name}"))
     }
@@ -422,7 +436,7 @@ mod tests {
         let into = dir.join("x");
         std::fs::create_dir_all(&into).unwrap();
         let found = untar(&archive, &into, "tool").unwrap().expect("the binary");
-        assert_eq!(std::fs::read(found).unwrap(), b"ELF");
+        assert_eq!(crate::fsio::stream::source_bytes(found).unwrap(), b"ELF");
     }
 
     /// An archive that unpacks and carries no binary is a RELEASE verdict, and
@@ -454,7 +468,16 @@ mod tests {
         std::fs::write(&corrupt, b"not a zip archive").unwrap();
         let into = dir.join("x");
         std::fs::create_dir_all(&into).unwrap();
-        assert_eq!(unzip(&dir, &corrupt, &into, "tool"), Err(()));
+        assert_eq!(
+            unzip(
+                &crate::config::ParseCache::off(),
+                &dir,
+                &corrupt,
+                &into,
+                "tool"
+            ),
+            Err(())
+        );
     }
 
     #[test]

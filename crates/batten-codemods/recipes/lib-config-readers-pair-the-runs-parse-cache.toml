@@ -1,0 +1,32 @@
+requires = "^1.9"
+summary = "The run's parse cache, threaded through the config readers' callers (AU26, AU31), took six functions past clippy's limit of seven arguments: each pairs the cache with the value beside it (the forge fixture, the hook policy, the harness), or its two writers"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "own_log",
+    "publish_at_landing_entry",
+  ], pair = [
+    "cache",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "receipt_facts",
+  ], pair = [
+    "cache",
+    "policy",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "worktree_answer",
+  ], pair = [
+    "cache",
+    "harness",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_override_spend",
+    "run_lease_guard",
+  ], pair = [
+    "out",
+    "err",
+  ] },
+]

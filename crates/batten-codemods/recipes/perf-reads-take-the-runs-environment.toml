@@ -1,0 +1,136 @@
+requires = "^1.19"
+summary = "`perf`'s environment reads go to the run's environment (CLOUD-2904 AU30): `env_or`, `which`, `mise_data_dir`, `release_binary` and `compare` read `cache.env()`, and every function between them and a holder of the run's parse cache takes it from its caller; the acquisition bench owns the process cache as its run's, and each case binds a fresh one. `lib.rs` hands it by `perf-verbs-hand-the-runs-cache`, which names the qualified calls alone, since `lib.rs` holds bare functions of these names"
+edition = "2024"
+roots = [
+  "crates/batten/src/perf.rs",
+  "crates/batten/examples/acquisition-bench.rs",
+  "crates/batten/tests/it/perf_pair.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "env_or",
+    "which",
+    "mise_data_dir",
+    "release_binary",
+    "release_binary_in",
+    "release_binary_at",
+    "compare",
+    "perf_dir",
+    "out_dir",
+    "keep_head_as_base",
+    "invocation",
+    "hyperfine_args",
+    "bench",
+    "hyperfine",
+    "arms",
+    "measure_arm",
+    "measure_one",
+    "declared_ns",
+    "acquire_out_dir",
+    "acquire",
+    "batten::perf::acquire",
+    "batten::perf::keep_head_as_base",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "env_or",
+    "which",
+    "mise_data_dir",
+    "release_binary",
+    "compare",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "hyperfine",
+    "bench",
+  ], pair = [
+    "dir",
+    "out",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "the_sweep_refuses_only_a_missing_build",
+    "the_environment_and_path_are_read_as_declared",
+    "each_out_directory_is_under_the_checkout_and_starts_empty",
+    "the_declared_sweep_is_the_parsed_declaration",
+    "a_series_is_recorded_from_the_declared_trunk_only",
+    "a_head_that_crashes_has_no_count_and_the_gate_exits_3",
+    "a_comparison_decides_each_path_at_its_boundary",
+    "mise_s_data_directory_is_the_one_its_environment_names",
+    "a_named_data_home_always_yields_mise_s_directory",
+  ], statement = "let cache = crate::config::ParseCache::off();" },
+  { primitive = "bind-at-entry", within = [
+    "a_base_arm_from_another_merge_base_is_not_reused",
+    "a_base_arm_from_this_merge_base_is_reused",
+    "a_base_directory_with_no_binary_is_not_a_built_arm",
+    "a_first_run_with_nothing_cached_builds_the_base_arm",
+    "the_keyed_base_directory_survives_the_per_run_wipe",
+    "only_a_clean_head_is_kept_as_a_base",
+  ], statement = "let cache = batten::loader::config::ParseCache::off();" },
+  { primitive = "bind-at-entry", within = [
+    "stage_base_arm",
+  ], statement = "let cache = &batten::loader::config::ParseCache::off();" },
+  { primitive = "bind-at-entry", within = [
+    "main",
+  ], statement = "let cache = batten::loader::config::ParseCache::process();" },
+]
+
+[[fixtures]]
+before = """
+fn env_or(var: &str, fallback: &str) -> String {
+    batten_ambient::host::var(var).unwrap_or_else(|| fallback.to_owned())
+}
+
+fn perf_dir(repo: &Path) -> PathBuf {
+    let note = "env_or(OUT, DEFAULT)";
+    repo.join(env_or(OUT, DEFAULT))
+}
+
+fn bench(dir: &Path, out: &Path, id: &str) -> PathBuf {
+    dir.join(out).join(env_or(id, "x"))
+}
+
+fn measure(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+    let other = batten_ambient::host::var("X");
+    let kept = config.env_or("y");
+    bench(repo, repo, "id");
+    perf_dir(repo)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_out_directory_is_under_the_checkout_and_starts_empty() {
+        assert!(perf_dir(Path::new(".")).ends_with("x"));
+    }
+}
+"""
+after = """
+fn env_or(cache: &crate::config::ParseCache, var: &str, fallback: &str) -> String {
+    cache.env().var(var).unwrap_or_else(|| fallback.to_owned())
+}
+
+fn perf_dir(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+    let note = "env_or(OUT, DEFAULT)";
+    repo.join(env_or(cache, OUT, DEFAULT))
+}
+
+fn bench(cache: &crate::config::ParseCache, (dir, out): (&Path, &Path), id: &str) -> PathBuf {
+    dir.join(out).join(env_or(cache, id, "x"))
+}
+
+fn measure(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+    let other = batten_ambient::host::var("X");
+    let kept = config.env_or("y");
+    bench(cache, (repo, repo), "id");
+    perf_dir(cache, repo)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_out_directory_is_under_the_checkout_and_starts_empty() {
+        let cache = crate::config::ParseCache::off();
+        assert!(perf_dir(&cache, Path::new(".")).ends_with("x"));
+    }
+}
+"""

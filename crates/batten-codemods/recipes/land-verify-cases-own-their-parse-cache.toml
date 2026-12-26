@@ -1,0 +1,24 @@
+requires = "^1.9"
+summary = "Every case calling the lap's verify owns a fresh parse cache (AU26, AU31): a cache leads each call, then folds with the branch as the verify's first parameter does"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/land.rs",
+  "crates/batten/tests/it/land_lap.rs",
+  "crates/batten/tests/it/rebase.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::land::verify",
+    "land::verify",
+  ], param = "cache: &crate::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+  { primitive = "pair-arguments", functions = [
+    "batten::land::verify",
+    "land::verify",
+  ], pair = [
+    "cache",
+    "branch",
+  ], at = [
+    0,
+    2,
+  ] },
+]

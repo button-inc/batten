@@ -1,0 +1,97 @@
+requires = "^1.22"
+summary = "Every caller of a journaled step's run state, the lap's liveness or its preemption hands an environment: the run's `&cache.env()` where it holds the cache, the slot at the call elsewhere until its own ring (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = ["crates/batten/src/mutate/resume.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resume::lap_live",
+    "mutate::resume::lap_live",
+    "crate::mutate::resume::lap_live",
+    "batten::mutate::resume::lap_live",
+    "resume::preempt",
+    "mutate::resume::preempt",
+    "crate::mutate::resume::preempt",
+    "batten::mutate::resume::preempt",
+    "resume::progress",
+    "mutate::resume::progress",
+    "crate::mutate::resume::progress",
+    "batten::mutate::resume::progress",
+    "resume::run_state",
+    "mutate::resume::run_state",
+    "crate::mutate::resume::run_state",
+    "batten::mutate::resume::run_state",
+    "resume::progress_dirs",
+    "mutate::resume::progress_dirs",
+    "crate::mutate::resume::progress_dirs",
+    "batten::mutate::resume::progress_dirs",
+    "resume::moved_since_start",
+    "mutate::resume::moved_since_start",
+    "crate::mutate::resume::moved_since_start",
+    "batten::mutate::resume::moved_since_start",
+    "resume::closing",
+    "mutate::resume::closing",
+    "crate::mutate::resume::closing",
+    "batten::mutate::resume::closing",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "resume::lap_live",
+    "mutate::resume::lap_live",
+    "crate::mutate::resume::lap_live",
+    "batten::mutate::resume::lap_live",
+    "resume::preempt",
+    "mutate::resume::preempt",
+    "crate::mutate::resume::preempt",
+    "batten::mutate::resume::preempt",
+    "resume::progress",
+    "mutate::resume::progress",
+    "crate::mutate::resume::progress",
+    "batten::mutate::resume::progress",
+    "resume::run_state",
+    "mutate::resume::run_state",
+    "crate::mutate::resume::run_state",
+    "batten::mutate::resume::run_state",
+    "resume::progress_dirs",
+    "mutate::resume::progress_dirs",
+    "crate::mutate::resume::progress_dirs",
+    "batten::mutate::resume::progress_dirs",
+    "resume::moved_since_start",
+    "mutate::resume::moved_since_start",
+    "crate::mutate::resume::moved_since_start",
+    "batten::mutate::resume::moved_since_start",
+    "resume::closing",
+    "mutate::resume::closing",
+    "crate::mutate::resume::closing",
+    "batten::mutate::resume::closing",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_reach_seed",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn lap_live(x: u8) -> u8 {
+    x
+}
+fn run_reach_seed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "mutate::resume::lap_live(root)";
+    mutate::resume::lap_live(root) && lap_live(1) == 1
+}
+fn elsewhere(root: &Path) -> bool {
+    mutate::resume::lap_live(root)
+}
+"""
+after = """
+fn lap_live(x: u8) -> u8 {
+    x
+}
+fn run_reach_seed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+    let note = "mutate::resume::lap_live(root)";
+    mutate::resume::lap_live(&cache.env(), root) && lap_live(1) == 1
+}
+fn elsewhere(root: &Path) -> bool {
+    mutate::resume::lap_live(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

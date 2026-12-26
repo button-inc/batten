@@ -1,0 +1,17 @@
+requires = "^1.16"
+summary = "The land verbs that write the lap record take the run's parse cache, so their record lines go through its filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "carry_the_stop",
+    "run_land_fast_forward",
+    "run_land_push",
+    "run_land_push_verified",
+    "run_land_singleton",
+    "run_land_wait",
+    "spend_the_carries",
+    "stop_held",
+    "unwind_the_bet",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

@@ -1,0 +1,12 @@
+requires = "^1.16"
+summary = "The forge window's validator store reads and writes through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten-base/src/forge.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "conditional_get",
+    "window",
+    "window_over",
+    "window_until",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

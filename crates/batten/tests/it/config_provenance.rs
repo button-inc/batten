@@ -21,7 +21,7 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use common::Fixture;
 
@@ -49,14 +49,15 @@ fn shown(dir: &Path, env: &[(&str, &str)]) -> (Vec<u8>, BTreeMap<String, Value>)
     for (name, value) in env {
         command.env(name, value);
     }
-    let output = command.output().expect("batten runs");
+    let output = command.streamed_output().expect("batten runs");
     assert_eq!(
         output.status.code(),
         Some(0),
         "config show failed: {}",
         common::stderr(&output)
     );
-    let parsed = serde_json::from_slice(&output.stdout).expect("the document is one JSON object");
+    let parsed =
+        batten_facts::json::from_slice(&output.stdout).expect("the document is one JSON object");
     (output.stdout, parsed)
 }
 
@@ -175,7 +176,7 @@ fn a_committed_contributor_is_named_beside_the_ambient_one_that_won() {
     assert_eq!(class(&document, "strictness"), "ambient");
     assert_eq!(
         document["strictness"]["contributors"],
-        serde_json::json!([
+        batten_facts::json::json!([
             {"layer": "repo-config", "provenance": "committed"},
             {"layer": "env", "provenance": "ambient"},
         ]),
@@ -207,7 +208,7 @@ fn an_accepted_tightening_and_a_refused_loosening_differ_by_more_than_the_winnin
     assert_eq!(class(&document, "strictness"), "uncommitted");
     assert_eq!(
         document["strictness"]["contributors"],
-        serde_json::json!([
+        batten_facts::json::json!([
             {"layer": "repo-config", "provenance": "committed"},
             {"layer": "local-file", "provenance": "uncommitted"},
         ]),

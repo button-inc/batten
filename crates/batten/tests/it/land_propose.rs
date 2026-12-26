@@ -20,7 +20,8 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 fn init(name: &str) -> (PathBuf, gix::Repository) {
     let dir = common::scratch(name);
     let repo = gix::init(&dir).expect("init");
-    let mut config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     config.push_str("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).expect("write config");
     let repo = gix::open(repo.path()).expect("reopen");
@@ -60,7 +61,13 @@ fn commit(repo: &gix::Repository, parents: &[gix::ObjectId], files: Files<'_>) -
 }
 
 fn point(dir: &Path, reference: &str, id: gix::ObjectId) {
-    gitwrite::set_ref(dir, reference, &id.to_hex().to_string()).expect("set ref");
+    gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        reference,
+        &id.to_hex().to_string(),
+    )
+    .expect("set ref");
 }
 
 /// A trunk and a branch that each changed `config.toml` from `base`, with the
@@ -98,9 +105,15 @@ fn a_list_both_sides_grew_is_proposed_in_trunk_order_and_nothing_moves() {
     );
     let into = dir.join(".git/batten-propose");
 
-    let (outcome, candidates) =
-        gitwrite::rebase_proposing(&dir, "refs/heads/work", "refs/heads/main", &[], &into)
-            .expect("the replay runs");
+    let (outcome, candidates) = gitwrite::rebase_proposing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+        &into,
+    )
+    .expect("the replay runs");
 
     assert!(
         matches!(outcome, Rebase::Conflicted { ref paths, .. } if paths == &["config.toml".to_owned()]),
@@ -113,14 +126,14 @@ fn a_list_both_sides_grew_is_proposed_in_trunk_order_and_nothing_moves() {
     let (file, shapes) = candidate.proposal.as_ref().expect("a list-union candidate");
     assert_eq!(shapes, &vec![Shape::ListUnion]);
     assert_eq!(
-        std::fs::read_to_string(file).expect("the candidate is written"),
+        batten::fsio::stream::source_text(file).expect("the candidate is written"),
         "GATES = \"b,a,trunk,branch\"\n",
         "trunk's order, the branch's item appended — never sorted"
     );
     assert!(file.starts_with(&into), "written under the directory given");
 }
 
-/// `#MUTANT undeclared-hunk-proposed` reddens here. A code line both sides
+/// A mutant proposing an undeclared hunk reddens here. A code line both sides
 /// changed matches no shape, so the path gets NO candidate — never a guess.
 #[test]
 fn an_unshaped_region_gets_no_candidate() {
@@ -132,9 +145,15 @@ fn an_unshaped_region_gets_no_candidate() {
     );
     let into = dir.join(".git/batten-propose");
 
-    let (_, candidates) =
-        gitwrite::rebase_proposing(&dir, "refs/heads/work", "refs/heads/main", &[], &into)
-            .expect("the replay runs");
+    let (_, candidates) = gitwrite::rebase_proposing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+        &into,
+    )
+    .expect("the replay runs");
 
     let [candidate] = candidates.as_slice() else {
         panic!("the conflicted path is still reported, got {candidates:?}");
@@ -156,8 +175,14 @@ fn a_replay_that_does_not_ask_proposes_nothing() {
         "GATES = \"a,trunk\"\n",
         "GATES = \"a,branch\"\n",
     );
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("the replay runs");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("the replay runs");
     assert!(matches!(outcome, Rebase::Conflicted { .. }));
     assert!(
         !dir.join(".git/batten-propose").exists(),

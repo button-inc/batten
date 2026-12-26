@@ -1,0 +1,44 @@
+requires = "^1.16"
+summary = "the session-setup record (prepared payload and session, began, done, installed, outcome, surfaced marker, parent record) is read and written through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/session_setup.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "started",
+    "owes_task",
+    "prepare",
+    "fields",
+    "state",
+    "installed",
+    "spooled_session",
+    "record_parent",
+    "parent_record",
+    "run",
+    "surface",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]
+fixtures = [
+  { before = """
+pub fn owes_task(git_dir: &Path) -> bool {
+    let s = "started(git_dir)";
+    started(git_dir) && !matches!(state(git_dir), State::Ok(_))
+}
+fn started(git_dir: &Path) -> bool {
+    task::state(entry) == task::State::Running
+}
+fn state(git_dir: &Path) -> State {
+    State::Undispatched
+}
+""", after = """
+pub fn owes_task(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
+    let s = "started(git_dir)";
+    started(files, git_dir) && !matches!(state(files, git_dir), State::Ok(_))
+}
+fn started(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> bool {
+    task::state(entry) == task::State::Running
+}
+fn state(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> State {
+    State::Undispatched
+}
+""" },
+]

@@ -1,0 +1,94 @@
+requires = "^1.16"
+summary = "A configured transcript is resolved, and the independent-session census walks its root, through the run's filesystem (AU31): `resolve` and `census` take it first; every census and resolve case owns a fresh in-memory store, its fixture helper and writes made there"
+edition = "2024"
+roots = ["crates/batten/src/transcript.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resolve",
+    "census",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&store" },
+  { primitive = "add-leading-argument", functions = [
+    "census_root",
+  ], param = "store: &dyn crate::fsio::files::Files", arg = "store", test_arg = "&store" },
+  { primitive = "bind-at-entry", within = [
+    "two_files_carrying_one_session_are_one_session",
+    "three_distinct_sessions_are_three",
+    "excluding_the_asking_session_turns_its_own_transcript_into_zero",
+    "an_explicitly_empty_exclusion_excludes_nothing",
+    "an_empty_root_is_zero_independent_sessions_which_is_an_answer",
+    "an_absent_root_counts_nothing_rather_than_panicking",
+    "transcripts_in_subdirectories_are_counted",
+    "the_census_carries_no_byte_of_any_transcript",
+    "an_absent_or_unconfigured_path_are_different_answers",
+    "an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse",
+    "a_surveyed_harness_still_parses_the_same_bytes",
+    "an_unnamed_harness_chooses_no_grammar_at_all",
+    "an_unsurveyed_harness_outranks_an_absent_file",
+    "an_undecodable_line_resolves_to_unreadable_with_a_pointer",
+  ], statement = "let store = crate::fsio::files::Memory::new();" },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "store.create_dir_all_at", within = [
+    "census_root",
+    "transcripts_in_subdirectories_are_counted",
+    "an_absent_or_unconfigured_path_are_different_answers",
+    "an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse",
+    "a_surveyed_harness_still_parses_the_same_bytes",
+    "an_unnamed_harness_chooses_no_grammar_at_all",
+    "an_unsurveyed_harness_outranks_an_absent_file",
+    "an_undecodable_line_resolves_to_unreadable_with_a_pointer",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "store.write_at", within = [
+    "census_root",
+    "transcripts_in_subdirectories_are_counted",
+    "an_absent_or_unconfigured_path_are_different_answers",
+    "an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse",
+    "a_surveyed_harness_still_parses_the_same_bytes",
+    "an_unnamed_harness_chooses_no_grammar_at_all",
+    "an_unsurveyed_harness_outranks_an_absent_file",
+    "an_undecodable_line_resolves_to_unreadable_with_a_pointer",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn census(root: &Path, exclude: Option<&str>) -> usize {
+    0
+}
+#[cfg(test)]
+mod tests {
+    fn census_root(name: &str, files: &[(&str, String)]) -> PathBuf {
+        std::fs::create_dir_all(&dir).expect("scratch root");
+        std::fs::write(dir.join(leaf), body).expect("write transcript");
+        dir
+    }
+    #[test]
+    fn three_distinct_sessions_are_three() {
+        let note = "census(&root, None)"; // a decoy in a string
+        let root = census_root("three", &[]);
+        assert_eq!(census(&root, None), 3);
+    }
+}
+"""
+after = """
+pub fn census(files: &dyn crate::fsio::files::Files, root: &Path, exclude: Option<&str>) -> usize {
+    0
+}
+#[cfg(test)]
+mod tests {
+    fn census_root(store: &dyn crate::fsio::files::Files, name: &str, files: &[(&str, String)]) -> PathBuf {
+        store.create_dir_all_at(&dir).expect("scratch root");
+        store.write_at(dir.join(leaf), body).expect("write transcript");
+        dir
+    }
+    #[test]
+    fn three_distinct_sessions_are_three() {
+        let store = crate::fsio::files::Memory::new();
+        let note = "census(&root, None)"; // a decoy in a string
+        let root = census_root(&store, "three", &[]);
+        assert_eq!(census(&store, &root, None), 3);
+    }
+}
+"""

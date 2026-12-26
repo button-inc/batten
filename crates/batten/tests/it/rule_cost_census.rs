@@ -30,7 +30,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// An empty vocabulary: every row here is a native `forbid`, which raises no
 /// declared verdict token, and `load` refuses a table naming a token nothing
@@ -51,7 +52,7 @@ fn vocabulary() -> batten::policy::Vocabulary<'static> {
 /// census is about what a rule READ, so a row that finds nothing still has to
 /// report the files it opened to find that out.
 fn row(id: &str, glob: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "forbid",
         "scope": "tree",
@@ -63,7 +64,8 @@ fn row(id: &str, glob: &str) -> Rule {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-census-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-census-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     dir
@@ -82,6 +84,7 @@ fn seed(root: &Path, count: usize) -> usize {
 
 #[test]
 fn every_rule_gets_one_census_row_in_declaration_order() {
+    let cache = batten::loader::config::ParseCache::off();
     // A rule whose glob selects nothing is SKIPPED, and it still earns a row
     // reporting zero. That is deliberate rather than incidental: "this rule cost
     // nothing" and "this rule is missing from the report" are different answers,
@@ -93,6 +96,7 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
     seed(&root, 2);
 
     rules::run_static(
+        &cache,
         &[
             row("reads-the-txt", "*.txt"),
             row("matches-nothing", "*.no-such-extension"),
@@ -104,7 +108,7 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
     )
     .expect("the read surface runs the rows");
 
-    let costs = rules::rule_costs();
+    let costs = cache.rule_census().costs();
     let ids: Vec<&str> = costs.iter().map(|cost| cost.rule.as_str()).collect();
     assert_eq!(
         ids,
@@ -126,6 +130,7 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
 
 #[test]
 fn a_rule_reports_one_read_per_file_its_glob_selected() {
+    let cache = batten::loader::config::ParseCache::off();
     // THE PROPERTY THE CENSUS IS FOR. Attribution is only worth anything if the
     // counts track what a rule actually opened, so this pins the count to the
     // matched set and the byte total to those files' sizes.
@@ -135,10 +140,16 @@ fn a_rule_reports_one_read_per_file_its_glob_selected() {
     let root = scratch("counts");
     let bytes = seed(&root, 3);
 
-    rules::run_static(&[row("reads-three", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
+    rules::run_static(
+        &cache,
+        &[row("reads-three", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
 
-    let costs = rules::rule_costs();
+    let costs = cache.rule_census().costs();
     let cost = costs.first().expect("the row has a census entry");
     assert_eq!(
         cost.files_read, 3,
@@ -153,9 +164,15 @@ fn a_rule_reports_one_read_per_file_its_glob_selected() {
     // satisfy the assertions above however the engine behaved.
     let extra = "yyyy";
     fs::write(root.join("f3.txt"), extra).expect("fixture");
-    rules::run_static(&[row("reads-four", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
-    let widened = rules::rule_costs();
+    rules::run_static(
+        &cache,
+        &[row("reads-four", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
+    let widened = cache.rule_census().costs();
     let widened = widened.first().expect("the row has a census entry");
     assert_eq!(
         (widened.files_read, widened.bytes_read),
@@ -168,6 +185,7 @@ fn a_rule_reports_one_read_per_file_its_glob_selected() {
 
 #[test]
 fn the_census_describes_the_last_run_rather_than_accumulating() {
+    let cache = batten::loader::config::ParseCache::off();
     // THE ONE THING A PER-RULE LIST OWES OVER THE TWO COUNTERS IT IS BUILT FROM.
     // `files_read`/`bytes_read` are monotonic and read as a delta; a list read
     // that way would hand a caller the previous run's rows as well, so `run`
@@ -180,6 +198,7 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
     seed(&root, 2);
 
     rules::run_static(
+        &cache,
         &[
             row("first", "*.txt"),
             row("second", "*.txt"),
@@ -191,14 +210,14 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
     )
     .expect("the read surface runs the rows");
     assert_eq!(
-        rules::rule_costs().len(),
+        cache.rule_census().costs().len(),
         3,
         "three rows, three census entries"
     );
 
-    rules::run_static(&[row("alone", "*.txt")], &[], vocabulary(), &root)
+    rules::run_static(&cache, &[row("alone", "*.txt")], &[], vocabulary(), &root)
         .expect("the read surface runs the row");
-    let after = rules::rule_costs();
+    let after = cache.rule_census().costs();
     assert_eq!(
         after.len(),
         1,
@@ -220,7 +239,7 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
 /// is empty by design, and a module raising a token nothing declares fails the
 /// load.
 fn policy_row(id: &str, sources: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -257,6 +276,7 @@ fn seed_documents(root: &Path, count: usize) -> usize {
 
 #[test]
 fn the_shared_acquisition_reports_the_documents_it_read() {
+    let cache = batten::loader::config::ParseCache::off();
     // CLOUD-1790. `acquire` is the one function that acquires a document and it
     // counted nothing, so these reads were counted NOWHERE — not in the global
     // counters, and therefore not in any census row.
@@ -280,6 +300,7 @@ fn the_shared_acquisition_reports_the_documents_it_read() {
     let bytes = seed_documents(&root, 3);
 
     rules::run_static(
+        &cache,
         &[policy_row("reads-three-documents", &["**/*.toml"])],
         &[],
         vocabulary(),
@@ -287,7 +308,7 @@ fn the_shared_acquisition_reports_the_documents_it_read() {
     )
     .expect("the read surface runs the row");
 
-    let costs = rules::rule_costs();
+    let costs = cache.rule_census().costs();
     let shared = costs
         .iter()
         .find(|cost| cost.rule == "(declared documents)")
@@ -306,6 +327,7 @@ fn the_shared_acquisition_reports_the_documents_it_read() {
 
 #[test]
 fn a_rule_set_declaring_no_documents_earns_no_acquisition_row() {
+    let cache = batten::loader::config::ParseCache::off();
     // The row appears only when there is a step to report. Without this, every
     // run of `forbid` rows would grow a zero row for work it never did — which is
     // the same "evaluated, and free" misreading the per-rule census already
@@ -315,10 +337,16 @@ fn a_rule_set_declaring_no_documents_earns_no_acquisition_row() {
     let root = scratch("no-acquisition");
     seed(&root, 2);
 
-    rules::run_static(&[row("reads-the-txt", "*.txt")], &[], vocabulary(), &root)
-        .expect("the read surface runs the row");
+    rules::run_static(
+        &cache,
+        &[row("reads-the-txt", "*.txt")],
+        &[],
+        vocabulary(),
+        &root,
+    )
+    .expect("the read surface runs the row");
 
-    let costs = rules::rule_costs();
+    let costs = cache.rule_census().costs();
     assert!(
         !costs.iter().any(|cost| cost.rule == "(declared documents)"),
         "a rule set declaring no documents acquires nothing and reports no step"
@@ -329,6 +357,7 @@ fn a_rule_set_declaring_no_documents_earns_no_acquisition_row() {
 
 #[test]
 fn a_row_refused_before_any_io_reports_nothing_read() {
+    let cache = batten::loader::config::ParseCache::off();
     // The other side of the fix, and the one that keeps it honest. An extension
     // this build has no parser for is `UnknownFormat`, decided BEFORE the file is
     // opened — so it must still report zero. Counting it would turn a config
@@ -346,6 +375,7 @@ fn a_row_refused_before_any_io_reports_nothing_read() {
     seed(&root, 3);
 
     rules::run_static(
+        &cache,
         &[policy_row("reads-nothing-parseable", &["**/*.txt"])],
         &[],
         vocabulary(),
@@ -353,12 +383,45 @@ fn a_row_refused_before_any_io_reports_nothing_read() {
     )
     .expect("the read surface runs the row");
 
-    let costs = rules::rule_costs();
+    let costs = cache.rule_census().costs();
     let cost = costs.first().expect("the row has a census entry");
     assert_eq!(
         (cost.files_read, cost.bytes_read),
         (0, 0),
         "a declaration decided before any I/O is not charged for a read it never made"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Two runs in one process each read only their own census (CLOUD-2904 AU30):
+/// a run that evaluated nothing reports nothing, whatever ran beside it.
+///
+/// Fails by: the census kept process-wide again, which hands the idle run the
+/// other run's rows — what `rules::rule_costs()` did before it moved onto the
+/// run's parse cache.
+#[test]
+fn a_runs_census_is_its_own() {
+    let root = scratch("own");
+    seed(&root, 2);
+    let (ran, idle) = (
+        batten::loader::config::ParseCache::off(),
+        batten::loader::config::ParseCache::off(),
+    );
+
+    rules::run_static(&ran, &[row("reads", "*.txt")], &[], vocabulary(), &root)
+        .expect("the read surface runs the row");
+
+    let rows: Vec<String> = ran
+        .rule_census()
+        .costs()
+        .into_iter()
+        .map(|cost| cost.rule)
+        .collect();
+    assert_eq!(rows, ["reads"], "the run that evaluated reports its row");
+    assert!(
+        idle.rule_census().costs().is_empty(),
+        "a run that evaluated nothing reports nothing"
     );
 
     let _ = fs::remove_dir_all(&root);

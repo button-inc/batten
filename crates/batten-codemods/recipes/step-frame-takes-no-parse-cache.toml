@@ -1,0 +1,12 @@
+requires = "^1.10"
+summary = "`tree_inputs_digest`'s nested `frame` hashes bytes and reads no config: ring 3 of the config readers (AU26, AU31) gave it the run's parse cache by mistaking the nested helper for its enclosing function, so the parameter and its argument go"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "frame",
+  ], only = [
+    "cache: &crate::config::ParseCache",
+    "cache",
+  ] },
+]

@@ -1,0 +1,20 @@
+requires = "^1.3"
+summary = "Callers of the record, sbom and doctor verbs hand them the run's parse cache (AU26, AU31); qualified names only, so a same-named function in the caller's own module is never threaded; cases each own a fresh cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::doctor::diagnose",
+    "batten::doctor::diagnose_hooks_in",
+    "batten::record::run",
+    "doctor::diagnose",
+    "doctor::diagnose_config",
+    "doctor::diagnose_session",
+    "record::decide_record",
+    "record::run",
+    "sbom::run",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&batten::loader::config::ParseCache::off()" },
+]

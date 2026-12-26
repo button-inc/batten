@@ -1,0 +1,53 @@
+requires = "^1.16"
+summary = "A spilled result's leaves are counted against the bound through the run's filesystem (AU31), the store they were spilled into; each case owns a fresh in-memory store"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_spill_is_within_its_bound_exactly_at_it",
+    "only_a_raised_bound_keeps_a_spill_and_only_when_it_fits",
+  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  { primitive = "bind-at-entry", within = [
+    "spills_within_bound",
+  ], statement = "let files = cache.files();" },
+  { primitive = "add-leading-argument", functions = [
+    "spills_within",
+    "spills_admitted",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]
+
+[[fixtures]]
+before = """
+fn spills_within_bound(cache: &ParseCache, result: &Value, spilled: &[Spilled]) -> bool {
+    spills_admitted(result, spilled, 7)
+}
+fn spills_admitted(result: &Value, spilled: &[Spilled], configured: u64) -> bool {
+    let note = "spills_within(result)"; // a decoy in a string
+    spills_within(result, spilled, configured)
+}
+fn spills_within(result: &Value, spilled: &[Spilled], configured: u64) -> bool {
+    true
+}
+#[test]
+fn a_spill_is_within_its_bound_exactly_at_it() {
+    assert!(spills_within(&inline, &spilled, total));
+}
+"""
+after = """
+fn spills_within_bound(cache: &ParseCache, result: &Value, spilled: &[Spilled]) -> bool {
+    let files = cache.files();
+    spills_admitted(files, result, spilled, 7)
+}
+fn spills_admitted(files: &dyn crate::fsio::files::Files, result: &Value, spilled: &[Spilled], configured: u64) -> bool {
+    let note = "spills_within(result)"; // a decoy in a string
+    spills_within(files, result, spilled, configured)
+}
+fn spills_within(files: &dyn crate::fsio::files::Files, result: &Value, spilled: &[Spilled], configured: u64) -> bool {
+    true
+}
+#[test]
+fn a_spill_is_within_its_bound_exactly_at_it() {
+    let files = crate::fsio::files::Memory::new();
+    assert!(spills_within(&files, &inline, &spilled, total));
+}
+"""

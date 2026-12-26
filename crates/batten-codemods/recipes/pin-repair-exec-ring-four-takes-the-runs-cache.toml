@@ -1,0 +1,51 @@
+requires = "^1.18"
+summary = "The fourth ring of the toolchain pin's repair inside `exec.rs` (AU30): the owned and environment runners, the piped entries and the decided dispatcher take the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/exec.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_in_with_env_on",
+    "run_owned_on",
+    "piped",
+    "piped_argv",
+    "dispatch_decided",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn piped(root: &Path, program: &Path) -> Option<u8> {
+    let note = "piped_argv(root, program)"; // a decoy in a string
+    piped_through(cache, root, program)
+}
+pub(crate) fn piped_argv(root: &Path, argv: &[String]) -> Option<u8> {
+    // piped(root, x) in a comment
+    let _ = self.piped(root, "x");
+    piped(root, Path::new(&argv[0]))
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::piped(Path::new("."), Path::new("x"));
+    }
+}
+"""
+after = """
+pub(crate) fn piped(cache: &crate::config::ParseCache, root: &Path, program: &Path) -> Option<u8> {
+    let note = "piped_argv(root, program)"; // a decoy in a string
+    piped_through(cache, root, program)
+}
+pub(crate) fn piped_argv(cache: &crate::config::ParseCache, root: &Path, argv: &[String]) -> Option<u8> {
+    // piped(root, x) in a comment
+    let _ = self.piped(root, "x");
+    piped(cache, root, Path::new(&argv[0]))
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::piped(&crate::config::ParseCache::off(), Path::new("."), Path::new("x"));
+    }
+}
+"""

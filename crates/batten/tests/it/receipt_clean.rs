@@ -63,7 +63,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, stdout};
+use common::stdout;
 
 /// A repository with one commit, so HEAD resolves and a receipt could name it.
 fn repo(name: &str) -> PathBuf {
@@ -76,8 +76,7 @@ fn repo(name: &str) -> PathBuf {
         "batten.toml",
         "version = 1\nmust_land_on = \"origin/main\"\n",
     );
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     // `receipt record` names the trunk its receipt was taken against, so the case
     // that drives it needs one. `receipt clean` deliberately does NOT — it
     // compares the tree to HEAD — and every other case here would pass without
@@ -87,11 +86,11 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn clean(dir: &Path) -> Output {
-    batten()
+    crate::common::in_process()
         .arg("receipt")
         .arg("clean")
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten receipt clean")
 }
 
@@ -146,8 +145,7 @@ fn an_ignored_file_is_not_dirty_because_scratch_is_excluded_structurally() {
     // `batten.local.toml` are outside the judgement rather than carved out of it.
     let dir = repo("ignored");
     common::write(&dir, ".gitignore", "junk/\n");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "ignore"]);
+    crate::common::commit_all(&dir, "ignore");
     std::fs::create_dir_all(dir.join("junk")).unwrap();
     common::write(&dir.join("junk"), "big.log", "noise\n");
     let output = clean(&dir);
@@ -225,12 +223,12 @@ fn a_dirty_tree_cannot_have_a_receipt_written_for_it_at_all() {
     // hole.
     let dir = repo("record-refuses");
     common::write(&dir, "mid-run-edit.rs", "fn main() {}\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("receipt")
         .arg("record")
         .arg("verify")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten receipt record");
     assert_ne!(output.status.code(), Some(0), "{output:?}");
     assert!(

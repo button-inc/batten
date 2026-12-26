@@ -47,6 +47,47 @@
 //! that path, and the deletion then reads `shell retire unclear` — two arms
 //! where the gate wants one. `bot_lane.rs` is the shape and `trunk_watch.rs` the
 //! landed example.
+//!
+//! # What these cases prove, one decider each (CLOUD-2904's trophy)
+//!
+//! Each behaviour is proved by calling the one function that decides it, over
+//! the smallest fixture that shows it. A whole lap runs only where the run is
+//! the subject.
+//!
+//! - **The lap's endings and waits** (`land::progress_of`, `land::tap_verdict`,
+//!   `land::closes_the_tap`, `land_ready_owes`, `land_push_gate`): every
+//!   ending is reachable; an unread or dead-end wait stops where an unanswered
+//!   one laps; the landing's stop note stays declared; the ready is refused by a
+//!   missing review receipt; a push redrafts a ready PR at another head; checks
+//!   still running are named when the lap stops red.
+//! - **A live lap holds writes into its own tree and nothing else**:
+//!   - which writes the module holds, given a live lap — `lap-tree-held`,
+//!     `the_module_holds_only_writes_into_the_live_laps_checkout`;
+//!   - where each call acts — `hook::acting_dirs`, `hook::write_sites`,
+//!     `every_call_is_placed_in_the_directory_it_acts_in`;
+//!   - which checkout a live lap holds — `land_live_at`,
+//!     `a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout`;
+//!   - that the hook asks at all — `adjudicate_payload`,
+//!     `the_hook_holds_a_write_into_a_live_laps_tree`.
+//! - **The entry push and carried steps** (`land_entry_push`, `land::stop_plan`,
+//!   `land::open_carries`, `land::carry_fate`):
+//!   the landing's own commits reach the remote before any lap verifies; a red
+//!   wait cancels nothing, redrafts and hands back the lease; owed steps carry
+//!   into the next lease-only stop; an unread merge state runs none.
+//! - **The lap tree** (`lap_tree::provision`, `Abandon`, `land::verify`): it
+//!   opens when provisioned again at another commit, when an early guard
+//!   drops, and after a power loss; it leaves the checkout byte-identical; the
+//!   gate runs in it at the frozen commit; checkout writes never reach it; a
+//!   dirty checkout does not stop it; its receipt hits in the checkout; a
+//!   killed lap's tree is pruned; it is green only after retirement, reused
+//!   unchanged when green, relinked when dirtied.
+//! - **The fast-forward's head check** (`run_land_head_is`): a head moved after
+//!   green is refused.
+//! - **A killed lap resumes** (`batten land lap`, PROCESS-BOUNDARY: a `SIGKILL`
+//!   lands only on a process): at each phase and in the disk wait, redoing only
+//!   what the kill interrupted.
+//! - **The trunk replay** (`land::replay_onto`): it catches up a moved branch
+//!   without leaving the trunk.
 
 // carried: mise-tasks/land.sh crates/batten/src/lib.rs kind:verb crates/batten/tests/it/land_lap.rs
 // carried: tests/land.bats crates/batten/src/lib.rs kind:verb crates/batten/tests/it/land_lap.rs
@@ -58,20 +99,20 @@
 //
 // The 146 titles, one row each.
 //
-// carried: "a refusal starts the next lap instead of ending the run" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a cancelled run is the bot failing to DECIDE, not a refusal" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a SIBLING PR's refusal is not this lap's verdict (CLOUD-409)" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a keyed refusal IS still read — the filter did not stop reading" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "this lap's own run is read even when it fell off the first page (CLOUD-456)" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "paging stops at the short page instead of walking history (CLOUD-456)" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a /fast-forward the API refused is never reported as posted (CLOUD-408)" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "CLOUD-413: a refused comment waits the retry-after the response STATES" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "CLOUD-413: with no retry-after it waits until x-ratelimit-reset" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "CLOUD-413: a response stating no limit headers still waits a floor" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "CLOUD-413: exhausting the budget names the LIMIT, not a moving main" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a 403 from the runs query is not an answer (CLOUD-414)" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "an unreadable answer re-asks without buying a CI run" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "the fast-forward verdict is KEYED, not merely windowed" crates/batten/src/fast_forward.rs kind:mechanism
+// carried: "a refusal starts the next lap instead of ending the run" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a cancelled run is the bot failing to DECIDE, not a refusal" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a SIBLING PR's refusal is not this lap's verdict (CLOUD-409)" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a keyed refusal IS still read — the filter did not stop reading" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "this lap's own run is read even when it fell off the first page (CLOUD-456)" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "paging stops at the short page instead of walking history (CLOUD-456)" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a /fast-forward the API refused is never reported as posted (CLOUD-408)" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "CLOUD-413: a refused comment waits the retry-after the response STATES" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "CLOUD-413: with no retry-after it waits until x-ratelimit-reset" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "CLOUD-413: a response stating no limit headers still waits a floor" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "CLOUD-413: exhausting the budget names the LIMIT, not a moving main" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a 403 from the runs query is not an answer (CLOUD-414)" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "an unreadable answer re-asks without buying a CI run" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "the fast-forward verdict is KEYED, not merely windowed" crates/batten-base/src/fast_forward.rs kind:mechanism
 // carried: "a lap rebases onto the main that moved, then re-verifies the new SHA" crates/batten/src/land.rs kind:mechanism
 // carried: "a conflicting rebase is the one stop, and it aborts what it started" crates/batten/src/land.rs kind:mechanism
 // carried: "a failing verify stops before CI is ever asked" crates/batten/src/lib.rs kind:mechanism
@@ -93,9 +134,9 @@
 // carried: "red CI stops the lap without asking for the merge" crates/batten/src/land.rs kind:mechanism
 // carried: "a run CI DECLINED is a stop, not a red — the agent is told to rebase" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-470: the declination is asked of land-lock, not re-derived" crates/batten/src/land.rs kind:mechanism
-// carried: "a verdict that could not be READ is not a red one" crates/batten/src/checks_green.rs kind:mechanism
-// carried: "an unset required roster stops rather than readying (CLOUD-467)" crates/batten/src/checks_green.rs kind:mechanism
-// carried: "CLOUD-376: an unset ANSWERED set stops rather than readying, for the same reason" crates/batten/src/checks_green.rs kind:mechanism
+// carried: "a verdict that could not be READ is not a red one" crates/batten-base/src/checks_green.rs kind:mechanism
+// carried: "an unset required roster stops rather than readying (CLOUD-467)" crates/batten-base/src/checks_green.rs kind:mechanism
+// carried: "CLOUD-376: an unset ANSWERED set stops rather than readying, for the same reason" crates/batten-base/src/checks_green.rs kind:mechanism
 // withdrawn: "CLOUD-376: no conclusion name is written in mise-tasks outside the manifest" both declared subjects are retired — `mise-tasks/land.sh` dies in this change and `mise-tasks/checks-green.sh` is already gone — so the case has no source to read. The property is structural in the engine: a conclusion literal inside `crates/batten` is non-negotiable rule 1's own violation, which `document_facts.rs` refuses
 // carried: "a rejected push stops rather than clobbering someone else's branch" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-345: a branch ABSENT from the remote is a stale ref, not a rival" crates/batten/src/land.rs kind:mechanism
@@ -104,13 +145,13 @@
 // carried: "endless refusals hit the lap cap rather than lapping forever" crates/batten/src/lib.rs kind:mechanism
 // carried: "land refuses to run from main" crates/batten/src/lib.rs kind:mechanism
 // carried: "a merged PR exits 0" crates/batten/src/lib.rs kind:mechanism
-// carried: "a PR that closed without merging exits non-zero" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a run still in progress concludes neither way, and the poll continues" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a run that predates this lap is not read as a verdict on it" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "the merge is what it waits for, not the comment" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "the poll carries no wall-clock timeout" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "a branch with no OPEN PR has nothing to land" crates/batten/src/fast_forward.rs kind:mechanism
-// carried: "THE MERGED-NAME CASE: a branch whose old PR merged binds the OPEN one (CLOUD-465)" crates/batten/src/fast_forward.rs kind:mechanism
+// carried: "a PR that closed without merging exits non-zero" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a run still in progress concludes neither way, and the poll continues" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a run that predates this lap is not read as a verdict on it" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "the merge is what it waits for, not the comment" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "the poll carries no wall-clock timeout" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "a branch with no OPEN PR has nothing to land" crates/batten-base/src/fast_forward.rs kind:mechanism
+// carried: "THE MERGED-NAME CASE: a branch whose old PR merged binds the OPEN one (CLOUD-465)" crates/batten-base/src/fast_forward.rs kind:mechanism
 // carried: "an already-proven HEAD is not proven again" crates/batten/src/lib.rs kind:mechanism
 // carried: "main moving mid-wait starts the next lap instead of paying out the run" crates/batten/src/land.rs kind:mechanism
 // carried: "a red CI re-drafts the PR before stopping" crates/batten/src/land.rs kind:mechanism
@@ -130,8 +171,8 @@
 // carried: "a lap that pushed does not also buy a second event" crates/batten/src/land.rs kind:mechanism
 // carried: "a landing that succeeds says nothing that reads as a failure" crates/batten/src/lib.rs kind:mechanism
 // carried: "the receipt guard still has its voice when it is the real failure" crates/batten/src/lib.rs kind:mechanism
-// carried: "a silent bot with main moved ends the lap instead of polling" crates/batten/src/main_watch.rs kind:mechanism
-// carried: "a silent bot with main unmoved keeps polling" crates/batten/src/main_watch.rs kind:mechanism
+// carried: "a silent bot with main moved ends the lap instead of polling" crates/batten-core/src/main_watch.rs kind:mechanism
+// carried: "a silent bot with main unmoved keeps polling" crates/batten-core/src/main_watch.rs kind:mechanism
 // withdrawn: "the watcher does not outlive a merged landing" the predecessor backgrounded a watcher subshell and reaped it on the merged path. `land::wait` races in-process and returns, so nothing outlives the call and there is no reaper to assert
 // carried: "a re-draft that fails stops the lap rather than waiting on a run nobody started" crates/batten/src/lib.rs kind:mechanism
 // carried: "a ready that fails stops before the push rather than pushing into silence" crates/batten/src/lib.rs kind:mechanism
@@ -142,17 +183,17 @@
 // carried: "a delete the remote refuses does not change land's exit code" crates/batten/src/land.rs kind:mechanism
 // carried: "a run that stops instead of merging deletes nothing" crates/batten/src/lib.rs kind:mechanism
 // carried: "a second land in this clone is refused before anything is spent (CLOUD-428)" crates/batten/src/lib.rs kind:mechanism
-// carried: "the lease is taken before the push, so no run starts unheld" crates/batten/src/lease.rs kind:mechanism
-// carried: "a lease held by someone else waits instead of pushing, and says so" crates/batten/src/lease.rs kind:mechanism
-// carried: "a lost lease is caught BEFORE the merge is asked for" crates/batten/src/lease.rs kind:mechanism
+// carried: "the lease is taken before the push, so no run starts unheld" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "a lease held by someone else waits instead of pushing, and says so" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "a lost lease is caught BEFORE the merge is asked for" crates/batten-core/src/lease.rs kind:mechanism
 // carried: "the lease is released on the merged path" crates/batten/src/lib.rs kind:mechanism
 // carried: "the lease is released on a die path too — a leak would wedge the fleet" crates/batten/src/pipeline.rs kind:mechanism
 // withdrawn: "the CI race waits on ITS OWN pids, never on every background job" the predecessor tracked its own background pids to avoid `wait`ing on every job in the shell. One process, no jobs, nothing to disambiguate
 // withdrawn: "a watcher that shrugs off the TERM is escalated, never left to outlive the lap" a TERM-then-KILL escalation over a subshell that ignored the first signal. The engine spawns no watcher, and `exec`'s own process-group handling is `policy/spawn-adapters.rego`'s subject rather than the lander's
 // withdrawn: "a detached descendant cannot hold bats' output stream — fd 3 is closed beneath the program under test" a bats harness property — fd 3 is the runner's output stream, and the case asserted a detached descendant could not hold it open. There is no descendant and no bats
 // withdrawn: "a land killed mid-race takes its watchers with it — the trap reaps the races too" the predecessor's EXIT trap reaped its race subshells so a killed lander took them with it. Nothing is backgrounded, so the trap has no subject
-// carried: "a head whose LATEST required run is a skip has no answer, so the ready is fired" crates/batten/src/checks_green.rs kind:mechanism
-// carried: "a skip its own re-run superseded is an answer, so nothing buys a second run" crates/batten/src/checks_green.rs kind:mechanism
+// carried: "a head whose LATEST required run is a skip has no answer, so the ready is fired" crates/batten-base/src/checks_green.rs kind:mechanism
+// carried: "a skip its own re-run superseded is an answer, so nothing buys a second run" crates/batten-base/src/checks_green.rs kind:mechanism
 // carried: "a run main moved under is CANCELLED, not left to bill for an answer nobody reads" crates/batten/src/land.rs kind:mechanism
 // carried: "a lap that CI answered cancels nothing — only a voided run is void" crates/batten/src/land.rs kind:mechanism
 // carried: "a waiter linearizes onto the HOLDER's head, not onto the main it is replacing" crates/batten/src/lib.rs kind:mechanism
@@ -160,11 +201,11 @@
 // carried: "A CONFLICTING SPECULATION FALLS BACK — it is information, not a stop" crates/batten/src/lib.rs kind:mechanism
 // carried: "THE BET CANNOT BE PUSHED WHEN IT LOSES: a stale speculation is unwound first" crates/batten/src/lib.rs kind:mechanism
 // carried: "an unwind the tree refuses is a stop, not a lap onto an unknown HEAD" crates/batten/src/lib.rs kind:mechanism
-// carried: "THE SECOND MATRIX: an admitted successor readies and pushes without the lease" crates/batten/src/lease.rs kind:mechanism
+// carried: "THE SECOND MATRIX: an admitted successor readies and pushes without the lease" crates/batten-core/src/lease.rs kind:mechanism
 // carried: "a verify failure on a SPECULATIVE tree names the borrowed base" crates/batten/src/lib.rs kind:mechanism
 // carried: "a verify failure with NO speculation still gets the original advice" crates/batten/src/lib.rs kind:mechanism
-// carried: "A WAITER THAT IS NOT ADMITTED STAYS IN DRAFT — this is what bounds the cost" crates/batten/src/lease.rs kind:mechanism
-// carried: "the successor reserves only once, however many laps it waits" crates/batten/src/lease.rs kind:mechanism
+// carried: "A WAITER THAT IS NOT ADMITTED STAYS IN DRAFT — this is what bounds the cost" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "the successor reserves only once, however many laps it waits" crates/batten-core/src/lease.rs kind:mechanism
 // carried: "MAIN MOVING DURING THE WAIT: the winner laps rather than confirming a doomed head" crates/batten/src/land.rs kind:mechanism
 // carried: "a lap whose main did not move confirms and proceeds — the negative of the case above" crates/batten/src/land.rs kind:mechanism
 // carried: "the successor's run is bought ONCE, not re-pushed on every lap it waits" crates/batten/src/land.rs kind:mechanism
@@ -180,7 +221,7 @@
 // carried: "CLOUD-900: a run CI DECLINED abandons nothing — it is not a verdict" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-900: a provisioning transient abandons nothing — the jobs get re-run" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-900: a lap CI answered green abandons nothing" crates/batten/src/land.rs kind:mechanism
-// carried: "CLOUD-483: EMPTY IS NOT UNANIMOUS — no records is red, not absorbed" crates/batten/src/checks_green.rs kind:mechanism
+// carried: "CLOUD-483: EMPTY IS NOT UNANIMOUS — no records is red, not absorbed" crates/batten-base/src/checks_green.rs kind:mechanism
 // carried: "CLOUD-483: the retry budget is a COUNT, and exhausting it stops" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-483: a re-run the API refuses stops, naming the command" crates/batten/src/land.rs kind:mechanism
 // withdrawn: "CLOUD-383: a rendezvous that cannot be created stops, rather than guessing" a bash rendezvous — a FIFO the racing subshells synchronised on. The engine's race is two polls in one process and needs no rendezvous to create or fail to create
@@ -191,13 +232,13 @@
 // carried: "CLOUD-790: the landing makes the unsubscribe call itself, for THIS PR" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-790: a drop that could not happen does not stop the landing itself" crates/batten/src/land.rs kind:mechanism
 // carried: "CLOUD-518: a dropped subscription lets the landing proceed untouched" crates/batten/src/land.rs kind:mechanism
-// carried: "CLOUD-369 clause b1-neg — a holder whose CI answers RED admits nobody" crates/batten/src/lease.rs kind:mechanism
-// carried: "CLOUD-369 clause b1-neg — a holder whose CI has NOT ANSWERED admits nobody" crates/batten/src/lease.rs kind:mechanism
-// carried: "CLOUD-369 clause b1-neg — a holder whose CI COULD NOT BE READ admits nobody" crates/batten/src/lease.rs kind:mechanism
-// carried: "CLOUD-369 clause b1-neg — a lease naming no head admits nobody" crates/batten/src/lease.rs kind:mechanism
-// carried: "CLOUD-369 clause b1-pos — a GREEN holder still admits exactly one waiter" crates/batten/src/lease.rs kind:mechanism
-// carried: "CLOUD-369 clause e — a waiter whose base CONFLICTS is not admitted" crates/batten/src/lease.rs kind:mechanism
-// carried: "CLOUD-369 clause e — a waiter whose base APPLIES CLEANLY still is admitted" crates/batten/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause b1-neg — a holder whose CI answers RED admits nobody" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause b1-neg — a holder whose CI has NOT ANSWERED admits nobody" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause b1-neg — a holder whose CI COULD NOT BE READ admits nobody" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause b1-neg — a lease naming no head admits nobody" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause b1-pos — a GREEN holder still admits exactly one waiter" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause e — a waiter whose base CONFLICTS is not admitted" crates/batten-core/src/lease.rs kind:mechanism
+// carried: "CLOUD-369 clause e — a waiter whose base APPLIES CLEANLY still is admitted" crates/batten-core/src/lease.rs kind:mechanism
 // carried: "CLOUD-861: an ENOSPC during verify is reported as the environment, not as a defect to reproduce" crates/batten/src/land.rs kind:mechanism
 // carried: "an ordinary verify failure still says reproduce it locally" crates/batten/src/lib.rs kind:mechanism
 // carried: "CLOUD-862: a bet left by a dead run is adopted and unwound before anything is pushed" crates/batten/src/speculation.rs kind:mechanism
@@ -211,7 +252,8 @@
 use crate::common;
 
 use batten::exit::ExitCode;
-use batten::land::{self, Progress, Step, TapVerdict};
+use batten::land::{self, Progress, TapVerdict};
+use batten::pipeline::Step;
 use batten::pipeline::{COMMIT_POINT, Pipeline};
 
 /// **EVERY WAY A LAP CAN END, and the table is total.**
@@ -296,7 +338,8 @@ fn every_lap_ending_is_reachable_from_some_step_and_code() {
 ///
 /// The forge answered none of the first asks, so no reading was taken. Read as
 /// `Pending` it re-drafted a ready head and cancelled its runs on a forge nobody
-/// could read. The lap behaviour is unchanged: it still laps.
+/// could read. And it is a FAULT, named, never a wait outcome (CLOUD-2253 A2):
+/// the landing stops rather than lapping onto the same forge.
 #[test]
 fn an_unread_wait_neither_re_drafts_nor_cancels() {
     let seen = land::tap_verdict(&land::Waited::Unread);
@@ -318,8 +361,8 @@ fn an_unread_wait_neither_re_drafts_nor_cancels() {
     for basis in [land::Basis::Own, land::Basis::Borrowed] {
         assert_eq!(
             land::progress_of(Step::Wait, ExitCode::Internal, seen, basis),
-            Progress::Lap,
-            "the carve-out leaves lapping as it was ({basis:?})"
+            Progress::Stop,
+            "a forge fault stops the landing ({basis:?})"
         );
     }
 }
@@ -376,26 +419,6 @@ fn a_dead_end_wait_stops_the_lap_where_an_unanswered_one_laps() {
     }
 }
 
-/// **THE SHIPPED COMPOSITION LOADS, AND THE COMMIT POINT IS LAST.**
-///
-/// The lap's shape is a declared list now rather than an array literal, so the
-/// property the predecessor asserted by reading its own source is asserted over
-/// the object the driver actually walks.
-#[test]
-fn the_shipped_lap_validates_and_ends_at_the_commit_point() {
-    let shipped = Pipeline::default();
-    assert_eq!(
-        shipped.validate(),
-        Vec::new(),
-        "the composition this repository ships must load"
-    );
-    assert_eq!(
-        shipped.steps.last().map(|row| row.step),
-        Some(COMMIT_POINT),
-        "nothing may run after the irreversible step"
-    );
-}
-
 /// **THE LANDING'S OWN STOP IS STILL RECORDED, so a clean finish does not read
 /// as a container death.**
 ///
@@ -417,7 +440,7 @@ fn the_shipped_lap_validates_and_ends_at_the_commit_point() {
 #[test]
 fn the_landings_own_stop_note_is_still_declared() {
     let manifest =
-        std::fs::read_to_string("../../mise.toml").expect("read the consumer's manifest");
+        batten::fsio::stream::source_text("../../mise.toml").expect("read the consumer's manifest");
     let declared: Vec<&str> = manifest
         .lines()
         .filter(|line| line.trim_start().starts_with("LEASE_STOP_NOTE"))
@@ -521,8 +544,7 @@ reason = "dispatch the code-review skill"
         .base_commit()
         .build();
     std::fs::write(dir.join("lib.rs"), "fn a() {}\n").expect("the change");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "change"]);
+    crate::common::commit_all(&dir, "change");
     // nextest runs each case in its own process, so the move is this case's:
     // the receipt store is read from the working directory, as on a lap.
     std::env::set_current_dir(&dir).expect("enter the fixture");
@@ -530,7 +552,8 @@ reason = "dispatch the code-review skill"
     // one keeps the clock out of the assertion.
     let now = std::time::UNIX_EPOCH;
 
-    let owed = batten::land_ready_owes(&dir, now)
+    let cache = batten::loader::config::ParseCache::off();
+    let owed = batten::land_ready_owes(&cache, &dir, now)
         .expect("the authority resolves")
         .expect("an unreviewed change owes its review");
     assert_eq!(owed.rule(), "review ask missing");
@@ -542,22 +565,22 @@ reason = "dispatch the code-review skill"
 
     common::dispatch_skill(&dir, "code-review");
     assert!(
-        batten::land_ready_owes(&dir, now)
+        batten::land_ready_owes(&cache, &dir, now)
             .expect("the authority resolves")
             .is_none(),
         "a reviewed change owes the lap nothing"
     );
 }
 
-/// **ONLY A PUSH THAT BUYS A RUN OWES ITS REVIEWS** (CLOUD-2436).
+/// **A PUSH NEVER LANDS A NEW HEAD ON A READY PULL REQUEST** (CLOUD-1564).
 ///
-/// Through `land_push_owes`, the question the Push row's precheck asks: a whole
+/// Through `land_push_gate`, the question the Push row's precheck asks: a whole
 /// lap needs a forge this tier does not stand up, so the forge read is handed
-/// in. On `main` the lap's push asked nothing, so a new head on an
-/// already-ready pull request started CI with no review on file.
+/// in. A ready pull request at another head is redrafted, receipts on file or
+/// not; only a forge that could not say asks the ready's receipts.
 #[test]
-fn the_laps_push_is_refused_by_a_missing_review_receipt() {
-    let dir = common::Fixture::new("land-lap-push-receipt")
+fn the_laps_push_redrafts_a_ready_pull_request_at_another_head() {
+    let dir = common::Fixture::new("land-lap-push-redraft")
         .config(
             r#"version = 1
 
@@ -592,44 +615,51 @@ reason = "dispatch the code-review skill"
     std::env::set_current_dir(&dir).expect("enter the fixture");
     let now = std::time::UNIX_EPOCH;
     let local = "local-head";
-    let read = |draft: bool, head: &str| {
-        let head = head.to_owned();
-        move || {
-            Some(Some(batten::land::Readiness {
-                draft,
-                node: "PR_node".to_owned(),
-                head: head.clone(),
-            }))
-        }
+    let found = |draft: bool, head: &str| batten::PushRead::Found {
+        pr: "7".to_owned(),
+        readiness: batten::land::Readiness {
+            draft,
+            node: "PR_node".to_owned(),
+            head: head.to_owned(),
+        },
     };
-    let owes = |forge: &dyn Fn() -> Option<Option<batten::land::Readiness>>| {
-        batten::land_push_owes(&dir, now, Some(local), forge).expect("the authority resolves")
+    let cache = batten::loader::config::ParseCache::off();
+    let gate = |read: batten::PushRead| {
+        batten::land_push_gate(&cache, &dir, now, Some(local), read)
+            .expect("the authority resolves")
     };
+    let redrafts = |read: batten::PushRead| matches!(gate(read), batten::PushGate::Redraft { pr, node } if pr == "7" && node == "PR_node");
+    let goes = |read: batten::PushRead| matches!(gate(read), batten::PushGate::Go);
 
-    let refusal = owes(&read(false, "an-older-head"))
-        .expect("a new head on a ready pull request owes its review");
-    assert_eq!(refusal.rule(), "review ask missing");
     assert!(
-        owes(&|| None).is_some(),
-        "a forge that cannot say still asks"
+        redrafts(found(false, "an-older-head")),
+        "a new head on a ready pull request redrafts it first"
     );
     assert!(
-        owes(&read(true, "an-older-head")).is_none(),
+        goes(found(true, "an-older-head")),
         "a draft push buys no run"
     );
     assert!(
-        owes(&|| Some(None)).is_none(),
+        goes(batten::PushRead::NoPullRequest),
         "a branch with no pull request buys no run"
     );
     assert!(
-        owes(&read(false, local)).is_none(),
+        goes(found(false, local)),
         "a ready pull request already at this head buys nothing"
     );
+    match gate(batten::PushRead::Unreadable) {
+        batten::PushGate::Owed(owed) => assert_eq!(owed.rule(), "review ask missing"),
+        other => panic!("a forge that cannot say asks the receipts, got {other:?}"),
+    }
 
     common::dispatch_skill(&dir, "code-review");
     assert!(
-        owes(&read(false, "an-older-head")).is_none(),
-        "a reviewed head owes the push nothing"
+        redrafts(found(false, "an-older-head")),
+        "a receipt on file does not license a push onto a ready pull request"
+    );
+    assert!(
+        goes(batten::PushRead::Unreadable),
+        "an unreadable forge over a reviewed head owes nothing"
     );
 }
 
@@ -643,12 +673,12 @@ fn a_lap_refuses_to_run_from_the_trunk() {
     let dir = common::scratch("land-lap-from-trunk");
     common::init_repo(&dir);
 
-    let output = common::batten()
+    let output = crate::common::in_process()
         .arg("land")
         .arg("lap")
         .arg("main")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     let said = String::from_utf8_lossy(&output.stderr);
 
@@ -682,5 +712,1757 @@ fn land_names_checks_still_running_when_it_stops_red() {
     assert!(
         settled.contains("macos failure") && !settled.contains("still running"),
         "and with nothing running, nothing is said to be: {settled}"
+    );
+}
+
+/// The verdict a hold refuses under.
+const HELD: &str = "path write held";
+
+/// The committed `lap-tree-held` module, loaded once as the hook path loads it.
+fn lap_hold_module() -> &'static batten::policy::Bundle {
+    static BUNDLE: std::sync::OnceLock<batten::policy::Bundle> = std::sync::OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        common::scratch_state_root();
+        let row: batten::config_model::Rule =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": HELD,
+                "kind": "policy",
+                "scope": "mediated_call",
+                "module": "policy/lap-tree-held.rego",
+                "severity": "deny",
+            }))
+            .expect("the row the committed config declares");
+        batten::policy::load(
+            (
+                &std::sync::Arc::default(),
+                &batten_facts::unit_store::OnDisk,
+                &batten::fsio::files::Disk,
+            ),
+            &common::at_root("."),
+            &[row],
+            batten::policy::Vocabulary::EMPTY,
+            batten::policy::ModuleChecks::SkipOnHotPath,
+            None,
+        )
+        .expect("the module loads")
+        .remove(0)
+    })
+}
+
+/// A Claude Code `PreToolUse` of `tool` with `input`, made from `cwd`.
+fn call(cwd: &str, tool: &str, input: &batten_facts::json::Value) -> batten::hook::Envelope {
+    batten::hook::decode_value(
+        batten::config_model::Harness::ClaudeCode,
+        &batten_facts::json::json!({
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": tool,
+            "tool_input": input,
+        }),
+    )
+    .expect("the payload decodes")
+}
+
+/// A Bash call of `command` from `cwd`.
+fn shell(cwd: &str, command: &str) -> batten::hook::Envelope {
+    call(
+        cwd,
+        "Bash",
+        &batten_facts::json::json!({"command": command}),
+    )
+}
+
+/// Whether the committed module holds `envelope`, given the live lap's root
+/// `live` and the call's writes that land in it `held`: the module's own
+/// decision, over facts handed in, with no repository.
+fn module_holds(
+    envelope: &batten::hook::Envelope,
+    live: Option<&str>,
+    held: Option<&[batten_facts::json::Value]>,
+) -> bool {
+    let live = live.map(str::to_owned);
+    let stop = batten::stop::StopFacts::default();
+    let held = held.map(<[_]>::to_vec);
+    let facts = batten::hook::Facts::none(&stop).with_land_live(&live, &held);
+    let input = batten::hook::module_input(envelope, &facts).expect("the document");
+    match batten::policy::deny(lap_hold_module(), &input) {
+        batten::facts::Look::Is(violations) => {
+            violations.iter().any(|violation| violation.verdict == HELD)
+        }
+        _ => panic!("the module could not judge:\n{input}"),
+    }
+}
+
+/// The live lap's checkout every hold case below decides against.
+const LAP: Option<&str> = Some("/w/lap");
+
+/// **WHAT THE MODULE HOLDS, GIVEN A LIVE LAP** (CLOUD-2781, CLOUD-2832,
+/// 2026-12-05), where the engine PLACED the call's writes: exactly the writes
+/// it placed in the lap's checkout, and nothing with no lap live.
+#[test]
+fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
+    let write = call(
+        "/w/lap",
+        "Write",
+        &batten_facts::json::json!({"file_path": "/w/lap/x", "content": "x"}),
+    );
+    assert!(
+        module_holds(
+            &write,
+            LAP,
+            Some(&[batten_facts::json::json!({"path": "/w/lap/x"})])
+        ),
+        "a placed write into the lap's checkout is held"
+    );
+    assert!(
+        module_holds(
+            &shell("/w/lap", "git commit -m wip"),
+            LAP,
+            Some(&[batten_facts::json::json!({"git": "commit"})])
+        ),
+        "a placed head-moving git program is held"
+    );
+    assert!(
+        !module_holds(
+            &shell("/w/lap", "git status"),
+            LAP,
+            Some(&[batten_facts::json::json!({"git": "status"})])
+        ),
+        "a placed git program that moves nothing is not"
+    );
+    assert!(
+        !module_holds(&write, LAP, Some(&[])),
+        "a write placed in no lap's checkout is admitted"
+    );
+    assert!(
+        !module_holds(
+            &write,
+            None,
+            Some(&[batten_facts::json::json!({"path": "/w/lap/x"})])
+        ),
+        "with no lap live nothing is held"
+    );
+}
+
+/// Where no write could be PLACED, the call's own paths decide: a relative
+/// write target or an index-moving `git` call is held; a read or an fd
+/// duplication never is.
+///
+/// Measured on #1276 lap 6: `cat a 2>/dev/null` was refused, the raw token read
+/// as a relative target.
+#[test]
+fn an_unplaced_call_is_held_by_its_own_write_targets() {
+    for (command, holds) in [
+        ("echo x > out.txt", true),
+        ("echo x > /w/lap/out.txt", true),
+        ("git apply x.patch", true),
+        ("cat src/a.rs 2>/dev/null", false),
+        ("wc -l < src/a.rs", false),
+        ("echo x > /w/other/out.txt", false),
+        ("echo x 2>&1", false),
+    ] {
+        assert_eq!(
+            module_holds(&shell("/w/lap", command), LAP, None),
+            holds,
+            "unplaced `{command}`"
+        );
+    }
+    assert!(
+        module_holds(
+            &call(
+                "/w/lap",
+                "Write",
+                &batten_facts::json::json!({"file_path": "src/a.rs", "content": "x"})
+            ),
+            LAP,
+            None
+        ),
+        "an unplaced relative write is held"
+    );
+}
+
+/// No tracker or forge write is held while a lap runs, direct or mediated.
+///
+/// Measured on #1276: laps 6 and 10 were two tracker writes racing each other,
+/// not a write racing the lap.
+#[test]
+fn no_tracker_or_forge_write_is_held_while_a_lap_runs() {
+    let mediated = |server: &str, method: &str, arguments: &batten_facts::json::Value| {
+        format!("batten mcp call {server} {method} '{arguments}'")
+    };
+    let file = batten_facts::json::json!({"title": "t", "team": "CLOUD"});
+    let body = batten_facts::json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
+    let read = batten_facts::json::json!({"owner": "o", "repo": "r", "pullNumber": 1});
+    for (tool, arguments) in [
+        ("mcp__Linear__save_issue", &file),
+        ("mcp__github__update_pull_request", &body),
+        (
+            "mcp__Linear__save_issue",
+            &batten_facts::json::json!({"id": "CLOUD-1", "state": "Done"}),
+        ),
+        (
+            "mcp__Linear__save_comment",
+            &batten_facts::json::json!({"issueId": "CLOUD-1", "body": "x"}),
+        ),
+    ] {
+        assert!(
+            !module_holds(&call("/w/lap", tool, arguments), LAP, None),
+            "`{tool}` is admitted while a lap runs"
+        );
+    }
+    for command in [
+        mediated("Linear", "save_issue", &file),
+        mediated("github", "update_pull_request", &body),
+        mediated("github", "pull_request_read", &read),
+    ] {
+        assert!(
+            !module_holds(&shell("/w/lap", &command), LAP, None),
+            "`{command}` is admitted as the direct tool is"
+        );
+    }
+}
+
+/// The directories `command`, run from `start`, acts in.
+fn acting(start: &str, command: &str) -> Option<Vec<std::path::PathBuf>> {
+    batten::hook::acting_dirs(&shell(start, command), std::path::Path::new(start)).map(|dirs| {
+        // `..` FOLDED BY NAME: the hook resolves it on disk, and these paths
+        // name no disk.
+        dirs.iter()
+            .map(|dir| {
+                let mut folded = std::path::PathBuf::new();
+                for part in dir.components() {
+                    if part == std::path::Component::ParentDir {
+                        folded.pop();
+                    } else {
+                        folded.push(part);
+                    }
+                }
+                folded
+            })
+            .collect()
+    })
+}
+
+/// **EVERY PROGRAM IS PLACED IN THE DIRECTORY IT ACTS IN** (CLOUD-2789,
+/// CLOUD-3056): a git directory option, a `cd` (through a variable the same
+/// command assigned literally), a non-git program's own directory option, an
+/// absolute redirect target and a write tool's target each name where the call
+/// writes, and a call acting in several places names each. Where a `cd` cannot
+/// be placed — an unassigned variable, one assigned from an expansion or not
+/// handed on, a substitution — nothing is placed, so the judging root stands.
+///
+/// Measured on #1276: with a lap live in A, `git -C <B> commit` run from A was
+/// refused while the same commit after `cd <B>` passed.
+#[test]
+fn every_call_is_placed_in_the_directory_it_acts_in() {
+    let (a, b) = (std::path::Path::new("/w/a"), std::path::Path::new("/w/b"));
+    for command in [
+        "git -C /w/b commit -m wip",
+        "cd /w/b && git commit -m wip",
+        "git --git-dir=/w/b/.git --work-tree=/w/b commit -m wip",
+        "git -C /w -C b commit -m wip",
+        "git --git-dir=/w/b/.git commit -m wip",
+        "git --git-dir /w/b/.git commit -m wip",
+        "git -C ../b commit -m wip",
+        "git -C /w/b checkout -b scratch",
+        "S=/w/b && cd $S && git commit -qm work",
+        "S=/w/b && cd ${S} && git commit -qm work",
+        "make -C /w/b && git -C /w/b commit -m wip",
+        "make --directory=/w/b",
+        "cargo build --manifest-path /w/b/Cargo.toml",
+        "cargo --manifest-path=/w/b/Cargo.toml build",
+        "mise -C /w/b run build",
+        "mise --cd /w/b run build",
+        "mise --cd=/w/b run build",
+    ] {
+        let placed = acting("/w/a", command).unwrap_or_else(|| panic!("`{command}` is placed"));
+        assert!(
+            !placed.is_empty() && placed.iter().all(|dir| dir.starts_with(b)),
+            "`{command}` from A acts in B: {placed:?}"
+        );
+    }
+    // A REDIRECT WRITES WHERE IT POINTS, whatever directory its program runs
+    // in: `write_sites` answers which writes land where.
+    let sites = batten::hook::write_sites(&shell("/w/a", "echo x > /w/b/out.txt"), a)
+        .expect("a redirect is placed");
+    assert!(
+        !sites.is_empty() && sites.iter().all(|(_, at)| at.starts_with(b)),
+        "a redirect from A into B writes B: {sites:?}"
+    );
+    // AN ASSIGNMENT THAT ALSO REDIRECTS STILL WRITES its target: only a bare
+    // assignment is recorded and skipped.
+    let assigned = batten::hook::write_sites(&shell("/w/a", "S=1 > /w/b/out.txt"), a)
+        .expect("an assignment's redirect is placed");
+    assert!(
+        assigned.iter().any(|(_, at)| at.starts_with(b)),
+        "`S=1 > /w/b/out.txt` writes B: {assigned:?}"
+    );
+    // A GIT PROGRAM IS REPORTED BY ITS SUBCOMMAND, which is what the module
+    // judges as moving the head or the index.
+    let committed = batten::hook::write_sites(&shell("/w/a", "git -C /w/b commit -m wip"), a)
+        .expect("a git program is placed");
+    assert_eq!(
+        committed
+            .iter()
+            .map(|(subject, _)| subject.clone())
+            .collect::<Vec<_>>(),
+        vec![batten_facts::json::json!({"git": "commit"})],
+        "the program's subcommand: {committed:?}"
+    );
+    let written = batten::hook::acting_dirs(
+        &call(
+            "/w/a",
+            "Write",
+            &batten_facts::json::json!({"file_path": "/w/b/src/new.rs", "content": "x"}),
+        ),
+        a,
+    )
+    .expect("a write tool is placed");
+    assert!(
+        written.iter().all(|dir| dir.starts_with(b)),
+        "a write tool acts at its target: {written:?}"
+    );
+    for command in [
+        "git -C /w/b add -A && git commit -m wip",
+        "git -C /w/b add -A && git -C /w/a commit -m wip",
+    ] {
+        let placed = acting("/w/a", command).expect("placed");
+        assert!(
+            placed.iter().any(|dir| dir.starts_with(a))
+                && placed.iter().any(|dir| dir.starts_with(b)),
+            "`{command}` acts in both: {placed:?}"
+        );
+    }
+    for command in [
+        "cd $UNSET_CLOUD_3056 && git commit -qm work",
+        "S=$(pwd)/x && cd $S && git commit -qm work",
+        "S=/tmp | true; cd $S && git commit -qm work",
+        "cd \"$(mktemp -d)\" && git commit -m wip",
+    ] {
+        assert_eq!(
+            acting("/w/a", command),
+            None,
+            "`{command}` cannot be placed"
+        );
+    }
+}
+
+/// A checkout with a lap tree beside it, both written in process: the lap tree
+/// is a linked worktree of the checkout's store whose own git directory carries
+/// a `running` marker, which is all [`batten::lap_tree::holds`] reads. Answers
+/// the checkout and the lap tree.
+fn live_lap_bench(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let _ = common::scratch_state_root();
+    let root = common::scratch(name);
+    let (owner, lap) = (root.join("owner"), root.join("lap"));
+    quick_checkout(&owner);
+    let head =
+        batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &owner)
+            .expect("read HEAD");
+    let admin = owner.join(".git/worktrees/lap");
+    std::fs::create_dir_all(&admin).expect("the worktree's admin directory");
+    std::fs::create_dir_all(&lap).expect("the lap tree");
+    for (file, text) in [
+        ("HEAD", format!("{head}\n")),
+        ("commondir", String::from("../..\n")),
+        ("gitdir", format!("{}\n", lap.join(".git").display())),
+        (
+            batten::git::MARKER,
+            format!("running {head} {}\n", owner.display()),
+        ),
+    ] {
+        std::fs::write(admin.join(file), text).expect("an admin file");
+    }
+    std::fs::write(lap.join(".git"), format!("gitdir: {}\n", admin.display()))
+        .expect("the lap tree's link");
+    std::fs::write(lap.join("a.txt"), "a\n").expect("the lap tree's file");
+    (owner, lap)
+}
+
+/// Whether a write of `path`, made from `cwd` inside the gate of the lap whose
+/// pid is `ours` (if any), is held: the live-lap facts resolved as the hook
+/// resolves them ([`batten::land_live_at`]) and the committed module judging
+/// them.
+fn write_held(cwd: &std::path::Path, path: &std::path::Path, ours: Option<&str>) -> bool {
+    let envelope = call(
+        &cwd.to_string_lossy(),
+        "Write",
+        &batten_facts::json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
+    );
+    let (live, held) = batten::land_live_at(
+        &batten::loader::config::ParseCache::off(),
+        &envelope,
+        cwd,
+        ours,
+    );
+    module_holds(&envelope, live.as_deref(), held.as_deref())
+}
+
+/// **A LIVE LAP HOLDS ITS OWN TREE AND NOTHING ELSE** (CLOUD-2971, CLOUD-2789,
+/// CLOUD-2832): with the checkout's `land` lock held by a live pid, a write into
+/// the lap's tree is held from either checkout; a write into the checkout that
+/// started it, or into a clone nested inside the lap's directory, is not. A
+/// write already made, a call from the holder's own gate, and any call once the
+/// lock is released are never held.
+///
+/// Fails by: the hold keyed on the shared lock alone, so every write and commit
+/// in the owner checkout is refused for the whole lap.
+#[test]
+fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
+    let (owner, lap) = live_lap_bench("land-lap-held");
+    let nested = lap.join("nested-clone");
+    quick_checkout(&nested);
+    let git_dir =
+        batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &owner)
+            .expect("the checkout has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+    let into_lap = lap.join("x");
+    let answers = (
+        write_held(&lap, &into_lap, None),
+        write_held(&owner, &into_lap, None),
+        write_held(&lap, &owner.join("src/a.rs"), None),
+        write_held(&lap, &nested.join("x"), None),
+        write_held(&lap, &into_lap, Some(&pid)),
+        write_held(&lap, &into_lap, Some("1")),
+        {
+            let mut after = call(
+                &lap.to_string_lossy(),
+                "Write",
+                &batten_facts::json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
+            );
+            after.event = batten::config_model::Event::PostTool;
+            batten::land_live_at(
+                &batten::loader::config::ParseCache::off(),
+                &after,
+                &lap,
+                None,
+            )
+            .0
+            .is_some()
+        },
+    );
+    batten::task::singleton_release(&git_dir, "land");
+    let released = write_held(&lap, &into_lap, None);
+    assert_eq!(
+        answers,
+        (true, true, false, false, false, true, false),
+        "held: into the lap, from the lap and from the checkout; not: into the \
+         checkout, into a nested clone, from the holder's own gate; held from \
+         another lap's gate; a write already made reads no lap"
+    );
+    assert!(!released, "nothing is held once the lap has ended");
+}
+
+/// **THE HOOK HOLDS A WRITE INTO A LIVE LAP'S TREE, END TO END** (CLOUD-2781):
+/// the one case through the whole decision (`batten adjudicate`, in process),
+/// where the hook reads liveness only for a call some registered module judges.
+/// The deciders' own cases above prove what is held; this proves the hook asks.
+///
+/// Fails by: the live-lap read skipped where the module IS registered, so no
+/// write is ever held.
+#[test]
+fn the_hook_holds_a_write_into_a_live_laps_tree() {
+    let (owner, lap) = live_lap_bench("land-lap-held-hook");
+    let module = batten::fsio::stream::source_text(common::at_root("policy/lap-tree-held.rego"))
+        .expect("the module is readable");
+    std::fs::create_dir_all(lap.join("policy")).expect("the policy directory");
+    std::fs::write(lap.join("policy/lap-tree-held.rego"), module).expect("the module");
+    std::fs::write(
+        lap.join("batten.toml"),
+        "version = 1\n\n[[rule]]\nid = \"path write held\"\nkind = \"policy\"\n\
+         scope = \"mediated_call\"\nmodule = \"policy/lap-tree-held.rego\"\n\
+         severity = \"deny\"\n",
+    )
+    .expect("the config");
+    let git_dir =
+        batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &owner)
+            .expect("the checkout has a git dir");
+    let pid = std::process::id().to_string();
+    assert!(matches!(
+        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
+    ));
+    let payload = batten_facts::json::json!({
+        "hook_event_name": "PreToolUse",
+        "cwd": lap.to_string_lossy(),
+        "tool_name": "Write",
+        "tool_input": {"file_path": lap.join("x").to_string_lossy(), "content": "x"},
+    })
+    .to_string();
+    let (code, _, err) = common::adjudicate_as(&lap, &["--harness", "exit-code"], &payload);
+    batten::task::singleton_release(&git_dir, "land");
+    assert_eq!(code, Some(2), "the write is refused: {err}");
+    assert!(err.contains(HELD), "under `{HELD}`: {err}");
+}
+
+/// A forge read naming one pull request, `draft` or ready, at `head`.
+fn entry_found(draft: bool, head: &str) -> batten::PushRead {
+    batten::PushRead::Found {
+        pr: String::from("1"),
+        readiness: land::Readiness {
+            draft,
+            node: String::from("node"),
+            head: head.to_owned(),
+        },
+    }
+}
+
+/// **EVERY COMMIT IS ON THE REMOTE BEFORE ANY LAP VERIFIES** (CLOUD-1353).
+///
+/// Through `land_entry_push`, the decision a landing takes at entry: the push
+/// needs a smart-HTTP remote for a whole lap, which this tier does not stand up,
+/// so the forge read is handed in. A missing call in `run_land_lap` passes this.
+///
+/// Fails by: `entry-push-skips-a-draft`, which skips a draft at another head.
+#[test]
+fn a_landing_pushes_its_own_commits_before_any_lap_verifies() {
+    use batten::{EntryPush, PushRead, land_entry_push};
+    let local = Some("local-head");
+    let decide = |read: &PushRead| land_entry_push(false, local, read, || false);
+
+    assert_eq!(
+        decide(&entry_found(true, "an-older-head")),
+        EntryPush::Push,
+        "a draft behind this clone is pushed: its jobs are draft-gated"
+    );
+    assert_eq!(
+        decide(&PushRead::NoPullRequest),
+        EntryPush::Push,
+        "no pull request, no run"
+    );
+    for (read, why) in [
+        (
+            entry_found(true, "local-head"),
+            "a draft already at this head",
+        ),
+        (
+            entry_found(false, "an-older-head"),
+            "a ready pull request would buy a run",
+        ),
+        (
+            entry_found(false, "local-head"),
+            "a ready pull request already at this head",
+        ),
+        (PushRead::Unreadable, "a forge that could not say"),
+    ] {
+        assert!(
+            matches!(decide(&read), EntryPush::Skip(_)),
+            "{why} is not pushed at entry"
+        );
+    }
+    assert!(
+        matches!(
+            land_entry_push(true, local, &entry_found(true, "an-older-head"), || false),
+            EntryPush::Skip(_)
+        ),
+        "a recorded speculation may carry another branch's commits"
+    );
+    assert!(
+        matches!(
+            land_entry_push(false, local, &entry_found(true, "an-older-head"), || true),
+            EntryPush::Skip(_)
+        ),
+        "another clone landing this branch keeps its head"
+    );
+}
+
+/// The live facts a stop reads, for a lap that holds the lease on a ready pull
+/// request.
+fn held_ready(seen: Option<TapVerdict>, head: &str) -> land::StopFacts {
+    land::StopFacts {
+        seen,
+        live_head: Some(head.to_owned()),
+        tap: land::Tap {
+            landed: false,
+            singleton_held: true,
+            is_draft: Some(false),
+            verdict: seen,
+        },
+    }
+}
+
+/// **A RED WAIT CANCELS NOTHING, THEN RE-DRAFTS, THEN HANDS THE LEASE BACK**
+/// (CLOUD-2996), the three acts in the order the `Wait` row's `on_stop`
+/// declares: the cancel skipped with its reason printed, the re-draft, the
+/// hand-back last.
+#[test]
+fn a_red_wait_cancels_nothing_then_redrafts_then_hands_back_the_lease() {
+    let shipped = Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION);
+    let own = shipped.on_stop(Some(Step::Wait));
+    let acts = land::stop_plan(own, &[], &held_ready(Some(TapVerdict::Red), "a1"));
+    assert_eq!(
+        acts,
+        vec![
+            land::StopAct::CancelSkippedRed,
+            land::StopAct::Redraft,
+            land::StopAct::HandBackLease,
+        ]
+    );
+    assert!(
+        acts[0]
+            .line()
+            .is_some_and(|line| line.starts_with("land: cancel skipped — the head is red")),
+        "the skip says why: {:?}",
+        acts[0].line()
+    );
+    assert!(
+        acts.iter()
+            .filter_map(land::StopAct::line)
+            .all(|line| !line.contains("undo")),
+        "the stop's lines lose the word undo"
+    );
+}
+
+/// **AN UNCONFIRMED LANDING CARRIES ITS OWED STEPS INTO THE NEXT LEASE-ONLY
+/// STOP** (CLOUD-2996). The first lap's landing was answered `Unconfirmed`
+/// after a green wait, so it carried the `FastForward` row's stop under its
+/// head and verdict. The next lap stops after `Lease`, and the merge re-read
+/// says not merged: the stop cancels the FIRST lap's head from the record,
+/// prints no re-draft (the carried verdict is `Green`; this lap took no
+/// reading), and hands the lease back once.
+#[test]
+fn an_unconfirmed_landing_carries_its_owed_steps_into_the_next_lease_only_stop() {
+    let pipeline = Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION);
+    let carry = land::Carry {
+        sha: String::from("f1rst"),
+        verdict: Some(TapVerdict::Green),
+        steps: pipeline.on_stop(Some(COMMIT_POINT)).to_vec(),
+    };
+    let record = vec![String::from("push landed f1rst x"), carry.line()];
+    let open = land::open_carries(&record);
+    assert_eq!(
+        open,
+        vec![carry.clone()],
+        "the record round-trips the carry"
+    );
+
+    assert_eq!(
+        land::carry_fate(&batten::fast_forward::Merged::No),
+        land::CarryFate::Run,
+        "not merged runs the carried stop"
+    );
+    let own = pipeline.on_stop(Some(Step::Lease));
+    let acts = land::stop_plan(own, &open, &held_ready(None, "s3cond"));
+    assert_eq!(
+        acts,
+        vec![
+            land::StopAct::Cancel(String::from("f1rst")),
+            land::StopAct::RedraftDeclined,
+            land::StopAct::HandBackLease,
+        ],
+        "the first lap's head is cancelled, nothing re-drafts, the lease goes back once"
+    );
+
+    let mut spent = record;
+    spent.push(carry.spent_line());
+    assert!(
+        land::open_carries(&spent).is_empty(),
+        "and the carry is spent once run"
+    );
+}
+
+/// **AN UNREAD MERGE STATE RUNS NO CARRIED STEP** (CLOUD-2996 Q1): a carried
+/// cancel aimed at a head that may already be trunk's tip is not run on a
+/// could-not-look, and the carry stays open for the next stop. A merge that
+/// did happen retires it instead.
+#[test]
+fn an_unread_merge_state_runs_no_carried_step() {
+    let carry = land::Carry {
+        sha: String::from("f1rst"),
+        verdict: Some(TapVerdict::Green),
+        steps: vec![Step::CancelRuns, Step::Redraft, Step::HandBackLease],
+    };
+    let record = vec![carry.line()];
+    assert_eq!(
+        land::carry_fate(&batten::fast_forward::Merged::Unreadable(502)),
+        land::CarryFate::Keep
+    );
+    // KEEP means the stop runs its own list alone: no cancel line for the
+    // carried head.
+    let shipped = Pipeline::shipped(batten::preset_catalog::LANDING_COMPOSITION);
+    let own = shipped.on_stop(Some(Step::Lease));
+    let acts = land::stop_plan(own, &[], &held_ready(None, "s3cond"));
+    assert!(
+        !acts
+            .iter()
+            .any(|act| matches!(act, land::StopAct::Cancel(_))),
+        "{acts:?}"
+    );
+    assert_eq!(
+        land::open_carries(&record),
+        vec![carry],
+        "and the carry is still open"
+    );
+    assert_eq!(
+        land::carry_fate(&batten::fast_forward::Merged::Yes),
+        land::CarryFate::Retire
+    );
+}
+
+// ---- CLOUD-2971: the lap runs in its own worktree at a frozen commit ----
+
+/// A checkout on `work` one commit past a base `origin/main` has moved on from,
+/// with an untracked file and an unstaged edit, so a replay that wrote the
+/// checkout would show in every field [`checkout_snapshot`] takes.
+fn lap_fixture(name: &str) -> (std::path::PathBuf, String) {
+    let (dir, tip, _) = quick_lap_fixture(name);
+    (dir, tip)
+}
+
+/// Every byte §2 compares: HEAD, the branch ref, the index, and each file.
+fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut taken = vec![
+        (
+            String::from("HEAD"),
+            batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
+                .expect("read HEAD")
+                .into_bytes(),
+        ),
+        (
+            String::from("refs/heads/work"),
+            batten::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                dir,
+                "refs/heads/work",
+            )
+            .expect("read the branch")
+            .unwrap_or_default()
+            .into_bytes(),
+        ),
+        (
+            String::from(".git/index"),
+            batten::fsio::stream::source_bytes(dir.join(".git/index")).expect("read the index"),
+        ),
+    ];
+    for file in ["tracked.txt", "work.txt", "untracked.txt", "trunk.txt"] {
+        taken.push((
+            file.to_owned(),
+            batten::fsio::stream::source_bytes(dir.join(file))
+                .unwrap_or_else(|_| b"<absent>".to_vec()),
+        ));
+    }
+    taken
+}
+
+/// The lap fixture, in process (CLOUD-2904's trophy): `work` checked out at a
+/// work commit on `base`, `origin/main` at a trunk commit on the same base, a
+/// tracked file edited and an untracked one. Answers the checkout, the work tip
+/// and the trunk.
+fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
+    let _ = common::scratch_state_root();
+    let dir = common::scratch(name);
+    if let Some(template) = lap_fixture_template() {
+        common::copy_tree(template, &dir);
+    } else {
+        write_lap_fixture(&dir);
+    }
+    // THE FIXTURE'S REFS ARE LOOSE FILES IT WROTE ITSELF: read as text, not
+    // through an open, which cost more than the copy.
+    let read = |reference: &str| {
+        batten::fsio::stream::source_text(dir.join(".git").join(reference))
+            .expect("the ref exists")
+            .trim()
+            .to_owned()
+    };
+    let (tip, trunk) = (read("refs/heads/work"), read("refs/remotes/origin/main"));
+    (dir, tip, trunk)
+}
+
+/// The lap fixture's shape, versioned: a change to [`write_lap_fixture`] bumps
+/// it, so no case copies a template an older shape published.
+const LAP_FIXTURE: &str = "lap-fixture-v1";
+
+/// The lap fixture, built once per target directory and copied into each case
+/// (CLOUD-2904's trophy): building it is three commits and four objects through
+/// gix, 73% of a one-provision case's instructions; copying it is a dozen small
+/// files. Published by rename from a per-process staging directory, as
+/// `common::git_init_template` is; `None` where this process could not
+/// establish it, so the case builds its own.
+fn lap_fixture_template() -> Option<&'static std::path::Path> {
+    static TEMPLATE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| {
+            // BESIDE THE POLICY CACHE, NOT IN THE RUN SCRATCH: `target_tmp` is
+            // this process's own directory, so a template there was rebuilt by
+            // every case, and the run reaper collects whatever else sits in
+            // the scratch parent.
+            let root = common::scratch_parent()
+                .parent()
+                .map(std::path::Path::to_path_buf)?;
+            let published = root.join(LAP_FIXTURE);
+            if !common::is_template(&published.join(".git")) {
+                let staging = root.join(format!("{LAP_FIXTURE}.staging-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&staging);
+                write_lap_fixture(&staging);
+                // A LOST RACE LEAVES THE WINNER'S COPY; any other failure leaves
+                // none, and the check below answers which.
+                let _ = std::fs::rename(&staging, &published);
+                let _ = std::fs::remove_dir_all(&staging);
+            }
+            // A READ IS A USE THE DISK COLLECTOR CANNOT SEE: date it as used now
+            // (`common`'s `mark_in_use`, #1276).
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(published.join(".git/HEAD"))
+                .and_then(|head| head.set_modified(std::time::SystemTime::now()));
+            common::is_template(&published.join(".git")).then_some(published)
+        })
+        .as_deref()
+}
+
+/// Write the lap fixture into `dir`: `work` checked out at a work commit on
+/// `base`, `origin/main` at a trunk commit on the same base, a tracked file
+/// edited and an untracked one.
+fn write_lap_fixture(dir: &std::path::Path) {
+    // A HAND-WRITTEN `.git` AND ONE HANDLE: `gix::init` and a reopen per commit
+    // were 6 of a case's 8 ms (CLOUD-2904's trophy).
+    let git = dir.join(".git");
+    for sub in ["objects", "refs/heads", "refs/remotes/origin"] {
+        std::fs::create_dir_all(git.join(sub)).expect("the git directory");
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/work\n").expect("HEAD on work");
+    std::fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\
+         [user]\n\tname = lap\n\temail = lap@localhost\n",
+    )
+    .expect("the config, with a committer as a replay needs");
+    let repo = gix::open(dir).expect("open the fixture");
+    let blob = |text: &str| repo.write_blob(text).expect("a blob").detach();
+    let tree = |files: &[(&str, gix::ObjectId)]| {
+        let entries = files
+            .iter()
+            .map(|(path, id)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: (*path).into(),
+                oid: *id,
+            })
+            .collect();
+        repo.write_object(gix::objs::Tree { entries })
+            .expect("a tree")
+            .detach()
+    };
+    let commit =
+        |reference: &str, message: &str, at: gix::ObjectId, parents: Vec<gix::ObjectId>| {
+            repo.commit(reference, message, at, parents)
+                .expect("a commit")
+                .detach()
+        };
+    let tracked = blob("base\n");
+    let base_tree = tree(&[("tracked.txt", tracked)]);
+    let base = commit("refs/heads/work", "base", base_tree, Vec::new());
+    let trunk_tree = tree(&[("tracked.txt", tracked), ("trunk.txt", blob("trunk\n"))]);
+    let trunk = commit("refs/remotes/origin/main", "trunk", trunk_tree, vec![base]);
+    let work_tree = tree(&[("tracked.txt", tracked), ("work.txt", blob("work\n"))]);
+    let tip = commit("refs/heads/work", "work", work_tree, vec![base]);
+    repo.index_from_tree(&work_tree)
+        .expect("the index")
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
+        .expect("write the index");
+    std::fs::write(dir.join("work.txt"), "work\n").expect("the work file");
+    std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
+    std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
+    let _ = (tip, trunk);
+}
+
+/// The lap fixture's base commit: the work tip's parent.
+fn base_of(dir: &std::path::Path) -> String {
+    gix::open(dir)
+        .expect("open the fixture")
+        .rev_parse_single("HEAD~1")
+        .expect("the base")
+        .to_string()
+}
+
+/// A checkout of its own at `dir`, written in process: one commit holding
+/// `a.txt` on `main`, checked out. What the hold cases need of a repository
+/// beside or inside the lap's: that it is a separate checkout.
+fn quick_checkout(dir: &std::path::Path) {
+    let git = dir.join(".git");
+    for sub in ["objects", "refs/heads"] {
+        std::fs::create_dir_all(git.join(sub)).expect("the git directory");
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD on main");
+    std::fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+    )
+    .expect("the config");
+    let repo = gix::open(dir).expect("open the checkout");
+    let blob = repo.write_blob("a\n").expect("a blob").detach();
+    let tree = repo
+        .write_object(gix::objs::Tree {
+            entries: vec![gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: "a.txt".into(),
+                oid: blob,
+            }],
+        })
+        .expect("a tree")
+        .detach();
+    repo.commit("refs/heads/main", "base", tree, Vec::<gix::ObjectId>::new())
+        .expect("a commit");
+    std::fs::write(dir.join("a.txt"), "a\n").expect("the file");
+}
+
+/// **A LAP TREE IS REUSED ONLY GREEN, LINKED AND CLEAN** (CLOUD-2971):
+/// `lap_tree::reusable`, the decision `provision` takes before it touches the
+/// tree. A red, killed or unmarked tree, a directory that is not a linked
+/// worktree, an edit left in it, or a dirty read that failed: each is relinked.
+///
+/// Fails by: a green worktree with an edit in it reused, so the lap judges a
+/// tree no commit holds; or a green one relinked, rewriting cargo's
+/// fingerprints.
+#[test]
+fn a_lap_tree_is_reused_only_green_linked_and_clean() {
+    let marker = |state: &str| batten::git::Marker {
+        state: state.to_owned(),
+        commit: String::from("c"),
+        owner: std::path::PathBuf::from("/w/owner"),
+    };
+    let (green, running) = (marker("green"), marker("running"));
+    let reusable = batten::lap_tree::reusable;
+    assert!(
+        reusable(Some(&green), true, Some(0)),
+        "green, linked, clean"
+    );
+    for (marker, linked, dirty, why) in [
+        (Some(&running), true, Some(0), "a running tree"),
+        (None, true, Some(0), "an unmarked tree"),
+        (Some(&green), false, Some(0), "not a linked worktree"),
+        (Some(&green), true, Some(1), "an edit left in it"),
+        (Some(&green), true, None, "a dirty read that failed"),
+    ] {
+        assert!(!reusable(marker, linked, dirty), "{why} is relinked");
+    }
+}
+
+/// **A DROPPED GUARD REMOVES ONLY A TREE STILL ITS OWN** (CLOUD-3126):
+/// `lap_tree::abandons`. The entry push's early guard, dropped after lap 1
+/// relinked the tree at the same path at another commit, leaves it: the marker
+/// names lap 1's commit, not the guard's.
+///
+/// Fails by: the early guard removing lap 1's relinked tree, which then answers
+/// "is not a git repository" (the `still_ours` check, `b69113b17`).
+#[test]
+fn a_dropped_guard_removes_only_a_tree_still_its_own() {
+    let abandons = batten::lap_tree::abandons;
+    assert!(
+        abandons(false, Some("a"), Some("a")),
+        "its own red tree goes"
+    );
+    assert!(
+        !abandons(false, Some("b"), Some("a")),
+        "a tree another lap re-provisioned stays"
+    );
+    assert!(
+        !abandons(false, None, Some("a")),
+        "an unmarked tree is not its own"
+    );
+    assert!(
+        !abandons(true, Some("a"), Some("a")),
+        "a green tree is kept"
+    );
+}
+
+/// `dir`'s lap tree written by hand at the path and id `lap_tree::of` names, as
+/// a lap left it: checked out at `commit` with a matching index, its marker
+/// `state` at `commit`. What a provision finds there decides whether it reuses
+/// or relinks, so a case reaches that branch with ONE provision, or none.
+fn hand_lap_tree(dir: &std::path::Path, state: &str, commit: &str) -> batten::lap_tree::LapTree {
+    let tree = batten::lap_tree::of(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("the lap tree's place");
+    let admin = tree.common.join("worktrees").join(&tree.id);
+    std::fs::create_dir_all(&admin).expect("the tree's admin directory");
+    std::fs::create_dir_all(&tree.dir).expect("the tree");
+    for (file, text) in [
+        ("HEAD", format!("{commit}\n")),
+        ("commondir", String::from("../..\n")),
+        ("gitdir", format!("{}\n", tree.dir.join(".git").display())),
+        (
+            batten::git::MARKER,
+            format!("{state} {commit} {}\n", dir.display()),
+        ),
+    ] {
+        std::fs::write(admin.join(file), text).expect("an admin file");
+    }
+    std::fs::write(
+        tree.dir.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .expect("the tree's link");
+    let repo = gix::open(&tree.dir).expect("open the hand-written tree");
+    let at = repo
+        .rev_parse_single(commit)
+        .expect("the commit")
+        .object()
+        .expect("its object")
+        .peel_to_tree()
+        .expect("its tree");
+    for entry in at.iter() {
+        let entry = entry.expect("a tree entry");
+        let blob = repo.find_object(entry.oid()).expect("the blob");
+        std::fs::write(tree.dir.join(entry.filename().to_string()), &blob.data)
+            .expect("check the file out");
+    }
+    repo.index_from_tree(&at.id)
+        .expect("the index")
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
+        .expect("write the index");
+    tree
+}
+
+/// **A LINK REFUSES A BAD ID OR A TREE ALREADY THERE** (CLOUD-2971):
+/// `gitwrite::link_detached`'s guards, each condition alone. An id that is not
+/// one path segment (empty, holding a `/`, `.` or `..`) would write the admin
+/// entry outside `worktrees/`; an existing directory or admin entry would be
+/// written over. Each refuses before the store is opened, so no repository is
+/// needed.
+///
+/// Fails by: any one condition dropped from either guard.
+#[test]
+fn a_link_refuses_a_bad_id_or_a_tree_already_there() {
+    let root = common::scratch("land-lap-link-guards");
+    let common = root.join("common");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let link = |dir: &std::path::Path, id: &str| {
+        batten::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            dir,
+            commit,
+            id,
+        )
+        .is_err()
+    };
+    for id in ["", "a/b", ".", ".."] {
+        assert!(link(&root.join("tree"), id), "the id {id:?} is refused");
+    }
+    let existing = root.join("existing");
+    std::fs::create_dir_all(&existing).expect("an existing directory");
+    assert!(link(&existing, "fresh"), "an existing directory is refused");
+    std::fs::create_dir_all(common.join("worktrees/taken")).expect("an existing admin entry");
+    assert!(
+        link(&root.join("absent"), "taken"),
+        "an existing admin entry is refused"
+    );
+    assert!(
+        !root.join("absent").exists(),
+        "a refused link writes nothing"
+    );
+}
+
+/// **A LAP TREE RELINKED OVER A RUNNING ONE OPENS** (CLOUD-3126). The entry
+/// push provisions the tree at the local head; lap 1 provisions it again at
+/// the head the push produced, finds it `RUNNING`, and removes and relinks it
+/// at the same path. The replay's first question of it, whether it is shallow,
+/// answered "is not a git repository" on every lap after an entry push.
+///
+/// // PROCESS-BOUNDARY: a worktree relink is filesystem work no pure decision
+/// holds. ONE provision: the `RUNNING` tree it relinks over is written by hand
+/// at the path and id `lap_tree::of` names. Which tree a dropped guard may
+/// remove is `a_dropped_guard_removes_only_a_tree_still_its_own`.
+///
+/// Fails by: the relink leaving a tree the replay cannot open, or one at
+/// another commit or path.
+#[test]
+fn a_tree_relinked_over_a_running_one_opens() {
+    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-relinked");
+    let tree = hand_lap_tree(&dir, "running", &tip);
+    // THE RUNNING TREE CARRIES AN EDIT the relink must not keep.
+    std::fs::write(tree.dir.join("tracked.txt"), "left behind\n").expect("dirty it");
+    let opened = batten::git::opens_in_this_process();
+    let (relinked, provisioned) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &trunk,
+    )
+    .expect("provision over the running tree");
+    // ONE OPEN PER PROVISION (CLOUD-2904): the linked tree's, which checks the
+    // commit out. The store's common directory and the commit's id are read
+    // without one.
+    assert_eq!(
+        batten::git::opens_in_this_process() - opened,
+        1,
+        "a relink opens the repository once"
+    );
+    assert_eq!(
+        provisioned,
+        batten::lap_tree::Provisioned::Linked,
+        "relinked"
+    );
+    assert_eq!(relinked.dir, tree.dir, "the same tree, relinked");
+    let opened = batten::git::shallow(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &relinked.dir,
+    );
+    assert!(
+        matches!(opened, Ok(false)),
+        "the relinked tree opens as a complete clone: {opened:?}"
+    );
+    assert_eq!(
+        batten::git::head_commit(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &relinked.dir
+        )
+        .expect("its head reads"),
+        trunk,
+        "the relinked tree is at the commit asked for"
+    );
+    assert_eq!(
+        batten::fsio::stream::source_text(relinked.dir.join("tracked.txt")).expect("read"),
+        "base\n",
+        "the relink checks out the commit, not what the old tree held"
+    );
+}
+
+/// A TREE A POWER LOSS LEFT HALF-WRITTEN STILL RELINKS (CLOUD-3126). The lap
+/// tree's admin files and marker are written without `fsync`, because
+/// provisioning is crash-only: a power loss can leave a marker that still reads
+/// GREEN over an admin `HEAD` that is empty. The next provision must not reuse
+/// that tree; it removes it and links a fresh one.
+///
+/// Fails by: a GREEN marker over a broken tree read as reusable, so the move
+/// fails and no lap starts.
+#[test]
+fn a_tree_left_torn_by_a_power_loss_still_relinks() {
+    let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-torn");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("the first tree");
+    tree.mark(batten::lap_tree::GREEN, &tip)
+        .expect("a green marker");
+    std::fs::write(tree.admin().join("HEAD"), "").expect("tear the admin HEAD");
+    let (again, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &trunk,
+    )
+    .expect("provision over the tear");
+    let opened = batten::git::shallow(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &again.dir,
+    );
+    assert!(
+        matches!(opened, Ok(false)),
+        "the relinked tree opens as a complete clone: {opened:?}"
+    );
+    assert_eq!(
+        batten::git::head_commit(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &again.dir
+        )
+        .expect("its head reads"),
+        trunk,
+        "the relinked tree is at the commit asked for"
+    );
+}
+
+/// Fails by: a replay or a gate that writes the checkout, or a red or killed
+/// lap whose worktree the checkout still sees (CLOUD-2971).
+#[test]
+fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
+    let (dir, tip) = lap_fixture("land-lap-tree-identical");
+    let before = checkout_snapshot(&dir);
+    // RED: the replay onto the moved trunk, then a refusing gate.
+    {
+        let (tree, _) = batten::lap_tree::provision(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &dir,
+            &tip,
+        )
+        .expect("provision");
+        let abandon = batten::lap_tree::Abandon::new(tree);
+        let at = &abandon.tree().dir;
+        let replayed = land::replay_onto(
+            &batten::loader::config::ParseCache::off(),
+            at,
+            "refs/remotes/origin/main",
+            "work",
+            &[],
+        )
+        .expect("replay");
+        assert!(
+            matches!(replayed, land::Replay::Replayed { .. }),
+            "{replayed:?}"
+        );
+        let red = vec![
+            String::from("sh"),
+            String::from("-c"),
+            String::from("exit 1"),
+        ];
+        let verified = land::verify(
+            (&batten::loader::config::ParseCache::off(), "work"),
+            (&batten::mutate::schema::RunSuite::default(), at),
+            &red,
+            &[],
+            &[],
+            &batten::exec::Boundary::Group,
+            None,
+        )
+        .expect("gate");
+        assert!(
+            matches!(verified, land::Verified::Refused { .. }),
+            "{verified:?}"
+        );
+    }
+    assert_eq!(
+        checkout_snapshot(&dir),
+        before,
+        "a red lap left the checkout as it was"
+    );
+    // KILLED: the guard never runs.
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
+    land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &tree.dir,
+        "refs/remotes/origin/main",
+        "work",
+        &[],
+    )
+    .expect("replay");
+    std::mem::forget(batten::lap_tree::Abandon::new(tree));
+    assert_eq!(
+        checkout_snapshot(&dir),
+        before,
+        "a killed lap left the checkout as it was"
+    );
+}
+
+/// Fails by: the gate run from the checkout, at any commit but the frozen
+/// one, or building into the worktree a removal would delete (CLOUD-2971).
+#[test]
+fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
+    let (dir, tip) = lap_fixture("land-lap-tree-gate");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let at = abandon.tree().dir.clone();
+    land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &at,
+        "refs/remotes/origin/main",
+        "work",
+        &[],
+    )
+    .expect("replay");
+    let frozen =
+        batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &at)
+            .expect("the frozen head");
+    let out = dir.with_extension("gate-saw");
+    let gate = vec![
+        String::from("sh"),
+        String::from("-c"),
+        format!(
+            "{{ pwd -P; git rev-parse HEAD; echo \"$CARGO_TARGET_DIR\"; echo \"$BATTEN_LAP_BRANCH\"; }} > {}",
+            out.display()
+        ),
+    ];
+    let verified = land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::mutate::schema::RunSuite::default(), &at),
+        &gate,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("gate");
+    assert!(matches!(verified, land::Verified::Clean(_)), "{verified:?}");
+    let saw = batten::fsio::stream::source_text(&out).expect("the gate wrote what it saw");
+    let lines: Vec<&str> = saw.lines().collect();
+    assert_eq!(
+        std::path::Path::new(lines[0]),
+        at.canonicalize().expect("canonical").as_path()
+    );
+    assert_eq!(lines[1], frozen);
+    assert_ne!(
+        frozen, tip,
+        "the frozen commit is the replay onto the moved trunk"
+    );
+    let owner = dir.canonicalize().expect("canonical");
+    assert_eq!(
+        std::path::Path::new(lines[2]),
+        batten::lap_tree::lap_target(&owner)
+    );
+    // THE TARGET IS THE OWNER'S OWN `target/` (CLOUD-2904): one cache per
+    // workspace. The hazard the old out-of-checkout target guarded against,
+    // fixtures discovering the owner's `.git`, is closed where it lives: the
+    // suites' scratch (`BATTEN_TEST_TMPDIR`) is outside every checkout.
+    assert!(
+        !batten::lap_tree::lap_scratch(&owner).starts_with(&owner),
+        "a lap's fixture scratch inside the checkout lets its cases discover it"
+    );
+    assert_eq!(lines[3], "work");
+}
+
+/// Fails by: an edit or a commit in the checkout mid-lap reaching the frozen
+/// worktree (CLOUD-2971).
+#[test]
+fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
+    let (dir, tip) = lap_fixture("land-lap-tree-write");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let at = abandon.tree().dir.clone();
+    let gate = vec![
+        String::from("sh"),
+        String::from("-c"),
+        format!(
+            "echo moved > {checkout}/work.txt && git -C {checkout} -c core.hooksPath=/dev/null commit -qam moved && test \"$(cat work.txt)\" = work",
+            checkout = dir.display()
+        ),
+    ];
+    let verified = land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::mutate::schema::RunSuite::default(), &at),
+        &gate,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("gate");
+    assert!(
+        matches!(verified, land::Verified::Clean(ref sha) if *sha == tip),
+        "{verified:?}"
+    );
+}
+
+/// Fails by: a dirty checkout refusing the lap's tree, or its edit reaching it.
+#[test]
+fn a_dirty_checkout_does_not_stop_a_lap() {
+    let (dir, tip) = lap_fixture("land-lap-tree-dirty");
+    assert_eq!(
+        batten::fsio::stream::source_text(dir.join("tracked.txt")).expect("read"),
+        "edited, not committed\n",
+        "the premise: the checkout carries an edit"
+    );
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("a dirty checkout provisions");
+    assert_eq!(
+        batten::fsio::stream::source_text(tree.dir.join("tracked.txt")).expect("read"),
+        "base\n"
+    );
+    assert!(!tree.dir.join("untracked.txt").exists());
+}
+
+/// Fails by: the lap's record kept in the worktree, so the checkout's own read
+/// of the same commit misses it and a removal deletes it (CLOUD-2971).
+#[test]
+fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
+    let (dir, tip) = lap_fixture("land-lap-tree-receipt");
+    let (tree, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
+    let abandon = batten::lap_tree::Abandon::new(tree);
+    let at = abandon.tree().dir.clone();
+    let green = vec![String::from("true")];
+    land::verify(
+        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::mutate::schema::RunSuite::default(), &at),
+        &green,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("gate");
+    assert_eq!(
+        batten::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &at)
+            .expect("resolve"),
+        batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+            .expect("git dir")
+    );
+    drop(abandon);
+    assert_eq!(
+        land::last_verified(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &dir,
+            "work"
+        )
+        .as_deref(),
+        Some(tip.as_str())
+    );
+}
+
+/// Fails by: a killed lap's admin entry or directory left for the next lap to
+/// trip on, or the next lap linked at the killed lap's commit (CLOUD-2971).
+#[test]
+fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
+    let (dir, tip) = lap_fixture("land-lap-tree-killed");
+    let base = base_of(&dir);
+    let (killed, _) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &base,
+    )
+    .expect("provision");
+    // The kill: the directory is gone, the admin entry is not.
+    std::fs::remove_dir_all(&killed.dir).expect("the kill");
+    assert!(killed.admin().exists());
+    let (next, provisioned) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
+    assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
+    assert_eq!(
+        batten::git::head_commit(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &next.dir
+        )
+        .expect("its head reads"),
+        tip
+    );
+    let marker = next.marker().expect("a marker");
+    assert_eq!(
+        (marker.state.as_str(), marker.commit.as_str()),
+        ("running", tip.as_str())
+    );
+}
+
+/// Fails by: a lap that did not retire leaving a reusable worktree, or a
+/// retired one not marked green (CLOUD-2971).
+#[test]
+fn the_marker_is_green_only_after_a_confirmed_retirement() {
+    // NO PROVISION: what a guard does with the tree it holds is the subject, so
+    // the tree is written as a lap leaves it (`hand_lap_tree`).
+    let (dir, tip) = lap_fixture("land-lap-tree-green");
+    let tree = hand_lap_tree(&dir, "running", &tip);
+    let kept = tree.clone();
+    drop(batten::lap_tree::Abandon::new(tree));
+    assert!(
+        !kept.dir.exists() && kept.marker().is_none(),
+        "an exit that is not a retirement abandons"
+    );
+    let tree = hand_lap_tree(&dir, "running", &tip);
+    let kept = tree.clone();
+    let retired = batten::lap_tree::Abandon::new(tree);
+    retired.green(&tip).expect("green");
+    drop(retired);
+    assert_eq!(kept.marker().expect("a marker").state, "green");
+    assert!(kept.dir.exists());
+}
+
+/// Fails by: a green lap's worktree relinked, rewriting files whose content
+/// did not change and so cargo's fingerprints (CLOUD-2971).
+#[test]
+fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
+    // ONE PROVISION, over the green tree a retired lap leaves at the base.
+    let (dir, tip) = lap_fixture("land-lap-tree-reuse");
+    let tree = hand_lap_tree(&dir, "green", &base_of(&dir));
+    let mtime = |tree: &batten::lap_tree::LapTree| {
+        std::fs::metadata(tree.dir.join("tracked.txt"))
+            .and_then(|meta| meta.modified())
+            .expect("mtime")
+    };
+    // BACKDATED rather than slept past: a rewrite on reuse stamps now, which
+    // can never equal this.
+    let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(tree.dir.join("tracked.txt"))
+        .and_then(|file| file.set_modified(before))
+        .expect("backdate");
+    assert_eq!(mtime(&tree), before);
+    let (tree, provisioned) = batten::lap_tree::provision(
+        &batten_ambient::host::HostEnv::default().sealed(),
+        &dir,
+        &tip,
+    )
+    .expect("provision");
+    assert_eq!(provisioned, batten::lap_tree::Provisioned::Reused);
+    assert_eq!(mtime(&tree), before);
+    assert!(tree.dir.join("work.txt").is_file());
+}
+
+/// `land head-is` with the workflow's two inputs, decided in process
+/// ([`batten::run_land_head_is`]): its exit code and the line it printed.
+fn head_is(body: &str, head: &str) -> (i32, String) {
+    let mut out = Vec::new();
+    let code = batten::run_land_head_is(body, head, "7", &mut out).expect("write the line");
+    (code as i32, String::from_utf8_lossy(&out).into_owned())
+}
+
+/// **A HEAD THAT MOVED AFTER GREEN IS NOT FAST-FORWARDED** (CLOUD-2970 part 12).
+///
+/// The workflow calls this verb after reading the pull request's head; any
+/// non-zero exit fails the job before a check is read or a push made. Exit `1`
+/// cannot pass this by accident: a moved head must answer `2`, an equal one `0`.
+#[test]
+fn a_head_moved_after_green_is_not_fast_forwarded() {
+    let graded = "0123456789abcdef0123456789abcdef01234567";
+    let moved = "fedcba9876543210fedcba9876543210fedcba98";
+    let body = format!("/fast-forward {graded}");
+
+    let (code, line) = head_is(&body, moved);
+    assert_eq!(
+        code,
+        ExitCode::Violation as i32,
+        "a moved head is refused: {line}"
+    );
+    assert!(
+        line.contains(graded) && line.contains(moved) && line.contains("#7"),
+        "{line}"
+    );
+
+    assert_eq!(
+        head_is(&body, graded).0,
+        ExitCode::Success as i32,
+        "the graded head passes"
+    );
+    assert_eq!(
+        head_is("/fast-forward", graded).0,
+        ExitCode::Violation as i32,
+        "a body naming none"
+    );
+    assert_eq!(
+        head_is(&body, "").0,
+        ExitCode::Internal as i32,
+        "an unread head"
+    );
+}
+
+/// **NOTHING A KILLED LAP HELD STOPS THE NEXT ONE** (CLOUD-2970 part 1). A
+/// lap killed in `lease`, `push` or `ready` leaves the `land` lock naming its
+/// dead pid and its own lease live on the remote; the next lap reclaims the
+/// lock and is authorised by the lease, so it enters the killed phase again.
+/// Its tree, left `RUNNING`, is relinked (`a_tree_relinked_over_a_running_one_
+/// opens`); the phase line it writes on entry is `land::record_line`'s.
+///
+/// Fails by: a dead holder's lock refusing the next lap, or this clone's own
+/// live lease read as a rival's.
+#[test]
+fn nothing_a_killed_lap_held_stops_the_next_one() {
+    let git_dir = common::scratch("land-lap-killed-leftovers");
+    // A pid no process holds: above the kernel's pid ceiling.
+    let dead = "4194305";
+    assert!(
+        matches!(
+            batten::task::singleton_acquire(&git_dir, "land", dead, std::time::Duration::ZERO),
+            batten::task::Claim::Taken
+        ),
+        "the premise: the killed lap took the lock"
+    );
+    let ours = std::process::id().to_string();
+    assert!(
+        matches!(
+            batten::task::singleton_acquire(&git_dir, "land", &ours, std::time::Duration::ZERO),
+            batten::task::Claim::Reclaimed(_)
+        ),
+        "the next lap reclaims a dead holder's lock"
+    );
+    batten::task::singleton_release(&git_dir, "land");
+    let now = 1_000;
+    let held = |holder: &str| batten::lease::Observed::Held {
+        sha: String::from("0"),
+        body: batten::lease::Body {
+            holder: holder.to_owned(),
+            expires: now + 60,
+            branch: String::from("work"),
+            ..batten::lease::Body::default()
+        },
+    };
+    let own = held("this-clone");
+    assert!(
+        batten::lease::authorises_this_clone(&own, "this-clone", now),
+        "the killed lap's live lease still authorises this clone"
+    );
+    assert!(
+        !batten::lease_rival(Some((&own, "this-clone", now)), "work"),
+        "and is no rival to its next lap"
+    );
+    let other = held("another-clone");
+    assert!(
+        batten::lease_rival(Some((&other, "this-clone", now)), "work"),
+        "the premise: another clone's live lease is"
+    );
+}
+
+/// **A DISK WAIT RECORDS ITS ENTRY AND WAITS ON THE HOLDER** (CLOUD-2970 part
+/// 9). Each start of a wait writes its `wait disk` entry, so a lap killed in
+/// it leaves the entry and the next start writes another
+/// (`recorder::record_wait_entry`). The waiter blocks on the collector's lock
+/// while the collector holds it, and returns once it is released, holding
+/// nothing: a waiter never takes or breaks a live collector's lock
+/// (`collect::await_collectors`). Neither needs a lap or a kill: a `flock` a
+/// killed waiter queued for is gone with it.
+///
+/// Fails by: a disk wait with no entry line, a waiter that returns while the
+/// collector still holds its tree, or one that keeps the lock it waited for.
+#[test]
+fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
+    let clone = common::scratch("land-disk-wait");
+    quick_checkout(&clone);
+    for round in 1..=2 {
+        batten::recorder::record_wait_entry(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::files::Disk,
+            &clone,
+            "disk",
+        );
+        assert_eq!(
+            lap_record_entries(&clone, "wait disk"),
+            round,
+            "round {round}: each start records its entry"
+        );
+    }
+    let tree = clone.join("target");
+    std::fs::create_dir_all(&tree).expect("the build tree");
+    let held = std::fs::File::open(&tree).expect("open the tree");
+    held.try_lock().expect("hold it as another collector would");
+    let (waited, ()) = batten_ambient::thread::both(
+        || batten::collect::await_collectors(std::slice::from_ref(&tree)),
+        || {
+            assert!(
+                std::fs::File::open(&tree)
+                    .expect("open the tree")
+                    .try_lock()
+                    .is_err(),
+                "the collector still holds its tree while the waiter waits"
+            );
+            drop(held);
+        },
+    );
+    assert!(waited, "the waiter returns once the collector releases");
+    assert!(
+        std::fs::File::open(&tree)
+            .expect("open the tree")
+            .try_lock()
+            .is_ok(),
+        "and holds nothing after"
+    );
+}
+
+/// How many lines under `clone`'s git dir start with `prefix`.
+fn lap_record_entries(clone: &std::path::Path, prefix: &str) -> usize {
+    fn walk(path: &std::path::Path, prefix: &str) -> usize {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return batten::fsio::stream::source_text(path).map_or(0, |text| {
+                text.lines().filter(|line| line.starts_with(prefix)).count()
+            });
+        };
+        entries
+            .flatten()
+            .map(|entry| walk(&entry.path(), prefix))
+            .sum()
+    }
+    walk(&clone.join(".git"), prefix)
+}
+
+/// Fails by: the entry sync replaying a trunk replay of the remote branch back
+/// onto that branch once a sibling moved it — the trunk's own commits copied
+/// onto the stale branch, so the head no longer descends from the trunk — or
+/// a caught-up head the push's lease will not admit over the new tip.
+#[test]
+fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
+    let (dir, pushed) = lap_fixture("land-trunk-replay-catch-up");
+    common::git_in(&dir, &["checkout", "-q", "--", "tracked.txt"]);
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/work", &pushed]);
+    let replayed = land::replay_onto(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        "refs/remotes/origin/main",
+        "work",
+        &[],
+    )
+    .expect("trunk replay");
+    assert!(
+        matches!(replayed, land::Replay::Replayed { .. }),
+        "{replayed:?}"
+    );
+    // A sibling pushes the branch past what the trunk replay started from.
+    let sibling = common::git_in(
+        &dir,
+        &[
+            "commit-tree",
+            &format!("{pushed}^{{tree}}"),
+            "-p",
+            &pushed,
+            "-m",
+            "sibling",
+        ],
+    )
+    .trim()
+    .to_owned();
+    common::git_in(&dir, &["update-ref", "refs/remotes/origin/work", &sibling]);
+    let trunk = common::git_in(&dir, &["rev-parse", "refs/remotes/origin/main"])
+        .trim()
+        .to_owned();
+
+    let caught = land::catch_up(
+        &batten::loader::config::ParseCache::off(),
+        &dir,
+        "refs/remotes/origin/work",
+        "work",
+    )
+    .expect("catch up");
+    assert!(
+        matches!(caught, land::Replay::Replayed { .. }),
+        "{caught:?}"
+    );
+    let head = common::git_in(&dir, &["rev-parse", "refs/heads/work"])
+        .trim()
+        .to_owned();
+    let on =
+        |ancestor: &str| common::git_in(&dir, &["merge-base", &head, ancestor]).trim() == ancestor;
+    assert!(
+        on(&trunk),
+        "the caught-up head still descends from the trunk"
+    );
+    let log = common::git_in(&dir, &["log", "--format=%s", &head]);
+    assert!(log.lines().any(|subject| subject == "sibling"), "{log}");
+    assert_eq!(
+        log.lines().filter(|subject| *subject == "trunk").count(),
+        1,
+        "the trunk's commit is carried once, not copied: {log}"
+    );
+    assert!(
+        land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &dir,
+            "work",
+            &sibling,
+            &head
+        ),
+        "the lease admits the caught-up head over the moved tip"
     );
 }

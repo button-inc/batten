@@ -1,0 +1,21 @@
+requires = "^1.16"
+summary = "The sighting store marks, peeks and forgets through the run's filesystem (AU31): its six functions take the run's parse cache, and each of its cases owns one over a fresh in-memory filesystem"
+edition = "2024"
+roots = ["crates/batten/src/sighting.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_class_explains_itself_once_and_then_stops",
+    "a_new_session_hears_it_again",
+    "an_unreachable_store_explains_itself_rather_than_going_quiet",
+    "each_class_is_counted_on_its_own",
+    "the_legend_comes_once_per_epoch",
+  ], statement = "let cache = held_cache();" },
+  { primitive = "add-leading-argument", functions = [
+    "first_sighting",
+    "forget_sightings",
+    "legend_due",
+    "peek",
+    "sight",
+    "with_legend",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+]

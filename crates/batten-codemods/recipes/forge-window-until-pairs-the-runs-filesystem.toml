@@ -1,0 +1,12 @@
+requires = "^1.9"
+summary = "The run's filesystem took `forge::window_until` past clippy's limit of seven arguments (AU31): it pairs the filesystem with the git directory whose validator store it reads"
+edition = "2024"
+roots = ["crates/batten-base/src/forge.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "window_until",
+  ], pair = [
+    "files",
+    "git_dir",
+  ] },
+]

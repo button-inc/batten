@@ -84,8 +84,7 @@ fn repo(name: &str) -> PathBuf {
     // `pushed` is what moves a case off it.
     std::fs::write(dir.join("src/tracked.rs"), "// committed here only\n")
         .expect("write the local change");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: local work"]);
+    crate::common::commit_all(&dir, "chore: local work");
     dir
 }
 
@@ -108,7 +107,7 @@ fn punt(dir: &Path) {
 }
 
 fn write_payload(path: &str) -> String {
-    let encoded = serde_json::to_string(path).expect("a path is encodable");
+    let encoded = batten_facts::json::to_string(path).expect("a path is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\
          \"tool_input\":{{\"file_path\":{encoded}}}}}"
@@ -199,8 +198,7 @@ fn an_unpushed_head_after_a_punt_is_refused() {
     punt(&dir);
     pushed(&dir);
     std::fs::write(dir.join("src/tracked.rs"), "// moved past the push\n").expect("move");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: move past the push"]);
+    crate::common::commit_all(&dir, "chore: move past the push");
     assert_eq!(
         verdict(&dir, "src/tracked.rs"),
         Some(2),
@@ -249,10 +247,7 @@ fn the_refusal_names_the_row_and_its_remedy() {
 /// always had a reachable remedy.
 fn superseded(name: &str) -> PathBuf {
     let dir = repo(name);
-    let recorded = batten()
-        .current_dir(&dir)
-        .args(["receipt", "record", "verify"])
-        .output()
+    let recorded = crate::common::run_in_output(&dir, ["receipt", "record", "verify"])
         .expect("run batten receipt record");
     assert!(
         recorded.status.success(),
@@ -263,8 +258,7 @@ fn superseded(name: &str) -> PathBuf {
     // AGENTS.md mandates committing early and often, and `key = "head"` makes
     // exactly that void the evidence.
     std::fs::write(dir.join("src/tracked.rs"), "// moved on\n").expect("move the bytes");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: move the head"]);
+    crate::common::commit_all(&dir, "chore: move the head");
     punt(&dir);
     dir
 }
@@ -312,17 +306,9 @@ fn a_superseded_receipt_is_refused_by_the_vendored_registry() {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn the bypassed adjudication");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .expect("piped")
-            .write_all(write_payload("src/tracked.rs").as_bytes())
-            .expect("write the payload");
-    }
-    let output = child.wait_with_output().expect("collect the verdict");
+    let output = command
+        .output_with_stdin(&write_payload("src/tracked.rs"))
+        .expect("collect the verdict");
     assert_eq!(
         output.status.code(),
         Some(2),
@@ -353,16 +339,15 @@ fn the_class_declares_the_route_that_makes_the_wedge_escapable() {
     // the two must travel together. This one stays because it localises the
     // failure: green here and red there says the registry is fine and the boundary
     // is not, which is a different repair from the route having been dropped.
-    let entry = batten::verdict::vendored()
+    let entry = batten::config_check::verdict::vendored()
         .into_iter()
         .find(|entry| entry.id == "receipt read other")
         .expect("the class is vendored");
     assert!(
-        entry
-            .routes
-            .iter()
-            .any(|route| route.kind == batten::verdict::RouteKind::Override
-                && route.precondition.is_some()),
+        entry.routes.iter().any(
+            |route| route.kind == batten::preset_catalog::RouteKind::Override
+                && route.precondition.is_some()
+        ),
         "the class must declare an articulation route, or the wedge returns"
     );
 }
@@ -613,11 +598,7 @@ fn an_admission_spent_one_commit_ago_clears_nothing() {
     );
 
     std::fs::write(dir.join("src/tracked.rs"), "// and on again\n").expect("move the bytes");
-    git_in(&dir, &["add", "-A"]);
-    git_in(
-        &dir,
-        &["commit", "-q", "-m", "chore: move the head once more"],
-    );
+    crate::common::commit_all(&dir, "chore: move the head once more");
 
     let output = run_with_stdin(&dir, &["adjudicate", "--harness", "exit-code"], &payload);
     assert_eq!(

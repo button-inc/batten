@@ -1,0 +1,13 @@
+requires = "^1.16"
+summary = "The record store's callers pass the run's filesystem (AU31): the fact model's read of declared records and the spawning surface's writes take the parse cache's"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::sink::store",
+    "perform_requested_sinks",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "sink::perform",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

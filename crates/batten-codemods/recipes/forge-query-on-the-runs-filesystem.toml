@@ -1,0 +1,10 @@
+requires = "^1.16"
+summary = "A declared forge query walks the forge window through the run's filesystem (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/forge_query.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "produce",
+    "produce_each",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+]

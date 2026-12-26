@@ -33,13 +33,13 @@ fn red_repo(name: &str) -> PathBuf {
         .config(CONFIG)
         .base_commit()
         .build();
-    common::git_in(&dir, &["checkout", "-q", "-b", "work/red"]);
+    crate::common::branch_here(&dir, "work/red");
     let store = dir.join(".git/batten-receipts");
     std::fs::create_dir_all(&store).expect("the receipt store is creatable");
     std::fs::write(
         store.join(format!(
             "{}.{}",
-            batten::land::RED_HEAD,
+            batten::preset_catalog::RED_HEAD,
             batten::land::red_head_slug("work/red")
         )),
         "head abc123\nfailed 101 windows\nrunning macos\n",
@@ -65,7 +65,7 @@ fn a_sibling_branchs_red_head_is_not_this_branchs() {
 
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -103,6 +103,12 @@ fn a_push_over_an_unread_red_check_is_refused() {
     assert!(
         out.contains("windows") && out.contains("macos"),
         "naming the unread failure AND the check still running\n{out}"
+    );
+    // CLOUD-2354: directory `-c`, verb `push`, refused the same way.
+    let hidden = decision(&dir, "git -C -c push");
+    assert!(
+        hidden.contains("\"deny\"") && hidden.contains("job read unread"),
+        "a global option does not hide the push\n{hidden}"
     );
 
     // ANTI-VACUITY: the same tree admits a call that is not a push, so the
@@ -162,7 +168,9 @@ fn reading_a_failed_check_run_admits_the_push() {
 #[test]
 fn the_landing_owes_the_same_read_as_a_hand_push() {
     let dir = red_repo("head-push-unread-landing");
-    let owed = batten::land::red_head_owed(&dir, "work/red").expect("unread debt is owed");
+    let owed =
+        batten::land::red_head_owed(&batten::loader::config::ParseCache::off(), &dir, "work/red")
+            .expect("unread debt is owed");
     assert!(
         owed.iter().any(|subject| subject.contains("windows"))
             && owed
@@ -173,7 +181,7 @@ fn the_landing_owes_the_same_read_as_a_hand_push() {
 
     read_the_log(&dir, 101);
     assert_eq!(
-        batten::land::red_head_owed(&dir, "work/red"),
+        batten::land::red_head_owed(&batten::loader::config::ParseCache::off(), &dir, "work/red"),
         None,
         "a read failure owes the landing nothing"
     );
@@ -182,5 +190,12 @@ fn the_landing_owes_the_same_read_as_a_hand_push() {
     // that never opted in has no mint to pay with.
     let bare = red_repo("head-push-unread-landing-bare");
     std::fs::write(bare.join("batten.toml"), "version = 1\n").expect("write a bare config");
-    assert_eq!(batten::land::red_head_owed(&bare, "work/red"), None);
+    assert_eq!(
+        batten::land::red_head_owed(
+            &batten::loader::config::ParseCache::off(),
+            &bare,
+            "work/red"
+        ),
+        None
+    );
 }

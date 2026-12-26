@@ -1,0 +1,64 @@
+requires = "^1.20"
+summary = "A commit's attribution reads the identity and configuration git would use through the environment handed in (CLOUD-2904 AU30): `read_message`, `stamped_pair`, `signer_refused`, `still_denied` and `producer` take it and hand it to `git::stamped_identity` and `git::config_value`; the commit stamp hands the run's; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten/src/attribution.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_message",
+    "stamped_pair",
+    "signer_refused",
+    "still_denied",
+    "producer",
+    "git::stamped_identity",
+    "git::config_value",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "respell-leading-argument", functions = [
+    "signer_refused",
+    "git::stamped_identity",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "stamped_half",
+    "commit_stamp",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn stamped_pair(dir: &Path) -> Result<(String, String)> {
+    let author = git::stamped_identity(dir, "GIT_AUTHOR_IDENT")?;
+    Ok((author, String::new()))
+}
+
+fn stamped_half(cache: &ParseCache, site: &CommitSite) -> Option<String> {
+    let note = "git::stamped_identity(dir, var)";
+    git::stamped_identity(&site.dir, "GIT_AUTHOR_IDENT").ok()
+}
+
+pub fn commit_stamp(cache: &ParseCache, files: &dyn Files, site: &CommitSite) -> bool {
+    signer_refused(files, site)
+}
+
+fn signer_refused(files: &dyn Files, site: &CommitSite) -> bool {
+    git::config_value(&site.dir, "commit.gpgsign").is_ok()
+}
+"""
+after = """
+fn stamped_pair(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<(String, String)> {
+    let author = git::stamped_identity(env, dir, "GIT_AUTHOR_IDENT")?;
+    Ok((author, String::new()))
+}
+
+fn stamped_half(cache: &ParseCache, site: &CommitSite) -> Option<String> {
+    let note = "git::stamped_identity(dir, var)";
+    git::stamped_identity(&cache.env(), &site.dir, "GIT_AUTHOR_IDENT").ok()
+}
+
+pub fn commit_stamp(cache: &ParseCache, files: &dyn Files, site: &CommitSite) -> bool {
+    signer_refused(&cache.env(), files, site)
+}
+
+fn signer_refused(env: &batten_ambient::host::HostEnv, files: &dyn Files, site: &CommitSite) -> bool {
+    git::config_value(env, &site.dir, "commit.gpgsign").is_ok()
+}
+"""

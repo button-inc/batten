@@ -1,0 +1,76 @@
+requires = "^1.21"
+summary = "The five macro-token passes ask one helper whether a name stands bare (CLOUD-2904): `bare_in_tokens`, which reads a lone `:` as a separator (`json!({\"k\": f(x)})`) and only `::` as a path's, so a call after an object key is threaded"
+edition = "2024"
+roots = ["crates/batten-base/src/codemod.rs"]
+steps = [
+  { primitive = "replace-let-initializer", name = "bare", from = """
+start
+    .checked_sub(1)
+    .and_then(|before| items.get(before))
+    .is_none_or(|before| {
+        !matches!(
+            before.kind(),
+            SyntaxKind::DOT
+                | SyntaxKind::COLON2
+                | SyntaxKind::COLON
+                | SyntaxKind::FN_KW
+        )
+    })""", to = "bare_in_tokens(&items, start)", within = [
+    "macro_calls",
+    "first_arguments_in_macros",
+    "leading_in_macros",
+    "macro_joins",
+    "macro_pairs",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn macro_calls(items: Vec<Item>, start: usize) -> bool {
+    let note = "start.checked_sub(1)";
+    let bare = start
+        .checked_sub(1)
+        .and_then(|before| items.get(before))
+        .is_none_or(|before| {
+            !matches!(
+                before.kind(),
+                SyntaxKind::DOT
+                    | SyntaxKind::COLON2
+                    | SyntaxKind::COLON
+                    | SyntaxKind::FN_KW
+            )
+        });
+    let other = start
+        .checked_sub(1)
+        .and_then(|before| items.get(before))
+        .is_none_or(|before| {
+            !matches!(
+                before.kind(),
+                SyntaxKind::DOT
+                    | SyntaxKind::COLON2
+                    | SyntaxKind::COLON
+                    | SyntaxKind::FN_KW
+            )
+        });
+    bare && other
+}
+"""
+after = """
+fn macro_calls(items: Vec<Item>, start: usize) -> bool {
+    let note = "start.checked_sub(1)";
+    let bare = bare_in_tokens(&items, start);
+    let other = start
+        .checked_sub(1)
+        .and_then(|before| items.get(before))
+        .is_none_or(|before| {
+            !matches!(
+                before.kind(),
+                SyntaxKind::DOT
+                    | SyntaxKind::COLON2
+                    | SyntaxKind::COLON
+                    | SyntaxKind::FN_KW
+            )
+        });
+    bare && other
+}
+"""

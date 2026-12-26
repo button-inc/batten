@@ -1,0 +1,23 @@
+requires = "^1.3"
+summary = "The journal reads and writes through the run's filesystem (AU31): every journal function that touches the store takes the run's parse cache, which carries the run's `Files`"
+edition = "2024"
+roots = ["crates/batten/src/journal.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "write_format",
+    "append",
+    "append_line",
+    "append_line_healing",
+    "fold_lines",
+    "read_shards",
+    "shard_sizes",
+    "read_past_marks",
+    "read_pending",
+    "entries_of",
+    "write_pending",
+    "write_merged",
+    "read_merged",
+    "all",
+    "gc_shards",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]

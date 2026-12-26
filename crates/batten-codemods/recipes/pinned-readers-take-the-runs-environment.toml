@@ -1,0 +1,74 @@
+requires = "^1.21"
+summary = "The engine's readers of the toolchain pin take the environment, and a holder of the run's parse cache hands its own (CLOUD-2904 AU30): the hook's pinned fact, the session-start repair, the symbols launcher, the spawn ladder and its off-path refusal, the ladder's image rung pairing it with the pin it reads"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/tests/it/pinned_programs.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::pinned::refresh",
+    "pinned::refresh",
+    "pinned::provided",
+    "crate::pinned::repaired",
+    "pinned::repaired",
+    "crate::pinned::re_resolved",
+    "pinned::re_resolved",
+    "crate::pinned::installed_program",
+    "crate::pinned::install_store",
+    "pinned_off_path",
+    "spawn_resolving_on_image",
+    "spawn_resolving_on",
+    "pinned_for",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::pinned::refresh",
+    "crate::pinned::repaired",
+    "crate::pinned::re_resolved",
+    "crate::pinned::installed_program",
+    "spawn_resolving_on_image",
+    "spawn_resolving_on",
+    "pinned_for",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "repair",
+    "call_facts",
+    "symbols_launcher",
+    "spawn_resolving",
+    "spawn_resolving_pinned",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "spawn_resolving_on_image",
+  ], pair = [
+    "env",
+    "pinned",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn pinned_for(policy: &Policy) -> Look {
+    let note = "pinned::provided(root)";
+    pinned::provided(hook_authority_root())
+}
+fn call_facts(cache: &ParseCache, policy: &Policy) -> Facts {
+    Facts { pinned: pinned_for(policy) }
+}
+fn other(x: &X) -> Look {
+    x.provided(root)
+}
+"""
+after = """
+fn pinned_for(env: &batten_ambient::host::HostEnv, policy: &Policy) -> Look {
+    let note = "pinned::provided(root)";
+    pinned::provided(env, hook_authority_root())
+}
+fn call_facts(cache: &ParseCache, policy: &Policy) -> Facts {
+    Facts { pinned: pinned_for(&cache.env(), policy) }
+}
+fn other(x: &X) -> Look {
+    x.provided(root)
+}
+"""

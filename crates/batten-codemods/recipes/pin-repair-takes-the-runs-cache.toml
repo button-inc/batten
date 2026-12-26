@@ -1,0 +1,76 @@
+requires = "^1.18"
+summary = "The toolchain pin's repair asks through the run's parse cache (AU30): its memo is the run's, never the process's, so every caller of the spawn ladder and the analyser launcher takes the run's cache"
+edition = "2024"
+roots = [
+  "crates/batten/src/action.rs",
+  "crates/batten/src/semver.rs",
+  "crates/batten/src/secrets.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/judge.rs",
+  "crates/batten/src/startup.rs",
+  "crates/batten/src/handler.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "spawn_resolving",
+    "rules::spawn_resolving",
+    "symbols_launcher",
+    "rules::symbols_launcher",
+    "fire",
+    "against_rev",
+    "against_rustdoc",
+    "toolchain",
+    "baseline_rustdoc",
+    "current_rustdoc",
+    "run_once",
+    "symbols_fact",
+    "record_progress",
+    "invoke",
+    "ran_clean",
+    "run_one",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn spawn_resolving<T>(root: Option<&Path>, program: &str) -> T {
+    todo()
+}
+fn invoke(root: &Path) {
+    let note = "spawn_resolving(Some(root), x)"; // a decoy in a string
+    // spawn_resolving(None, x) in a comment
+    let _ = other.spawn_resolving(Some(root), "x");
+    let _ = crate::rules::spawn_resolving(Some(root), "x");
+}
+fn caller(cache: &ParseCache, root: &Path) {
+    invoke(root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        super::invoke(Path::new("."));
+    }
+}
+"""
+after = """
+pub(crate) fn spawn_resolving<T>(cache: &crate::config::ParseCache, root: Option<&Path>, program: &str) -> T {
+    todo()
+}
+fn invoke(cache: &crate::config::ParseCache, root: &Path) {
+    let note = "spawn_resolving(Some(root), x)"; // a decoy in a string
+    // spawn_resolving(None, x) in a comment
+    let _ = other.spawn_resolving(Some(root), "x");
+    let _ = crate::rules::spawn_resolving(cache, Some(root), "x");
+}
+fn caller(cache: &ParseCache, root: &Path) {
+    invoke(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        super::invoke(&crate::config::ParseCache::off(), Path::new("."));
+    }
+}
+"""

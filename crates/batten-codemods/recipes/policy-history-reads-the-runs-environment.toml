@@ -1,0 +1,43 @@
+requires = "^1.22"
+summary = "A row's history is walked under the environment its `Assembler` borrows from the run: the authority at HEAD, the commits that changed it, each version's text and each commit's message (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/history.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::show",
+    "crate::git::path_changes",
+    "crate::git::message_of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "new",
+    "owned_at",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::message_of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "self.env", within = [
+    "assemble",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn owned_at(&mut self, sha: &str) -> Option<String> {
+    let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root, sha)";
+    crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root, sha).ok()
+}
+fn elsewhere(root: &Path, sha: &str) -> Option<String> {
+    crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root, sha).ok()
+}
+"""
+after = """
+fn owned_at(&mut self, sha: &str) -> Option<String> {
+    let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root, sha)";
+    crate::git::show(env, root, sha).ok()
+}
+fn elsewhere(root: &Path, sha: &str) -> Option<String> {
+    crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root, sha).ok()
+}
+"""

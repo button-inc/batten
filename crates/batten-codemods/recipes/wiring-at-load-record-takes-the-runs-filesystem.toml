@@ -1,0 +1,75 @@
+requires = "^1.16"
+summary = "the wiring at-load record is written, read and cleared through the run's filesystem: `wiring reclaim`, the wiring report and the session-start expiry hand on the run's parse cache's filesystem; the process-default `reclaim` the disk (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/wiring.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_at_load",
+    "clear_at_load",
+    "write_at_load",
+    "reclaim_in",
+    "expire_wiring_record",
+    "expire_wiring_record_at",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "read_at_load",
+    "clear_at_load",
+    "write_at_load",
+    "reclaim_in",
+    "expire_wiring_record_at",
+  ], from = [
+    "cache.files()",
+  ], to = "files", within = [
+    "reclaim_in",
+    "expire_wiring_record",
+    "expire_wiring_record_at",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "reclaim_in",
+  ], from = [
+    "cache.files()",
+  ], to = "&crate::fsio::files::Disk", within = [
+    "reclaim",
+  ] },
+]
+fixtures = [
+  { before = """
+pub fn clear_at_load(dir: &Path) -> Result<bool> {
+    Ok(false)
+}
+pub fn reclaim(dir: &Path) -> Result<R> {
+    reclaim_in(dir, home)
+}
+pub(crate) fn reclaim_in(dir: &Path, home: &Path) -> Result<R> {
+    write_at_load(dir, &rows)
+}
+fn write_at_load(dir: &Path, rows: &[Row]) -> Result<bool> {
+    Ok(true)
+}
+fn verb(cache: &C) {
+    let done = reclaim_in(repo, home);
+    let s = "clear_at_load(home)";
+}
+""", after = """
+pub fn clear_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<bool> {
+    Ok(false)
+}
+pub fn reclaim(dir: &Path) -> Result<R> {
+    reclaim_in(&crate::fsio::files::Disk, dir, home)
+}
+pub(crate) fn reclaim_in(files: &dyn crate::fsio::files::Files, dir: &Path, home: &Path) -> Result<R> {
+    write_at_load(files, dir, &rows)
+}
+fn write_at_load(files: &dyn crate::fsio::files::Files, dir: &Path, rows: &[Row]) -> Result<bool> {
+    Ok(true)
+}
+fn verb(cache: &C) {
+    let done = reclaim_in(cache.files(), repo, home);
+    let s = "clear_at_load(home)";
+}
+""" },
+]

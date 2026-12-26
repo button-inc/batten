@@ -1,0 +1,82 @@
+requires = "^1.19"
+summary = "A mutation sweep's declared rows are read under the run's environment (CLOUD-2904 AU30): `task_manifest` reads `MUTANT_TASKS`, `presets_dir` `MUTANT_PRESETS` and `resolves` `PATH` from `cache.env()`, and every function in `mutate` between them and a holder of the run's parse cache takes it from its caller — the declaring lines, a gate's sources, its resolution, the committed and enforced sets, subjects and the census, the shard's gates, the enrolment since a base and the runner probe. Cases hand a fresh cache"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "task_manifest",
+    "presets_dir",
+    "resolves",
+    "unresolvable",
+    "declaring_in",
+    "declaring_lines",
+    "sources_for",
+    "subject_name",
+    "subjects",
+    "inert_rows",
+    "census",
+    "committed",
+    "enforced_set",
+    "gate_of",
+    "resolve",
+    "gates_of_shard",
+    "enrolled_since",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "cache.env().var", within = [
+    "task_manifest",
+    "presets_dir",
+    "resolves",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn task_manifest() -> Option<String> {
+    batten_ambient::host::var("MUTANT_TASKS")
+}
+
+pub fn resolve(root: &Path, name: &str) -> Option<Gate> {
+    let note = "task_manifest()";
+    let other = batten_ambient::host::var("KEPT");
+    let gate = crate::policy::resolve(root, name);
+    task_manifest().and(gate)
+}
+
+fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
+    resolve(self.root, self.name).map(|gate| gate.name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_gate_resolves() {
+        assert!(resolve(Path::new("."), "x").is_none());
+    }
+}
+"""
+after = """
+fn task_manifest(cache: &crate::config::ParseCache) -> Option<String> {
+    cache.env().var("MUTANT_TASKS")
+}
+
+pub fn resolve(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<Gate> {
+    let note = "task_manifest()";
+    let other = batten_ambient::host::var("KEPT");
+    let gate = crate::policy::resolve(root, name);
+    task_manifest(cache).and(gate)
+}
+
+fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
+    resolve(cache, self.root, self.name).map(|gate| gate.name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_gate_resolves() {
+        assert!(resolve(&crate::config::ParseCache::off(), Path::new("."), "x").is_none());
+    }
+}
+"""

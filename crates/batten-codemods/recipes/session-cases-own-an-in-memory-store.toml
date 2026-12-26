@@ -1,0 +1,62 @@
+requires = "^1.16"
+summary = "Each session-store case owns a parse cache over a fresh in-memory filesystem (AU31): bound at entry, handed to every store call and to its own file helpers, its disk clean-up dropped"
+edition = "2024"
+roots = ["crates/batten/src/session.rs"]
+steps = [
+  { primitive = "bind-at-entry", within = [
+    "a_cycle_stops_at_the_bound_and_says_so_rather_than_hanging",
+    "a_fork_chain_resolves_to_the_key_the_parent_minted",
+    "a_fork_reads_the_cursor_its_parent_saved",
+    "a_parent_declared_later_links_a_session_that_had_none",
+    "a_record_round_trips_and_is_keyed_by_a_fingerprint_not_the_key",
+    "a_recorded_parent_is_never_rewritten",
+    "a_saved_watermark_is_read_back_and_forgetting_keeps_its_ordinal",
+    "an_unforked_session_is_its_own_root_with_no_record_at_all",
+    "an_unreadable_record_reads_as_absent_rather_than_half_trusted",
+    "saving_a_cursor_does_not_disturb_the_lineage",
+    "two_holders_of_one_lineage_keep_separate_positions",
+  ], statement = "let cache = held_cache();" },
+  { primitive = "redirect-calls", from = ["std::fs::write"], to = "write_in" },
+  { primitive = "redirect-calls", from = ["std::fs::create_dir_all"], to = "dir_in" },
+  { primitive = "add-leading-argument", functions = [
+    "write_in",
+    "dir_in",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "respell-leading-argument", functions = [
+    "forget_result",
+    "load",
+    "load_cursor",
+    "load_watermark",
+    "observe",
+    "root",
+    "save_cursor",
+    "save_watermark",
+    "sequence_session",
+    "write_record",
+  ], from = ["&crate::config::ParseCache::off()"], to = "&cache", within = [
+    "a_cycle_stops_at_the_bound_and_says_so_rather_than_hanging",
+    "a_fork_chain_resolves_to_the_key_the_parent_minted",
+    "a_fork_reads_the_cursor_its_parent_saved",
+    "a_parent_declared_later_links_a_session_that_had_none",
+    "a_record_round_trips_and_is_keyed_by_a_fingerprint_not_the_key",
+    "a_recorded_parent_is_never_rewritten",
+    "a_saved_watermark_is_read_back_and_forgetting_keeps_its_ordinal",
+    "an_unforked_session_is_its_own_root_with_no_record_at_all",
+    "an_unreadable_record_reads_as_absent_rather_than_half_trusted",
+    "saving_a_cursor_does_not_disturb_the_lineage",
+    "two_holders_of_one_lineage_keep_separate_positions",
+  ] },
+  { primitive = "drop-call-statements", functions = ["std::fs::remove_dir_all"], within = [
+    "a_cycle_stops_at_the_bound_and_says_so_rather_than_hanging",
+    "a_fork_chain_resolves_to_the_key_the_parent_minted",
+    "a_fork_reads_the_cursor_its_parent_saved",
+    "a_parent_declared_later_links_a_session_that_had_none",
+    "a_record_round_trips_and_is_keyed_by_a_fingerprint_not_the_key",
+    "a_recorded_parent_is_never_rewritten",
+    "a_saved_watermark_is_read_back_and_forgetting_keeps_its_ordinal",
+    "an_unforked_session_is_its_own_root_with_no_record_at_all",
+    "an_unreadable_record_reads_as_absent_rather_than_half_trusted",
+    "saving_a_cursor_does_not_disturb_the_lineage",
+    "two_holders_of_one_lineage_keep_separate_positions",
+  ] },
+]

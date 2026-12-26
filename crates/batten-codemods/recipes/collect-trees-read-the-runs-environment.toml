@@ -1,0 +1,77 @@
+requires = "^1.22"
+summary = "A collection's trees, worktree trees and suite archive store are found under the run's environment: the readers take `env`, `collect_toward_max_in` hands its settings' and `pass_of` its request's (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/collect.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "archive_store_at",
+    "super::archive_store_at",
+    "archive_store",
+    "super::archive_store",
+    "candidates",
+    "super::candidates",
+    "worktree_trees",
+    "super::worktree_trees",
+    "trees",
+    "super::trees",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+    "crate::git::linked_worktree_dirs",
+    "crate::lap_tree::owner_of",
+    "archive_store_at",
+    "archive_store",
+    "worktree_trees",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "archive_store_at",
+    "archive_store",
+    "candidates",
+    "worktree_trees",
+    "trees",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "trees",
+    "worktree_trees",
+    "crate::lap_tree::owner_of",
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&settings.env", within = [
+    "collect_toward_max_in",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "candidates",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&request.env", within = [
+    "pass_of",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn worktree_trees(repo: &Path, root: &str) -> Vec<PathBuf> {
+    let note = "crate::git::linked_worktree_dirs(&batten_ambient::host::current().unwrap_or_default(), repo)";
+    crate::git::linked_worktree_dirs(&batten_ambient::host::current().unwrap_or_default(), repo)
+}
+pub(crate) fn collect_toward_max_in(settings: &Settings, repo: &Path) -> Vec<PathBuf> {
+    worktree_trees(repo, "target")
+}
+fn elsewhere(repo: &Path) -> Vec<PathBuf> {
+    crate::git::linked_worktree_dirs(&batten_ambient::host::current().unwrap_or_default(), repo)
+}
+"""
+after = """
+pub fn worktree_trees(env: &batten_ambient::host::HostEnv, repo: &Path, root: &str) -> Vec<PathBuf> {
+    let note = "crate::git::linked_worktree_dirs(&batten_ambient::host::current().unwrap_or_default(), repo)";
+    crate::git::linked_worktree_dirs(env, repo)
+}
+pub(crate) fn collect_toward_max_in(settings: &Settings, repo: &Path) -> Vec<PathBuf> {
+    worktree_trees(&settings.env, repo, "target")
+}
+fn elsewhere(repo: &Path) -> Vec<PathBuf> {
+    crate::git::linked_worktree_dirs(&batten_ambient::host::current().unwrap_or_default(), repo)
+}
+"""
