@@ -13328,6 +13328,7 @@ fn run_policy_explain(
 ///
 /// When a name names no row, or the history cannot be walked (a shallow clone).
 fn run_policy_history(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     names: &[String],
     json: bool,
@@ -13335,7 +13336,7 @@ fn run_policy_history(
 ) -> Result<ExitCode> {
     let mut documents = Vec::new();
     let mut misses: Vec<&str> = Vec::new();
-    let mut assembler = history::Assembler::new(root, crate::config_model::CONFIG_FILE)?;
+    let mut assembler = history::Assembler::new(env, root, crate::config_model::CONFIG_FILE)?;
     for name in names {
         let found = assembler
             .assemble(name)
@@ -13589,7 +13590,7 @@ fn run_policy(
             tokens,
             json,
             history: true,
-        } => run_policy_history(Path::new("."), &tokens, json, out),
+        } => run_policy_history(&cache.env(), Path::new("."), &tokens, json, out),
         PolicyCommand::Explain { tokens, json, .. } => {
             run_policy_explain(cache, Path::new("."), &tokens, json, overrides, out)
         }

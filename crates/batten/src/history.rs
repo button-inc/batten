@@ -349,6 +349,9 @@ pub fn unread(
 /// once, and a commit's message prints in full the first time only.
 #[derive(Debug)]
 pub struct Assembler<'a> {
+    /// The run's environment: the authority's history is read from the
+    /// repository it finds, never the process's (AU30).
+    env: &'a batten_ambient::host::HostEnv,
     root: &'a Path,
     config: &'a str,
     head: String,
@@ -364,21 +367,17 @@ impl<'a> Assembler<'a> {
     ///
     /// When the authority cannot be read at `HEAD`, or its history cannot be
     /// walked (a shallow clone).
-    pub fn new(root: &'a Path, config: &'a str) -> anyhow::Result<Self> {
+    pub fn new(
+        env: &'a batten_ambient::host::HostEnv,
+        root: &'a Path,
+        config: &'a str,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
+            env,
             root,
             config,
-            head: crate::git::show(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                "HEAD",
-                config,
-            )?,
-            versions: crate::git::path_changes(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                config,
-            )?,
+            head: crate::git::show(env, root, "HEAD", config)?,
+            versions: crate::git::path_changes(env, root, config)?,
             texts: std::collections::HashMap::new(),
             shown: BTreeSet::new(),
         })
@@ -387,18 +386,10 @@ impl<'a> Assembler<'a> {
     /// One row's owned text at the `index`th version, read at most once a call.
     fn owned_at(&mut self, index: usize, id: &str) -> Option<String> {
         let sha = self.versions.get(index)?.0.clone();
-        let (root, config) = (self.root, self.config);
+        let (env, root, config) = (self.env, self.root, self.config);
         self.texts
             .entry(sha)
-            .or_insert_with_key(|sha| {
-                crate::git::show(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                    sha,
-                    config,
-                )
-                .ok()
-            })
+            .or_insert_with_key(|sha| crate::git::show(env, root, sha, config).ok())
             .as_deref()
             .and_then(|text| owned_text(text, id))
     }
@@ -437,12 +428,7 @@ impl<'a> Assembler<'a> {
             // otherwise print no change at all.
             let fits = |entry_len: usize| within_cap(out.len() - row, entry_len);
             let message = (!self.shown.contains(sha) && index < FULL_MESSAGES).then(|| {
-                crate::git::message_of(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    self.root,
-                    sha,
-                )
-                .unwrap_or_else(|_| subject.clone())
+                crate::git::message_of(self.env, self.root, sha).unwrap_or_else(|_| subject.clone())
             });
             let full = message
                 .as_ref()
@@ -683,10 +669,42 @@ id = \"b\"
     }
 
     fn assembled(dir: &Path) -> String {
-        Assembler::new(dir, "batten.toml")
-            .expect("the history walks")
-            .assemble("a")
-            .expect("the row is declared")
+        Assembler::new(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            dir,
+            "batten.toml",
+        )
+        .expect("the history walks")
+        .assemble("a")
+        .expect("the row is declared")
+    }
+
+    /// A ROW'S HISTORY IS WALKED UNDER THE RUN'S CEILING (26 Dec, ring HI1,
+    /// CLOUD-2904): the authority's versions are read from the repository the
+    /// run's own environment finds.
+    ///
+    /// Fails by: the assembler handing git the process slot instead of the
+    /// environment it borrows — the fenced walk then passes its ceiling and
+    /// reads a history its run cannot see. Red only with both of `new`'s
+    /// reads planted: either one alone still errors, the other read fenced.
+    #[test]
+    fn a_rows_history_is_walked_under_the_runs_ceiling() {
+        let dir = repo("history-ceiling", &[(&rule("1"), "created")]);
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("nested");
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        assert!(
+            Assembler::new(&open, &nested, "batten.toml").is_ok(),
+            "the premise: an unfenced run walks the history"
+        );
+        assert!(
+            Assembler::new(&fenced, &nested, "batten.toml").is_err(),
+            "the run's own ceiling fences the repository"
+        );
     }
 
     #[test]

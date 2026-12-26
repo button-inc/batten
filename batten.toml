@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "484b74373c596802538f8ae7b44573d73b41ffc61a6aaf313bece4af00d1520c" }
+engine = { source = "3f2a27f2c5b362d170bcbc2b67ee8b048c0f477dd7b8ac30787bad0481cd986c" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23723,6 +23723,10 @@ file = "crates/batten-codemods/recipes/resume-run-state-reads-the-runs-environme
 [[codemod]]
 name = "resume-run-state-callers-hand-an-environment"
 file = "crates/batten-codemods/recipes/resume-run-state-callers-hand-an-environment.toml"
+
+[[codemod]]
+name = "policy-history-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/policy-history-reads-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
