@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "4f03b563b6fbd0e40e5b5d97c55d97dd5a627ba5c1c1f6a9473a603713fd3380" }
+engine = { source = "bcb4fc0cf004dd2babb789fb1bc24f570d8d26f5a6df22f6aa21e5fab6253d72" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23691,6 +23691,10 @@ file = "crates/batten-codemods/recipes/speculation-readers-take-an-environment.t
 [[codemod]]
 name = "speculation-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/speculation-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "release-state-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/release-state-reads-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

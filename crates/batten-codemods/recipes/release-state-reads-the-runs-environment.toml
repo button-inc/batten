@@ -1,0 +1,58 @@
+requires = "^1.22"
+summary = "The release state's head read takes an environment, handed `&cache.env()` by the land facts and the cut; `release pin` takes the run's parse cache from `release::run` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/release_state.rs", "crates/batten/src/release.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_head",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "add-leading-argument", functions = [
+    "run_pin",
+    "crate::release_state::run_pin",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::paths_changed_between",
+    "crate::git::resolve_ref",
+    "crate::git::set_config_local",
+    "crate::git::show",
+    "crate::gitwrite::set_ref",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "read_head",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::paths_changed_between",
+    "crate::git::resolve_ref",
+    "crate::git::set_config_local",
+    "crate::git::show",
+    "crate::gitwrite::set_ref",
+    "read_head",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_pin",
+    "land_facts",
+    "run_cut_in",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn read_head(here: &Path) -> Option<String> {
+    let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), here)";
+    crate::git::show(&batten_ambient::host::current().unwrap_or_default(), here).ok()
+}
+fn land_facts(cache: &crate::config::ParseCache, here: &Path) -> Option<String> {
+    read_head(here)
+}
+"""
+after = """
+fn read_head(env: &batten_ambient::host::HostEnv, here: &Path) -> Option<String> {
+    let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), here)";
+    crate::git::show(env, here).ok()
+}
+fn land_facts(cache: &crate::config::ParseCache, here: &Path) -> Option<String> {
+    read_head(&cache.env(), here)
+}
+"""

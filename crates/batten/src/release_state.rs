@@ -913,7 +913,7 @@ fn land_facts(
     };
     let (head, draft_sums) = match &read {
         Read::Draft { target } if target != sha => (
-            Some(read_head(here, sha)?),
+            Some(read_head(&cache.env(), here, sha)?),
             release_sums(fixture, slug, tag, get)?.ok(),
         ),
         _ => (None, None),
@@ -1362,7 +1362,7 @@ fn run_cut_in(
             && target != sha
             && let Ok(sums) = release_sums(fixture, &slug, tag, &get)?
         {
-            let head = read_head(here, sha)?;
+            let head = read_head(&cache.env(), here, sha)?;
             if cut_or_land(Some(&target), &head, tag, &sums) == CutOrLand::Land {
                 dispatch(land, &trunk)?;
                 return Ok(Ok(Some(land.to_owned())));
@@ -1477,35 +1477,24 @@ fn release_sums(
 }
 
 /// `sha` as a release head, read from the local clone.
-fn read_head(here: &std::path::Path, sha: &str) -> Result<Head, String> {
-    let parent = crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        here,
-        &format!("{sha}^"),
-    )
-    .map_err(|why| why.to_string())?;
+fn read_head(
+    env: &batten_ambient::host::HostEnv,
+    here: &std::path::Path,
+    sha: &str,
+) -> Result<Head, String> {
+    let parent =
+        crate::git::resolve_ref(env, here, &format!("{sha}^")).map_err(|why| why.to_string())?;
     let changed = match &parent {
-        Some(parent) => crate::git::paths_changed_between(
-            &batten_ambient::host::current().unwrap_or_default(),
-            here,
-            parent,
-            sha,
-        )
-        .map_err(|why| why.to_string())?
-        .into_iter()
-        .collect(),
+        Some(parent) => crate::git::paths_changed_between(env, here, parent, sha)
+            .map_err(|why| why.to_string())?
+            .into_iter()
+            .collect(),
         None => std::collections::BTreeSet::new(),
     };
     Ok(Head {
         parent,
         changed,
-        lock: crate::git::show(
-            &batten_ambient::host::current().unwrap_or_default(),
-            here,
-            sha,
-            crate::install::LOCK_FILE,
-        )
-        .ok(),
+        lock: crate::git::show(env, here, sha, crate::install::LOCK_FILE).ok(),
     })
 }
 
@@ -1649,6 +1638,7 @@ fn run_bake_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_pin(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     at: Option<&str>,
@@ -1659,13 +1649,9 @@ pub fn run_pin(
     // bare `batten.toml`, so a run at another root printed whatever pin the
     // process's directory held.
     let text = match at {
-        Some(rev) => crate::git::show(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            rev,
-            "batten.toml",
-        )
-        .map_err(|why| why.to_string()),
+        Some(rev) => {
+            crate::git::show(&cache.env(), root, rev, "batten.toml").map_err(|why| why.to_string())
+        }
         None => files
             .source_text(&root.join("batten.toml"))
             .map_err(|why| why.to_string()),
@@ -1956,6 +1942,38 @@ mod tests {
             "{err}"
         );
         assert!(err.ends_with(": the forge answered 500\n"), "{err}");
+    }
+
+    /// A RELEASE HEAD IS READ UNDER THE RUN'S CEILING (26 Dec, ring RS1,
+    /// CLOUD-2904): the parent, changed paths and lock of a release head are
+    /// read from the repository the run's own environment finds.
+    ///
+    /// Fails by: `read_head` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and reads a head its run cannot see.
+    #[test]
+    fn a_release_head_is_read_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("release-head-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        let head = crate::git::resolve_ref(&open, &root, "HEAD")
+            .unwrap_or_else(|err| panic!("{err}"))
+            .unwrap_or_else(|| panic!("the fixture has a HEAD"));
+        assert!(
+            read_head(&open, &nested, &head).is_ok(),
+            "the premise: an unfenced run reads the head"
+        );
+        assert!(
+            read_head(&fenced, &nested, &head).is_err(),
+            "the run's own ceiling fences the repository"
+        );
     }
 
     #[test]
@@ -2371,7 +2389,15 @@ mod tests {
         }
         for (root, pin) in [("/one", "v0.0.221"), ("/two", "v0.0.222")] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = run_pin(&files, Path::new(root), None, &mut out, &mut err).unwrap();
+            let code = run_pin(
+                &crate::config::ParseCache::off(),
+                &files,
+                Path::new(root),
+                None,
+                &mut out,
+                &mut err,
+            )
+            .unwrap();
             assert_eq!(
                 code,
                 crate::ExitCode::Success,
