@@ -1089,7 +1089,12 @@ fn write_held(cwd: &std::path::Path, path: &std::path::Path, ours: Option<&str>)
         "Write",
         &batten_facts::json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
     );
-    let (live, held) = batten::land_live_at(&envelope, cwd, ours);
+    let (live, held) = batten::land_live_at(
+        &batten::loader::config::ParseCache::off(),
+        &envelope,
+        cwd,
+        ours,
+    );
     module_holds(&envelope, live.as_deref(), held.as_deref())
 }
 
@@ -1130,7 +1135,14 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
                 &batten_facts::json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
             );
             after.event = batten::config_model::Event::PostTool;
-            batten::land_live_at(&after, &lap, None).0.is_some()
+            batten::land_live_at(
+                &batten::loader::config::ParseCache::off(),
+                &after,
+                &lap,
+                None,
+            )
+            .0
+            .is_some()
         },
     );
     batten::task::singleton_release(&git_dir, "land");

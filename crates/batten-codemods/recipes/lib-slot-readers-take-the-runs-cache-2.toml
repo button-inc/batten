@@ -5,7 +5,6 @@ roots = ["crates/batten/src/lib.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "follow_the_push",
-    "filed_records_digest",
     "push_state",
     "protected_digest_cache",
     "protected_snapshot_path",
@@ -277,7 +276,6 @@ steps = [
     "&batten_ambient::host::current().unwrap_or_default()",
   ], to = "&cache.env()", within = [
     "follow_the_push",
-    "filed_records_digest",
     "push_state",
     "protected_digest_cache",
     "protected_snapshot_path",

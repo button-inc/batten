@@ -10721,6 +10721,7 @@ fn own_commits(cache: &crate::config::ParseCache, repo: &Path) -> race::Ours {
 /// only past the hundredth commit is not seen. That is the forge listing's
 /// bound, not this function's, and it is stated rather than papered over.
 fn pull_commits_many(
+    cache: &crate::config::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &Path,
     slug: &str,
@@ -10733,19 +10734,19 @@ fn pull_commits_many(
         .map(|listing| {
             listing
                 .ok()
-                .map(|listing| commits_with_identities(repo, listing))
+                .map(|listing| commits_with_identities(cache, repo, listing))
         })
         .collect()
 }
 
 /// A pull's listed commits, each with this clone's identity for its SHA.
-fn commits_with_identities(repo: &Path, listing: Vec<(String, String)>) -> Vec<race::Commit> {
+fn commits_with_identities(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    listing: Vec<(String, String)>,
+) -> Vec<race::Commit> {
     let shas: Vec<String> = listing.iter().map(|(sha, _)| sha.clone()).collect();
-    let identities = git::commit_identities(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        &shas,
-    );
+    let identities = git::commit_identities(&cache.env(), repo, &shas);
     listing
         .into_iter()
         .zip(identities)
@@ -10863,7 +10864,7 @@ pub fn run_claim_race(
     let ours = own_commits(cache, repo);
     let race::Filled { pulls, unanswered } =
         race::with_logs_batched(pulls, &mine_number, &mine, &grammar, |numbers| {
-            pull_commits_many(fixture, repo, &slug, numbers)
+            pull_commits_many(cache, fixture, repo, &slug, numbers)
         });
     // JUDGED FIRST, AND THE COULD-NOT-LOOK ARMS ONLY REPLACE THE CLEAN ONE,
     // because returning before `races` throws away refusing information the
@@ -13991,7 +13992,7 @@ fn admission_anchor(
     // either would spend against the other. Since CLOUD-2779 it is the inputs
     // the rule's decision read where the rule names them ([`call_anchor`]).
     let head = || -> Result<(admission::Anchor, String)> {
-        Ok((call_anchor(root, rule, subject)?, subject.to_owned()))
+        Ok((call_anchor(cache, root, rule, subject)?, subject.to_owned()))
     };
     // `RunOverSelection`, never `Run`: this is a NARROWED read — one rule, one
     // subject — and registry equality's exhausted half is a property of the whole
@@ -14167,34 +14168,40 @@ fn admission_anchor(
 ///
 /// When HEAD, or the path's blob at HEAD, cannot be read: could-not-look binds
 /// nothing rather than a value two unreadable states would share.
-fn call_anchor(root: &Path, rule: &str, subject: &str) -> Result<admission::Anchor> {
+fn call_anchor(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    rule: &str,
+    subject: &str,
+) -> Result<admission::Anchor> {
     if rule == hook::PROTECTED_MUTATION {
         let path = admission::subject_path(subject);
-        let blobs = git::blob_ids_at(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            "HEAD",
-            &[path],
-        )?;
+        let blobs = git::blob_ids_at(&cache.env(), root, "HEAD", &[path])?;
         return Ok(admission::Anchor::Inputs(admission::inputs_digest(&[(
             path,
             blobs.get(path).map(String::as_str),
         )])));
     }
     Ok(admission::Anchor::Call {
-        head: git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)?,
+        head: git::head_commit(&cache.env(), root)?,
     })
 }
 
 /// The anchors a mediated lookup tries for `subject`: the current one
 /// ([`call_anchor`]), then `call:<head>`, so a record spent before CLOUD-2779
 /// still admits at its HEAD exactly as it did. One entry where the two agree.
-fn call_anchors(root: &Path, rule: &str, subject: &str, head: &str) -> Vec<String> {
+fn call_anchors(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    rule: &str,
+    subject: &str,
+    head: &str,
+) -> Vec<String> {
     let legacy = admission::Anchor::Call {
         head: head.to_owned(),
     }
     .token();
-    let mut anchors: Vec<String> = call_anchor(root, rule, subject)
+    let mut anchors: Vec<String> = call_anchor(cache, root, rule, subject)
         .ok()
         .map(|anchor| anchor.token())
         .into_iter()
@@ -17432,7 +17439,7 @@ fn settle_the_step(
                 .mark(lap_tree::RUNNING, &git::head_commit(&cache.env(), root)?)?;
             Ok(start)
         }
-        Some(pipeline::Step::Push) => follow_the_push(owner, root, branch, from, start, out),
+        Some(pipeline::Step::Push) => follow_the_push(cache, owner, root, branch, from, start, out),
         _ => Ok(start),
     }
 }
@@ -17611,6 +17618,7 @@ fn provision_the_lap(
 /// CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so its index is never
 /// left at the commit the branch moved off.
 fn follow_the_push(
+    cache: &crate::config::ParseCache,
     owner: &Path,
     root: &Path,
     branch: &str,
@@ -17618,18 +17626,9 @@ fn follow_the_push(
     start: Option<String>,
     out: &mut dyn Write,
 ) -> Result<Option<String>> {
-    let start = git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)
-        .ok()
-        .or(start);
+    let start = git::head_commit(&cache.env(), root).ok().or(start);
     if let Some(pushed) = start.as_deref()
-        && gitwrite::follow_branch(
-            &batten_ambient::host::current().unwrap_or_default(),
-            owner,
-            branch,
-            from,
-            pushed,
-        )
-        .unwrap_or(false)
+        && gitwrite::follow_branch(&cache.env(), owner, branch, from, pushed).unwrap_or(false)
     {
         writeln!(
             out,
@@ -17822,7 +17821,7 @@ fn run_on_stop(
             }
             land::StopAct::HandBackLease => match (&holder, lease::terms(&cache.env(), root)) {
                 (Some(holder), Ok(terms)) => {
-                    lease_hand_back(cache.files(), fixture, root, &terms, holder, now);
+                    lease_hand_back(cache, cache.files(), fixture, root, &terms, holder, now);
                     writeln!(out, "land: the landing lease is handed back")?;
                 }
                 // Not an error: a lap that never took the lease owes nothing.
@@ -20185,13 +20184,14 @@ fn run_land_verify_seen(
 /// (CLOUD-3123): its scenario, its rates from every earlier ledger row, and
 /// its change share since its last verified head.
 fn lap_published(
-    files: &dyn crate::fsio::files::Files,
+    cache: &crate::config::ParseCache,
     root: &Path,
     branch: &str,
     last: Option<&str>,
     head: &str,
     scenario: land::Scenario,
 ) -> Vec<(String, String)> {
+    let files = cache.files();
     let prior = land::branch_lap_lines(files, root, branch);
     let rates = lap_counts::Best::of(prior.iter().map(String::as_str)).rates();
     let mut published = vec![
@@ -20201,7 +20201,7 @@ fn lap_published(
         ),
         (lap_corpus::RATES_ENV.to_owned(), rates.line()),
     ];
-    if let Some(share) = last.and_then(|last| change_share(files, root, last, head)) {
+    if let Some(share) = last.and_then(|last| change_share(cache, files, root, last, head)) {
         published.push((lap_corpus::CHANGE_ENV.to_owned(), share));
     }
     published
@@ -20209,49 +20209,30 @@ fn lap_published(
 
 /// `changed/tracked` lines between `last` and `head` (CLOUD-3123 M7).
 fn change_share(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     last: &str,
     head: &str,
 ) -> Option<String> {
-    let changed: u64 = git::paths_changed_between(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        last,
-        head,
-    )
-    .ok()?
-    .iter()
-    .map(|path| {
-        lap_corpus::changed_lines(
-            git::show(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                last,
-                path,
+    let changed: u64 = git::paths_changed_between(&cache.env(), root, last, head)
+        .ok()?
+        .iter()
+        .map(|path| {
+            lap_corpus::changed_lines(
+                git::show(&cache.env(), root, last, path).ok().as_deref(),
+                git::show(&cache.env(), root, head, path).ok().as_deref(),
             )
-            .ok()
-            .as_deref(),
-            git::show(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                head,
-                path,
-            )
-            .ok()
-            .as_deref(),
-        )
-    })
-    .sum();
+        })
+        .sum();
     // THE LAP RUNS ON A CLEAN TREE AT `head`, so the checkout's tracked files
     // are its lines.
-    let tracked: u64 =
-        git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?
-            .iter()
-            .filter_map(|path| files.source_text_at(root.join(path)).ok())
-            .map(|text| u64::try_from(text.lines().count()).unwrap_or(u64::MAX))
-            .sum();
+    let tracked: u64 = git::tracked_paths(&cache.env(), root)
+        .ok()?
+        .iter()
+        .filter_map(|path| files.source_text_at(root.join(path)).ok())
+        .map(|text| u64::try_from(text.lines().count()).unwrap_or(u64::MAX))
+        .sum();
     Some(format!("{changed}/{tracked}"))
 }
 
@@ -20423,7 +20404,7 @@ fn run_land_verify_gate(
     // scenario it classified, and the rates and change share computed once
     // here, so `land corpus` reads no lap history.
     let files = cache.files();
-    published.extend(lap_published(files, root, branch, last, &head, scenario));
+    published.extend(lap_published(cache, root, branch, last, &head, scenario));
     // ONE LINE, so a conformance case's typed scenario is checked against
     // the one its lap is (CLOUD-3123).
     writeln!(err, "land: scenario {}", scenario.as_str())?;
@@ -21589,7 +21570,7 @@ fn hand_back_the_lease(
         return;
     };
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    lease_hand_back(files, fixture, root, &terms, &holder, now);
+    lease_hand_back(cache, files, fixture, root, &terms, &holder, now);
     let _ = writeln!(out, "land: handed the landing lease back after {branch}");
 }
 
@@ -22947,7 +22928,7 @@ fn run_lease_acquire(
             let body = lease::claim(terms, &holder, branch, &head, now);
             match lease::cas(fixture, terms, &observed, &body, now) {
                 Ok(lease::Outcome::Applied) => {
-                    lease_receipt(files, root, branch, now + terms.ttl);
+                    lease_receipt(cache, files, root, branch, now + terms.ttl);
                     writeln!(out, "lease: {why}")?;
                     Ok(ExitCode::Success)
                 }
@@ -23080,7 +23061,7 @@ fn run_lease_renew(
     let renewed = lease::renewal(terms, body, None, now);
     match lease::cas(fixture, terms, &observed, &renewed, now) {
         Ok(lease::Outcome::Applied) => {
-            lease_receipt(files, root, &body.branch, now + terms.ttl);
+            lease_receipt(cache, files, root, &body.branch, now + terms.ttl);
             Ok(ExitCode::Success)
         }
         Ok(lease::Outcome::Rejected { .. }) => Ok(ExitCode::Violation),
@@ -23294,6 +23275,7 @@ fn run_lease_hold(
 /// [`lease_hold_bail`]'s, on the one bail it chose; `lease release`'s is
 /// [`note_release`]'s.
 fn lease_hand_back(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -23311,7 +23293,7 @@ fn lease_hand_back(
         return;
     }
     if lease::cas(fixture, terms, &observed, &lease::tombstone(body), now).is_ok() {
-        lease_receipt_clear(files, root, &body.branch);
+        lease_receipt_clear(cache, files, root, &body.branch);
     }
 }
 
@@ -23346,7 +23328,7 @@ fn lease_hold_bail(
     end: HoldEnd,
     stop_note: &str,
 ) {
-    lease_hand_back(files, fixture, root, terms, holder, now);
+    lease_hand_back(cache, files, fixture, root, terms, holder, now);
     if end == HoldEnd::Stalled {
         note_declared(cache, root, stop_note);
     }
@@ -23436,7 +23418,7 @@ fn lease_renewed(
     expires: i64,
     beat_note: &str,
 ) {
-    lease_receipt(files, root, branch, expires);
+    lease_receipt(cache, files, root, branch, expires);
     note_declared(cache, root, beat_note);
 }
 
@@ -23490,7 +23472,7 @@ fn run_lease_release(
             // The receipt GOES rather than ageing out: a release is a declaration
             // that this clone no longer holds it, and leaving one would let the
             // offline reader honour a lease its holder had already handed on.
-            lease_receipt_clear(files, root, &body.branch);
+            lease_receipt_clear(cache, files, root, &body.branch);
             note_release(cache, root);
             writeln!(out, "lease: released")?;
             Ok(ExitCode::Success)
@@ -23589,8 +23571,14 @@ fn run_lease_reserve(
 /// Never fatal, in either direction. The lease is taken the moment the swap
 /// returns; a clone that cannot write to its own `.git` has a problem, but it is
 /// not this one, and failing here would report a held lease as unheld.
-fn lease_receipt(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str, expires: i64) {
-    if let Some(path) = lease_receipt_path(root, branch) {
+fn lease_receipt(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+    expires: i64,
+) {
+    if let Some(path) = lease_receipt_path(cache, root, branch) {
         if let Some(dir) = path.parent() {
             let _ = files.create_dir_all_at(dir);
         }
@@ -23599,8 +23587,13 @@ fn lease_receipt(files: &dyn crate::fsio::files::Files, root: &Path, branch: &st
 }
 
 /// Remove the receipt a release invalidates. See [`lease_receipt`].
-fn lease_receipt_clear(files: &dyn crate::fsio::files::Files, root: &Path, branch: &str) {
-    if let Some(path) = lease_receipt_path(root, branch) {
+fn lease_receipt_clear(
+    cache: &crate::config::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    branch: &str,
+) {
+    if let Some(path) = lease_receipt_path(cache, root, branch) {
         let _ = files.remove_file_at(path);
     }
 }
@@ -23608,14 +23601,15 @@ fn lease_receipt_clear(files: &dyn crate::fsio::files::Files, root: &Path, branc
 /// Where a branch's lease receipt lives, or `None` where there is no branch to
 /// key on — a detached HEAD has none, and inventing one would key a receipt to a
 /// name no later reader could reconstruct.
-fn lease_receipt_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
+fn lease_receipt_path(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    branch: &str,
+) -> Option<std::path::PathBuf> {
     if branch.is_empty() {
         return None;
     }
-    let git_dir = crate::git::found_store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    )?;
+    let git_dir = crate::git::found_store_git_dir(&cache.env(), root)?;
     Some(
         git_dir
             .join("batten-receipts")
@@ -26619,7 +26613,7 @@ fn land_live_for(
         return None;
     }
     let ours = cache.env().var(land::LAP_PID);
-    land_live_in(envelope, hook_authority_root(), ours.as_deref())
+    land_live_in(cache, envelope, hook_authority_root(), ours.as_deref())
 }
 
 /// The live-lap reading [`land_live_for`] makes, with what it reads from the
@@ -26630,18 +26624,24 @@ fn land_live_for(
 /// a call against a lap with no hook process (CLOUD-2904's trophy).
 #[must_use]
 pub fn land_live_at(
+    cache: &crate::config::ParseCache,
     envelope: &hook::Envelope,
     judging: &Path,
     ours: Option<&str>,
 ) -> (Option<String>, Option<Vec<batten_facts::json::Value>>) {
-    let live = land_live_in(envelope, judging, ours);
+    let live = land_live_in(cache, envelope, judging, ours);
     let held = live
         .as_deref()
         .and_then(|root| lap_held_for(envelope, root));
     (live, held)
 }
 
-fn land_live_in(envelope: &hook::Envelope, judging: &Path, ours: Option<&str>) -> Option<String> {
+fn land_live_in(
+    cache: &crate::config::ParseCache,
+    envelope: &hook::Envelope,
+    judging: &Path,
+    ours: Option<&str>,
+) -> Option<String> {
     if envelope.event != crate::config_model::Event::PreTool {
         return None;
     }
@@ -26665,9 +26665,7 @@ fn land_live_in(envelope: &hook::Envelope, judging: &Path, ours: Option<&str>) -
     dirs.iter().find_map(|dir| {
         // A target not yet written: the nearest directory that exists.
         let dir = dir.ancestors().find(|ancestor| ancestor.is_dir())?;
-        let git_dir =
-            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
-                .ok()?;
+        let git_dir = crate::git::store_git_dir(&cache.env(), dir).ok()?;
         live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours)?;
         // A LAP IN ITS OWN WORKTREE HOLDS THAT TREE ONLY (CLOUD-2971): the
         // checkout that started it shares the lock and keeps writing.
@@ -27650,10 +27648,16 @@ fn subagent_report_boundary(
 /// call — does no git work here at all. `IsNot` where no `requires_key` row
 /// selected this command: the boundary looked and there is no key question.
 /// `key_facts` answers the other two.
-fn call_keys(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::KeyFacts {
+fn call_keys(
+    cache: &crate::config::ParseCache,
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> hook::KeyFacts {
     policy
         .key_base_for(envelope)
-        .map_or(facts::Look::IsNot, |base| key_facts(Path::new("."), base))
+        .map_or(facts::Look::IsNot, |base| {
+            key_facts(cache, Path::new("."), base)
+        })
 }
 
 /// `run_hook`'s tail, extracted (CLOUD-2690): everything from settling the
@@ -27868,7 +27872,7 @@ fn dispatch_envelope(
     // `check-ignore` behind it runs only when a write-triggered row actually
     // selected, so a repository declaring none pays nothing for it.
     let (receipts, agent_sourced) = receipt_evidence(cache, policy, &envelope, instant);
-    let keys = call_keys(policy, &envelope);
+    let keys = call_keys(cache, policy, &envelope);
     // The declared side effects (CLOUD-91), fired BEFORE the decision is written
     // and structurally unable to reach it: `action::fire` returns nothing, so
     // there is no value here to branch on even by mistake.
@@ -29597,7 +29601,7 @@ fn admit_mediated(
             continue;
         };
         let mut found = None;
-        for anchor in call_anchors(root, refusal.rule(), subject, &head) {
+        for anchor in call_anchors(cache, root, refusal.rule(), subject, &head) {
             found = admission::admitted(
                 cache.files(),
                 root,
@@ -29709,18 +29713,20 @@ fn admitted(
 
 /// Where the stat-to-digest map the last pre-call snapshot read lives, beside
 /// the snapshots. No call id reaches it: every snapshot is `<id>.json`.
-fn protected_digest_cache(root: &Path) -> Option<PathBuf> {
-    crate::git::found_store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).map(
-        |dir| {
-            dir.join("batten-facts")
-                .join("protected-watch")
-                .join("digests")
-        },
-    )
+fn protected_digest_cache(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+    crate::git::found_store_git_dir(&cache.env(), root).map(|dir| {
+        dir.join("batten-facts")
+            .join("protected-watch")
+            .join("digests")
+    })
 }
 
 /// Where a shell call's protected-path snapshot lives, keyed by its call id.
-fn protected_snapshot_path(root: &Path, call: &str) -> Option<PathBuf> {
+fn protected_snapshot_path(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    call: &str,
+) -> Option<PathBuf> {
     let safe: String = call
         .chars()
         .map(|c| {
@@ -29731,13 +29737,11 @@ fn protected_snapshot_path(root: &Path, call: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    crate::git::found_store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).map(
-        |dir| {
-            dir.join("batten-facts")
-                .join("protected-watch")
-                .join(format!("{safe}.json"))
-        },
-    )
+    crate::git::found_store_git_dir(&cache.env(), root).map(|dir| {
+        dir.join("batten-facts")
+            .join("protected-watch")
+            .join(format!("{safe}.json"))
+    })
 }
 
 /// The protected set's state before a shell call runs (step 14), keyed by the
@@ -29767,7 +29771,7 @@ fn snapshot_protected(
     // measured at up to 7 ms. A file whose stat has not moved since the last
     // snapshot keeps its digest — the trust the stat fingerprint alone used to
     // carry for every file — so the steady state reads this one small file.
-    let digests = protected_digest_cache(hook_authority_root());
+    let digests = protected_digest_cache(cache, hook_authority_root());
     let prior: Option<std::collections::BTreeMap<String, String>> = digests
         .as_deref()
         .and_then(|path| files.source_text(path).ok())
@@ -29779,7 +29783,7 @@ fn snapshot_protected(
     // a root stored as `.` was re-read from `target/debug/incremental` after a
     // `cd`, found no protected file there, and refused all 110 as changed.
     let root = std::path::absolute(&root).unwrap_or(root);
-    let Some(path) = protected_snapshot_path(&root, call) else {
+    let Some(path) = protected_snapshot_path(cache, &root, call) else {
         return;
     };
     if prior.as_ref() != Some(&state)
@@ -29907,7 +29911,7 @@ fn write_admitted(
     let Ok(epoch) = epoch::for_admission(cache, root, Some("HEAD"), rule, verdict, path) else {
         return Ok(false);
     };
-    for anchor in call_anchors(root, rule, path, head) {
+    for anchor in call_anchors(cache, root, rule, path, head) {
         if admission::admitted_path(cache.files(), root, rule, verdict, path, &anchor, &epoch)?
             .is_some()
         {
@@ -29941,7 +29945,7 @@ fn protected_escape(
     let Some(call) = envelope.call_id.as_deref() else {
         return Ok(None);
     };
-    let Some(path) = protected_snapshot_path(hook_authority_root(), call) else {
+    let Some(path) = protected_snapshot_path(cache, hook_authority_root(), call) else {
         return Ok(None);
     };
     let Ok(text) = cache.files().source_text(&path) else {
@@ -31764,24 +31768,15 @@ fn agent_records(
 /// read, or a `base` git cannot resolve. None of them is "looked and found no
 /// key" — that answer belongs to the caller, which knows whether any row asked
 /// (CLOUD-787).
-fn key_facts(root: &Path, base: &str) -> hook::KeyFacts {
+fn key_facts(cache: &crate::config::ParseCache, root: &Path, base: &str) -> hook::KeyFacts {
     let inner = || -> Option<Vec<String>> {
         let repo = git::repo_root(root).ok()?;
-        if git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), &repo).ok()? {
+        if git::is_shallow(&cache.env(), &repo).ok()? {
             return None;
         }
-        let messages = git::log_messages(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &repo,
-            base,
-        )
-        .ok()??;
+        let messages = git::log_messages(&cache.env(), &repo, base).ok()??;
         let mut evidence = vec![messages];
-        evidence.extend(
-            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .ok()
-                .flatten(),
-        );
+        evidence.extend(git::current_branch(&cache.env(), &repo).ok().flatten());
         Some(evidence)
     };
     inner().map_or(facts::Look::CouldNotLook, facts::Look::Is)
@@ -35559,6 +35554,7 @@ fn already_marked(files: &dyn crate::fsio::files::Files, seen: Option<&Path>, ke
 /// The digest of the records the filed-here row reads, by content: a new
 /// board write or closing read changes a finding without changing a path.
 fn filed_records_digest(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -35567,11 +35563,8 @@ fn filed_records_digest(
     // THE RECORDS THE ROW READS, by content: a new board write or closing
     // read changes a finding without changing a path.
     let mut hasher = blake3::Hasher::new();
-    let git_dir =
-        crate::git::found_store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root);
-    let branch = git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-        .ok()
-        .flatten();
+    let git_dir = crate::git::found_store_git_dir(env, root);
+    let branch = git::current_branch(env, root).ok().flatten();
     if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
         // THE CLAIM AND THE RECORDS FROM ONE FILESYSTEM, the run's.
         let claim = claim::claimed_token(stores, files, &git_dir.join("batten-receipts"), &branch);
@@ -35674,7 +35667,7 @@ fn filed_scan(
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
     let label = root.to_string_lossy().into_owned();
-    let records = filed_records_digest(stores, files, root, config);
+    let records = filed_records_digest(env, stores, files, root, config);
     let inputs =
         |label: &str| -> [Vec<u8>; 2] { [label.as_bytes().to_vec(), records.as_bytes().to_vec()] };
     let keyed = inputs(&label);
@@ -40108,7 +40101,7 @@ fn record_unlanded_step(
     };
     let path = recorder::record_path(&git_dir, UNLANDED_STEP, &branch, None);
     let Some(step) = owed_step(outcome, config.landed_by, || {
-        push_state(repo, config.landed_by)
+        push_state(cache, repo, config.landed_by)
     }) else {
         let _ = files.remove_file(&path);
         return;
@@ -40144,20 +40137,21 @@ fn owed_step(
 
 /// Where the claim's commits are relative to its upstream (CLOUD-2656). Read
 /// only in person mode; any failure is could-not-look, never pushed.
-fn push_state(repo: &Path, landed_by: crate::config_model::LandedBy) -> completion::PushState {
+fn push_state(
+    cache: &crate::config::ParseCache,
+    repo: &Path,
+    landed_by: crate::config_model::LandedBy,
+) -> completion::PushState {
     if landed_by == crate::config_model::LandedBy::Agent {
         return completion::PushState::NotComputable;
     }
-    let Ok(upstream) =
-        git::upstream_of_head(&batten_ambient::host::current().unwrap_or_default(), repo)
-    else {
+    let Ok(upstream) = git::upstream_of_head(&cache.env(), repo) else {
         return completion::PushState::NotComputable;
     };
     let Some(upstream) = upstream else {
         return completion::PushState::NoUpstream;
     };
-    let shallow =
-        git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), repo).unwrap_or(true);
+    let shallow = git::is_shallow(&cache.env(), repo).unwrap_or(true);
     match worktree::landing_or_shallow(repo, &upstream, shallow) {
         Ok(Some(landing)) if landing.is_landed() => completion::PushState::Pushed,
         Ok(Some(_)) => completion::PushState::Unpushed,
@@ -44966,6 +44960,38 @@ mod tests {
         );
     }
 
+    /// A LEASE RECEIPT IS PLACED UNDER THE RUN'S CEILING (26 Dec, ring L4,
+    /// CLOUD-2904): the receipt's repository is found as the run's own
+    /// environment says, whatever the process's environment holds.
+    ///
+    /// Fails by: `lease_receipt_path` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and places
+    /// a receipt in a repository its run cannot see.
+    #[test]
+    fn a_lease_receipt_is_placed_under_the_runs_ceiling() {
+        let repo = crate::scratch::scratch("lease-receipt-ceiling");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        ));
+        assert!(
+            super::lease_receipt_path(&open, &nested, "feat").is_some(),
+            "the premise: an unfenced run places the receipt"
+        );
+        assert_eq!(
+            super::lease_receipt_path(&fenced, &nested, "feat"),
+            None,
+            "the run's own ceiling fences the receipt's repository"
+        );
+    }
+
     #[test]
     fn a_claim_that_records_no_mechanism_says_nothing() {
         let repo = crate::scratch::scratch("decided-none");
@@ -45953,7 +45979,12 @@ mod tests {
     #[test]
     fn a_call_id_is_one_safe_file_name() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let path = super::protected_snapshot_path(&root, "toolu_01-Ab/../x").unwrap();
+        let path = super::protected_snapshot_path(
+            &crate::config::ParseCache::off(),
+            &root,
+            "toolu_01-Ab/../x",
+        )
+        .unwrap();
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
             Some("toolu_01-Ab____x.json")
@@ -47018,7 +47049,11 @@ mod tests {
     /// Fails by: returning `Look::IsNot` from `key_facts`'s failure arm.
     #[test]
     fn an_unresolvable_base_could_not_look_rather_than_finding_no_key() {
-        let facts = key_facts(Path::new("."), "refs/heads/definitely-not-a-ref-cloud-787");
+        let facts = key_facts(
+            &crate::config::ParseCache::off(),
+            Path::new("."),
+            "refs/heads/definitely-not-a-ref-cloud-787",
+        );
         assert!(
             facts.could_not_look(),
             "an unresolvable base is could-not-look, got {}",
@@ -47077,7 +47112,8 @@ mod tests {
             beat.exists(),
             "the declared beat ran on the applied renewal"
         );
-        let receipt = lease_receipt_path(&root, "claude/x").unwrap();
+        let receipt =
+            lease_receipt_path(&crate::config::ParseCache::off(), &root, "claude/x").unwrap();
         assert_eq!(files.source_text_at(&receipt).unwrap(), "42\n");
         assert!(!receipt.exists(), "the receipt never reached the disk");
         // And a consumer that declares no beat gets nothing spawned.
@@ -48133,12 +48169,14 @@ mod tests {
     #[test]
     fn the_protected_digest_cache_sits_beside_the_snapshots() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let cache = super::protected_digest_cache(root).expect("the crate is in a repository");
+        let cache = super::protected_digest_cache(&crate::config::ParseCache::off(), root)
+            .expect("the crate is in a repository");
         // BESIDE THE SNAPSHOTS, wherever the store's git dir is: in a lap's
         // linked worktree that is the owner's, never the worktree's own
         // `git_dir`, which made this red on every lap (8 Dec).
         let snapshot =
-            super::protected_snapshot_path(root, "call").expect("the crate is in a repository");
+            super::protected_snapshot_path(&crate::config::ParseCache::off(), root, "call")
+                .expect("the crate is in a repository");
         assert_eq!(cache.parent(), snapshot.parent());
         assert_eq!(cache.file_name(), Some(std::ffi::OsStr::new("digests")));
     }
