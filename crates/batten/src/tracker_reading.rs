@@ -93,7 +93,7 @@ pub fn reading(
     stdin: &str,
 ) -> Result<String> {
     match family {
-        "done" => done(inputs, root, stdin),
+        "done" => done(&cache.env(), inputs, root, stdin),
         "done-pr" => done_pr(inputs, stdin),
         "duplicate-close" => duplicate_close(inputs, stdin),
         "deferral" => deferral(cache, inputs, patterns, root, stdin),
@@ -251,7 +251,12 @@ fn not_a_digit(c: char) -> bool {
 /// `landed` rev that does not resolve (every Done would read unlanded — a false
 /// green), and no tag matching `released` (every Done would read unreleased — a
 /// false red).
-fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<String> {
+fn done(
+    env: &batten_ambient::host::HostEnv,
+    inputs: &BTreeMap<String, String>,
+    root: &Path,
+    stdin: &str,
+) -> Result<String> {
     const FAMILY: &str = "done";
     only(inputs, FAMILY, &["released", "landed", "done"])?;
     let glob = required(inputs, FAMILY, "released")?;
@@ -267,14 +272,10 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
             "stdin is not a set of tracker payloads (need id and status per issue)",
         ));
     }
-    if crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        landed,
-    )
-    .ok()
-    .flatten()
-    .is_none()
+    if crate::git::resolve_ref(env, root, landed)
+        .ok()
+        .flatten()
+        .is_none()
     {
         return Err(refuse(
             FAMILY,
@@ -284,17 +285,13 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
     // ONLY A RELEASE SHIPS (CLOUD-2906): a pre-release the glob matches
     // (`v1.1.0-rc.1` under `v[0-9]*`) or a tag that is not semver under the
     // glob's prefix shipped nothing, so its reach is no release's.
-    let tags: Vec<String> = crate::git::tag_facts(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &[glob.to_owned()],
-    )?
-    .remove(glob)
-    .unwrap_or_default()
-    .into_iter()
-    .filter(|tag| crate::version::is_release_under(&tag.tag, glob))
-    .map(|tag| tag.commit)
-    .collect();
+    let tags: Vec<String> = crate::git::tag_facts(env, root, &[glob.to_owned()])?
+        .remove(glob)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|tag| crate::version::is_release_under(&tag.tag, glob))
+        .map(|tag| tag.commit)
+        .collect();
     if tags.is_empty() {
         return Err(refuse(
             FAMILY,
@@ -306,18 +303,8 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
     }
     // Each history read ONCE, into a value: the retired body learned that a
     // `git log | grep -q` under `pipefail` reports SIGPIPE even when it matched.
-    let released = crate::git::messages_reachable(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &tags,
-        &[],
-    )?;
-    let unreleased = crate::git::messages_reachable(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &[landed.to_owned()],
-        &tags,
-    )?;
+    let released = crate::git::messages_reachable(env, root, &tags, &[])?;
+    let unreleased = crate::git::messages_reachable(env, root, &[landed.to_owned()], &tags)?;
 
     let rows: BTreeSet<(u64, String, &str)> = issues
         .iter()
@@ -900,6 +887,7 @@ mod tests {
             ("done".to_owned(), "Done".to_owned()),
         ]);
         let err = super::done(
+            &batten_ambient::host::current().unwrap_or_default(),
             &inputs,
             &crate::fixture_root::fixture_root(
                 "a_done_payload_lacking_its_status_is_not_a_tracker_payload",

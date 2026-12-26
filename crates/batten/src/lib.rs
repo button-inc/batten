@@ -11080,6 +11080,7 @@ fn own_log(
         let trunk = worktree::declared_trunk(cache, repo).ok().flatten();
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
         return Ok(Some(race::authored_log_from(
+            &cache.env(),
             repo,
             base,
             published.map(str::to_owned),

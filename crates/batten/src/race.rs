@@ -293,53 +293,43 @@ pub fn authored_log(
     dir: &std::path::Path,
     base: &str,
 ) -> String {
-    authored_log_from(dir, base, cache.env().var(crate::speculation::PUBLISHED_AS))
+    authored_log_from(
+        &cache.env(),
+        dir,
+        base,
+        cache.env().var(crate::speculation::PUBLISHED_AS),
+    )
 }
 
 /// [`authored_log`] over the published-as value read from the environment, so
 /// a case can drive both arms without setting a variable.
 #[doc(hidden)]
 #[must_use]
-pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<String>) -> String {
+pub fn authored_log_from(
+    env: &batten_ambient::host::HostEnv,
+    dir: &std::path::Path,
+    base: &str,
+    published: Option<String>,
+) -> String {
     let speculated = published.filter(|value| !value.trim().is_empty());
     if let Some(spec_base) = speculated {
         // ANCESTOR OF HEAD, spelled as "the merge base with HEAD is the base
         // itself". `merge_base` already answers against HEAD, so an unrelated or
         // unwound base disagrees with its own resolved id and the range falls
         // back — which is the wider, refusing direction the shell chose.
-        let resolved = crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            dir,
-            &spec_base,
-        )
-        .ok()
-        .flatten();
-        let shared = crate::git::merge_base(
-            &batten_ambient::host::current().unwrap_or_default(),
-            dir,
-            &spec_base,
-        )
-        .ok()
-        .flatten();
+        let resolved = crate::git::resolve_ref(env, dir, &spec_base).ok().flatten();
+        let shared = crate::git::merge_base(env, dir, &spec_base).ok().flatten();
         if resolved.is_some()
             && resolved == shared
-            && let Ok(Some(text)) = crate::git::log_messages(
-                &batten_ambient::host::current().unwrap_or_default(),
-                dir,
-                &spec_base,
-            )
+            && let Ok(Some(text)) = crate::git::log_messages(env, dir, &spec_base)
         {
             return text;
         }
     }
-    crate::git::log_messages(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-        base,
-    )
-    .ok()
-    .flatten()
-    .unwrap_or_default()
+    crate::git::log_messages(env, dir, base)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Upper-cased, because a key pattern is not obliged to be case-insensitive and
@@ -1307,6 +1297,39 @@ mod tests {
         assert_eq!(found[0].commit.as_deref(), Some("r3"));
     }
 
+    /// A BRANCH'S AUTHORED LOG IS READ UNDER THE RUN'S CEILING (26 Dec, ring
+    /// RT1, CLOUD-2904): the messages are read from the repository the run's
+    /// own environment finds.
+    ///
+    /// Fails by: `authored_log_from` handing git the process slot instead of
+    /// the environment it is handed — the fenced read then walks past its
+    /// ceiling and reports another repository's messages as this run's.
+    #[test]
+    fn an_authored_log_is_read_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("race-authored-log-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let base = crate::git::head_commit(&open, &dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &[], "feat: mine").unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let read = authored_log_from(&open, &nested, &base, None);
+        assert!(
+            read.contains("feat: mine"),
+            "the premise: an unfenced run reads it: {read}"
+        );
+        let fence = authored_log_from(&fenced, &nested, &base, None);
+        assert!(
+            fence.is_empty(),
+            "the run's own ceiling fences the repository: {fence}"
+        );
+    }
+
     /// Fails by: the published-as base ignored, honoured when blank, or
     /// honoured only when it is NOT the merge base, so another branch's
     /// replayed commits read as this one's own.
@@ -1325,21 +1348,37 @@ mod tests {
                 .unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: mine").unwrap();
 
-        let whole = authored_log_from(&dir, &base, None);
+        let whole = authored_log_from(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &base,
+            None,
+        );
         assert!(
             whole.contains("feat: theirs") && whole.contains("feat: mine"),
             "{whole}"
         );
-        let narrowed = authored_log_from(&dir, &base, Some(published));
+        let narrowed = authored_log_from(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &base,
+            Some(published),
+        );
         assert!(narrowed.contains("feat: mine"), "{narrowed}");
         assert!(!narrowed.contains("feat: theirs"), "{narrowed}");
         assert_eq!(
-            authored_log_from(&dir, &base, Some(String::from("  "))),
+            authored_log_from(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                &base,
+                Some(String::from("  "))
+            ),
             whole
         );
         assert_eq!(
             authored_log(&cache, &dir, &base),
             authored_log_from(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &dir,
                 &base,
                 batten_ambient::host::var(crate::speculation::PUBLISHED_AS)
