@@ -8611,18 +8611,22 @@ mod tests {
         let env = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("HOME", repo.join("home").display().to_string());
+        // Each run's cache is named `cache`, the parameter's own name, so the
+        // recipe that threaded it reads the call as already passing it.
+        let head_of =
+            |cache: &crate::config::ParseCache| super::pre_replay_head(cache, &nested, "main");
         let open = crate::config::ParseCache::off().with_host_env(env.clone());
         let fenced = crate::config::ParseCache::off().with_host_env(env.set(
             "GIT_CEILING_DIRECTORIES",
             repo.join("a").display().to_string(),
         ));
         assert_ne!(
-            super::pre_replay_head(&open, &nested, "main"),
+            head_of(&open),
             "-",
             "the premise: an unfenced run resolves the branch"
         );
         assert_eq!(
-            super::pre_replay_head(&fenced, &nested, "main"),
+            head_of(&fenced),
             "-",
             "the run's own ceiling fences the branch's repository"
         );

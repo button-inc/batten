@@ -19,7 +19,6 @@ fn f(fact: Fact) -> bool {
         crate::facts::Fact::Stop
         | crate::facts::Fact::SessionReads => false,
         Fact::SessionReadsish | Fact::Keys => true,
-        Fact::Pinned | Fact::SessionReads | Fact::Frontmatter => false,
     }
 }
 """, after = """
@@ -34,7 +33,23 @@ fn f(fact: Fact) -> bool {
         crate::facts::Fact::Stop
         | crate::facts::Fact::SessionReads | crate::facts::Fact::Frontmatter => false,
         Fact::SessionReadsish | Fact::Keys => true,
+    }
+}
+""" },
+  { before = """
+fn h(fact: Fact) -> bool {
+    match fact {
         Fact::Pinned | Fact::SessionReads | Fact::Frontmatter => false,
+        Fact::Stop | Fact::SessionReads => true,
+        _ => true,
+    }
+}
+""", after = """
+fn h(fact: Fact) -> bool {
+    match fact {
+        Fact::Pinned | Fact::SessionReads | Fact::Frontmatter => false,
+        Fact::Stop | Fact::SessionReads => true,
+        _ => true,
     }
 }
 """ },

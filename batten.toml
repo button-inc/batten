@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "4f912a5ff41b0afc0a9ba43e9244c37415a2e351794de5e6a80fc15ec0c59e90" }
+engine = { source = "2cdd048710ad98a6439f402566d58375d1b6bc0a67f7cdb89008d9b321a09e68" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22941,10 +22941,6 @@ name = "skill-budget-tokens"
 file = "crates/batten-codemods/recipes/skill-budget-tokens.toml"
 
 [[codemod]]
-name = "record-store-callers-under-the-argument-limit"
-file = "crates/batten-codemods/recipes/record-store-callers-under-the-argument-limit.toml"
-
-[[codemod]]
 name = "land-race-pairs-the-runs-stores"
 file = "crates/batten-codemods/recipes/land-race-pairs-the-runs-stores.toml"
 
@@ -22977,20 +22973,12 @@ name = "mutate-schema-cases-spell-the-disk-stores-short"
 file = "crates/batten-codemods/recipes/mutate-schema-cases-spell-the-disk-stores-short.toml"
 
 [[codemod]]
-name = "mutate-disk-cases-hand-the-disk-stores"
-file = "crates/batten-codemods/recipes/mutate-disk-cases-hand-the-disk-stores.toml"
-
-[[codemod]]
 name = "mutate-carry-takes-the-runs-stores"
 file = "crates/batten-codemods/recipes/mutate-carry-takes-the-runs-stores.toml"
 
 [[codemod]]
 name = "replay-journal-carries-the-runs-stores"
 file = "crates/batten-codemods/recipes/replay-journal-carries-the-runs-stores.toml"
-
-[[codemod]]
-name = "policy-load-defined-with-the-runs-stores"
-file = "crates/batten-codemods/recipes/policy-load-defined-with-the-runs-stores.toml"
 
 [[codemod]]
 name = "policy-test-defined-with-the-runs-stores"
@@ -23141,10 +23129,6 @@ name = "policy-load-cases-hand-a-census"
 file = "crates/batten-codemods/recipes/policy-load-cases-hand-a-census.toml"
 
 [[codemod]]
-name = "rule-census-on-the-run"
-file = "crates/batten-codemods/recipes/rule-census-on-the-run.toml"
-
-[[codemod]]
 name = "declared-acquisition-counts-its-reads"
 file = "crates/batten-codemods/recipes/declared-acquisition-counts-its-reads.toml"
 
@@ -23199,10 +23183,6 @@ file = "crates/batten-codemods/recipes/env-readers-take-the-runs-cache.toml"
 [[codemod]]
 name = "env-readers-take-the-runs-cache-2"
 file = "crates/batten-codemods/recipes/env-readers-take-the-runs-cache-2.toml"
-
-[[codemod]]
-name = "env-reader-chains-take-the-runs-cache"
-file = "crates/batten-codemods/recipes/env-reader-chains-take-the-runs-cache.toml"
 
 [[codemod]]
 name = "env-readers-in-dist-take-the-runs-cache"
@@ -23341,10 +23321,6 @@ name = "escape-record-takes-the-runs-environment"
 file = "crates/batten-codemods/recipes/escape-record-takes-the-runs-environment.toml"
 
 [[codemod]]
-name = "capture-verbs-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/capture-verbs-hand-the-runs-environment.toml"
-
-[[codemod]]
 name = "unsubscribe-session-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/unsubscribe-session-reads-the-runs-environment.toml"
 
@@ -23389,10 +23365,6 @@ name = "parse-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/parse-reads-the-runs-environment.toml"
 
 [[codemod]]
-name = "parse-cases-hand-a-sealed-environment"
-file = "crates/batten-codemods/recipes/parse-cases-hand-a-sealed-environment.toml"
-
-[[codemod]]
 name = "lease-terms-read-the-environment-handed"
 file = "crates/batten-codemods/recipes/lease-terms-read-the-environment-handed.toml"
 
@@ -23407,10 +23379,6 @@ file = "crates/batten-codemods/recipes/lease-tracking-reads-the-environment-hand
 [[codemod]]
 name = "lease-tracking-takes-the-runs-cache"
 file = "crates/batten-codemods/recipes/lease-tracking-takes-the-runs-cache.toml"
-
-[[codemod]]
-name = "lease-holder-reads-the-environment-handed"
-file = "crates/batten-codemods/recipes/lease-holder-reads-the-environment-handed.toml"
 
 [[codemod]]
 name = "lease-identity-hands-the-runs-environment"
@@ -23491,10 +23459,6 @@ file = "crates/batten-codemods/recipes/lap-settings-read-the-runs-environment.to
 [[codemod]]
 name = "children-take-the-runs-environment"
 file = "crates/batten-codemods/recipes/children-take-the-runs-environment.toml"
-
-[[codemod]]
-name = "sweep-children-take-the-runs-environment"
-file = "crates/batten-codemods/recipes/sweep-children-take-the-runs-environment.toml"
 
 [[codemod]]
 name = "sweep-registered-runner-hands-the-runs-environment"
@@ -23603,10 +23567,6 @@ file = "crates/batten-codemods/recipes/parse-cache-state-is-shared-by-its-clones
 [[codemod]]
 name = "git-discovery-takes-the-runs-environment"
 file = "crates/batten-codemods/recipes/git-discovery-takes-the-runs-environment.toml"
-
-[[codemod]]
-name = "git-discovery-callers-hand-an-environment"
-file = "crates/batten-codemods/recipes/git-discovery-callers-hand-an-environment.toml"
 
 [[codemod]]
 name = "git-cases-bind-the-default-environment-once"

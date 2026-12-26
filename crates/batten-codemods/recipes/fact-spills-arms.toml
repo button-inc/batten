@@ -16,7 +16,6 @@ fn f(fact: Fact) -> bool {
         | Fact::Lines
         | Fact::External => false,
         Fact::Linesy | Fact::Keys => true,
-        Fact::Stop | Fact::Lines | Fact::Spills => false,
     }
 }
 """, after = """
@@ -29,7 +28,23 @@ fn f(fact: Fact) -> bool {
         | Fact::Lines | Fact::Spills
         | Fact::External => false,
         Fact::Linesy | Fact::Keys => true,
+    }
+}
+""" },
+  { before = """
+fn h(fact: Fact) -> bool {
+    match fact {
         Fact::Stop | Fact::Lines | Fact::Spills => false,
+        Fact::Tracked | Fact::Lines => true,
+        _ => true,
+    }
+}
+""", after = """
+fn h(fact: Fact) -> bool {
+    match fact {
+        Fact::Stop | Fact::Lines | Fact::Spills => false,
+        Fact::Tracked | Fact::Lines => true,
+        _ => true,
     }
 }
 """ },
