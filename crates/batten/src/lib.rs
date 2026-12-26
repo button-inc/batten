@@ -4810,7 +4810,7 @@ fn run_design_audit(
 /// id the harness gives its tool shells names the home its hook recorded.
 fn session_setup_home(cache: &config::ParseCache, root: &Path) -> Option<PathBuf> {
     let dot = root;
-    (session_setup::git_dir_of(dot).is_none()
+    (session_setup::git_dir_of(&cache.env(), dot).is_none()
         && crate::git::store_git_dir(&cache.env(), dot).is_err())
     .then(|| {
         let env = cache.env();
@@ -4836,7 +4836,7 @@ fn session_setup_home(cache: &config::ParseCache, root: &Path) -> Option<PathBuf
 fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
     let recorded = session_setup_home(cache, root);
     let here = recorded.as_deref().unwrap_or(root);
-    session_setup::git_dir_of(here)
+    session_setup::git_dir_of(&cache.env(), here)
         .or_else(|| crate::git::store_git_dir(&cache.env(), here).ok())
         .is_some_and(|git_dir| session_setup::owes_task(&cache.env(), cache.files(), &git_dir))
 }
@@ -4858,7 +4858,7 @@ fn run_session_setup(
     let resolved = resolve::resolve(cache, here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
     // directory: the hook started this task where `git_dir_of` answered.
-    let git_dir = match session_setup::git_dir_of(here) {
+    let git_dir = match session_setup::git_dir_of(&cache.env(), here) {
         Some(found) => found,
         None => crate::git::store_git_dir(&cache.env(), here)?,
     };
@@ -26903,7 +26903,7 @@ fn session_parent_for(
         return None;
     }
     let session = envelope.session.as_deref()?;
-    let git_dir = session_setup::git_dir_of(hook_authority_root())?;
+    let git_dir = session_setup::git_dir_of(&cache.env(), hook_authority_root())?;
     let record = session_setup::parent_record(&cache.env(), files, &git_dir, session)?;
     let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
     Some(batten_facts::json::json!({ "parent": parent }))
@@ -26931,7 +26931,7 @@ fn install_pending_for(
     if envelope.event != crate::config_model::Event::PreTool || !rules.reads_pinned(envelope) {
         return None;
     }
-    let git_dir = session_setup::git_dir_of(hook_authority_root())?;
+    let git_dir = session_setup::git_dir_of(&cache.env(), hook_authority_root())?;
     if !session_setup::started(&cache.env(), files, &git_dir) {
         return None;
     }
@@ -27001,7 +27001,7 @@ fn state_repo_for(
     }
     let value = cache.env().var(session::STATE_REPO_ENV)?;
     let root = hook_authority_root();
-    let git_dir = session_setup::git_dir_of(root)?;
+    let git_dir = session_setup::git_dir_of(&cache.env(), root)?;
     let origin = git::remotes(&cache.env(), root)
         .unwrap_or_default()
         .into_iter()
@@ -31015,7 +31015,7 @@ fn annotate_peer_messages(
         return None;
     }
     let record = envelope.session.as_deref().and_then(|session| {
-        session_setup::git_dir_of(hook_authority_root()).and_then(|git_dir| {
+        session_setup::git_dir_of(&cache.env(), hook_authority_root()).and_then(|git_dir| {
             session_setup::parent_record(&cache.env(), files, &git_dir, session)
         })
     });
@@ -31502,7 +31502,7 @@ fn prepare_session_setup(
     // task also records the session's pin and re-decides the container's
     // health, which every consumer had at `SessionStart` before the hook
     // stopped running them inline.
-    let Some(git_dir) = session_setup::git_dir_of(here) else {
+    let Some(git_dir) = session_setup::git_dir_of(&cache.env(), here) else {
         return;
     };
     let session = envelope.session.as_deref().unwrap_or_default();
@@ -31536,7 +31536,7 @@ fn surface_session_setup(
     ) {
         return;
     }
-    let Some(git_dir) = session_setup::git_dir_of(hook_authority_root()) else {
+    let Some(git_dir) = session_setup::git_dir_of(&cache.env(), hook_authority_root()) else {
         return;
     };
     for finding in session_setup::surface(&cache.env(), files, &git_dir) {

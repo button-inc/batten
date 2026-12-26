@@ -171,17 +171,13 @@ pub fn dir_of(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathB
 /// file (a linked worktree) is the one case that opens, and no `.git` at all is
 /// no setup to read.
 #[must_use]
-pub fn git_dir_of(root: &Path) -> Option<PathBuf> {
+pub fn git_dir_of(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
     if dot.is_dir() {
         return Some(dot);
     }
     if dot.is_file() {
-        return crate::git::store_git_dir(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-        )
-        .ok();
+        return crate::git::store_git_dir(env, root).ok();
     }
     None
 }
@@ -748,6 +744,59 @@ pub fn surface(
 mod tests {
     use super::*;
     use crate::fsio::files::FilesAt as _;
+
+    /// A SESSION SETUP'S GIT DIRECTORY IS FOUND UNDER THE RUN'S CEILING (26
+    /// Dec, CLOUD-2904).
+    ///
+    /// Fails by: `git_dir_of` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then records its setup in a
+    /// repository its run cannot see. A lap tree's `.git` file is followed to
+    /// the owner its marker names; that owner, nested under a ceiling, is
+    /// where the run's environment decides.
+    #[test]
+    fn a_setups_git_dir_is_found_under_the_runs_ceiling() {
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let top = crate::scratch::scratch("session-setup-git-dir-ceiling");
+        let lap_tree = || -> anyhow::Result<PathBuf> {
+            crate::gitwrite::init_on_main(&top)?;
+            std::fs::write(top.join("seed"), "seed\n")?;
+            crate::gitwrite::commit_paths(&top, &["seed".to_owned()], "seed")?;
+            let head = crate::git::head_commit(&open, &top)?;
+            let common = crate::git::git_dir(&open, &top)?;
+            let lap = top.with_extension("lap");
+            crate::gitwrite::link_detached(&open, &common, &lap, &head, "batten-lap-0")?;
+            let owner = top.join("a").join("b");
+            std::fs::create_dir_all(&owner)?;
+            let marker = crate::git::Marker {
+                state: "running".to_owned(),
+                commit: head,
+                owner,
+            };
+            crate::durable::replace(
+                common
+                    .join("worktrees/batten-lap-0")
+                    .join(crate::git::MARKER),
+                marker.line(),
+            )?;
+            Ok(lap)
+        };
+        let Ok(lap) = lap_tree() else {
+            panic!("premise: a lap tree whose marker names a nested owner is made");
+        };
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            top.join("a").display().to_string(),
+        );
+        let git_dir_under = |env: &batten_ambient::host::HostEnv| git_dir_of(env, &lap);
+        assert!(
+            git_dir_under(&open).is_some(),
+            "the premise: an unfenced run finds the repository"
+        );
+        assert!(
+            git_dir_under(&fenced).is_none(),
+            "the run's own ceiling fences the repository"
+        );
+    }
 
     /// Fails by: any git dir anchored on its parent (`dir_of`'s `.git` guard
     /// answering `true`, a mutant missed at 34c6e4d1f, CLOUD-2789), so two

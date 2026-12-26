@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "f9278e092a98c700b6f6d8ef000afff5dd28d6de85ded8ab9db806dc867736ef" }
+engine = { source = "c2937a95872dd5e299e1b705114b0a52c82ac98f8c64f6afa2f03b001aa595b2" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23799,6 +23799,10 @@ file = "crates/batten-codemods/recipes/sweep-mirror-reads-the-runs-environment.t
 [[codemod]]
 name = "sweep-mirror-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/sweep-mirror-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "session-setup-git-dir-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/session-setup-git-dir-reads-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

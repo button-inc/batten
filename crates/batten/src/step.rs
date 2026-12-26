@@ -672,6 +672,7 @@ pub fn scheme(cache: &crate::config::ParseCache) -> u32 {
     }
     #[cfg(not(debug_assertions))]
     {
+        let _ = cache;
         SCHEME
     }
 }
