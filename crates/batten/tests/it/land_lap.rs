@@ -2326,6 +2326,7 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
     quick_checkout(&clone);
     for round in 1..=2 {
         batten::recorder::record_wait_entry(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
             &clone,

@@ -1230,6 +1230,7 @@ pub fn census_said(selected: std::result::Result<&Census, &anyhow::Error>) -> St
 /// before anyone attributed it. The record survives restarts and reseals.
 pub fn record_census(cache: &crate::config::ParseCache, root: &Path, step_id: &str, line: &str) {
     crate::recorder::record_lap_line(
+        &cache.env(),
         cache.stores(),
         cache.files(),
         root,

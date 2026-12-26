@@ -2861,7 +2861,13 @@ pub(crate) fn hold_decide(
         }
     };
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "decide-lock");
+    crate::recorder::record_wait_entry(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        "decide-lock",
+    );
     let taken = batten_ambient::lock_wait::acquire_announced(
         open()?,
         &path,

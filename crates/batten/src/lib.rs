@@ -9255,7 +9255,13 @@ fn retain_at_entry(
     };
     // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
     // returns leaves `wait retention` as the lap record's last line.
-    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "retention");
+    crate::recorder::record_wait_entry(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        "retention",
+    );
     batten_ambient::stop::at("R1");
     let pruned = retain_local(cache.stores(), root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
@@ -15567,6 +15573,7 @@ pub fn install_process_hooks() {
     // disk until the output wait is handed the run's sink (AU30).
     exec::install_output_wait(|root, line| {
         recorder::record_wait_entry(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &fsio::files::Disk,
             root,
@@ -16257,7 +16264,13 @@ fn run_land_singleton<'run>(
     // THE LOCK. `recheck` is the pause a reclaim needs between two sightings;
     // production takes the default, as `singleton_acquire`'s own doc states.
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
-    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "singleton");
+    crate::recorder::record_wait_entry(
+        &batten_ambient::host::current().unwrap_or_default(),
+        cache.stores(),
+        cache.files(),
+        root,
+        "singleton",
+    );
     match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
             forget_dispatch(cache, cache.files(), root, &git_dir);
@@ -17635,7 +17648,13 @@ fn provision_the_lap(
     room_for_a_lap(cache, owner, out)?;
     // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
     // that never returns leaves `wait worktree` as the record's last line.
-    crate::recorder::record_wait_entry(cache.stores(), cache.files(), owner, "worktree");
+    crate::recorder::record_wait_entry(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        owner,
+        "worktree",
+    );
     batten_ambient::stop::at("WT1");
     let (tree, _) = lap_tree::provision(&cache.env(), owner, &from)?;
     writeln!(
@@ -19114,6 +19133,7 @@ fn run_land_fast_forward(
     // THE POLL'S ENTRY IS RECORDED (CLOUD-2970 part 9), before the ask, so a
     // lap killed anywhere in the poll resumes from this line.
     crate::recorder::record_wait_entry(
+        &cache.env(),
         cache.stores(),
         cache.files(),
         root,
@@ -21770,7 +21790,13 @@ fn run_land_wait(
         writeln!(err, "::error:: land: cannot read this clone's HEAD")?;
         return Ok((ExitCode::Internal, None, None));
     };
-    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, &format!("ci {sha}"));
+    crate::recorder::record_wait_entry(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        &format!("ci {sha}"),
+    );
     let roster = land_roster(cache);
     // BEFORE THE LOOP, exactly as `pr_watch::watch` does it: a roster that can
     // decide nothing is a statement about the invocation, and one polled forever
@@ -24864,7 +24890,13 @@ fn disk_admits(
     while after < min {
         // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), against the root
         // this step was handed, never the working directory (CLOUD-2904).
-        crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, "disk");
+        crate::recorder::record_wait_entry(
+            &cache.env(),
+            cache.stores(),
+            cache.files(),
+            root,
+            "disk",
+        );
         let waited = if collect::await_collectors(&held) {
             "a collector".to_owned()
         } else if let Some(task) = foreign_singleton(cache, cache.files(), root)

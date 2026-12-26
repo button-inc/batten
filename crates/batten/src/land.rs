@@ -875,7 +875,14 @@ fn append(
     branch: &str,
     lines: &[String],
 ) -> Result<()> {
-    crate::recorder::append_lap(stores, files, root, branch, lines)
+    crate::recorder::append_lap(
+        &batten_ambient::host::current().unwrap_or_default(),
+        stores,
+        files,
+        root,
+        branch,
+        lines,
+    )
 }
 
 /// The branch's sha before a replay rewrites it, or `-` — the record's
@@ -8355,6 +8362,7 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         crate::recorder::record_wait_entry(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             &root,

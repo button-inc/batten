@@ -2614,8 +2614,14 @@ fn run(
     // liveness depend on a table it has nothing to do with.
     // `record_key`, not `current_branch`: the key the producers wrote under, which
     // on a detached HEAD (every CI checkout) is the commit rather than nothing.
-    let (records, records_blocked) =
-        crate::recorder::recorded_stores(stores, fs, root, recorders, vocabulary.records);
+    let (records, records_blocked) = crate::recorder::recorded_stores(
+        &cache.env(),
+        stores,
+        fs,
+        root,
+        recorders,
+        vocabulary.records,
+    );
 
     // The union the engine DECIDES against, built once for the run (CLOUD-1220).
     // `registry_for` is the one authority on it, and a vendored class replaces a

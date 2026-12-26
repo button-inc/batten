@@ -185,6 +185,7 @@ pub(crate) fn recorder_records(
 /// on. The tree half reads both too: their exact contents are folded into its
 /// inputs digest by [`recorded_for_digest`] (CLOUD-2329).
 pub(crate) fn recorded_stores(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -195,8 +196,8 @@ pub(crate) fn recorded_stores(
     std::collections::BTreeMap<String, String>,
 ) {
     match (
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root),
-        crate::lap_tree::record_key(&batten_ambient::host::current().unwrap_or_default(), root),
+        crate::git::store_git_dir(env, root),
+        crate::lap_tree::record_key(env, root),
     ) {
         (Ok(git_dir), Ok(branch)) => (
             recorder_records(
@@ -229,13 +230,14 @@ pub(crate) fn recorded_for_digest(
     let files = cache.files();
     let (records, blocked) = match &config {
         Some(config) => recorded_stores(
+            &cache.env(),
             cache.stores(),
             files,
             root,
             config.recorders(),
             config.records(),
         ),
-        None => recorded_stores(cache.stores(), files, root, &[], &[]),
+        None => recorded_stores(&cache.env(), cache.stores(), files, root, &[], &[]),
     };
     batten_facts::json::to_string(&(records, blocked)).ok()
 }
@@ -1015,14 +1017,13 @@ fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> Opt
 /// the rest. A detached `HEAD` writes nothing, and so does a record that
 /// cannot be written: the line marks the wait, it never stops it.
 pub fn record_wait_entry(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     line: &str,
 ) {
-    if let Ok(Some(branch)) =
-        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-    {
+    if let Ok(Some(branch)) = crate::git::current_branch(env, root) {
         // EVERY WAIT IS TIMED (plan step 8, 8 Dec): laps of four 0.5 s hits
         // took 109–291 s, and the record named its waits (`decide-lock`, `push
         // receipts`, `read receipts`) with no time, so none could be priced.
@@ -1031,6 +1032,7 @@ pub fn record_wait_entry(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
         let _ = append_lap(
+            env,
             stores,
             files,
             root,
@@ -1044,15 +1046,14 @@ pub fn record_wait_entry(
 /// worktree's detached `HEAD` included ([`crate::lap_tree::keyed_branch`]).
 /// Best effort: a record that cannot be written loses the line, never the run.
 pub fn record_lap_line(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     line: &str,
 ) {
-    if let Ok(Some(branch)) =
-        crate::lap_tree::keyed_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-    {
-        let _ = append_lap(stores, files, root, &branch, &[line.to_owned()]);
+    if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(env, root) {
+        let _ = append_lap(env, stores, files, root, &branch, &[line.to_owned()]);
     }
 }
 
@@ -1076,6 +1077,7 @@ pub fn record_lap_line(
 /// The one public door is `land::record_disk`: the watcher's lines reach the record
 /// through it as each collection ends, so the record keeps one writer.
 pub(crate) fn append_lap(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -1083,9 +1085,7 @@ pub(crate) fn append_lap(
     lines: &[String],
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
-    let Ok(git_dir) =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-    else {
+    let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return Ok(());
     };
     let claim =
@@ -1693,6 +1693,51 @@ mod outcome_tests {
             &recorded,
             &context
         ));
+    }
+
+    /// A LAP RECORD IS PLACED UNDER THE RUN'S CEILING (26 Dec, ring RE1,
+    /// CLOUD-2904): the record store is found in the repository the run's own
+    /// environment finds, and nowhere else.
+    ///
+    /// Fails by: `append_lap` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then walks past its ceiling
+    /// and writes a record into a repository it cannot see.
+    #[test]
+    fn a_lap_record_is_placed_under_the_runs_ceiling() {
+        use crate::fsio::files::Files as _;
+        let root = crate::scratch::scratch("recorder-lap-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        let path = record_path(
+            &root.join(".git"),
+            crate::config_model::LAP_RECORD,
+            "main",
+            None,
+        );
+        let written = |env: &batten_ambient::host::HostEnv| {
+            let files = crate::fsio::files::Memory::new();
+            append_lap(
+                env,
+                &batten_facts::unit_store::InMemory::default(),
+                &files,
+                &nested,
+                "main",
+                &["line".to_owned()],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+            files.is_file(&path)
+        };
+        assert!(
+            written(&open),
+            "the premise: an unfenced run writes its record"
+        );
+        assert!(!written(&fenced), "the run's own ceiling fences the store");
     }
 
     /// Fails by: a row selected that should not be, a snapshot that is not

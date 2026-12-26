@@ -4000,6 +4000,7 @@ fn answer_hit(
         // where every lap line is, beside the stage's ledger row.
         if crate::land::in_this_lap() {
             crate::recorder::record_lap_line(
+                &cache.env(),
                 cache.stores(),
                 cache.files(),
                 root,
@@ -6024,6 +6025,7 @@ fn step_lock_ending(
         }
         if live.is_some() {
             crate::recorder::record_wait_entry(
+                &cache.env(),
                 cache.stores(),
                 cache.files(),
                 root.unwrap_or(Path::new(".")),
@@ -7157,7 +7159,13 @@ fn say_waiting(cache: &crate::config::ParseCache, root: &Path, id: &str) {
         let _ = writeln!(out, "step graph: wait step {id}");
         let _ = out.flush();
     }
-    crate::recorder::record_wait_entry(cache.stores(), cache.files(), root, &format!("step {id}"));
+    crate::recorder::record_wait_entry(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        &format!("step {id}"),
+    );
 }
 
 fn graph_phase<'a>(
