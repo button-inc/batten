@@ -1460,7 +1460,12 @@ pub fn run(
                     )? {
                         crate::step::Resolved::Run(command) => command,
                         crate::step::Resolved::NoFiles => {
-                            return Ok(crate::step::answer_no_files(cache.stores(), &step, err));
+                            return Ok(crate::step::answer_no_files(
+                                cache,
+                                cache.stores(),
+                                &step,
+                                err,
+                            ));
                         }
                     };
                     let ran = leased(cache, || {
@@ -1487,7 +1492,12 @@ pub fn run(
                 )? {
                     crate::step::Resolved::Run(command) => command,
                     crate::step::Resolved::NoFiles => {
-                        return Ok(crate::step::answer_no_files(cache.stores(), &step, err));
+                        return Ok(crate::step::answer_no_files(
+                            cache,
+                            cache.stores(),
+                            &step,
+                            err,
+                        ));
                     }
                 };
                 // A HIT IS ANSWERED BEFORE THE WATCHER AND THE CARRY (CLOUD-2974):
@@ -1554,7 +1564,7 @@ pub fn run(
                 crate::step::run_env(cache, &exclude, &patterns, out, err)
             }
             cli::StepCommand::Exists { specs } => {
-                crate::step::run_exists(std::path::Path::new("."), &specs, out, err)
+                crate::step::run_exists(cache, std::path::Path::new("."), &specs, out, err)
             }
             cli::StepCommand::Config { parts } => {
                 crate::step::run_config(cache, std::path::Path::new("."), &parts, out, err)
@@ -15514,7 +15524,12 @@ fn run_node_in_process<'run>(
         let command = match crate::step::resolve_command(cache, root, step, &[])? {
             crate::step::Resolved::Run(command) => command,
             crate::step::Resolved::NoFiles => {
-                return Ok(crate::step::answer_no_files(cache.stores(), step, err));
+                return Ok(crate::step::answer_no_files(
+                    cache,
+                    cache.stores(),
+                    step,
+                    err,
+                ));
             }
         };
         if let Some(answered) =

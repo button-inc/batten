@@ -255,6 +255,7 @@ pub(crate) fn verdict_of(receipt: &str) -> &'static str {
 /// Store `receipt` as the step's receipt for `key`, at the commit checked out,
 /// in one durable transaction. `None` where the store will not open or take it.
 fn receipt_write(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     step: &str,
@@ -263,9 +264,7 @@ fn receipt_write(
 ) -> Option<()> {
     let here = root;
     let units = crate::record::open_units(stores, here)?;
-    let commit =
-        crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), here)
-            .unwrap_or_else(|_| "-".to_owned());
+    let commit = crate::git::head_commit(&cache.env(), here).unwrap_or_else(|_| "-".to_owned());
     let table = batten_facts::unit_store::STEP;
     // A PASS REPLACES A FAILURE RECORDED FLAKY-SUSPECT (CLOUD-2253): every
     // failing case's reach missed the change, so the failure was never this
@@ -1637,7 +1636,7 @@ fn base_answer(
         &records,
         branch_commits,
         &branch,
-        target_walk(root, target.as_deref(), &at.head),
+        target_walk(cache, root, target.as_deref(), &at.head),
     );
     let held = bases.held();
     let Some(inputs) = row.inputs.clone() else {
@@ -1654,7 +1653,7 @@ fn base_answer(
             root,
             &record.tree,
             &tree,
-            &read_by(root, record, &inputs),
+            &read_by(cache, root, record, &inputs),
         )
         .ok()
     })?;
@@ -1715,34 +1714,25 @@ fn bases_to_supervisor(
 /// back to the target's tip, then to `head`'s own ancestry, where the lapped
 /// commit the branch was cut at still is: the record a full clone finds
 /// through the merge base. Empty where nothing reads.
-fn target_walk(root: &Path, target: Option<&str>, head: &str) -> Vec<String> {
+fn target_walk(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    target: Option<&str>,
+    head: &str,
+) -> Vec<String> {
     let start = target
         .and_then(|target| {
-            crate::git::merge_base(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                target,
-            )
-            .ok()
-            .flatten()
-            .or_else(|| {
-                crate::git::resolve_ref(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                    target,
-                )
+            crate::git::merge_base(&cache.env(), root, target)
                 .ok()
                 .flatten()
-            })
+                .or_else(|| {
+                    crate::git::resolve_ref(&cache.env(), root, target)
+                        .ok()
+                        .flatten()
+                })
         })
         .unwrap_or_else(|| head.to_owned());
-    crate::git::first_parents(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &start,
-        ANCESTOR_WINDOW,
-    )
-    .unwrap_or_default()
+    crate::git::first_parents(&cache.env(), root, &start, ANCESTOR_WINDOW).unwrap_or_default()
 }
 
 /// A base comparison's counters, ONCE A STEP A PROCESS: a miss is compared before
@@ -1959,17 +1949,13 @@ pub fn config_digest(text: &str, parts: &[String]) -> Option<String> {
 /// agree with the index over the file, as for `inputs`; `None` otherwise, or
 /// where the file is absent or unreadable.
 fn config_said(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     ask: &ConfigAsk<'_>,
 ) -> Option<String> {
-    let facts = crate::git::index_facts(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &[String::from(CONFIG_FILE)],
-    )
-    .ok()?;
+    let facts = crate::git::index_facts(&cache.env(), root, &[String::from(CONFIG_FILE)]).ok()?;
     let fact = facts.values().next()?;
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
@@ -2056,7 +2042,8 @@ pub fn run_config(
         writeln!(err, "step config: a part name may not be empty")?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = config_said(stores, cache.files(), root, &ConfigAsk::Parts(parts)) else {
+    let Some(lines) = config_said(cache, stores, cache.files(), root, &ConfigAsk::Parts(parts))
+    else {
         writeln!(
             err,
             "step config: the config is not committed, not TOML, or the worktree disagrees with \
@@ -2110,13 +2097,8 @@ fn exists_specs(row: &Step) -> Vec<String> {
 /// the answer and adding or removing one moves it; `exists none` where they
 /// select nothing. The worktree must agree over the set, as for `inputs`: a
 /// diverged or untracked path under a spec is `None`, no key.
-fn exists_said(root: &Path, specs: &[String]) -> Option<String> {
-    let facts = crate::git::index_facts(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        specs,
-    )
-    .ok()?;
+fn exists_said(cache: &crate::config::ParseCache, root: &Path, specs: &[String]) -> Option<String> {
+    let facts = crate::git::index_facts(&cache.env(), root, specs).ok()?;
     let mut present = std::collections::BTreeSet::new();
     for fact in facts.values() {
         if !(fact.diverged.is_empty() && fact.untracked.is_empty()) {
@@ -2143,6 +2125,7 @@ fn exists_said(root: &Path, specs: &[String]) -> Option<String> {
 ///
 /// `out` or `err` cannot be written.
 pub fn run_exists(
+    cache: &crate::config::ParseCache,
     root: &Path,
     specs: &[String],
     out: &mut dyn Write,
@@ -2157,7 +2140,7 @@ pub fn run_exists(
         )?;
         return Ok(ExitCode::Usage);
     };
-    let Some(lines) = exists_said(root, specs) else {
+    let Some(lines) = exists_said(cache, root, specs) else {
         writeln!(
             err,
             "step exists: the worktree disagrees with the index over these paths, or the index \
@@ -2252,14 +2235,14 @@ fn tool_said(
     }
     if let Some(words) = after(tool, &BASE) {
         let var = |name: &str| env_var(cache, root, name);
-        return answered(base_ask(words).and_then(|ask| base_said(root, &ask, &var)));
+        return answered(base_ask(words).and_then(|ask| base_said(cache, root, &ask, &var)));
     }
     if let Some(words) = after(tool, &EXISTS) {
-        return answered(exists_ask(words).and_then(|specs| exists_said(root, specs)));
+        return answered(exists_ask(words).and_then(|specs| exists_said(cache, root, specs)));
     }
     if let Some(words) = after(tool, &CONFIG) {
         return answered(
-            config_ask(words).and_then(|ask| config_said(stores, cache.files(), root, &ask)),
+            config_ask(words).and_then(|ask| config_said(cache, stores, cache.files(), root, &ask)),
         );
     }
     if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
@@ -2608,11 +2591,16 @@ fn base_ask(words: &[String]) -> Option<BaseAsk> {
 ///
 /// NO COMMIT ID ENTERS A PATHS ANSWER: a trunk that gains a commit touching
 /// none of the paths moves the base after a rebase, never these lines.
-fn base_said(root: &Path, ask: &BaseAsk, var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+fn base_said(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    ask: &BaseAsk,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     let base = lap_base(var)?;
     match ask {
-        BaseAsk::Paths(paths) => base_lines_at(root, &base, paths),
-        BaseAsk::Log => log_lines(root, &base),
+        BaseAsk::Paths(paths) => base_lines_at(cache, root, &base, paths),
+        BaseAsk::Log => log_lines(cache, root, &base),
     }
 }
 
@@ -2620,19 +2608,9 @@ fn base_said(root: &Path, ask: &BaseAsk, var: &dyn Fn(&str) -> Option<String>) -
 /// and committer's names and emails and the full message, each JSON-quoted.
 /// The union of what the commit-message and attribution gates judge, and
 /// nothing they do not (no timestamps, no tree).
-fn log_lines(root: &Path, base: &str) -> Option<String> {
-    let identities = batten_core::git::log_identities(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-    )
-    .ok()??;
-    let messages = batten_core::git::log_messages(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-    )
-    .ok()??;
+fn log_lines(cache: &crate::config::ParseCache, root: &Path, base: &str) -> Option<String> {
+    let identities = batten_core::git::log_identities(&cache.env(), root, base).ok()??;
+    let messages = batten_core::git::log_messages(&cache.env(), root, base).ok()??;
     let lines: Vec<String> = identities
         .iter()
         .map(|(author, author_email, committer, committer_email)| {
@@ -2652,7 +2630,12 @@ fn log_lines(root: &Path, base: &str) -> Option<String> {
 /// One `base <path> <id>` line per path, `<id>` the object `commit:<path>`
 /// names (`.` naming the commit's root tree), `absent` where the path is
 /// missing there. `None` only when the repository cannot be read.
-pub(crate) fn base_lines_at(root: &Path, commit: &str, paths: &[String]) -> Option<String> {
+pub(crate) fn base_lines_at(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    commit: &str,
+    paths: &[String],
+) -> Option<String> {
     let mut lines = Vec::with_capacity(paths.len());
     for path in paths {
         let trimmed = path.trim_end_matches('/');
@@ -2661,13 +2644,9 @@ pub(crate) fn base_lines_at(root: &Path, commit: &str, paths: &[String]) -> Opti
         } else {
             format!("{commit}:{trimmed}")
         };
-        let id = crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            &rev,
-        )
-        .ok()?
-        .unwrap_or_else(|| String::from("absent"));
+        let id = crate::git::resolve_ref(&cache.env(), root, &rev)
+            .ok()?
+            .unwrap_or_else(|| String::from("absent"));
         lines.push(format!("base {path} {id}"));
     }
     Some(lines.join("\n"))
@@ -2689,11 +2668,12 @@ pub fn run_base(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let var = |name: &str| env_var(cache, Path::new("."), name);
-    base_verb(Path::new("."), paths, log, &var, out, err)
+    base_verb(cache, Path::new("."), paths, log, &var, out, err)
 }
 
 /// [`run_base`], reading variables through `var`.
 fn base_verb(
+    cache: &crate::config::ParseCache,
     root: &Path,
     paths: &[String],
     log: bool,
@@ -2716,7 +2696,7 @@ fn base_verb(
         )?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = base_said(root, &ask, var) else {
+    let Some(lines) = base_said(cache, root, &ask, var) else {
         writeln!(
             err,
             "step base: the repository cannot be read at {LAP_BASE}"
@@ -2823,6 +2803,7 @@ fn slot_read(
 /// Write `value` into the `family` slot of `step` for the checkout at
 /// `git_dir`. Best-effort: a slot not written costs a rerun, never a verdict.
 fn slot_write(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     git_dir: &Path,
     family: &str,
@@ -2842,11 +2823,8 @@ fn slot_write(
         {
             return;
         }
-        let commit = crate::git::head_commit(
-            &batten_ambient::host::current().unwrap_or_default(),
-            git_dir,
-        )
-        .unwrap_or_else(|_| "-".to_owned());
+        let commit =
+            crate::git::head_commit(&cache.env(), git_dir).unwrap_or_else(|_| "-".to_owned());
         let _ = units.put(
             batten_facts::unit_store::STEP,
             &key,
@@ -2882,7 +2860,7 @@ fn check(
     // key: no key is formed, no receipt read or minted; it runs, every lap.
     if let Some(why) = row.as_ref().and_then(|row| row.unreceipted.clone()) {
         if let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) {
-            slot_write(cache.stores(), &git_dir, PENDING, step, "\n");
+            slot_write(cache, cache.stores(), &git_dir, PENDING, step, "\n");
         }
         return Answer::Unreceipted(why);
     }
@@ -2911,7 +2889,7 @@ fn check(
         // Best-effort: a store that will not take it leaves a `record` that
         // recomputes and refuses anyway.
         if let Some(git_dir) = &git_dir {
-            slot_write(cache.stores(), git_dir, PENDING, step, "\n");
+            slot_write(cache, cache.stores(), git_dir, PENDING, step, "\n");
         }
         return Answer::NoKey;
     };
@@ -2956,7 +2934,14 @@ fn check(
             // that will not take it costs the economy, never the verdict:
             // `record` then refuses.
             if let Some(git_dir) = &git_dir {
-                slot_write(cache.stores(), git_dir, PENDING, step, &format!("{key}\n"));
+                slot_write(
+                    cache,
+                    cache.stores(),
+                    git_dir,
+                    PENDING,
+                    step,
+                    &format!("{key}\n"),
+                );
             }
             if decided == Decided::Suspect {
                 Answer::Suspect(key)
@@ -3189,7 +3174,7 @@ fn record_as(
         let _ = std::fmt::Write::write_fmt(&mut receipt, format_args!("keyed {keyed}ms\n"));
     }
     receipt.push_str(&reads);
-    if receipt_write(cache.stores(), root, step, &expected, &receipt).is_none() {
+    if receipt_write(cache, cache.stores(), root, step, &expected, &receipt).is_none() {
         writeln!(
             err,
             "step record: {step} — could not write the receipt; the next run re-derives"
@@ -3621,7 +3606,7 @@ async fn run_step_once(
         let _ = err.write_all(&[recorded, refused].concat());
         // AFTER `record`, which recomputes the key against the pending one:
         // kept first, the narrowed set would refuse this run's own record.
-        keep_config_reads(root, step, command);
+        keep_config_reads(cache, root, step, command);
         // NOT A JOURNALED RUN: its reads are made in part outside
         // the trace (the per-case journal), so what the trace saw is not all
         // the verdict read. A WATCHED run still keeps one: the watcher only
@@ -3634,7 +3619,7 @@ async fn run_step_once(
         }
     }
     if passed {
-        record_pass(cache.stores(), root, step);
+        record_pass(cache, cache.stores(), root, step);
     }
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
@@ -3848,7 +3833,7 @@ fn published_to(
     )));
     // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
     // batten process it runs. Emptied first, so the file names this run only.
-    if let Some(path) = config_reads_path(Path::new("."), step) {
+    if let Some(path) = config_reads_path(cache, Path::new("."), step) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -3867,10 +3852,12 @@ fn published_to(
 const CONFIG_READS_FAMILY: &str = "step-config-reads";
 
 /// Where `step`'s running command appends the config parts it reads.
-fn config_reads_path(root: &Path, step: &str) -> Option<std::path::PathBuf> {
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+fn config_reads_path(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     Some(
         git_dir
             .join("batten-config-reads")
@@ -3890,10 +3877,15 @@ fn config_reads_key(step: &str, command: &[String]) -> String {
 /// Keep the config parts a passing run of `step` recorded reading, so the
 /// next key digests those parts alone. An economy: any failure keeps none,
 /// and the step then keys on every part.
-fn keep_config_reads(root: &Path, step: &str, command: &[String]) {
+fn keep_config_reads(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+    command: &[String],
+) {
     let (Some(path), Ok(git_dir)) = (
-        config_reads_path(root, step),
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root),
+        config_reads_path(cache, root, step),
+        crate::git::store_git_dir(&cache.env(), root),
     ) else {
         return;
     };
@@ -3949,7 +3941,13 @@ fn observed_config_said(
     {
         return None;
     }
-    let said = config_said(stores, cache.files(), root, &ConfigAsk::Parts(&parts))?;
+    let said = config_said(
+        cache,
+        stores,
+        cache.files(),
+        root,
+        &ConfigAsk::Parts(&parts),
+    )?;
     let loads = crate::resolve::committed_here(cache, root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
 }
@@ -4006,7 +4004,7 @@ fn answer_hit(
     counters(cache, err, "step counters diffs=0 keys=0 minted=0");
     counters(cache, err, &records_line(cache.step_memo(), step));
     crate::lap_counts::to_supervisor(cache, Some(step), crate::lap_counts::Field::Hit, 1);
-    record_pass(cache.stores(), root, step);
+    record_pass(cache, cache.stores(), root, step);
     ExitCode::Success
 }
 
@@ -5104,13 +5102,8 @@ fn excluded(row: &Step, path: &str) -> bool {
 /// REGULAR FILES ONLY (CLOUD-2974): a symlink's index bytes are a path and a
 /// gitlink's are a commit, so neither is content a linter or formatter reads;
 /// handed one, prettier refuses the link outright.
-fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
-    let facts = crate::git::index_facts(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        row.inputs(),
-    )
-    .ok()?;
+fn files_of(cache: &crate::config::ParseCache, root: &Path, row: &Step) -> Option<Vec<String>> {
+    let facts = crate::git::index_facts(&cache.env(), root, row.inputs()).ok()?;
     let paths: std::collections::BTreeSet<String> = facts
         .values()
         .flat_map(|fact| fact.entries.iter())
@@ -5125,16 +5118,15 @@ fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
 /// `from` and `to` (CLOUD-2974): what a git hook's commit changes. `None` when
 /// either side cannot be read, which widens to every selected file and never
 /// skips one.
-fn changed_files(root: &Path, row: &Step, from: &str, to: &str) -> Option<Vec<String>> {
-    let changed = crate::git::paths_changed_in(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        from,
-        to,
-        row.inputs(),
-    )
-    .ok()?;
-    let mut files = files_of(root, row)?;
+fn changed_files(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    row: &Step,
+    from: &str,
+    to: &str,
+) -> Option<Vec<String>> {
+    let changed = crate::git::paths_changed_in(&cache.env(), root, from, to, row.inputs()).ok()?;
+    let mut files = files_of(cache, root, row)?;
     files.retain(|path| changed.contains(path));
     Some(files)
 }
@@ -5291,7 +5283,7 @@ pub fn resolve_command(
         )));
     }
     let files = if command.is_empty() && takes_files {
-        let files = files_of(root, row).ok_or_else(|| {
+        let files = files_of(cache, root, row).ok_or_else(|| {
             crate::error::UsageError::raise(format!("step run {step}: the index could not be read"))
         })?;
         if files.is_empty() {
@@ -5322,6 +5314,7 @@ pub fn resolve_command(
 
 /// A `${FILES}` row whose set is empty: say so, record a pass, exit 0.
 pub fn answer_no_files(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     step: &str,
     err: &mut dyn Write,
@@ -5330,18 +5323,19 @@ pub fn answer_no_files(
         err,
         "no files — {step}: no tracked file matches its inputs; not running the step"
     );
-    record_pass(stores, Path::new("."), step);
+    record_pass(cache, stores, Path::new("."), step);
     ExitCode::Success
 }
 
-fn record_pass(stores: &dyn batten_facts::unit_store::Stores, root: &Path, step: &str) {
+fn record_pass(
+    cache: &crate::config::ParseCache,
+    stores: &dyn batten_facts::unit_store::Stores,
+    root: &Path,
+    step: &str,
+) {
     let (Ok(git_dir), Ok(Some(tree))) = (
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root),
-        crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            "HEAD^{tree}",
-        ),
+        crate::git::store_git_dir(&cache.env(), root),
+        crate::git::resolve_ref(&cache.env(), root, "HEAD^{tree}"),
     ) else {
         return;
     };
@@ -5350,6 +5344,7 @@ fn record_pass(stores: &dyn batten_facts::unit_store::Stores, root: &Path, step:
     // the other's lap left. A tree already passed finds its equal value and
     // writes nothing.
     slot_write(
+        cache,
         stores,
         &git_dir,
         &passes_family(&tree),
@@ -5844,7 +5839,7 @@ fn report_flaky(
     use std::fmt::Write as _;
     let (suspects, failed) = crate::mutate::resume::flaky_suspects(cache, cache.stores(), root)?;
     let counts = (suspects.len(), failed);
-    let Some(listing) = flaky_listing(trace_file(Path::new("."), step), failed) else {
+    let Some(listing) = flaky_listing(trace_file(cache, Path::new("."), step), failed) else {
         return Some(counts);
     };
     let body = suspects
@@ -5876,10 +5871,12 @@ fn flaky_listing(trace: Option<std::path::PathBuf>, failed: usize) -> Option<std
 /// dir, which exists, so nothing is created here; the run removes it once
 /// linted. `None` where the git dir cannot be found, which runs the step
 /// untraced.
-fn trace_file(root: &Path, step: &str) -> Option<std::path::PathBuf> {
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+fn trace_file(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    step: &str,
+) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     Some(git_dir.join(format!(
         "{TRACES}-{}.trace",
         crate::tools::digest(step.as_bytes())
@@ -5906,7 +5903,7 @@ fn traced_for(
             declared(cache, Path::new("."), step)
                 .is_none_or(|row| traces(untraced(&row), row.journal.is_some(), row.inputs()))
         })
-        .and_then(|strace| Some((strace, run_trace_file(step)?)))
+        .and_then(|strace| Some((strace, run_trace_file(cache, step)?)))
 }
 
 /// Whether a miss of a row is traced: not where it declares itself
@@ -5923,8 +5920,8 @@ fn traces(untraced: bool, journaled: bool, inputs: &[String]) -> bool {
     !(untraced || journaled && inputs.iter().map(String::as_str).eq(["."]))
 }
 
-fn run_trace_file(step: &str) -> Option<std::path::PathBuf> {
-    trace_file(Path::new("."), step)
+fn run_trace_file(cache: &crate::config::ParseCache, step: &str) -> Option<std::path::PathBuf> {
+    trace_file(cache, Path::new("."), step)
         .map(|file| file.with_extension(format!("{}.trace", std::process::id())))
 }
 
@@ -6433,20 +6430,27 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
 ///
 /// WHAT THE STEP READ, NOT WHAT IT DECLARES (CLOUD-2784): a row declaring the
 /// whole tree skips a commit that touched nothing its pass read.
-fn read_by(root: &Path, record: &StepRecord, inputs: &[String]) -> Vec<String> {
+fn read_by(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    record: &StepRecord,
+    inputs: &[String],
+) -> Vec<String> {
     record
         .key
         .as_deref()
-        .and_then(|key| observed_paths(root, key))
+        .and_then(|key| observed_paths(cache, root, key))
         .unwrap_or_else(|| inputs.to_vec())
 }
 
 /// The paths a pass under content key `key` was observed to read, where a
 /// traced pass kept them ([`keep_observed`]); `None` otherwise.
-fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+fn observed_paths(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    key: &str,
+) -> Option<Vec<String>> {
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     let body = crate::record::keyed_read(&crate::fsio::files::Disk, &git_dir, OBSERVED_PATHS, key)?;
     let paths: Vec<String> = body
         .lines()
@@ -7122,7 +7126,7 @@ fn answered_in_process(
             .map_or(ExitCode::Internal.code(), |carried| carried.0),
     };
     if code == 0 {
-        record_pass(cache.stores(), Path::new("."), &row.id);
+        record_pass(cache, cache.stores(), Path::new("."), &row.id);
         return Some((code, None));
     }
     // A RED ANSWERED IN PROCESS KEEPS ITS POINTER (CLOUD-3050): a failure
@@ -7175,12 +7179,12 @@ fn graph_phase<'a>(
             // on a one-file commit.
             let narrowed = range
                 .filter(|_| takes_files)
-                .and_then(|(from, to)| changed_files(root, row, from, to));
+                .and_then(|(from, to)| changed_files(cache, root, row, from, to));
             let selected = narrowed
                 .clone()
-                .or_else(|| takes_files.then(|| files_of(root, row)).flatten());
+                .or_else(|| takes_files.then(|| files_of(cache, root, row)).flatten());
             if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
-                record_pass(cache.stores(), root, &row.id);
+                record_pass(cache, cache.stores(), root, &row.id);
                 return (0, Some(String::from(NO_FILES)));
             }
             if row.is_keyed()
@@ -7264,7 +7268,7 @@ fn graph_phase<'a>(
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
             if code == 0 {
-                record_pass(cache.stores(), root, &row.id);
+                record_pass(cache, cache.stores(), root, &row.id);
                 // A PASSED NODE'S RECEIPT LEAVES AS IT LANDS (conformance A8):
                 // another container laping this head reuses it while this group
                 // still runs. The drainer coalesces the wakes; the group end's
@@ -9943,6 +9947,7 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         assert_eq!(
             config_said(
+                &crate::config::ParseCache::off(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &root,
@@ -9957,6 +9962,7 @@ mod tests {
             .unwrap();
         assert!(
             config_said(
+                &crate::config::ParseCache::off(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &root,
@@ -10068,9 +10074,20 @@ mod tests {
     #[test]
     fn a_base_commit_moving_with_the_same_trees_keeps_the_key() {
         let (root, r) = based("step-base-same-trees");
-        let one = base_said(&root, &ask(&["src"]), &at(&r[0])).unwrap();
+        let one = base_said(
+            &crate::config::ParseCache::off(),
+            &root,
+            &ask(&["src"]),
+            &at(&r[0]),
+        )
+        .unwrap();
         assert_eq!(
-            base_said(&root, &ask(&["src"]), &at(&r[1])),
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["src"]),
+                &at(&r[1])
+            ),
             Some(one.clone()),
             "r2 moved only docs"
         );
@@ -10083,10 +10100,30 @@ mod tests {
     #[test]
     fn a_base_path_changing_moves_the_key() {
         let (root, r) = based("step-base-path-moves");
-        let one = base_said(&root, &ask(&["src"]), &at(&r[0])).unwrap();
-        assert_ne!(base_said(&root, &ask(&["src"]), &at(&r[2])), Some(one));
+        let one = base_said(
+            &crate::config::ParseCache::off(),
+            &root,
+            &ask(&["src"]),
+            &at(&r[0]),
+        )
+        .unwrap();
+        assert_ne!(
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["src"]),
+                &at(&r[2])
+            ),
+            Some(one)
+        );
         assert_eq!(
-            base_said(&root, &ask(&["nowhere"]), &at(&r[0])).as_deref(),
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["nowhere"]),
+                &at(&r[0])
+            )
+            .as_deref(),
             Some("base nowhere absent")
         );
     }
@@ -10102,10 +10139,60 @@ mod tests {
             "BATTEN_SPEC_BASE" => Some(r[2].clone()),
             _ => None,
         };
-        let src = base_said(&root, &ask(&["src"]), &lap).unwrap();
-        let both = base_said(&root, &ask(&["src", "docs"]), &lap).unwrap();
+        let src = base_said(
+            &crate::config::ParseCache::off(),
+            &root,
+            &ask(&["src"]),
+            &lap,
+        )
+        .unwrap();
+        let both = base_said(
+            &crate::config::ParseCache::off(),
+            &root,
+            &ask(&["src", "docs"]),
+            &lap,
+        )
+        .unwrap();
         assert!(both.starts_with(&src), "one base under both rows: {both}");
-        assert_eq!(base_said(&root, &ask(&["src"]), &with_spec), Some(src));
+        assert_eq!(
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["src"]),
+                &with_spec
+            ),
+            Some(src)
+        );
+    }
+
+    /// A STEP'S TRACE IS PLACED UNDER THE RUN'S CEILING (26 Dec, ring S1,
+    /// CLOUD-2904): the git directory a traced run writes beside is found by
+    /// the run's own environment, whatever the process's environment holds.
+    ///
+    /// Fails by: `trace_file` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and traces
+    /// into a store its run cannot see.
+    #[test]
+    fn a_steps_trace_is_placed_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("step-trace-ceiling");
+        crate::gitwrite::init_on_main(&root).expect("a repository");
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let env = batten_ambient::host::HostEnv::default().sealed();
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        ));
+        assert!(
+            trace_file(&open, &nested, "fmt").is_some(),
+            "the premise: an unfenced run finds the store"
+        );
+        assert_eq!(
+            trace_file(&fenced, &nested, "fmt"),
+            None,
+            "the run's own ceiling fences the store"
+        );
     }
 
     /// Fails by: a `step base` read with no lap base, or with one that is not
@@ -10113,13 +10200,38 @@ mod tests {
     #[test]
     fn a_step_base_without_a_lap_base_is_refused() {
         let (root, r) = based("step-base-unset");
-        assert_eq!(base_said(&root, &ask(&["src"]), NO_VAR), None);
+        assert_eq!(
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["src"]),
+                NO_VAR
+            ),
+            None
+        );
         let short = &r[0][..12];
-        assert_eq!(base_said(&root, &ask(&["src"]), &at(short)), None);
-        assert_eq!(base_said(&root, &ask(&["src"]), &at("origin/main")), None);
+        assert_eq!(
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["src"]),
+                &at(short)
+            ),
+            None
+        );
+        assert_eq!(
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &ask(&["src"]),
+                &at("origin/main")
+            ),
+            None
+        );
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
             base_verb(
+                &crate::config::ParseCache::off(),
                 Path::new("."),
                 &[String::from("src")],
                 false,
@@ -10138,7 +10250,13 @@ mod tests {
     #[test]
     fn the_log_form_keys_each_commits_people_and_words() {
         let (root, r) = based("step-base-log");
-        let log = base_said(&root, &BaseAsk::Log, &at(&r[1])).unwrap();
+        let log = base_said(
+            &crate::config::ParseCache::off(),
+            &root,
+            &BaseAsk::Log,
+            &at(&r[1]),
+        )
+        .unwrap();
         assert_eq!(
             log.lines()
                 .filter(|line| line.starts_with("commit "))
@@ -10149,7 +10267,15 @@ mod tests {
             log.lines().any(|line| line.starts_with("messages ")),
             "{log}"
         );
-        assert_ne!(base_said(&root, &BaseAsk::Log, &at(&r[2])), Some(log));
+        assert_ne!(
+            base_said(
+                &crate::config::ParseCache::off(),
+                &root,
+                &BaseAsk::Log,
+                &at(&r[2])
+            ),
+            Some(log)
+        );
     }
 
     /// The words of a `step base` line after [`BASE`].
@@ -10174,7 +10300,16 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let sha = "0".repeat(40);
         assert_eq!(
-            base_verb(Path::new("."), &[], false, &at(&sha), &mut out, &mut err).unwrap(),
+            base_verb(
+                &crate::config::ParseCache::off(),
+                Path::new("."),
+                &[],
+                false,
+                &at(&sha),
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Usage
         );
     }
@@ -10258,7 +10393,12 @@ mod tests {
         .unwrap();
         for path in [".", "./", "/", ""] {
             assert_eq!(
-                base_lines_at(&dir, "HEAD", &[path.to_owned()]),
+                base_lines_at(
+                    &crate::config::ParseCache::off(),
+                    &dir,
+                    "HEAD",
+                    &[path.to_owned()]
+                ),
                 Some(format!("base {path} {tree}")),
                 "{path:?}"
             );

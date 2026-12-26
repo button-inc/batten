@@ -1,0 +1,166 @@
+requires = "^1.22"
+summary = "A `step.rs` reader handing `git` the process slot takes the run's parse cache and hands `cache.env()`; every caller holds the cache (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/step.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "target_walk",
+    "super::target_walk",
+    "step::target_walk",
+    "crate::step::target_walk",
+    "config_said",
+    "super::config_said",
+    "step::config_said",
+    "crate::step::config_said",
+    "exists_said",
+    "super::exists_said",
+    "step::exists_said",
+    "crate::step::exists_said",
+    "config_reads_path",
+    "super::config_reads_path",
+    "step::config_reads_path",
+    "crate::step::config_reads_path",
+    "keep_config_reads",
+    "super::keep_config_reads",
+    "step::keep_config_reads",
+    "crate::step::keep_config_reads",
+    "files_of",
+    "super::files_of",
+    "step::files_of",
+    "crate::step::files_of",
+    "changed_files",
+    "super::changed_files",
+    "step::changed_files",
+    "crate::step::changed_files",
+    "receipt_write",
+    "super::receipt_write",
+    "step::receipt_write",
+    "crate::step::receipt_write",
+    "record_pass",
+    "super::record_pass",
+    "step::record_pass",
+    "crate::step::record_pass",
+    "slot_write",
+    "super::slot_write",
+    "step::slot_write",
+    "crate::step::slot_write",
+    "trace_file",
+    "super::trace_file",
+    "step::trace_file",
+    "crate::step::trace_file",
+    "run_trace_file",
+    "super::run_trace_file",
+    "step::run_trace_file",
+    "crate::step::run_trace_file",
+    "base_lines_at",
+    "super::base_lines_at",
+    "step::base_lines_at",
+    "crate::step::base_lines_at",
+    "log_lines",
+    "super::log_lines",
+    "step::log_lines",
+    "crate::step::log_lines",
+    "base_said",
+    "super::base_said",
+    "step::base_said",
+    "crate::step::base_said",
+    "observed_paths",
+    "super::observed_paths",
+    "step::observed_paths",
+    "crate::step::observed_paths",
+    "read_by",
+    "super::read_by",
+    "step::read_by",
+    "crate::step::read_by",
+    "answer_no_files",
+    "super::answer_no_files",
+    "step::answer_no_files",
+    "crate::step::answer_no_files",
+    "run_exists",
+    "super::run_exists",
+    "step::run_exists",
+    "crate::step::run_exists",
+    "base_verb",
+    "super::base_verb",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten_core::git::log_identities",
+    "batten_core::git::log_messages",
+    "crate::git::commit_record",
+    "git::commit_record",
+    "crate::git::first_parents",
+    "git::first_parents",
+    "crate::git::git_dir",
+    "git::git_dir",
+    "crate::git::head_commit",
+    "git::head_commit",
+    "crate::git::index_facts",
+    "git::index_facts",
+    "crate::git::merge_base",
+    "git::merge_base",
+    "crate::git::paths_changed_in",
+    "git::paths_changed_in",
+    "crate::git::record_key",
+    "git::record_key",
+    "crate::git::resolve_ref",
+    "git::resolve_ref",
+    "crate::git::store_git_dir",
+    "git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "target_walk",
+    "config_said",
+    "exists_said",
+    "config_reads_path",
+    "keep_config_reads",
+    "files_of",
+    "changed_files",
+    "receipt_write",
+    "record_pass",
+    "slot_write",
+    "trace_file",
+    "run_trace_file",
+    "base_lines_at",
+    "log_lines",
+    "base_said",
+    "observed_paths",
+    "read_by",
+    "answer_no_files",
+    "run_exists",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn read_by(root: &Path) -> Option<String> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    read_by(root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+#[test]
+fn a_read_is_said() {
+    assert!(super::read_by(Path::new(".")).is_some());
+}
+"""
+after = """
+fn read_by(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::head_commit(&cache.env(), root).ok()
+}
+fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    read_by(cache, root)
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+#[test]
+fn a_read_is_said() {
+    assert!(super::read_by(&crate::config::ParseCache::off(), Path::new(".")).is_some());
+}
+"""
