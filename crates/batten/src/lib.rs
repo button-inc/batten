@@ -37924,7 +37924,7 @@ fn collect_before_admitting(
     };
     let band = pruning.filter(|prune| prune.free_band().is_some());
     let root = pruning.map_or("target", |prune| prune.root.as_str());
-    let trees = || collect::worktree_trees(&repo, root);
+    let trees = || collect::worktree_trees(&cache.env(), &repo, root);
     if envelope.event == crate::config_model::Event::SessionStart {
         if band.is_some() {
             for tree in trees() {

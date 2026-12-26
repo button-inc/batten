@@ -102,6 +102,7 @@ fn request<'a>(
     need: u64,
 ) -> batten::collect::Request<'a> {
     batten::collect::Request {
+        env: batten_ambient::host::HostEnv::default(),
         trees,
         keep_generations: 2,
         kept,
@@ -1415,7 +1416,11 @@ fn step_released_at(case: &str, dir: &Path, event: &str) -> (Option<i32>, String
 #[test]
 fn trees_from_a_linked_worktree_name_each_directory_once() {
     let linked = linked("trees-once");
-    let trees = batten::collect::trees(&linked, &rules("target"));
+    let trees = batten::collect::trees(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &linked,
+        &rules("target"),
+    );
     let mut seen: Vec<PathBuf> = trees
         .iter()
         .map(|tree| std::fs::canonicalize(tree).expect("a listed tree exists"))
@@ -1457,7 +1462,11 @@ fn a_running_lap_s_own_target_is_collected_first() {
     std::fs::create_dir_all(lap.join("debug")).expect("lap target");
     let canonical = |path: &std::path::Path| std::fs::canonicalize(path).expect("exists");
     for from in [dir.clone(), abandon.tree().dir.clone()] {
-        let trees = batten::collect::trees(&from, &rules("target"));
+        let trees = batten::collect::trees(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &from,
+            &rules("target"),
+        );
         assert_eq!(
             trees.first().map(|tree| canonical(tree)),
             Some(canonical(&lap)),

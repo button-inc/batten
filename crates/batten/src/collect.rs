@@ -156,6 +156,9 @@ pub struct Settings {
     /// `CARGO_TARGET_DIR`: where the checkout's own release build lives, a
     /// root no pass collects ([`crate::engine::own_build_in`]).
     pub target: Option<std::ffi::OsString>,
+    /// The run's environment, which every pass's git reads and state-root
+    /// lookups are made under: never the process's.
+    pub env: batten_ambient::host::HostEnv,
 }
 
 impl Settings {
@@ -166,6 +169,7 @@ impl Settings {
         Self {
             trace: asks_trace(env.var_os("BATTEN_DISK_TRACE").as_deref()),
             target: env.var_os("CARGO_TARGET_DIR"),
+            env: env.into_owned(),
         }
     }
 }
@@ -1599,6 +1603,9 @@ fn rearm_file(path: &Path) -> std::io::Result<()> {
 /// How a collection is asked for.
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
+    /// The run's environment: the state root a pass reads the suite
+    /// archives under is the one it names.
+    pub env: batten_ambient::host::HostEnv,
     /// Every tree to rank, the checkout's `target/` first.
     pub trees: &'a [PathBuf],
     /// `[prune] keep`: the superseded pass's retention.
@@ -1770,18 +1777,15 @@ const ARCHIVES_KEPT: usize = 2;
 
 /// The suite archive store `step` writes (`test-archive` in the repository's
 /// state directory), when it exists.
-fn archive_store(repo: &Path) -> Option<PathBuf> {
-    archive_store_at(repo).filter(|store| store.is_dir())
+fn archive_store(env: &batten_ambient::host::HostEnv, repo: &Path) -> Option<PathBuf> {
+    archive_store_at(env, repo).filter(|store| store.is_dir())
 }
 
 /// Where [`archive_store`] is, whether or not it exists yet.
-fn archive_store_at(repo: &Path) -> Option<PathBuf> {
-    crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-    ))
-    .ok()
-    .map(|state| state.join(crate::state::ARCHIVE_STORE))
+fn archive_store_at(env: &batten_ambient::host::HostEnv, repo: &Path) -> Option<PathBuf> {
+    crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo))
+        .ok()
+        .map(|state| state.join(crate::state::ARCHIVE_STORE))
 }
 
 /// Every path under `repo` that `pattern` names, one `/`-separated segment at a
@@ -1834,6 +1838,7 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 /// A STOPPED PASS RANKS WHAT IT HAS WALKED (CLOUD-2789): each walk ends at its
 /// next directory once `halt` is set, and the loop below it at its next unit.
 fn candidates(
+    env: &batten_ambient::host::HostEnv,
     locks: &[(PathBuf, TreeLock)],
     (copies, classes, repo): (Option<&Path>, &[PruneClass], Option<&Path>),
     halt: Halt<'_>,
@@ -1851,7 +1856,7 @@ fn candidates(
     // all but the newest two are dead. No class path reaches the state
     // directory, and the store is this engine's layout, not a toolchain's
     // guessed at: measured 16 Dec, sixteen held 2.4 GB that no pass could see.
-    if let Some(store) = repo.and_then(archive_store) {
+    if let Some(store) = repo.and_then(|repo| archive_store(env, repo)) {
         let class = PruneClass::of(PruneReader::NewestN, None, Some(ARCHIVES_KEPT));
         scratch.extend(path_units(&store, "*", &class, &process_alive));
     }
@@ -1915,6 +1920,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
     // facts the plan reads, `plan_collect` decides, and only the loops below
     // touch a lock or a file.
     let mut live = candidates(
+        &request.env,
         &locks,
         (request.copies, request.classes, request.repo),
         halt,
@@ -2266,15 +2272,17 @@ pub fn collect_if_pressed(
 /// target grew 15 GB beside a held 19 GB checkout target, every pass freed
 /// nothing, and the lap died on a full disk.
 #[must_use]
-pub fn trees(repo: &Path, prune: &crate::config_model::Prune) -> Vec<PathBuf> {
+pub fn trees(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    prune: &crate::config_model::Prune,
+) -> Vec<PathBuf> {
     distinct(
         crate::lap_tree::live_target(repo)
             .into_iter()
             .chain(worktree_trees(
-                &crate::lap_tree::owner_of(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    repo,
-                ),
+                env,
+                &crate::lap_tree::owner_of(env, repo),
                 &prune.root,
             ))
             .chain(crate::step_state::mirror_target(repo).ok())
@@ -2289,13 +2297,14 @@ pub fn trees(repo: &Path, prune: &crate::config_model::Prune) -> Vec<PathBuf> {
 /// so its tree came twice (CLOUD-2789): a pass locked the first name and then
 /// waited, forever, on a second handle to the same directory.
 #[must_use]
-pub fn worktree_trees(repo: &Path, root: &str) -> Vec<PathBuf> {
+pub fn worktree_trees(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    root: &str,
+) -> Vec<PathBuf> {
     distinct(
         std::iter::once(repo.to_path_buf())
-            .chain(crate::git::linked_worktree_dirs(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo,
-            ))
+            .chain(crate::git::linked_worktree_dirs(env, repo))
             .map(|dir| dir.join(root))
             .filter(|tree| tree.is_dir()),
     )
@@ -2363,13 +2372,14 @@ pub(crate) fn collect_toward_max_in(
         return None;
     }
     let started = Instant::now();
-    let trees = trees(repo, prune);
+    let trees = trees(&settings.env, repo, prune);
     // OTHER WORKTREES' TREES ARE FOREIGN TO THIS PASS (#1276, 11 Dec): run for a
     // lap, the checkout's `target` is one, and its warm graph yields below the
     // floor rather than stopping the lap.
     let own = crate::git::canonical(&repo.join(&prune.root));
     let foreign: Vec<PathBuf> = worktree_trees(
-        &crate::lap_tree::owner_of(&batten_ambient::host::current().unwrap_or_default(), repo),
+        &settings.env,
+        &crate::lap_tree::owner_of(&settings.env, repo),
         &prune.root,
     )
     .into_iter()
@@ -2402,9 +2412,9 @@ pub(crate) fn collect_toward_max_in(
     // table said: a window of `None` (no writer alive at the scan) let a pass
     // remove a fixture a suite created after it looked.
     let scanned = std::time::SystemTime::now();
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), repo).ok();
+    let git_dir = crate::git::store_git_dir(&settings.env, repo).ok();
     let pass = collect(&Request {
+        env: settings.env.clone(),
         traces: git_dir.as_deref(),
         copies: deadline.is_none().then_some(temp),
         trees: &trees,
@@ -2977,6 +2987,7 @@ mod tests {
     /// live build.
     fn ask<'a>(trees: &'a [PathBuf], kept: &'a [Kept], need: u64) -> super::Request<'a> {
         super::Request {
+            env: batten_ambient::host::HostEnv::default(),
             trees,
             keep_generations: 2,
             kept,
@@ -3378,6 +3389,29 @@ mod tests {
         );
     }
 
+    /// THE SUITE ARCHIVE STORE IS UNDER THE RUN'S STATE ROOT (26 Dec,
+    /// CLOUD-2904): a pass sweeps the archives its own run wrote.
+    ///
+    /// Fails by: `archive_store_at` reading the process's state root (or the
+    /// process slot) instead of the environment it is handed — the pass then
+    /// sweeps another run's archives and leaves its own.
+    #[test]
+    fn the_archive_store_is_under_the_runs_state_root() {
+        let repo = scratch("archive-store-state-root");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let store_under = |env: &batten_ambient::host::HostEnv| super::archive_store_at(env, &repo);
+        let store = batten_ambient::host::with_env(process, || store_under(&run)).unwrap();
+        assert!(
+            store.starts_with("/run/data"),
+            "the store is under the run's state root: {}",
+            store.display()
+        );
+    }
+
     /// Every suite archive the store holds is a unit of a pass, the newest
     /// [`super::ARCHIVES_KEPT`] kept, with no class declared for them.
     ///
@@ -3387,7 +3421,9 @@ mod tests {
     fn the_suite_archive_store_is_swept_but_its_newest() {
         let repo = scratch("archive-store");
         crate::gitwrite::init_on_main(&repo).expect("make the repository");
-        let store = super::archive_store_at(&repo).expect("the state directory");
+        let store =
+            super::archive_store_at(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("the state directory");
         let now = std::time::SystemTime::now();
         for (name, age) in [("old", 300), ("mid", 200), ("new", 100)] {
             let dir = store.join(name);
@@ -3396,7 +3432,12 @@ mod tests {
                 .and_then(|file| file.set_modified(now - std::time::Duration::from_secs(age)))
                 .expect("date the archive");
         }
-        let units = super::candidates(&[], (None, &[], Some(&repo)), None);
+        let units = super::candidates(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &[],
+            (None, &[], Some(&repo)),
+            None,
+        );
         let kept: Vec<bool> = ["old", "mid", "new"]
             .iter()
             .map(|name| {
@@ -3964,9 +4005,23 @@ mod tests {
     #[test]
     fn the_trees_are_the_build_roots_that_exist() {
         let repo = scratch("trees");
-        assert!(super::trees(&repo, &band(None)).is_empty());
+        assert!(
+            super::trees(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                &band(None)
+            )
+            .is_empty()
+        );
         std::fs::create_dir_all(repo.join("target")).expect("mkdir");
-        assert_eq!(super::trees(&repo, &band(None)), vec![repo.join("target")]);
+        assert_eq!(
+            super::trees(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                &band(None)
+            ),
+            vec![repo.join("target")]
+        );
     }
 
     /// Fails by: a tree another collector holds not waited for, a wait reported
@@ -4006,7 +4061,11 @@ mod tests {
         let handback = crate::step_state::handback_mirror_target(&repo).expect("state dir");
         std::fs::create_dir_all(&mirror).expect("mkdir");
         std::fs::create_dir_all(&handback).expect("mkdir");
-        let trees = super::trees(&repo, &band(None));
+        let trees = super::trees(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+            &band(None),
+        );
         let _ = std::fs::remove_dir_all(&mirror);
         let _ = std::fs::remove_dir_all(&handback);
         assert_eq!(trees, vec![mirror, handback]);

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "4e0cac7d0002d6e16b2e372b52b88dff68b3db918f2345242543f489c063710f" }
+engine = { source = "bd60eb283897ad8b032d46f7aaaf5afc9643ff4a41a457d261d5d2781da4888b" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23759,6 +23759,14 @@ file = "crates/batten-codemods/recipes/land-verbs-bind-the-runs-environment-once
 [[codemod]]
 name = "land-cases-bind-the-default-environment-once"
 file = "crates/batten-codemods/recipes/land-cases-bind-the-default-environment-once.toml"
+
+[[codemod]]
+name = "collect-trees-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/collect-trees-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "collect-trees-callers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/collect-trees-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

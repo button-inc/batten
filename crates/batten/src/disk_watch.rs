@@ -331,7 +331,7 @@ fn watch_on<'scope>(
         //
         // A STOP ENDS IT TOO (CLOUD-2789): a run shorter than one walk of a
         // large tree is not held open for the rest of the walk.
-        for tree in crate::collect::trees(&repo, config) {
+        for tree in crate::collect::trees(&settings.env, &repo, config) {
             crate::collect::rearm_until(&tree, Some(stop.as_ref()));
         }
         let sampler = Sampler {
