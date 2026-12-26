@@ -684,7 +684,7 @@ fn assemble(claimed: &str, fields: &BTreeMap<String, String>) -> Option<Articula
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
+pub fn store_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
     // CANONICALIZE FIRST, for the reason `secrets::resolve_scanner` records: the
     // anchor is a RELATIVE path (`.`) whenever the config sits in the cwd, and
     // the state directory is keyed by the repository's own directory name, which
@@ -694,12 +694,11 @@ pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
     let anchored = repo_root
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", repo_root.display()))?;
-    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &anchored,
-    ))?
-    .join("receipts")
-    .join("overrides"))
+    Ok(
+        crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, &anchored))?
+            .join("receipts")
+            .join("overrides"),
+    )
 }
 
 /// Where one admission's record lives.
@@ -707,8 +706,12 @@ pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
 /// # Errors
 ///
 /// Returns an error when the store directory cannot be resolved.
-pub fn record_path(repo_root: &Path, admission: &str) -> Result<PathBuf> {
-    Ok(store_dir(repo_root)?.join(format!("{admission}.json")))
+pub fn record_path(
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    admission: &str,
+) -> Result<PathBuf> {
+    Ok(store_dir(env, repo_root)?.join(format!("{admission}.json")))
 }
 
 /// The lock file guarding the store's state transitions.
@@ -771,12 +774,13 @@ fn lock(dir: &Path) -> Result<batten_ambient::lock_wait::Held> {
 /// a record that cannot be read is never an authorization.
 #[must_use]
 pub fn load(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     admission: &str,
 ) -> Option<Record> {
-    let path = record_path(repo_root, admission).ok()?;
+    let path = record_path(env, repo_root, admission).ok()?;
     // THE FILE, ELSE THE SPENT ROW (CLOUD-1544): a record spent in another
     // container arrives as a unit-store row, and reads spent here.
     let bytes = files
@@ -804,11 +808,12 @@ pub fn load(
 /// lives in the state directory, outside the repository.
 #[must_use]
 pub fn issued_at(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     admission: &str,
 ) -> Option<u64> {
-    let path = record_path(repo_root, admission).ok()?;
+    let path = record_path(env, repo_root, admission).ok()?;
     // The seam's change identity carries the modification time.
     files.identity(&path).map(|(_, since)| since.as_secs())
 }
@@ -824,8 +829,13 @@ pub const OWNER_ONLY: &[&str] = &["protected-mutation", "issue edit dropped"];
 ///
 /// One temp file and one rename, so a reader never sees a partial record. The
 /// caller holds the lock.
-fn store(files: &dyn crate::fsio::files::Files, repo_root: &Path, record: &Record) -> Result<()> {
-    let path = record_path(repo_root, &record.admission)?;
+fn store(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    record: &Record,
+) -> Result<()> {
+    let path = record_path(env, repo_root, &record.admission)?;
     let dir = path
         .parent()
         .context("the override record path has a parent")?;
@@ -850,22 +860,23 @@ fn store(files: &dyn crate::fsio::files::Files, repo_root: &Path, record: &Recor
 ///
 /// Returns an error when the store cannot be locked or written.
 pub fn issue(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     binding: Binding,
 ) -> Result<String> {
-    let dir = store_dir(repo_root)?;
+    let dir = store_dir(env, repo_root)?;
     let _guard = lock(&dir)?;
     let record = Record::issue(binding);
-    if load(stores, files, repo_root, &record.admission).is_some() {
+    if load(env, stores, files, repo_root, &record.admission).is_some() {
         // Already articulated in exactly these words. Do not rewrite it — that
         // would reset a spent record to issued, which is the replay this scheme
         // exists to make impossible.
         return Ok(record.admission);
     }
     let admission = record.admission.clone();
-    store(files, repo_root, &record)?;
+    store(env, files, repo_root, &record)?;
     Ok(admission)
 }
 
@@ -885,15 +896,16 @@ pub fn issue(
 /// unwritable record. A refusal is `Ok(Err(..))`-shaped through [`Refused`]
 /// because a rejected capability is a verdict about the request, not a fault.
 pub fn consume(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     admission: &str,
     expected: &Situation<'_>,
 ) -> Result<Result<Record, Refused>> {
-    let dir = store_dir(repo_root)?;
+    let dir = store_dir(env, repo_root)?;
     let _guard = lock(&dir)?;
-    let Some(record) = load(stores, files, repo_root, admission) else {
+    let Some(record) = load(env, stores, files, repo_root, admission) else {
         return Ok(Err(Refused::Unknown));
     };
     if !record.recomputes() {
@@ -905,14 +917,14 @@ pub fn consume(
     if record.state == State::Spent {
         return Ok(Err(Refused::Spent));
     }
-    if !chain_terminates(stores, files, repo_root, &record) {
+    if !chain_terminates(env, stores, files, repo_root, &record) {
         return Ok(Err(Refused::ChainBroken));
     }
     let spent = Record {
         state: State::Spent,
         ..record.clone()
     };
-    store(files, repo_root, &spent)?;
+    store(env, files, repo_root, &spent)?;
     // THE SPEND IS A ROW TOO (CLOUD-1544), published as every unit row is,
     // so the next container reads it spent. No store (not a repository)
     // keeps the file alone.
@@ -996,6 +1008,7 @@ impl Situation<'_> {
 /// abandoned head it would otherwise lose. History is read once, and only when
 /// the store misses; a walk that cannot read it refuses.
 fn chain_terminates(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
@@ -1009,7 +1022,7 @@ fn chain_terminates(
         if !seen.insert(link.clone()) {
             return false;
         }
-        if let Some(previous) = load(stores, files, repo_root, &link) {
+        if let Some(previous) = load(env, stores, files, repo_root, &link) {
             // A SPENT LINK IS A TERMINUS (CLOUD-2904): its own spend already
             // walked its chain to an end, so links older than it need not still
             // exist here (an unspent head issued in a reclaimed container never
@@ -1022,12 +1035,7 @@ fn chain_terminates(
             continue;
         }
         let Some(spent) = history.get_or_insert_with(|| {
-            crate::git::messages_reachable_from(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo_root,
-                "HEAD",
-            )
-            .map(|log| blocks(&log))
+            crate::git::messages_reachable_from(env, repo_root, "HEAD").map(|log| blocks(&log))
         }) else {
             return false;
         };
@@ -1049,8 +1057,12 @@ fn chain_terminates(
 /// # Errors
 ///
 /// Returns an error when the store's path cannot be resolved.
-fn stored(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec<Record>> {
-    let dir = store_dir(repo_root)?;
+fn stored(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Vec<Record>> {
+    let dir = store_dir(env, repo_root)?;
     let Ok(names) = files.list(&dir) else {
         return Ok(Vec::new());
     };
@@ -1078,12 +1090,13 @@ fn stored(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> Result<Vec
 ///
 /// Returns an error when the store cannot be read.
 pub fn chain_head(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     rule: &str,
     subject: &str,
 ) -> Result<Option<String>> {
-    let records: Vec<Record> = stored(files, repo_root)?
+    let records: Vec<Record> = stored(env, files, repo_root)?
         .into_iter()
         .filter(|record| record.binding.rule == rule && record.binding.subject == subject)
         .collect();
@@ -1104,8 +1117,12 @@ pub fn chain_head(
 /// both: the same answer, without the work, on every denied call of a session
 /// that has never recorded an admission (2026-11-15).
 #[must_use]
-pub fn holds_any(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> bool {
-    let Ok(dir) = store_dir(repo_root) else {
+pub fn holds_any(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> bool {
+    let Ok(dir) = store_dir(env, repo_root) else {
         return false;
     };
     files.list(&dir).is_ok_and(|names| {
@@ -1153,7 +1170,10 @@ pub fn holds_any(files: &dyn crate::fsio::files::Files, repo_root: &Path) -> boo
 /// a store this cannot read must not be able to ADMIT anything, which is the
 /// fail-closed direction for a suppression.
 pub fn admitted(
-    files: &dyn crate::fsio::files::Files,
+    (env, files): (
+        &batten_ambient::host::HostEnv,
+        &dyn crate::fsio::files::Files,
+    ),
     repo_root: &Path,
     rule: &str,
     verdict: &str,
@@ -1161,7 +1181,7 @@ pub fn admitted(
     anchor: &str,
     epoch: &str,
 ) -> Result<Option<String>> {
-    for record in stored(files, repo_root)? {
+    for record in stored(env, files, repo_root)? {
         if record.state != State::Spent {
             continue;
         }
@@ -1223,7 +1243,10 @@ pub fn admitted(
 ///
 /// Propagates only a store-resolution failure, as [`admitted`] does.
 pub fn admitted_path(
-    files: &dyn crate::fsio::files::Files,
+    (env, files): (
+        &batten_ambient::host::HostEnv,
+        &dyn crate::fsio::files::Files,
+    ),
     repo_root: &Path,
     rule: &str,
     verdict: &str,
@@ -1231,7 +1254,7 @@ pub fn admitted_path(
     anchor: &str,
     epoch: &str,
 ) -> Result<Option<String>> {
-    for record in stored(files, repo_root)? {
+    for record in stored(env, files, repo_root)? {
         let binding = &record.binding;
         let named = subject_path(&binding.subject) == path;
         if record.state == State::Spent
@@ -1428,8 +1451,15 @@ mod tests {
         };
         let bound = binding();
         let anchor = bound.anchor.token();
-        store(&files, &root, &spent(bound.clone())).unwrap();
         store(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &files,
+            &root,
+            &spent(bound.clone()),
+        )
+        .unwrap();
+        store(
+            &batten_ambient::host::current().unwrap_or_default(),
             &files,
             &root,
             &Record::issue(Binding {
@@ -1439,7 +1469,16 @@ mod tests {
         )
         .unwrap();
         let ask = |rule: &str, verdict: &str, path: &str, anchor: &str, epoch: &str| {
-            admitted_path(&files, &root, rule, verdict, path, anchor, epoch).unwrap()
+            admitted_path(
+                (&batten_ambient::host::current().unwrap_or_default(), &files),
+                &root,
+                rule,
+                verdict,
+                path,
+                anchor,
+                epoch,
+            )
+            .unwrap()
         };
         let (rule, verdict, epoch) = (bound.rule.as_str(), bound.verdict.as_str(), "epoch-1");
         assert!(
@@ -1448,7 +1487,10 @@ mod tests {
         );
         assert_eq!(
             admitted_path(
-                &crate::fsio::files::Disk,
+                (
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &crate::fsio::files::Disk
+                ),
                 &root,
                 rule,
                 verdict,
@@ -1484,6 +1526,29 @@ mod tests {
         );
     }
 
+    /// THE OVERRIDE STORE IS UNDER THE RUN'S STATE ROOT (26 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `store_dir` placing the store under the process's state root
+    /// instead of the environment it is handed — a run stating its own data
+    /// home then reads another run's admissions.
+    #[test]
+    fn the_override_store_is_under_the_runs_state_root() {
+        let repo = crate::scratch::scratch("admission-store-state-root");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let store_under = |env: &batten_ambient::host::HostEnv| store_dir(env, &repo);
+        let store = batten_ambient::host::with_env(process, || store_under(&run)).unwrap();
+        assert!(
+            store.starts_with("/run/data"),
+            "the store is under the run's state root: {}",
+            store.display()
+        );
+    }
+
     /// Fails by: a store with a record read as empty — every admission would
     /// then be skipped — or an empty one read as holding one.
     #[test]
@@ -1496,15 +1561,40 @@ mod tests {
         // canonicalizes it); the store itself is the case's own, in memory (AU31).
         std::fs::create_dir_all(&repo).unwrap();
         let files = crate::fsio::files::Memory::new();
-        assert!(!holds_any(&files, &repo), "no store directory");
-        let store = store_dir(&repo).unwrap();
+        assert!(
+            !holds_any(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &repo
+            ),
+            "no store directory"
+        );
+        let store = store_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap();
         files.create_dir_all(&store).unwrap();
         files.replace(&store.join(".lock"), b"").unwrap();
-        assert!(!holds_any(&files, &repo), "a lock is not a record");
-        files.replace(&store.join("a.json"), b"{}").unwrap();
-        assert!(holds_any(&files, &repo), "a record");
         assert!(
-            !holds_any(&crate::fsio::files::Disk, &repo),
+            !holds_any(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &repo
+            ),
+            "a lock is not a record"
+        );
+        files.replace(&store.join("a.json"), b"{}").unwrap();
+        assert!(
+            holds_any(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &repo
+            ),
+            "a record"
+        );
+        assert!(
+            !holds_any(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &repo
+            ),
             "the record is the run's filesystem's, not the disk's"
         );
     }
@@ -1579,9 +1669,13 @@ mod tests {
                 ..binding()
             })
         };
-        std::fs::create_dir_all(store_dir(&repo).unwrap()).unwrap();
+        std::fs::create_dir_all(
+            store_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap(),
+        )
+        .unwrap();
         assert!(
             chain_terminates(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,
@@ -1591,6 +1685,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,
@@ -1600,6 +1695,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,
@@ -1633,13 +1729,31 @@ mod tests {
         let spent = behind("spent.rs", State::Spent);
         let issued = behind("issued.rs", State::Issued);
         let mut edited = behind("edited.rs", State::Spent);
-        store(&crate::fsio::files::Disk, &repo, &spent).unwrap();
-        store(&crate::fsio::files::Disk, &repo, &issued).unwrap();
+        store(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::fsio::files::Disk,
+            &repo,
+            &spent,
+        )
+        .unwrap();
+        store(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::fsio::files::Disk,
+            &repo,
+            &issued,
+        )
+        .unwrap();
         edited
             .binding
             .answers
             .insert("lost".to_owned(), "edited after".to_owned());
-        store(&crate::fsio::files::Disk, &repo, &edited).unwrap();
+        store(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::fsio::files::Disk,
+            &repo,
+            &edited,
+        )
+        .unwrap();
         let child = |prev: &str| {
             Record::issue(Binding {
                 prev: Some(prev.to_owned()),
@@ -1648,6 +1762,7 @@ mod tests {
         };
         assert!(
             chain_terminates(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,
@@ -1657,6 +1772,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,
@@ -1666,6 +1782,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
                 &repo,

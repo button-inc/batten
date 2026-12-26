@@ -617,6 +617,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let anchor = Anchor::Call { head };
     let token = anchor.token();
     let issued = admission::issue(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &dir,
@@ -640,6 +641,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     )
     .expect("issued");
     admission::consume(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &dir,

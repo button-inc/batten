@@ -7830,7 +7830,7 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
         "baseline",
         read(crate::baseline::path(cache, files, root)?).as_deref(),
     );
-    let mut records: Vec<(String, Vec<u8>)> = crate::admission::store_dir(root)
+    let mut records: Vec<(String, Vec<u8>)> = crate::admission::store_dir(&cache.env(), root)
         .ok()
         .and_then(|dir| files.list(&dir).ok().map(|names| (dir, names)))
         .into_iter()
@@ -10008,7 +10008,7 @@ mod tests {
         let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
         let cache = crate::config::ParseCache::off().with_files(files.clone());
         let before = tree_inputs_digest_in(&cache, &root).unwrap();
-        let store = crate::admission::store_dir(&root).unwrap();
+        let store = crate::admission::store_dir(&cache.env(), &root).unwrap();
         files.create_dir_all(&store).unwrap();
         files.replace(&store.join("a.json"), b"{}").unwrap();
         assert_ne!(

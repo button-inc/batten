@@ -13852,14 +13852,15 @@ fn run_override_spend(
     // It also stops `override spend` costing a full policy scan of the tree —
     // measured at ~90s on this repository, on a verb whose entire job is to
     // render a block it was handed the address for.
-    let anchor = admission::load(cache.stores(), cache.files(), root, admission).map_or_else(
-        // No record under that address. Passing the empty token rather than
-        // failing keeps the refusal where it belongs: `consume` reports
-        // `Unknown`, which is what an unrecognised address IS, instead of this
-        // line inventing a different diagnostic for the same fact.
-        String::new,
-        |record| record.binding.anchor.token(),
-    );
+    let anchor = admission::load(&cache.env(), cache.stores(), cache.files(), root, admission)
+        .map_or_else(
+            // No record under that address. Passing the empty token rather than
+            // failing keeps the refusal where it belongs: `consume` reports
+            // `Unknown`, which is what an unrecognised address IS, instead of this
+            // line inventing a different diagnostic for the same fact.
+            String::new,
+            |record| record.binding.anchor.token(),
+        );
     // WHAT IT ADMITS (CLOUD-2779, narrowed to the subject 12 Dec).
     let epoch = epoch::for_admission(
         cache,
@@ -13874,7 +13875,15 @@ fn run_override_spend(
     // an agent admit its own write to the rules it is judged by, which two
     // sessions on #1276 did. The owner's yes, recorded by the host's question
     // hook after this admission was issued, is what authorizes it.
-    if !owner_answered(cache.files(), root, admission, rule, token, subject) {
+    if !owner_answered(
+        &cache.env(),
+        cache.files(),
+        root,
+        admission,
+        rule,
+        token,
+        subject,
+    ) {
         let path = admission::subject_path(subject);
         // EVERY CONDITION THE MATCHER CHECKS IS STATED (8 Dec): naming the
         // pair alone sent an agent to ask twice with an `Override` option the
@@ -13889,7 +13898,14 @@ fn run_override_spend(
         anchor: &anchor,
         epoch: &epoch,
     };
-    match admission::consume(cache.stores(), cache.files(), root, admission, &situation)? {
+    match admission::consume(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        root,
+        admission,
+        &situation,
+    )? {
         Ok(record) => {
             // The pointer line first and unchanged: the address and the class,
             // which is what a reader needs to find the record.
@@ -13944,6 +13960,7 @@ fn owner_ask_line(admission: &str, rule: &str, verdict: &str, path: &str) -> Str
 }
 
 fn owner_answered(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     admission: &str,
@@ -13954,7 +13971,7 @@ fn owner_answered(
     if !admission::OWNER_ONLY.contains(&rule) {
         return true;
     }
-    let Some(since) = admission::issued_at(files, root, admission) else {
+    let Some(since) = admission::issued_at(env, files, root, admission) else {
         return false;
     };
     let path = admission::subject_path(subject);
@@ -14527,7 +14544,7 @@ fn run_override_request(
         .ok()
         .flatten()
         .unwrap_or_default();
-    let prev = admission::chain_head(cache.files(), root, rule, subject)?;
+    let prev = admission::chain_head(&cache.env(), cache.files(), root, rule, subject)?;
     let binding = admission::Binding {
         rule: rule.to_owned(),
         verdict: resolved.id.clone(),
@@ -14538,7 +14555,7 @@ fn run_override_request(
         prev,
         author,
     };
-    let issued = admission::issue(cache.stores(), cache.files(), root, binding)?;
+    let issued = admission::issue(&cache.env(), cache.stores(), cache.files(), root, binding)?;
     // The admission alone on stdout. It authorizes nothing on its own — the
     // record's existence and state do — which is exactly what makes it safe to
     // print, log, and quote in a commit.
@@ -29700,7 +29717,7 @@ fn admit_mediated(
     // the HEAD and the epoch it would be asked under are not resolved for it.
     // A shortcut with the same answer, so it carries no mutant: the cost gate
     // is `perf-assert`, and `holds_any`'s own case pins what it reads.
-    if !admission::holds_any(cache.files(), root) {
+    if !admission::holds_any(&cache.env(), cache.files(), root) {
         return Ok(decision);
     }
     let Ok(head) = git::head_commit(&cache.env(), root) else {
@@ -29718,7 +29735,7 @@ fn admit_mediated(
         let mut found = None;
         for anchor in call_anchors(cache, root, refusal.rule(), subject, &head) {
             found = admission::admitted(
-                cache.files(),
+                (&cache.env(), cache.files()),
                 root,
                 refusal.rule(),
                 class,
@@ -30027,8 +30044,16 @@ fn write_admitted(
         return Ok(false);
     };
     for anchor in call_anchors(cache, root, rule, path, head) {
-        if admission::admitted_path(cache.files(), root, rule, verdict, path, &anchor, &epoch)?
-            .is_some()
+        if admission::admitted_path(
+            (&cache.env(), cache.files()),
+            root,
+            rule,
+            verdict,
+            path,
+            &anchor,
+            &epoch,
+        )?
+        .is_some()
         {
             return Ok(true);
         }
@@ -40863,7 +40888,7 @@ fn apply_admissions(
             continue;
         };
         let mut admitted = admission::admitted(
-            cache.files(),
+            (&cache.env(), cache.files()),
             root,
             &finding.rule,
             class,
