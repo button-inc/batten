@@ -928,7 +928,7 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
             .unwrap(),
         ),
         committed: reading(&["show", "-s", "--format=%ct", "HEAD"]).map(|ct| ct.parse().unwrap()),
-        digest: batten::engine::digest(&root)
+        digest: batten::engine::digest(&batten_ambient::host::current().unwrap_or_default(), &root)
             .ok()
             .map(|digest| digest[..identity::DIGEST_HEX].to_owned()),
     };
@@ -974,7 +974,10 @@ fn the_build_fold_is_engine_stamps_digest() {
     }
     inputs.insert(String::from("batten.toml"), b"version = 1\n".to_vec());
     assert_eq!(
-        Some(batten::engine::digest(&dir).unwrap()),
+        Some(
+            batten::engine::digest(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap()
+        ),
         batten::build_identity::source_digest(&inputs)
     );
 }

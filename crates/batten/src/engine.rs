@@ -281,14 +281,13 @@ fn is_input(path: &str) -> bool {
 /// SHA-256's empty value, `e3b0c442…`, which names no source; measured on #1132,
 /// a debug binary carried exactly that stamp and every `cargo run -p batten`
 /// task refused under a source pin.
-pub fn digest(root: &Path) -> Result<String> {
+pub fn digest(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     let mut inputs = 0_usize;
-    for path in
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)?
-            .iter()
-            .filter(|path| is_input(path))
+    for path in crate::git::tracked_paths(env, root)?
+        .iter()
+        .filter(|path| is_input(path))
     {
         hasher.update(path.as_bytes());
         hasher.update([0]);
@@ -2849,6 +2848,42 @@ check = "regal lint"
         );
     }
 
+    /// THE ENGINE SOURCE'S DIGEST IS READ UNDER THE RUN'S CEILING (26 Dec,
+    /// ring EN1, CLOUD-2904): its tracked inputs are listed from the
+    /// repository the run's own environment finds.
+    ///
+    /// Fails by: `digest` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and digests a tree its run cannot see.
+    #[test]
+    fn the_engine_digest_is_read_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("engine-digest-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        // An engine input, tracked at the root; the digest reads each tracked
+        // path under the directory it is handed, so the nested one holds a copy.
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::commit_paths(&root, &["Cargo.toml".to_owned()], "fixture")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        std::fs::write(nested.join("Cargo.toml"), "[workspace]\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        assert!(
+            digest(&open, &nested).is_ok(),
+            "the premise: an unfenced run digests"
+        );
+        assert!(
+            digest(&fenced, &nested).is_err(),
+            "the run's own ceiling fences the tree"
+        );
+    }
+
     /// Fails by: a lap's engine, the build of the lap tree it judges, held to
     /// the pin because its copy lives in the owner's git dir outside the lap
     /// tree's path, so every lap stopped at its first entry gate (CLOUD-2971);
@@ -3395,6 +3430,7 @@ pub(crate) fn pin_text(
 ///
 /// A repository state directory that cannot be named.
 pub(crate) fn pinned_path(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     overrides: &crate::resolve::Overrides,
 ) -> Result<Option<(String, PathBuf)>> {
@@ -3405,10 +3441,7 @@ pub(crate) fn pinned_path(
     else {
         return Ok(None);
     };
-    let cache = crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    ))?;
+    let cache = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))?;
     let path = cached_release(&cache, &tag);
     Ok(Some((tag, path)))
 }

@@ -3551,7 +3551,7 @@ fn install_source(
             ))
         })?;
         // The digest is read first, so a tree naming no source installs nothing.
-        let digest = engine::digest(root)?;
+        let digest = engine::digest(&cache.env(), root)?;
         // ONE PLACE NAMES THE ARTIFACT (CLOUD-2376). This read and
         // `engine::own_build`'s lookup are the two ends of the same file, and
         // they disagreed about `CARGO_TARGET_DIR`: the build landed where
@@ -3592,7 +3592,7 @@ fn engine_path(
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Some((tag, _)) = engine::pinned_path(root, &Overrides::default())? else {
+    let Some((tag, _)) = engine::pinned_path(&cache.env(), root, &Overrides::default())? else {
         // A SOURCE PIN HAS NOTHING TO FETCH (8 Dec, G3): its judge engine is
         // the binary stamped with its digest, found by the follow's own
         // resolver — whichever `batten` answers this verb (9 Dec). It was the
@@ -3679,9 +3679,9 @@ fn run_engine(
     // engine source, so computing it eagerly refused `engine pin <tag>` there —
     // the one writer of a consumer's row — before the verb could run.
     match command {
-        cli::EngineCommand::Digest => writeln!(out, "{}", engine::digest(&root)?)?,
+        cli::EngineCommand::Digest => writeln!(out, "{}", engine::digest(&cache.env(), &root)?)?,
         cli::EngineCommand::Stamp => {
-            let digest = engine::digest(&root)?;
+            let digest = engine::digest(&cache.env(), &root)?;
             // THE BINARY ATTESTS ITS OWN SOURCE (CLOUD-2903): the stamp is
             // written only when the digest the build embedded is this tree's.
             if let Some(why) = engine::stamp_refusal(config::VERSION, &digest) {
@@ -3853,7 +3853,7 @@ fn engine_pin(
     let source = || -> Result<crate::config_model::Pin> {
         Ok(crate::config_model::Pin {
             release: None,
-            source: Some(engine::digest(root)?),
+            source: Some(engine::digest(&cache.env(), root)?),
         })
     };
     let release = |tag: String| crate::config_model::Pin {
@@ -16344,7 +16344,10 @@ fn lap_engine_at_start(
     if !built_under(&manifest, root) {
         return None;
     }
-    Some((std::env::current_exe().ok()?, engine::digest(root).ok()?))
+    Some((
+        std::env::current_exe().ok()?,
+        engine::digest(&cache.env(), root).ok()?,
+    ))
 }
 
 /// Was `manifest` built from inside `root`? Both sides canonicalised first.
@@ -16477,7 +16480,7 @@ fn lap_engine(
     root: &Path,
 ) -> Option<(Option<String>, EngineUse)> {
     let mut cell = cache.lap_memo().engine().lock().ok()?;
-    let now = engine::digest(root).ok()?;
+    let now = engine::digest(&cache.env(), root).ok()?;
     // A LAP NOTHING SEEDED RUNS THE PIN, NEVER A BUILD (8 Dec, owner: "the
     // pin decides the engine"; "You only need a new release build if you need
     // the changed/committed code to run"). `7ceef41b1` built the tree's engine
@@ -20429,7 +20432,7 @@ fn run_land_verify_gate(
     // pin the cell is empty and the gate inherits the pinned binary (8 Dec,
     // owner: a pin is frozen, nothing auto-builds).
     if let Some((engine, used)) = lap_engine(cache, root) {
-        let digest = engine::digest(root).unwrap_or_else(|_| String::from("-"));
+        let digest = engine::digest(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
         land::record_line(
             (cache.stores(), cache.files()),
             root,
@@ -45814,7 +45817,9 @@ mod tests {
         // carries one.
         std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["Cargo.toml".to_owned()], "fixture").unwrap();
-        let now = crate::engine::digest(&repo).expect("the manifest is an engine input");
+        let now =
+            crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("the manifest is an engine input");
         let exe = repo.join("engine");
         let cache = crate::config::ParseCache::off();
         *cache.lap_memo().engine().lock().unwrap() =
@@ -46124,7 +46129,8 @@ mod tests {
         assert_eq!(exe, std::env::current_exe().expect("this process's path"));
         assert_eq!(
             digest,
-            super::engine::digest(root).expect("this tree's digest")
+            super::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root)
+                .expect("this tree's digest")
         );
         assert!(!digest.is_empty());
         assert_eq!(
@@ -46162,7 +46168,9 @@ mod tests {
         std::fs::write(root.join("lib.rs"), "").unwrap();
         crate::gitwrite::commit_paths(root, &["Cargo.toml".to_owned()], "fixture").unwrap();
         let exe = std::env::current_exe().expect("this process's path");
-        let digest = super::engine::digest(root).expect("this tree's digest");
+        let digest =
+            super::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root)
+                .expect("this tree's digest");
         // THE GATE GETS THE STAMPED COPY CARGO NEVER RELINKS (CLOUD-2329),
         // keyed by this digest under the git dir, not cargo's output path.
         let handed =

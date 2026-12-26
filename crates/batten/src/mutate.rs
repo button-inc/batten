@@ -5025,7 +5025,7 @@ fn engine_source(memo: &SweepMemo, root: &Path) -> String {
     if let Some(held) = taken.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return held;
     }
-    match crate::engine::digest(root) {
+    match crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root) {
         Ok(digest) => {
             if let Ok(mut held) = taken.lock() {
                 held.insert(key, digest.clone());

@@ -706,7 +706,7 @@ fn material_with(
         // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
         // the pin is too: one authority keys the row and launches it.
         let pinned = || {
-            crate::engine::pinned_path(root, &Overrides::default())
+            crate::engine::pinned_path(&cache.env(), root, &Overrides::default())
                 .ok()
                 .flatten()
         };
@@ -5319,7 +5319,7 @@ pub fn resolve_command(
     // A SOURCE PIN'S ENGINE IS THE STAMPED RUNNING ONE (8 Dec, G3): see
     // `engine::source_pinned`; a release pin still launches its cache.
     let pinned = || {
-        crate::engine::pinned_path(root, &Overrides::default())
+        crate::engine::pinned_path(&cache.env(), root, &Overrides::default())
             .ok()
             .flatten()
             .or_else(|| {
@@ -7249,7 +7249,7 @@ fn graph_phase<'a>(
             } else {
                 let var = |name: &str| env_var(cache, root, name);
                 let pinned = || {
-                    crate::engine::pinned_path(root, &Overrides::default())
+                    crate::engine::pinned_path(&cache.env(), root, &Overrides::default())
                         .ok()
                         .flatten()
                 };
