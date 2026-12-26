@@ -43230,7 +43230,13 @@ fn run_codemod(
         cli::CodemodCommand::List => {
             let mut code = ExitCode::Success;
             for recipe in &available {
-                match codemod_recipe::run_available(cache.files(), recipe, &root, false) {
+                match codemod_recipe::run_available(
+                    &cache.env(),
+                    cache.files(),
+                    recipe,
+                    &root,
+                    false,
+                ) {
                     Ok(ran) if ran.rewritten > 0 => {
                         writeln!(out, "{} pending {}", recipe.name, ran.rewritten)?;
                     }
@@ -43263,7 +43269,7 @@ fn run_codemod(
                     "codemod run: {name} is no registered recipe and no recipe file; `batten codemod list` names the registered ones"
                 )));
             };
-            match codemod_recipe::run_available(cache.files(), recipe, &root, true) {
+            match codemod_recipe::run_available(&cache.env(), cache.files(), recipe, &root, true) {
                 Ok(ran) => {
                     writeln!(
                         out,

@@ -1404,6 +1404,7 @@ pub enum NotRun {
 /// [`NotRun`] when a fixture refuses or the tree cannot be listed; nothing is
 /// written then.
 pub fn run(
+    env: &batten_ambient::host::HostEnv,
     files_seam: &dyn crate::fsio::files::Files,
     recipe: &Recipe,
     root: &Path,
@@ -1422,8 +1423,7 @@ pub fn run(
         }
     }
     let literals = literals(recipe);
-    let files = crate::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root)
-        .map_err(|_| NotRun::Unlisted)?;
+    let files = crate::git::tree_files(env, root).map_err(|_| NotRun::Unlisted)?;
     let mut ran = Ran::default();
     for relative in files.iter().filter(|file| {
         Path::new(file.as_str())
@@ -1508,6 +1508,7 @@ fn read_whole(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Stri
 ///
 /// [`NotRun::NotARecipe`] when its text is missing or no recipe, else as [`run`].
 pub fn run_available(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     available: &Available,
     root: &Path,
@@ -1515,7 +1516,7 @@ pub fn run_available(
 ) -> Result<Ran, NotRun> {
     let text = available.text.as_deref().ok_or(NotRun::NotARecipe)?;
     let recipe = parse(&available.file, text).map_err(|_| NotRun::NotARecipe)?;
-    run(files, &recipe, root, write)
+    run(env, files, &recipe, root, write)
 }
 
 /// The schema every recipe file is read against, as `schema-check` diffs it.
@@ -1587,9 +1588,15 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         )
         .expect("the recipe");
         assert_eq!(
-            run(&crate::fsio::files::Disk, &recipe, &root, true)
-                .expect("a run")
-                .rewritten,
+            run(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::fsio::files::Disk,
+                &recipe,
+                &root,
+                true
+            )
+            .expect("a run")
+            .rewritten,
             2
         );
         let read = |path: &str| crate::fsio::stream::source_text(root.join(path)).expect("read");
@@ -1614,7 +1621,14 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         std::fs::write(root.join("miss.rs"), "fn g() {}\n").expect("write");
         let recipe = parse("r.toml", TOML).expect("the recipe");
         assert_eq!(literals(&recipe), ["host"]);
-        let dry = run(&crate::fsio::files::Disk, &recipe, &root, false).expect("a dry run");
+        let dry = run(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &recipe,
+            &root,
+            false,
+        )
+        .expect("a dry run");
         assert_eq!((dry.scanned, dry.parsed, dry.rewritten), (2, 1, 1));
         assert_eq!(
             crate::fsio::stream::source_text(root.join("hit.rs")).expect("read"),
@@ -1622,9 +1636,15 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
             "a dry run writes nothing"
         );
         assert_eq!(
-            run(&crate::fsio::files::Disk, &recipe, &root, true)
-                .expect("a run")
-                .rewritten,
+            run(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::fsio::files::Disk,
+                &recipe,
+                &root,
+                true
+            )
+            .expect("a run")
+            .rewritten,
             1
         );
         assert_eq!(
@@ -1632,10 +1652,83 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
             "fn f() { z::host::v(); }\n"
         );
         assert_eq!(
-            run(&crate::fsio::files::Disk, &recipe, &root, false)
-                .expect("again")
-                .rewritten,
+            run(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::fsio::files::Disk,
+                &recipe,
+                &root,
+                false
+            )
+            .expect("again")
+            .rewritten,
             0
+        );
+    }
+
+    /// A RECIPE LISTS THE TREE UNDER THE RUN'S CEILING (26 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `run` handing the listing the process slot instead of the
+    /// environment it is handed. Inside a lap tree the listing is the index, so
+    /// an untracked candidate is unseen; with the lap fenced off by the run's
+    /// ceiling the directory is walked and the candidate found.
+    #[test]
+    fn a_recipe_lists_the_tree_under_the_runs_ceiling() {
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let top = crate::scratch::scratch("codemod-run-ceiling");
+        let lap_tree = || -> anyhow::Result<std::path::PathBuf> {
+            crate::gitwrite::init_on_main(&top)?;
+            std::fs::write(top.join("seed"), "seed\n")?;
+            crate::gitwrite::commit_paths(&top, &["seed".to_owned()], "seed")?;
+            let head = crate::git::head_commit(&open, &top)?;
+            let common = crate::git::git_dir(&open, &top)?;
+            let lap = top.with_extension("lap");
+            crate::gitwrite::link_detached(&open, &common, &lap, &head, "batten-lap-0")?;
+            let marker = crate::git::Marker {
+                state: "running".to_owned(),
+                commit: head,
+                owner: top.clone(),
+            };
+            crate::durable::replace(
+                common
+                    .join("worktrees/batten-lap-0")
+                    .join(crate::git::MARKER),
+                marker.line(),
+            )?;
+            std::fs::create_dir_all(lap.join("sub").join("deep"))?;
+            std::fs::write(
+                lap.join("sub").join("deep").join("hit.rs"),
+                "fn f() { a::host::v(); }\n",
+            )?;
+            Ok(lap)
+        };
+        let Ok(lap) = lap_tree() else {
+            panic!("premise: a lap tree is made");
+        };
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            lap.join("sub").display().to_string(),
+        );
+        let recipe = parse("r.toml", TOML).expect("the recipe");
+        let scanned_under = |env: &batten_ambient::host::HostEnv| {
+            run(
+                env,
+                &crate::fsio::files::Disk,
+                &recipe,
+                &lap.join("sub").join("deep"),
+                false,
+            )
+            .expect("a dry run")
+            .scanned
+        };
+        assert_eq!(
+            scanned_under(&open),
+            0,
+            "the premise: an unfenced run lists the lap's index"
+        );
+        assert_eq!(
+            scanned_under(&fenced),
+            1,
+            "the run's own ceiling leaves the directory walked"
         );
     }
 
@@ -1711,7 +1804,13 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         let files = crate::fsio::files::Memory::new();
         let recipe = parse("r.toml", DOUBLING).expect("parses");
         assert_eq!(
-            run(&files, &recipe, Path::new("/nonexistent"), false),
+            run(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                &recipe,
+                Path::new("/nonexistent"),
+                false
+            ),
             Err(NotRun::FixtureRewritesAgain(0))
         );
     }

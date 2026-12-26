@@ -1610,7 +1610,7 @@ pub fn diagnose_codemods(cache: &crate::config::ParseCache, dir: &Path) -> Check
                 .is_some_and(|parsed| parsed.tree.is_empty())
         })
         .filter_map(|recipe| {
-            crate::codemod_recipe::run_available(cache.files(), recipe, &root, false)
+            crate::codemod_recipe::run_available(&cache.env(), cache.files(), recipe, &root, false)
                 .ok()
                 .filter(|ran| ran.rewritten > 0)
                 .map(|ran| format!("{}:{}", recipe.name, ran.rewritten))

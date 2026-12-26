@@ -1,0 +1,30 @@
+requires = "^1.22"
+summary = "The codemod verbs and doctor hand a recipe run their cache's environment (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "codemod_recipe::run_available",
+    "crate::codemod_recipe::run_available",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn run(cache: &ParseCache, root: &Path) {
+    let note = "codemod_recipe::run_available(cache.files(), recipe, &root, false)";
+    let _ = codemod_recipe::run_available(cache.files(), recipe, &root, false);
+}
+fn doctor(cache: &ParseCache, root: &Path) {
+    let _ = crate::codemod_recipe::run_available(cache.files(), recipe, &root, false);
+}
+"""
+after = """
+pub fn run(cache: &ParseCache, root: &Path) {
+    let note = "codemod_recipe::run_available(cache.files(), recipe, &root, false)";
+    let _ = codemod_recipe::run_available(&cache.env(), cache.files(), recipe, &root, false);
+}
+fn doctor(cache: &ParseCache, root: &Path) {
+    let _ = crate::codemod_recipe::run_available(&cache.env(), cache.files(), recipe, &root, false);
+}
+"""

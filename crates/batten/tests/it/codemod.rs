@@ -2448,8 +2448,14 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
 
     let text = batten::fsio::stream::source_text(root.join("recipes/draw.toml")).unwrap();
     let recipe = batten::codemod_recipe::parse("recipes/draw.toml", &text).unwrap();
-    let ran =
-        batten::codemod_recipe::run(&batten::fsio::files::Disk, &recipe, &root, true).unwrap();
+    let ran = batten::codemod_recipe::run(
+        &batten_ambient::host::HostEnv::default(),
+        &batten::fsio::files::Disk,
+        &recipe,
+        &root,
+        true,
+    )
+    .unwrap();
     assert_eq!(ran.rewritten, 1);
     assert_eq!(
         batten::fsio::stream::source_text(root.join("tools/c.rs")).unwrap(),
