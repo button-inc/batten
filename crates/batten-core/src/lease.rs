@@ -230,7 +230,7 @@ pub fn advertise(
     service: Service,
 ) -> Result<Advertisement> {
     if let Some(path) = local_remote(remote) {
-        return local::advertise(path);
+        return local::advertise_at(&fixture.env(), path);
     }
     let response = discovery(fixture, remote, service)?;
     if response.status != 200 {
@@ -305,21 +305,22 @@ mod local {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    fn open(path: &Path) -> Result<gix::Repository> {
-        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), path).map_err(
-            |err| {
-                anyhow::anyhow!(
-                    "lease: the remote {} will not open as a repository: {err}",
-                    path.display()
-                )
-            },
-        )
+    fn open(env: &batten_ambient::host::HostEnv, path: &Path) -> Result<gix::Repository> {
+        crate::git::open_fresh(env, path).map_err(|err| {
+            anyhow::anyhow!(
+                "lease: the remote {} will not open as a repository: {err}",
+                path.display()
+            )
+        })
     }
 
     /// Every ref the repository carries, peeled to the object it names. The
     /// same view serves both services: one repository has one set of refs.
-    pub(super) fn advertise(path: &Path) -> Result<Advertisement> {
-        let repo = open(path)?;
+    pub(super) fn advertise_at(
+        env: &batten_ambient::host::HostEnv,
+        path: &Path,
+    ) -> Result<Advertisement> {
+        let repo = open(env, path)?;
         let references = repo
             .references()
             .map_err(|err| anyhow::anyhow!("lease: the remote's refs will not read: {err}"))?;
@@ -341,8 +342,12 @@ mod local {
         })
     }
 
-    pub(super) fn fetch_object(path: &Path, id: &str) -> Result<Object> {
-        let repo = open(path)?;
+    pub(super) fn fetch_object_at(
+        env: &batten_ambient::host::HostEnv,
+        path: &Path,
+        id: &str,
+    ) -> Result<Object> {
+        let repo = open(env, path)?;
         let oid = gix::ObjectId::from_hex(id.as_bytes())
             .map_err(|err| anyhow::anyhow!("lease: {id} is not an object id: {err}"))?;
         let object = repo.find_object(oid).map_err(|_| {
@@ -357,15 +362,19 @@ mod local {
 
     /// Decode the pack, write its objects, then move the ref under the CAS. A
     /// delete carries an empty pack, so it writes nothing.
-    pub(super) fn swap(path: &Path, update: &Update, pack: &[u8]) -> Result<Outcome> {
-        open(path)?;
+    pub(super) fn swap_at(
+        env: &batten_ambient::host::HostEnv,
+        path: &Path,
+        update: &Update,
+        pack: &[u8],
+    ) -> Result<Outcome> {
+        open(env, path)?;
         let objects = objects_in(pack)?;
         let writes = super::LOCAL_WRITES.get().ok_or_else(|| {
             anyhow::anyhow!("lease: no local writer was supplied for a file:// remote")
         })?;
-        let env = batten_ambient::host::current().unwrap_or_default();
-        (writes.write_objects)(&env, path, &objects)?;
-        if (writes.compare_and_swap_ref)(&env, path, &update.name, &update.old, &update.new)? {
+        (writes.write_objects)(env, path, &objects)?;
+        if (writes.compare_and_swap_ref)(env, path, &update.name, &update.old, &update.new)? {
             Ok(Outcome::Applied)
         } else {
             // THE REFUSAL `parse_report` yields for receive-pack's `ng` line.
@@ -699,7 +708,7 @@ pub fn swap(
     pack: &[u8],
 ) -> Result<Outcome> {
     if let Some(path) = local_remote(remote) {
-        return local::swap(path, update, pack);
+        return local::swap_at(&fixture.env(), path, update, pack);
     }
     let url = format!(
         "{}/{}",
@@ -1527,7 +1536,7 @@ fn pack_header(rest: &[u8]) -> Result<(u8, usize, usize)> {
 /// accepting it would let a stale or unrelated body decide who holds the matrix.
 pub fn fetch_object(fixture: &crate::rest::Fixture, remote: &str, id: &str) -> Result<Object> {
     if let Some(path) = local_remote(remote) {
-        return local::fetch_object(path, id);
+        return local::fetch_object_at(&fixture.env(), path, id);
     }
     let url = format!(
         "{}/{}",
@@ -2309,10 +2318,8 @@ pub fn terms(
     root: &Path,
 ) -> std::result::Result<Terms, TermsMissing> {
     let name = remote_name_from(&|name| env.var(name));
-    let remotes = crate::git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)
-        .map_err(|err| {
-        TermsMissing::Unreadable(format!("cannot read this repository: {err}"))
-    })?;
+    let remotes = crate::git::remotes(env, root)
+        .map_err(|err| TermsMissing::Unreadable(format!("cannot read this repository: {err}")))?;
     let url = remotes
         .iter()
         .find(|(configured, _)| *configured == name)
@@ -2561,10 +2568,7 @@ pub fn adjudicate(
             Some((0, format!("{next}\n")))
         }
         Asked::Status => {
-            let Ok(git_dir) = crate::git::store_git_dir(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-            ) else {
+            let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
                 return unknown;
             };
             let Ok(holder) = Local::under(files, &git_dir).holder(env) else {
@@ -3825,19 +3829,14 @@ pub fn push(
     // and any base but the advertised one either sends too little (a broken
     // push) or re-sends history the remote has had for months.
     let base = (old != ZERO).then_some(old);
-    let objects: Vec<Object> = crate::git::objects_to_send(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        base,
-        head,
-    )?
-    .into_iter()
-    .map(|raw| Object {
-        id: raw.id,
-        kind: raw.kind,
-        body: raw.body,
-    })
-    .collect();
+    let objects: Vec<Object> = crate::git::objects_to_send(&fixture.env(), repo, base, head)?
+        .into_iter()
+        .map(|raw| Object {
+            id: raw.id,
+            kind: raw.kind,
+            body: raw.body,
+        })
+        .collect();
     let update = Update {
         old: old.to_owned(),
         new: head.to_owned(),
@@ -3996,7 +3995,7 @@ fn fetch_advertised(
     blobs: bool,
     negotiate: bool,
 ) -> Result<Fetched> {
-    let env = batten_ambient::host::current().unwrap_or_default();
+    let env = fixture.env();
     let advertisement = advertise(fixture, remote, Service::UploadPack)?;
     // **QUALIFIED, BECAUSE THE ADVERTISEMENT IS KEYED BY FULL REF NAME.**
     // `Advertisement::refs` says so in its own field doc and `head_of` is an
@@ -4139,14 +4138,7 @@ pub fn fetch_heads(
     let wants: Vec<&str> = wants
         .iter()
         .map(String::as_str)
-        .filter(|want| {
-            !(negotiate
-                && crate::git::has_object(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    repo,
-                    want,
-                ))
-        })
+        .filter(|want| !(negotiate && crate::git::has_object(&fixture.env(), repo, want)))
         .collect();
     if wants.is_empty() {
         return Ok(Vec::new());
@@ -4155,29 +4147,20 @@ pub fn fetch_heads(
         let mut objects = Vec::new();
         for want in &wants {
             objects.extend(
-                crate::git::objects_missing(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    path,
-                    repo,
-                    want,
-                )?
-                .into_iter()
-                .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
-                .map(|raw| Object {
-                    id: raw.id,
-                    kind: raw.kind,
-                    body: raw.body,
-                }),
+                crate::git::objects_missing(&fixture.env(), path, repo, want)?
+                    .into_iter()
+                    .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
+                    .map(|raw| Object {
+                        id: raw.id,
+                        kind: raw.kind,
+                        body: raw.body,
+                    }),
             );
         }
         return Ok(objects);
     }
     let haves = if negotiate {
-        crate::git::recent_commits(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            HAVE_WINDOW,
-        )
+        crate::git::recent_commits(&fixture.env(), repo, HAVE_WINDOW)
     } else {
         Vec::new()
     };
@@ -4785,9 +4768,8 @@ pub fn identity<'files>(
     files: &'files dyn crate::fsio::files::Files,
     root: &Path,
 ) -> std::result::Result<(Local<'files>, String), String> {
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .map_err(|err| format!("cannot read this repository: {err}"))?;
+    let git_dir = crate::git::store_git_dir(env, root)
+        .map_err(|err| format!("cannot read this repository: {err}"))?;
     let local = Local::under(files, &git_dir);
     let holder = local
         .holder(env)
@@ -8108,6 +8090,45 @@ mod file_remote {
 
     /// Fails by: an absent ref answering anything but ZERO, which is the empty
     /// hold the state repository relies on.
+    /// A FILE REMOTE IS OPENED UNDER ITS RUN'S CEILING (26 Dec, ring LE1,
+    /// CLOUD-2904): the repository a `file://` remote names is discovered by
+    /// the environment of the run whose fixture drives the lease, whatever the
+    /// process's environment holds.
+    ///
+    /// Fails by: `local::open` handing git the process slot instead of the
+    /// fixture's environment — the fenced run then walks past its ceiling and
+    /// advertises a repository its run cannot see.
+    #[test]
+    fn a_file_remote_is_opened_under_its_runs_ceiling() {
+        let (dir, _) = bare("lease-file-ceiling");
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let remote = format!("file://{}", nested.display());
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        assert!(
+            advertise(
+                &crate::rest::Fixture::live().with_env(open),
+                &remote,
+                Service::UploadPack
+            )
+            .is_ok(),
+            "the premise: an unfenced run reaches the repository"
+        );
+        assert!(
+            advertise(
+                &crate::rest::Fixture::live().with_env(fenced),
+                &remote,
+                Service::UploadPack
+            )
+            .is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     #[test]
     fn a_file_remote_advertises_zero_for_an_absent_ref() {
         let (_dir, remote) = bare("lease-file-absent");

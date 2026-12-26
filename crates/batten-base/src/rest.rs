@@ -936,6 +936,13 @@ impl Fixture {
         pick(self.forge.as_ref()?, |name| self.answering.var(name))
     }
 
+    /// The environment this run states (CLOUD-2904 AU30): what a transport
+    /// the run drives (git's smart HTTP, a ref swap) opens repositories under.
+    #[must_use]
+    pub fn env(&self) -> std::borrow::Cow<'_, batten_ambient::host::HostEnv> {
+        self.answering.env()
+    }
+
     /// This run with its environment stated (CLOUD-2904 AU30): the route, the
     /// credential and the fixture directory are read from `env`.
     #[must_use]

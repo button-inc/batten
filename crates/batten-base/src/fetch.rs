@@ -705,6 +705,16 @@ impl Answering {
         self
     }
 
+    /// The environment this route's run states (CLOUD-2904 AU30), else the
+    /// process's until its slot is deleted — as the run's parse cache answers.
+    #[must_use]
+    pub fn env(&self) -> std::borrow::Cow<'_, batten_ambient::host::HostEnv> {
+        self.env.as_ref().map_or_else(
+            || std::borrow::Cow::Owned(batten_ambient::host::current().unwrap_or_default()),
+            std::borrow::Cow::Borrowed,
+        )
+    }
+
     /// `$name` as this route's run states it.
     #[must_use]
     pub fn var(&self, name: &str) -> Option<String> {
