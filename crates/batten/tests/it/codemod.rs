@@ -1257,17 +1257,21 @@ fn a_local_of_the_same_name_is_not_threaded() {
 }
 
 /// A binding the call cannot see is no shadow (CLOUD-2904): a `let`'s own
-/// name in its initializer, and another closure's parameter, leave the call a
-/// call of the function; a parameter of the enclosing function shadows it.
+/// name in its initializer, an `if let`'s own pattern in its scrutinee, and
+/// another closure's parameter, leave the call a call of the function; a
+/// parameter of the enclosing function, and the `if let`'s binding in its
+/// body, shadow it.
 ///
-/// Fails by: either call skipped, as a whole-function scan of every binding
-/// skipped them, or the parameter's call threaded.
+/// Fails by: any of the three calls skipped, as a whole-function scan of
+/// every binding skipped them and the `if let` scrutinee was skipped in
+/// `reclaim.rs` (ring CL2, 26 Dec), or a shadowed call threaded.
 #[test]
 fn a_binding_out_of_scope_at_the_call_is_no_shadow() {
     const OUT_OF_SCOPE: &str = "fn wire(e: u8) -> W { w(e) }\n\
                                 fn own() { let wire = wire(1); }\n\
                                 fn other() { let json = |wire: &W| x(wire); json(&wire(2)); }\n\
-                                fn param(wire: impl Fn(u8)) { wire(3); }\n";
+                                fn param(wire: impl Fn(u8)) { wire(3); }\n\
+                                fn cond() { if let (Some(wire), _) = (wire(4), 0) { wire(5); } }\n";
     let threaded =
         codemod::add_leading_argument(OUT_OF_SCOPE, Edition::E2024, "wire", ("f: &F", "f", "f"))
             .expect("parses");
@@ -1276,7 +1280,8 @@ fn a_binding_out_of_scope_at_the_call_is_no_shadow() {
         "fn wire(f: &F, e: u8) -> W { w(e) }\n\
          fn own() { let wire = wire(f, 1); }\n\
          fn other() { let json = |wire: &W| x(wire); json(&wire(f, 2)); }\n\
-         fn param(wire: impl Fn(u8)) { wire(3); }\n"
+         fn param(wire: impl Fn(u8)) { wire(3); }\n\
+         fn cond() { if let (Some(wire), _) = (wire(f, 4), 0) { wire(5); } }\n"
     );
 }
 

@@ -5391,8 +5391,11 @@ fn bound_at(site: &ra_ap_syntax::SyntaxNode, owner: &ast::Fn, name: &str) -> boo
     site.ancestors()
         .take_while(|up| up != owner.syntax())
         .any(|up| {
-            // A `let`'s own pattern is not in scope in its initializer.
-            if ast::LetStmt::can_cast(up.kind()) {
+            // A `let`'s own pattern is not in scope in its initializer, nor
+            // an `if let`'s or `while let`'s in its scrutinee (ring CL2,
+            // 26 Dec): only the body, and a later condition in a let-chain,
+            // see that binding.
+            if ast::LetStmt::can_cast(up.kind()) || ast::LetExpr::can_cast(up.kind()) {
                 return false;
             }
             let in_block = ast::StmtList::can_cast(up.kind());
