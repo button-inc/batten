@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "03d07cf5f6e232ce7d1721e60017061a03c8456585dbe66750aca8219e57d138" }
+engine = { source = "58c1463fdf5ee1839eb1cdd06a125b1ac1c5771bdaab9027fa37015b45eecdf9" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23703,6 +23703,10 @@ file = "crates/batten-codemods/recipes/store-identity-reads-the-runs-environment
 [[codemod]]
 name = "replay-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/replay-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "ratchet-at-call-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/ratchet-at-call-reads-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

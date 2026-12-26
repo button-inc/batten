@@ -2473,11 +2473,7 @@ fn run(
     let tree_half = half == Some(Half::Tree);
     let recorders = vocabulary.recorders;
     let (stores, fs) = (cache.stores(), cache.files());
-    let files = crate::git::tree_files_in(
-        &batten_ambient::host::current().unwrap_or_default(),
-        fs,
-        root,
-    )?;
+    let files = crate::git::tree_files_in(&cache.env(), fs, root)?;
     // The narrowed selection, computed once beside the walk. Every acquisition
     // below still reads the FULL set: a document a rule declares, a derived fact
     // and the symbol census are all properties of the repository rather than of
@@ -6934,7 +6930,10 @@ fn signed(count: usize) -> i64 {
 ///
 /// When a row's counter does not compile, or git cannot read the repository.
 pub fn ratchets_at_call(
-    stores: &dyn batten_facts::unit_store::Stores,
+    (env, stores): (
+        &batten_ambient::host::HostEnv,
+        &dyn batten_facts::unit_store::Stores,
+    ),
     rules: &[&Rule],
     root: &Path,
     target: &str,
@@ -6947,9 +6946,9 @@ pub fn ratchets_at_call(
         return Ok(Vec::new());
     }
     let mut counters = counter_states(stores, &moving, root, cache)?;
-    let sets = changed_sets(stores, &moving, root, target, cache)?;
+    let sets = changed_sets(env, stores, &moving, root, target, cache)?;
     let stamps = working_stamps(&sets, root, target);
-    count_base(&sets, &mut counters, root)?;
+    count_base(env, &sets, &mut counters, root)?;
     count_working(&stamps, &mut counters, root);
     let found = moving
         .into_iter()
@@ -7030,6 +7029,7 @@ fn counter_states<'a>(
 /// lookups through one open, so a warm call walks no commit graph and diffs no
 /// tree.
 fn changed_sets<'a>(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     moving: &[Moving<'a>],
     root: &Path,
@@ -7039,11 +7039,7 @@ fn changed_sets<'a>(
     let refs: Vec<&str> = std::iter::once("HEAD")
         .chain(moving.iter().map(|(_, _, base, ..)| *base))
         .collect();
-    let ids = crate::git::rev_ids(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &refs,
-    )?;
+    let ids = crate::git::rev_ids(env, root, &refs)?;
     let head = ids.first().cloned().flatten().unwrap_or_default();
     let mut sets: BTreeMap<(&str, &str), Changed> = BTreeMap::new();
     for (index, (_, _, base, glob, ..)) in moving.iter().enumerate() {
@@ -7051,7 +7047,15 @@ fn changed_sets<'a>(
             continue;
         }
         let base_id = ids.get(index + 1).cloned().flatten().unwrap_or_default();
-        let changed = changed_set(root, &head, base, &base_id, glob, target, (stores, cache))?;
+        let changed = changed_set(
+            (env, root),
+            &head,
+            base,
+            &base_id,
+            glob,
+            target,
+            (stores, cache),
+        )?;
         sets.insert((*base, *glob), changed);
     }
     Ok(sets)
@@ -7081,6 +7085,7 @@ fn working_stamps<'s>(
 /// counted for every counter inside its reader. EVERY READ IN FLIGHT BEFORE
 /// ANY IS MADE (operator ruling, 2026-11-11): the packs are prefetched first.
 fn count_base(
+    env: &batten_ambient::host::HostEnv,
     sets: &BTreeMap<(&str, &str), Changed>,
     counters: &mut BTreeMap<Vec<u8>, CounterState<'_>>,
     root: &Path,
@@ -7097,21 +7102,16 @@ fn count_base(
     if unread.is_empty() {
         return Ok(());
     }
-    let _ = crate::git::prefetch_packs(&batten_ambient::host::current().unwrap_or_default(), root);
+    let _ = crate::git::prefetch_packs(env, root);
     let tallies: Vec<&(dyn Fn(&str) -> usize + Sync)> =
         counters.values().map(|state| &*state.tally).collect();
     let unread: Vec<&str> = unread.into_iter().collect();
-    let counted = crate::git::map_blobs(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &unread,
-        &|text: &str| {
-            tallies
-                .iter()
-                .map(|tally| tally(text))
-                .collect::<Vec<usize>>()
-        },
-    )?;
+    let counted = crate::git::map_blobs(env, root, &unread, &|text: &str| {
+        tallies
+            .iter()
+            .map(|tally| tally(text))
+            .collect::<Vec<usize>>()
+    })?;
     for (index, state) in counters.values_mut().enumerate() {
         for id in &unread {
             let count = counted.get(*id).map_or(0, |counts| counts[index]);
@@ -7229,7 +7229,7 @@ struct Changed {
 /// was diffed against this base before: the merge base and the tree diff are
 /// taken only when HEAD or the base ref moved.
 fn changed_set(
-    root: &Path,
+    (env, root): (&batten_ambient::host::HostEnv, &Path),
     head: &str,
     base: &str,
     base_id: &str,
@@ -7258,25 +7258,15 @@ fn changed_set(
     } else {
         // As `ratchet_rule` reads it (CLOUD-405), falling back to the
         // declared ref exactly where it does.
-        let merge_base = crate::git::merge_base(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            base,
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| base.to_owned());
+        let merge_base = crate::git::merge_base(env, root, base)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| base.to_owned());
         let set = Changed {
-            paths: crate::git::blobs_changed_between(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                &merge_base,
-                head,
-                glob,
-            )?
-            .into_iter()
-            .map(|(path, at_base, _)| (path, at_base))
-            .collect(),
+            paths: crate::git::blobs_changed_between(env, root, &merge_base, head, glob)?
+                .into_iter()
+                .map(|(path, at_base, _)| (path, at_base))
+                .collect(),
         };
         if let Some((at, key)) = &entry
             && let Ok(body) = batten_facts::json::to_vec(&(&merge_base, &set))
@@ -7287,13 +7277,7 @@ fn changed_set(
     };
     // The target is always judged, committed or not.
     if !set.paths.iter().any(|(path, _)| path == target) {
-        let at_base = crate::git::blob_ids_at(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            &merge_base,
-            &[target],
-        )?
-        .remove(target);
+        let at_base = crate::git::blob_ids_at(env, root, &merge_base, &[target])?.remove(target);
         set.paths.push((target.to_owned(), at_base));
     }
     Ok(set)
@@ -18374,6 +18358,48 @@ violation contains {
         assert!(std::ptr::eq(moving[0].0, std::ptr::from_ref(&judged)));
     }
 
+    /// A RATCHET AT THE CALL READS ITS BASE UNDER THE RUN'S CEILING (26 Dec,
+    /// CLOUD-2904): the changed set is diffed in the repository the run's own
+    /// environment finds.
+    ///
+    /// Fails by: `changed_sets` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and diffs a repository its run cannot see. Red only with both of its
+    /// reads planted (`rev_ids` and the set's own diff): either one alone
+    /// still errors, the other read fenced.
+    #[test]
+    fn a_changed_set_is_read_under_the_runs_ceiling() {
+        let dir = ratchet_repo("rules-changed-ceiling", &[("a.bats", ONE_CASE)], &[]);
+        let nested = dir.join("a").join("b");
+        fs::create_dir_all(&nested).expect("nested");
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let row = ratchet_row(Direction::NonIncreasing);
+        let moving = [(&row, Direction::NonIncreasing, "HEAD", "*.bats", 0, 1)];
+        let cache = temp_dir("rules-changed-ceiling-cache");
+        let sets = |env: &batten_ambient::host::HostEnv| {
+            changed_sets(
+                env,
+                &batten_facts::unit_store::InMemory::default(),
+                &moving,
+                &nested,
+                "t.bats",
+                Some(&cache),
+            )
+        };
+        assert!(
+            sets(&open).is_ok(),
+            "the premise: an unfenced run diffs the base"
+        );
+        assert!(
+            sets(&fenced).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// The changed set follows its base ref: moving the base while HEAD stays
     /// put is a different set, not the cached one.
     ///
@@ -18412,6 +18438,7 @@ violation contains {
                 .collect::<Vec<_>>()
         };
         let before = changed_sets(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &moving,
             &dir,
@@ -18422,6 +18449,7 @@ violation contains {
         assert_eq!(paths(before), ["b.bats", "t.bats"]);
         point_base(head());
         let after = changed_sets(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &moving,
             &dir,

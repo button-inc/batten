@@ -27143,7 +27143,13 @@ fn call_facts(
         ),
         prospective: prospective_for(cache.files(), policy, envelope),
         budgeted: budgeted_for(cache.files(), policy, envelope),
-        ratcheted: ratcheted_for(cache.stores(), cache.files(), policy, envelope),
+        ratcheted: ratcheted_for(
+            &cache.env(),
+            cache.stores(),
+            cache.files(),
+            policy,
+            envelope,
+        ),
         frontmatter: frontmatter_facts(cache.files(), policy, envelope, hook_authority_root()),
         answers: policy::Answers::default(),
     }
@@ -32506,6 +32512,7 @@ fn projected_write(
 /// (CLOUD-2692). A write no row's glob covers reads nothing; any git failure is
 /// could-not-look, which admits, because `check` judges the tree regardless.
 fn ratcheted_for(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
@@ -32528,7 +32535,7 @@ fn ratcheted_for(
     // Every selected row in one pass, so they share the merge base, HEAD and
     // every git read.
     match rules::ratchets_at_call(
-        stores,
+        (env, stores),
         &rows,
         root,
         target,
