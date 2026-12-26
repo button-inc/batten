@@ -6793,7 +6793,7 @@ fn run_session(
             ));
         }
     };
-    let dir = session_watch::state_dir(&repo)?;
+    let dir = session_watch::state_dir(&parse_cache.env(), &repo)?;
     // THE INVENTORY IS WRITTEN HERE WHATEVER THE CACHE DID: the cache makes its
     // own directory only when it keeps a page, so a watch that kept none found
     // no `session-watch/` to write into and exited 3 (CLOUD-2826, measured live).

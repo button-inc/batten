@@ -2285,8 +2285,8 @@ pub fn trees(
                 &crate::lap_tree::owner_of(env, repo),
                 &prune.root,
             ))
-            .chain(crate::step_state::mirror_target(repo).ok())
-            .chain(crate::step_state::handback_mirror_target(repo).ok())
+            .chain(crate::step_state::mirror_target(env, repo).ok())
+            .chain(crate::step_state::handback_mirror_target(env, repo).ok())
             .filter(|tree| tree.is_dir()),
     )
 }
@@ -4051,14 +4051,45 @@ mod tests {
         );
     }
 
+    /// THE SWEEP MIRROR IS UNDER THE RUN'S STATE ROOT (26 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `step_state::mirror_state` placing the mirror under the
+    /// process's state root instead of the environment it is handed — the
+    /// collector then ranks a tree no run of this repository builds.
+    #[test]
+    fn the_sweep_mirror_is_under_the_runs_state_root() {
+        let repo = scratch("mirror-state-root");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let mirror_under =
+            |env: &batten_ambient::host::HostEnv| crate::step_state::mirror_target(env, &repo);
+        let mirror = batten_ambient::host::with_env(process, || mirror_under(&run)).unwrap();
+        assert!(
+            mirror.starts_with("/run/data"),
+            "the mirror is under the run's state root: {}",
+            mirror.display()
+        );
+    }
+
     /// Fails by: the schema mirror's build, or its hand-backs' (CLOUD-2904),
     /// left out of the ranking, so a lap's builds fill the volume beside 6 GB
     /// the collector never sees (#1276).
     #[test]
     fn the_schema_mirror_build_is_a_tree_the_collector_ranks() {
         let repo = scratch("trees-mirror");
-        let mirror = crate::step_state::mirror_target(&repo).expect("state dir");
-        let handback = crate::step_state::handback_mirror_target(&repo).expect("state dir");
+        let mirror = crate::step_state::mirror_target(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+        )
+        .expect("state dir");
+        let handback = crate::step_state::handback_mirror_target(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+        )
+        .expect("state dir");
         std::fs::create_dir_all(&mirror).expect("mkdir");
         std::fs::create_dir_all(&handback).expect("mkdir");
         let trees = super::trees(

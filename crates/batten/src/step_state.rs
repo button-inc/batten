@@ -19,13 +19,12 @@ use std::path::{Path, PathBuf};
 /// # Errors
 ///
 /// The repository state directory cannot be resolved.
-pub fn mirror_state(root: &Path) -> anyhow::Result<PathBuf> {
-    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    ))?
-    .join("mutate")
-    .join("schema"))
+pub fn mirror_state(env: &batten_ambient::host::HostEnv, root: &Path) -> anyhow::Result<PathBuf> {
+    Ok(
+        crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))?
+            .join("mutate")
+            .join("schema"),
+    )
 }
 
 /// The schema build's target under the mirror `state` holds.
@@ -68,8 +67,8 @@ pub fn handback_target(state: &Path) -> PathBuf {
 /// # Errors
 ///
 /// The repository state directory cannot be resolved.
-pub fn mirror_target(root: &Path) -> anyhow::Result<PathBuf> {
-    Ok(schema_target(&mirror_state(root)?))
+pub fn mirror_target(env: &batten_ambient::host::HostEnv, root: &Path) -> anyhow::Result<PathBuf> {
+    Ok(schema_target(&mirror_state(env, root)?))
 }
 
 /// The schema mirror's hand-back build tree ([`handback_target`]): a cache
@@ -78,8 +77,11 @@ pub fn mirror_target(root: &Path) -> anyhow::Result<PathBuf> {
 /// # Errors
 ///
 /// The repository state directory cannot be resolved.
-pub fn handback_mirror_target(root: &Path) -> anyhow::Result<PathBuf> {
-    Ok(handback_target(&mirror_state(root)?))
+pub fn handback_mirror_target(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> anyhow::Result<PathBuf> {
+    Ok(handback_target(&mirror_state(env, root)?))
 }
 
 /// The prefix of each step's run lock under the git dir.

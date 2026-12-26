@@ -15025,7 +15025,7 @@ pub fn sweep(
     let root = tree.path();
     // READ ONCE, HERE (CLOUD-2850): whether no stored verdict may answer.
     let ci = crate::step::under_ci(cache);
-    let state = mirror_state(root)?;
+    let state = mirror_state(&cache.env(), root)?;
     // ONE SWEEP PER MIRROR, FOR THE WHOLE SWEEP: a second one would resync the
     // tree, rebuild into the target and judge under the first, and each would
     // read the other's half-written records as its own. Held until return.
@@ -15043,7 +15043,7 @@ pub fn sweep(
     // fixtures land under the target's `tmp/`, and on #1276 one with no `.git`
     // of its own passed only inside a checkout, so a target beside the tree
     // failed the unmutated baseline.
-    let target = mirror_target(root)?;
+    let target = mirror_target(&cache.env(), root)?;
     let started = std::time::Instant::now();
     // WHAT A STOPPED RUN FINISHED IS KEPT, BEFORE ANYTHING MOVES IT: its
     // records are sealed against the snapshot it ran over, which the copy
@@ -21085,7 +21085,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // A TREE TO JUDGE IS A WORKTREE (#31, `WorktreeRoot`).
         crate::gitwrite::init_on_main(&root).unwrap();
-        let state = mirror_state(&root).unwrap();
+        let state =
+            mirror_state(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
         let held = hold(&state).unwrap().expect("the first hold is taken");
         assert!(hold(&state).unwrap().is_none(), "a second hold is refused");
         let mut out = Vec::new();
@@ -21167,7 +21168,8 @@ mod tests {
             format!("{refused:#}").contains("cargo-mutants"),
             "it names the runner: {refused:#}"
         );
-        let state = mirror_state(&root).unwrap();
+        let state =
+            mirror_state(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
         assert!(!state.join("pristine").exists(), "nothing was staged");
         let _ = std::fs::remove_dir_all(&state);
     }

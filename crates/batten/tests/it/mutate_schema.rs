@@ -1218,7 +1218,11 @@ struct AtKill {
 
 /// [`AtKill`] read from the mirror state of `repo`'s sweeps.
 fn at_kill(repo: &std::path::Path) -> AtKill {
-    let target = batten::step_state::mirror_target(repo).expect("the mirror's target");
+    let target = batten::step_state::mirror_target(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+    )
+    .expect("the mirror's target");
     let state = target
         .parent()
         .and_then(std::path::Path::parent)

@@ -551,6 +551,10 @@ fn the_inventory_capture_names_each_childs_state_and_tasks() {
     );
     assert_eq!(document[0]["exited"]["bt0h7b90r"]["code"], 0);
 
-    let dir = state_dir(&common::at_root(".")).expect("the state directory resolves");
+    let dir = state_dir(
+        &batten_ambient::host::HostEnv::default(),
+        &common::at_root("."),
+    )
+    .expect("the state directory resolves");
     assert!(dir.ends_with("session-watch"), "{}", dir.display());
 }

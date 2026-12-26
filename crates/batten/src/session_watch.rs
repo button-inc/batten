@@ -843,12 +843,11 @@ pub fn inventory_document(reports: &[Report]) -> Value {
 /// # Errors
 ///
 /// The state directory could not be resolved.
-pub fn state_dir(repo_root: &Path) -> anyhow::Result<PathBuf> {
-    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    ))?
-    .join("session-watch"))
+pub fn state_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> anyhow::Result<PathBuf> {
+    Ok(
+        crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))?
+            .join("session-watch"),
+    )
 }
 
 #[cfg(test)]
