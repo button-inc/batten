@@ -367,15 +367,14 @@ fn selectors(globs: &[String]) -> Result<Vec<crate::selector::Selector>> {
 
 /// Every tracked path one of `keep` selects and none of `drop` does.
 fn corpus_paths(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     keep: &[crate::selector::Selector],
     drop: &[crate::selector::Selector],
 ) -> std::result::Result<Vec<String>, String> {
-    let tracked =
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
-            .map_err(|_| {
-                "no repository root to scan — this reads the tree and must not guess".to_owned()
-            })?;
+    let tracked = crate::git::tracked_paths(env, root).map_err(|_| {
+        "no repository root to scan — this reads the tree and must not guess".to_owned()
+    })?;
     Ok(tracked
         .into_iter()
         .filter(|path| keep.iter().any(|glob| glob.matches(path)))
@@ -1189,10 +1188,7 @@ fn mint_receipts(declared: &Declared<'_>, ids: &[String], now: u64) {
     else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        declared.root,
-    ) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&declared.cache.env(), declared.root) else {
         return;
     };
     let files = declared.cache.files();
@@ -1274,7 +1270,8 @@ impl Cites {
             );
         }
         let drop = &self.exclude;
-        let paths = corpus_paths(declared.root, &self.corpus, drop)?;
+        let env = declared.cache.env();
+        let paths = corpus_paths(&env, declared.root, &self.corpus, drop)?;
         if paths.is_empty() {
             return Err(
                 "no tracked file matches the declared corpus — a citation cannot be resolved \
@@ -1297,11 +1294,7 @@ impl Cites {
             })
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
-        let history = !crate::git::is_shallow(
-            &batten_ambient::host::current().unwrap_or_default(),
-            declared.root,
-        )
-        .unwrap_or(true);
+        let history = !crate::git::is_shallow(&env, declared.root).unwrap_or(true);
         let mut lines = BTreeSet::new();
         for value in set {
             let Some(key) = value.get("id").filter(|id| present(id)).map(scalar) else {
@@ -1326,7 +1319,7 @@ impl Cites {
             self.paths_in(
                 &key,
                 &block,
-                (declared.cache.files(), declared.root),
+                (declared.cache.files(), &env, declared.root),
                 history,
                 &mut lines,
             );
@@ -1388,7 +1381,11 @@ impl Cites {
         &self,
         key: &str,
         block: &[&str],
-        (files, root): (&dyn crate::fsio::files::Files, &Path),
+        (files, env, root): (
+            &dyn crate::fsio::files::Files,
+            &batten_ambient::host::HostEnv,
+            &Path,
+        ),
         history: bool,
         lines: &mut BTreeSet<String>,
     ) {
@@ -1408,11 +1405,7 @@ impl Cites {
             let deleted = if exists || !marked || !history {
                 "unknown"
             } else {
-                match crate::git::path_was_deleted(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                    path,
-                ) {
+                match crate::git::path_was_deleted(env, root, path) {
                     Ok(Some(true)) => "yes",
                     Ok(Some(false)) => "no",
                     Ok(None) | Err(_) => "unknown",
@@ -1560,12 +1553,13 @@ impl Refs {
     fn hits(
         &self,
         files: &dyn crate::fsio::files::Files,
+        env: &batten_ambient::host::HostEnv,
         root: &Path,
     ) -> std::result::Result<BTreeSet<Hit>, String> {
         let everything = [crate::selector::Selector::new("**")
             .map_err(|_| "the whole-tree glob does not compile".to_owned())?];
         let mut hits = BTreeSet::new();
-        for path in corpus_paths(root, &everything, &self.exclude)? {
+        for path in corpus_paths(env, root, &everything, &self.exclude)? {
             // STREAMED (S1), HELD PER FILE: a NUL anywhere makes the file a
             // binary skipped whole, so its hits wait until it reads to its end,
             // as do a read that fails part way.
@@ -1631,7 +1625,7 @@ impl Refs {
             );
         }
         let grammar = declared.grammar;
-        let hits = self.hits(declared.cache.files(), declared.root)?;
+        let hits = self.hits(declared.cache.files(), &declared.cache.env(), declared.root)?;
         let mut lines = Vec::with_capacity(hits.len());
         let mut cited: BTreeSet<&str> = BTreeSet::new();
         for (path, line, key, clause) in &hits {
@@ -1782,6 +1776,40 @@ mod tests {
         assert!(span.is_match("In Review"));
     }
 
+    /// THE CORPUS IS LISTED UNDER THE RUN'S CEILING (26 Dec, ring BC1,
+    /// CLOUD-2904): the tracked paths a citation scan reads are the ones the
+    /// run's own environment finds.
+    ///
+    /// Fails by: `corpus_paths` handing git the process slot instead of the
+    /// environment it is handed — the fenced scan then lists another
+    /// repository's tracked files as this run's corpus.
+    #[test]
+    fn the_corpus_is_listed_under_the_runs_ceiling() {
+        let key = ["TE", "ST"].concat();
+        let dir = crate::scratch::scratch("board-check-corpus-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        std::fs::write(dir.join("notes.md"), format!("{key}-7 §3\n")).unwrap();
+        crate::gitwrite::commit_paths(&dir, &["notes.md".to_owned()], "chore: seed").unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let all = [crate::selector::Selector::new("**").unwrap()];
+        let listed = super::corpus_paths(&open, &nested, &all, &[]);
+        assert_eq!(
+            listed,
+            Ok(vec!["notes.md".to_owned()]),
+            "the premise: an unfenced run lists it"
+        );
+        assert!(
+            super::corpus_paths(&fenced, &nested, &all, &[]).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// A CITATION NAMING NO CLAUSE IS NO CITATION. The tail is the consumer's
     /// row, so nothing guarantees its clause group is mandatory: one spelled
     /// `[0-9]*` matches a bare `§`, and judging that as a citation of clause
@@ -1815,7 +1843,12 @@ mod tests {
             exclude: Vec::new(),
         };
         assert_eq!(
-            refs.hits(&crate::fsio::files::Disk, &dir).unwrap(),
+            refs.hits(
+                &crate::fsio::files::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir
+            )
+            .unwrap(),
             BTreeSet::from([("notes.md".to_owned(), 2, format!("{key}-7"), "3".to_owned())])
         );
     }
@@ -2119,7 +2152,11 @@ mod tests {
         cites(&patterns, Some("(new)")).paths_in(
             "CLOUD-1",
             &block,
-            (&crate::fsio::files::Disk, &dir),
+            (
+                &crate::fsio::files::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &dir,
+            ),
             true,
             &mut lines,
         );
