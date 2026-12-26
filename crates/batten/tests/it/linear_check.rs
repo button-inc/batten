@@ -217,7 +217,13 @@ fn a_trunk_requiring_linear_history_refuses_a_merge_commit() {
     assert!(requiring.required_linear_history && !admitting.required_linear_history);
 
     let code = |requires: bool| {
-        match batten::land::linearity(&dir, "main", "HEAD", requires) {
+        match batten::land::linearity(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            "main",
+            "HEAD",
+            requires,
+        ) {
             batten::land::Linearity::Linear => batten::exit::ExitCode::Success,
             batten::land::Linearity::Woven(_) | batten::land::Linearity::Behind => {
                 batten::exit::ExitCode::Violation
@@ -229,7 +235,13 @@ fn a_trunk_requiring_linear_history_refuses_a_merge_commit() {
     assert_eq!(code(requiring.required_linear_history), 2);
     assert_eq!(code(admitting.required_linear_history), 0);
     assert!(matches!(
-        batten::land::linearity(&dir, "main", "HEAD", true),
+        batten::land::linearity(
+            &batten::loader::config::ParseCache::off(),
+            &dir,
+            "main",
+            "HEAD",
+            true
+        ),
         batten::land::Linearity::Woven(merges) if merges.len() == 1
     ));
 }

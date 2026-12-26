@@ -15865,7 +15865,7 @@ fn run_land_linear(
             return Ok(ExitCode::Internal);
         }
     };
-    match land::linearity(root, &tip, "HEAD", requires_line) {
+    match land::linearity(cache, root, &tip, "HEAD", requires_line) {
         land::Linearity::Behind => {
             writeln!(
                 err,
@@ -20398,7 +20398,7 @@ fn run_land_verify_gate(
         *counted = Some((git_dir.clone(), pid));
     }
     let head = land::clone_head(cache, root)?;
-    let scenario = land::scenario_of(root, last, pulled, &head)?;
+    let scenario = land::scenario_of(cache, root, last, pulled, &head)?;
     let ceiling = lap_ceiling(cache, root, scenario, git_dir.as_deref(), pid);
     // THE LAP PUBLISHES WHAT ITS STEPS MAY NOT RECOMPUTE (CLOUD-3123): the
     // scenario it classified, and the rates and change share computed once

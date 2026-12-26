@@ -225,24 +225,20 @@ pub enum Linearity {
 // A merge commit is a history the integration tier builds, so that tier judges
 // this function's mutants.
 #[must_use]
-pub fn linearity(root: &Path, tip: &str, head: &str, requires_line: bool) -> Linearity {
-    if !gitwrite::carries(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        tip,
-        head,
-    ) {
+pub fn linearity(
+    cache: &crate::config::ParseCache,
+    root: &Path,
+    tip: &str,
+    head: &str,
+    requires_line: bool,
+) -> Linearity {
+    if !gitwrite::carries(&cache.env(), root, tip, head) {
         return Linearity::Behind;
     }
     if !requires_line {
         return Linearity::Linear;
     }
-    match gitwrite::merges_in(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        tip,
-        head,
-    ) {
+    match gitwrite::merges_in(&cache.env(), root, tip, head) {
         None => Linearity::Unwalkable,
         Some(merges) if !merges.is_empty() => Linearity::Woven(merges),
         Some(_) => Linearity::Linear,
@@ -438,7 +434,7 @@ pub fn replay_onto(
     branch: &str,
     resolutions: &[String],
 ) -> Result<Replay> {
-    let from = pre_replay_head(root, branch);
+    let from = pre_replay_head(cache, root, branch);
     let generated = generated_commands(cache, root)?;
     // IN A LAP WORKTREE THE REPLAY MOVES ONLY ITS DETACHED `HEAD` (CLOUD-2971):
     // the worktree shares every ref with the checkout, so rebasing the branch
@@ -602,7 +598,7 @@ pub fn replay_proposing(
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
     let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     advance(cache, fixture, root, remote, reference, &tracking)?;
-    replay_onto_proposing(stores, files, root, &tracking, branch, resolutions)
+    replay_onto_proposing(cache, stores, files, root, &tracking, branch, resolutions)
 }
 
 /// The half of [`replay_proposing`] after the fetch, for [`replay_onto`]'s reason:
@@ -613,6 +609,7 @@ pub fn replay_proposing(
 /// As [`replay_onto`], plus a git dir that will not resolve or a candidate that
 /// will not write.
 pub fn replay_onto_proposing(
+    cache: &crate::config::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -620,13 +617,12 @@ pub fn replay_onto_proposing(
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let into =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .context("land: the git dir holding proposals will not resolve")?
-            .join("batten-propose");
-    let from = pre_replay_head(root, branch);
+    let into = crate::git::store_git_dir(&cache.env(), root)
+        .context("land: the git dir holding proposals will not resolve")?
+        .join("batten-propose");
+    let from = pre_replay_head(cache, root, branch);
     let (outcome, candidates) = gitwrite::rebase_proposing(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &cache.env(),
         root,
         &format!("refs/heads/{branch}"),
         tracking,
@@ -884,19 +880,14 @@ fn append(
 
 /// The branch's sha before a replay rewrites it, or `-` — the record's
 /// could-not-look spelling — when the ref will not resolve.
-fn pre_replay_head(root: &Path, branch: &str) -> String {
+fn pre_replay_head(cache: &crate::config::ParseCache, root: &Path, branch: &str) -> String {
     if crate::lap_tree::is_lap_tree(root) {
-        return crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)
-            .unwrap_or_else(|_| String::from("-"));
+        return crate::git::head_commit(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
     }
-    crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &format!("refs/heads/{branch}"),
-    )
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| String::from("-"))
+    crate::git::resolve_ref(&cache.env(), root, &format!("refs/heads/{branch}"))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| String::from("-"))
 }
 
 /// Every partition of this branch's lap record, oldest file first, as one list.
@@ -2293,7 +2284,7 @@ pub fn catch_up(
     tracking: &str,
     branch: &str,
 ) -> Result<Replay> {
-    let Some((head, from, tip)) = trunk_replay(cache.files(), root, tracking, branch) else {
+    let Some((head, from, tip)) = trunk_replay(cache, cache.files(), root, tracking, branch) else {
         return replay_onto(cache, root, tracking, branch, &[]);
     };
     let outcome = gitwrite::graft(
@@ -2322,19 +2313,16 @@ pub fn catch_up(
 /// that replay's pre-image is behind the remote tip it never carried: a trunk
 /// replay a sibling pushed past. `None` for every other head.
 fn trunk_replay(
+    cache: &crate::config::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     tracking: &str,
     branch: &str,
 ) -> Option<(String, String, String)> {
-    let head = pre_replay_head(root, branch);
-    let tip = crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        tracking,
-    )
-    .ok()
-    .flatten()?;
+    let head = pre_replay_head(cache, root, branch);
+    let tip = crate::git::resolve_ref(&cache.env(), root, tracking)
+        .ok()
+        .flatten()?;
     if head == "-" || contains(root, &head, &tip) {
         return None;
     }
@@ -2829,6 +2817,7 @@ fn comments_only(before: &str, after: &str) -> bool {
 ///
 /// When the repository cannot be read at either revision.
 pub fn scenario_of(
+    cache: &crate::config::ParseCache,
     root: &Path,
     last_verified: Option<&str>,
     pulled_valid: bool,
@@ -2837,40 +2826,22 @@ pub fn scenario_of(
     let Some(base) = last_verified else {
         return Ok(classify(None, pulled_valid, &[]));
     };
-    let text = |rev: &str, path: &str| {
-        crate::git::show(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            rev,
-            path,
-        )
-        .ok()
-    };
+    let text = |rev: &str, path: &str| crate::git::show(&cache.env(), root, rev, path).ok();
     // A LAST VERIFIED HEAD THAT NO LONGER RESOLVES IS NO LAST HEAD (CLOUD-3044
     // D4): a rebase gives the branch new ids, and a gc then prunes the one
     // last verified. The scenario widens to the unbased one; refusing the lap
     // over a commit nobody can read decided nothing about the work.
-    if crate::git::tree_of(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-    )
-    .is_err()
-    {
+    if crate::git::tree_of(&cache.env(), root, base).is_err() {
         return Ok(classify(None, pulled_valid, &[]));
     }
-    let changed: Vec<ChangedText> = crate::git::paths_changed_between(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-        head,
-    )?
-    .into_iter()
-    .map(|path| {
-        let (before, after) = (text(base, &path), text(head, &path));
-        (path, before, after)
-    })
-    .collect();
+    let changed: Vec<ChangedText> =
+        crate::git::paths_changed_between(&cache.env(), root, base, head)?
+            .into_iter()
+            .map(|path| {
+                let (before, after) = (text(base, &path), text(head, &path));
+                (path, before, after)
+            })
+            .collect();
     Ok(classify(Some(base), pulled_valid, &changed))
 }
 
@@ -3452,10 +3423,7 @@ pub struct Gate<'g> {
 /// The lap record's `watch` line: the root, the tip the watcher armed on,
 /// and where the tracking ref stands now.
 fn record_watch(
-    (stores, files): (
-        &dyn batten_facts::unit_store::Stores,
-        &dyn crate::fsio::files::Files,
-    ),
+    (cache, (stores, files)): (&crate::config::ParseCache, Seams<'_>),
     owner: &Path,
     branch: &str,
     started_tip: Option<&str>,
@@ -3469,17 +3437,13 @@ fn record_watch(
             "{LAP_RECORD} watch {} {} {}",
             owner.display(),
             started_tip.unwrap_or("none"),
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                owner,
-                tracking
-            )
-            .ok()
-            .flatten()
-            .map_or_else(
-                || format!("{tracking}=none"),
-                |tip| format!("{tracking}={tip}")
-            ),
+            crate::git::resolve_ref(&cache.env(), owner, tracking)
+                .ok()
+                .flatten()
+                .map_or_else(
+                    || format!("{tracking}=none"),
+                    |tip| format!("{tracking}={tip}")
+                ),
         ),
     ));
 }
@@ -3487,22 +3451,15 @@ fn record_watch(
 /// The pushed tip of `branch`, where it has moved past `started_tip` since the
 /// lap began; recorded before the caller cancels (8 Dec).
 fn branch_moved_since(
-    (stores, files): (
-        &dyn batten_facts::unit_store::Stores,
-        &dyn crate::fsio::files::Files,
-    ),
+    (cache, (stores, files)): (&crate::config::ParseCache, Seams<'_>),
     owner: &Path,
     branch: &str,
     tracking: &str,
     started_tip: Option<&String>,
 ) -> Option<String> {
-    let tip = crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        owner,
-        tracking,
-    )
-    .ok()
-    .flatten()?;
+    let tip = crate::git::resolve_ref(&cache.env(), owner, tracking)
+        .ok()
+        .flatten()?;
     // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a lap
     // verifying an unpushed head sees the tracking ref behind it, and read as
     // "moved" it restarted 1,068 times without reaching `phase lease`
@@ -3512,14 +3469,9 @@ fn branch_moved_since(
             moved_past(
                 was,
                 &tip,
-                crate::git::is_ancestor(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    owner,
-                    &tip,
-                    was,
-                )
-                .ok()
-                .flatten()
+                crate::git::is_ancestor(&cache.env(), owner, &tip, was)
+                    .ok()
+                    .flatten()
                     == Some(true),
             )
         })
@@ -3625,7 +3577,7 @@ pub(crate) fn clone_head(cache: &crate::config::ParseCache, root: &Path) -> Resu
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
-    (cache, seams): (&crate::config::ParseCache, Seams<'_>),
+    run @ (cache, seams): (&crate::config::ParseCache, Seams<'_>),
     (run_suite, fixture, root): (&RunSuite, &crate::rest::Fixture, &Path),
     branch: &str,
     gate: Gate<'_>,
@@ -3702,12 +3654,12 @@ pub fn verify_raced(
         };
         let elapsed = || started.elapsed();
         let tracking = format!("refs/remotes/origin/{branch}");
-        let started_tip = lap_start_tip(root, owner, &tracking);
+        let started_tip = lap_start_tip(cache, root, owner, &tracking);
         // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
         // restarted on a push, and nothing said whether the arm had a tip to
         // compare or returned at once.
-        record_watch(seams, owner, branch, started_tip.as_deref(), &tracking);
-        let moved = || branch_moved_since(seams, owner, branch, &tracking, started_tip.as_ref());
+        record_watch(run, owner, branch, started_tip.as_deref(), &tracking);
+        let moved = || branch_moved_since(run, owner, branch, &tracking, started_tip.as_ref());
         let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| -> Pending<'_, _> {
             Box::pin(read_until_rung(
                 (trunk.clone(), etag.map(str::to_owned)),
@@ -4313,23 +4265,20 @@ fn moved_past(start: &str, tip: &str, contained: bool) -> bool {
     start != tip && !contained
 }
 
-fn lap_start_tip(lap: &Path, owner: &Path, tracking: &str) -> Option<String> {
-    crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        lap,
-        "HEAD",
-    )
-    .ok()
-    .flatten()
-    .or_else(|| {
-        crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            owner,
-            tracking,
-        )
+fn lap_start_tip(
+    cache: &crate::config::ParseCache,
+    lap: &Path,
+    owner: &Path,
+    tracking: &str,
+) -> Option<String> {
+    crate::git::resolve_ref(&cache.env(), lap, "HEAD")
         .ok()
         .flatten()
-    })
+        .or_else(|| {
+            crate::git::resolve_ref(&cache.env(), owner, tracking)
+                .ok()
+                .flatten()
+        })
 }
 
 /// The watcher arm of [`verify_raced`]: the trunk, on the server's interval.
@@ -6974,7 +6923,7 @@ mod forge_tests {
             .unwrap()
             .expect("the fixture tags it");
             assert_eq!(
-                lap_start_tip(&dir, &dir, tracking).as_deref(),
+                lap_start_tip(&crate::config::ParseCache::off(), &dir, &dir, tracking).as_deref(),
                 Some(lapped.as_str()),
                 "{case}"
             );
@@ -8314,11 +8263,23 @@ mod tests {
         let work = head();
         for requires in [true, false] {
             assert_eq!(
-                super::linearity(&root, &tip, &work, requires),
+                super::linearity(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &tip,
+                    &work,
+                    requires
+                ),
                 super::Linearity::Linear
             );
             assert_eq!(
-                super::linearity(&root, &work, &tip, requires),
+                super::linearity(
+                    &crate::config::ParseCache::off(),
+                    &root,
+                    &work,
+                    &tip,
+                    requires
+                ),
                 super::Linearity::Behind
             );
         }
@@ -8644,6 +8605,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A REPLAY'S PRE-IMAGE IS READ UNDER THE RUN'S CEILING (26 Dec, ring LA1,
+    /// CLOUD-2904): the branch head a replay records is resolved in the
+    /// repository the run's own environment finds, whatever the process's
+    /// environment holds.
+    ///
+    /// Fails by: `pre_replay_head` handing git the process slot instead of
+    /// `cache.env()` — the fenced run then walks past its ceiling and records
+    /// a head its run cannot see.
+    #[test]
+    fn a_replays_pre_image_is_read_under_the_runs_ceiling() {
+        let repo = crate::scratch::scratch("pre-replay-ceiling");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        std::fs::write(repo.join("a.txt"), "one").unwrap();
+        crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "seed").unwrap();
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        let open = crate::config::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        ));
+        assert_ne!(
+            super::pre_replay_head(&open, &nested, "main"),
+            "-",
+            "the premise: an unfenced run resolves the branch"
+        );
+        assert_eq!(
+            super::pre_replay_head(&fenced, &nested, "main"),
+            "-",
+            "the run's own ceiling fences the branch's repository"
+        );
+    }
+
     #[test]
     fn a_remote_is_admitted_only_by_this_clone_s_own_record_of_it() {
         let files = crate::fsio::files::Memory::new();
@@ -8724,8 +8721,9 @@ mod tests {
             crate::lease::ZERO,
             &head
         ));
-        assert_eq!(super::pre_replay_head(&root, "main"), remote);
-        assert_eq!(super::pre_replay_head(&root, "no-such-branch"), "-");
+        let cache = crate::config::ParseCache::off();
+        assert_eq!(super::pre_replay_head(&cache, &root, "main"), remote);
+        assert_eq!(super::pre_replay_head(&cache, &root, "no-such-branch"), "-");
         super::record_disk(
             &batten_facts::unit_store::OnDisk,
             &files,
