@@ -148,10 +148,9 @@ pub fn source_digest(host_env: &batten_ambient::host::HostEnv, root: &Path) -> R
 /// build compiles, or a file under a symlinked directory, was in no snapshot
 /// and so in no key.
 fn checkout_files(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
-    let mut paths: BTreeSet<String> =
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)?
-            .into_iter()
-            .collect();
+    let mut paths: BTreeSet<String> = crate::git::tracked_paths(host_env, root)?
+        .into_iter()
+        .collect();
     paths.extend(crate::git::changed_paths(host_env, root)?);
     // A LINK OUT OF THE CHECKOUT IS NOT ITS TREE (CLOUD-2959): a harness's
     // live transcript, once linked in, moved every snapshot, so no digest was

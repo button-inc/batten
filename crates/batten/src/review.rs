@@ -274,9 +274,7 @@ pub fn resolve(
     if declared.is_empty() {
         return Look::IsNot;
     }
-    let Ok(git_dir) =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-    else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Look::CouldNotLook;
     };
     let mut found = BTreeMap::new();
@@ -529,4 +527,48 @@ pub fn for_body(
         return Look::CouldNotLook;
     }
     read(cache, &path)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A REVIEW STORE IS FOUND UNDER THE RUN'S CEILING (26 Dec, ring CH1,
+    /// CLOUD-2904): the store directory a review reads is the one the run's
+    /// own environment finds.
+    ///
+    /// Fails by: `resolve` handing git the process slot instead of the run's
+    /// `cache.env()` — the fenced run then finds another repository's store
+    /// and answers from it.
+    #[test]
+    fn a_review_store_is_found_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("review-store-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let row: crate::facts::ReviewQuery =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": "r", "prompt": "p", "runner": "x", "version": "1", "subject": "s",
+            }))
+            .unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let run = |env: batten_ambient::host::HostEnv| {
+            let cache = crate::config::ParseCache::off().with_host_env(env);
+            resolve(&cache, &nested, std::slice::from_ref(&row))
+        };
+        assert!(
+            !matches!(run(open), Look::CouldNotLook),
+            "the premise: an unfenced run finds the store"
+        );
+        assert!(
+            matches!(run(fenced), Look::CouldNotLook),
+            "the run's own ceiling fences the repository"
+        );
+    }
 }

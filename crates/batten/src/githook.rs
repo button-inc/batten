@@ -126,21 +126,14 @@ fn run(
     // starts at the upstream's tip where the branch has one, so a push of one
     // commit judges one commit, not the 2,117 a lap does (681 ms untraced).
     if name == "pre-push"
-        && let Some(tip) = crate::git::upstream_of_head(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &root,
-        )
-        .ok()
-        .flatten()
-        .and_then(|upstream| {
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &root,
-                &upstream,
-            )
+        && let Some(tip) = crate::git::upstream_of_head(&cache.env(), &root)
             .ok()
             .flatten()
-        })
+            .and_then(|upstream| {
+                crate::git::resolve_ref(&cache.env(), &root, &upstream)
+                    .ok()
+                    .flatten()
+            })
     {
         published.push((crate::exec::LAP_BASE.to_owned(), tip));
     }

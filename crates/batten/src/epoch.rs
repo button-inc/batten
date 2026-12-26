@@ -255,10 +255,7 @@ fn state_dir(
     let absolute = files.canonicalize(dir).ok()?;
     crate::state::repo_state_dir_in(
         &cache.env(),
-        &crate::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &absolute,
-        ),
+        &crate::git::state_checkout(&cache.env(), &absolute),
     )
     .ok()
 }

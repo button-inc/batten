@@ -1161,7 +1161,7 @@ fn attempt(
         };
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
         crate::recorder::record_wait_entry(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &cache.env(),
             cache.stores(),
             cache.files(),
             repo,

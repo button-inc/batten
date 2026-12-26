@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e48f0e39c003ea42f6b9e3ca6579e477a9baa50417769e13a9eff5c3bbb2dc5a" }
+engine = { source = "1aa7cbcdc1f9c0799c70ae33be26589e0493815b73ed1785701bd38030de58e5" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23743,6 +23743,14 @@ file = "crates/batten-codemods/recipes/race-authored-log-reads-the-runs-environm
 [[codemod]]
 name = "tracker-reading-done-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/tracker-reading-done-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "cache-holders-hand-git-the-runs-environment"
+file = "crates/batten-codemods/recipes/cache-holders-hand-git-the-runs-environment.toml"
+
+[[codemod]]
+name = "env-holders-hand-git-their-environment"
+file = "crates/batten-codemods/recipes/env-holders-hand-git-their-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

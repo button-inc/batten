@@ -178,19 +178,10 @@ pub(crate) fn advance(
     // had the commit, which is the common case on a quiet base. Writing an empty
     // slice is a no-op and the ref still has to move, so there is no early
     // return here.
-    gitwrite::write_objects(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &fetched.objects,
-    )
-    .with_context(|| format!("land: write the objects {reference} brought"))?;
-    gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        tracking,
-        &fetched.head,
-    )
-    .with_context(|| format!("land: move {tracking} to the fetched head"))?;
+    gitwrite::write_objects(&cache.env(), root, &fetched.objects)
+        .with_context(|| format!("land: write the objects {reference} brought"))?;
+    gitwrite::set_ref(&cache.env(), root, tracking, &fetched.head)
+        .with_context(|| format!("land: move {tracking} to the fetched head"))?;
     prune(cache, root, &fetched.advertised);
     Ok(fetched.head)
 }
@@ -446,21 +437,9 @@ pub fn replay_onto(
         format!("refs/heads/{branch}")
     };
     let outcome = if detached {
-        gitwrite::replay_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            "HEAD",
-            tracking,
-            tracking,
-        )
+        gitwrite::replay_detached(&cache.env(), root, "HEAD", tracking, tracking)
     } else {
-        gitwrite::rebase_resolving(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            &reference,
-            tracking,
-            resolutions,
-        )
+        gitwrite::rebase_resolving(&cache.env(), root, &reference, tracking, resolutions)
     }
     .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
     let replayed = match outcome {
@@ -563,7 +542,7 @@ pub fn regenerate(
     }
     let paths: Vec<String> = generated.iter().map(|(path, _)| path.clone()).collect();
     gitwrite::commit_regenerated(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &cache.env(),
         root,
         reference,
         &paths,
@@ -2295,7 +2274,7 @@ pub fn catch_up(
         return replay_onto(cache, root, tracking, branch, &[]);
     };
     let outcome = gitwrite::graft(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &cache.env(),
         root,
         tracking,
         &format!("refs/heads/{branch}"),
