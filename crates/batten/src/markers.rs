@@ -118,6 +118,7 @@ fn scannable<T>(read: io::Result<T>, path: &str) -> Result<Option<T>> {
 /// Returns an internal error (→ exit `3`) when the tree cannot be walked or a
 /// file cannot be read.
 pub fn find(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     markers: &[Marker],
@@ -128,11 +129,7 @@ pub fn find(
         return Ok(Vec::new());
     }
     let mut hits = Vec::new();
-    for path in crate::git::tree_files_in(
-        &batten_ambient::host::current().unwrap_or_default(),
-        files,
-        root,
-    )? {
+    for path in crate::git::tree_files_in(env, files, root)? {
         let selecting: Vec<&Marker> = markers
             .iter()
             .filter(|marker| marker.selects(&path))
@@ -240,6 +237,69 @@ mod tests {
         dir
     }
 
+    /// THE MARKER SCAN WALKS UNDER THE RUN'S CEILING (26 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `find` handing the walk the process slot instead of the
+    /// environment it is handed. A lap tree's listing is its owner's index, so
+    /// an untracked file in the lap is unseen; with the owner fenced off by the
+    /// run's ceiling the lap is walked as a plain directory and the file is
+    /// found.
+    #[test]
+    fn the_marker_scan_walks_under_the_runs_ceiling() {
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let top = crate::scratch::scratch("markers-ceiling");
+        let lap_tree = || -> anyhow::Result<std::path::PathBuf> {
+            crate::gitwrite::init_on_main(&top)?;
+            fs::write(top.join("seed"), "seed\n")?;
+            crate::gitwrite::commit_paths(&top, &["seed".to_owned()], "seed")?;
+            let head = crate::git::head_commit(&open, &top)?;
+            let common = crate::git::git_dir(&open, &top)?;
+            let lap = top.with_extension("lap");
+            crate::gitwrite::link_detached(&open, &common, &lap, &head, "batten-lap-0")?;
+            let marker = crate::git::Marker {
+                state: "running".to_owned(),
+                commit: head,
+                owner: top.clone(),
+            };
+            crate::durable::replace(
+                common
+                    .join("worktrees/batten-lap-0")
+                    .join(crate::git::MARKER),
+                marker.line(),
+            )?;
+            fs::create_dir_all(lap.join("sub").join("deep"))?;
+            fs::write(lap.join("sub").join("deep").join("untracked.rs"), "A\n")?;
+            Ok(lap)
+        };
+        let Ok(lap) = lap_tree() else {
+            panic!("premise: a lap tree is made");
+        };
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            lap.join("sub").display().to_string(),
+        );
+        let hits_under = |env: &batten_ambient::host::HostEnv| {
+            find(
+                env,
+                &crate::fsio::files::Disk,
+                &lap.join("sub").join("deep"),
+                &[marker("m", "A")],
+            )
+            .expect("scan")
+            .len()
+        };
+        assert_eq!(
+            hits_under(&open),
+            0,
+            "the premise: an unfenced run lists the owner's index"
+        );
+        assert_eq!(
+            hits_under(&fenced),
+            1,
+            "the run's own ceiling leaves the lap walked as a directory"
+        );
+    }
+
     #[test]
     fn bytes_that_are_not_utf8_are_skipped_not_refused() {
         // The half that must NOT change: a repository legitimately holds
@@ -248,8 +308,13 @@ mod tests {
         let dir = scratch("markers-not-utf8");
         fs::write(dir.join("binary.bin"), [0xff_u8, 0xfe, 0x00, 0x01]).expect("write binary");
         fs::write(dir.join("code.rs"), "A\n").expect("write text");
-        let hits = find(&crate::fsio::files::Disk, &dir, &[marker("m", "A")])
-            .expect("a binary file is not an error");
+        let hits = find(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            &[marker("m", "A")],
+        )
+        .expect("a binary file is not an error");
         assert_eq!(
             hits.len(),
             1,
@@ -271,7 +336,13 @@ mod tests {
         files
             .replace(&dir.join("code.rs"), b"A\n")
             .expect("seed the run's copy");
-        let hits = find(&files, &dir, &[marker("m", "A")]).expect("scan");
+        let hits = find(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            &dir,
+            &[marker("m", "A")],
+        )
+        .expect("scan");
         assert_eq!(hits.len(), 1, "the run's copy is the one scanned");
         assert_eq!((hits[0].path.as_str(), hits[0].line), ("code.rs", 1));
     }
@@ -352,7 +423,12 @@ mod tests {
         // So BOTH arms assert, and neither returns early (CLOUD-2059): where the
         // bits do not bite, the walk reads the file like any other and reports its
         // marker, so the case still says what the walk does with what it can read.
-        let found = find(&crate::fsio::files::Disk, &dir, &[marker("m", "A")]);
+        let found = find(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            &[marker("m", "A")],
+        );
         if crate::fsio::stream::source_text(&unreadable).is_ok() {
             let hits = found.expect("a file the caller can read walks clean");
             assert_eq!(hits.len(), 1, "its one marker is found: {hits:?}");
@@ -427,7 +503,13 @@ mod tests {
             ..marker("m", "A")
         };
         assert_eq!(
-            find(&crate::fsio::files::Disk, &dir, &[scoped]).unwrap(),
+            find(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::fsio::files::Disk,
+                &dir,
+                &[scoped]
+            )
+            .unwrap(),
             vec![Hit {
                 path: "in.rs".to_owned(),
                 line: 3,
