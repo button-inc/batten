@@ -539,27 +539,20 @@ pub fn refuse_loosenings(
 /// The reference `against`'s ratchets, read out of git, by stage file name.
 #[doc(hidden)]
 #[must_use]
-pub fn reference_ratchets(root: &Path, against: &str) -> BTreeMap<String, Ratchet> {
-    crate::git::list_tree(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        against,
-        DIR,
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|name| {
-        let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
-        let text = crate::git::show(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            against,
-            &format!("{DIR}/{file}"),
-        )
-        .ok()?;
-        Some((file, parse_ratchet(&text)))
-    })
-    .collect()
+pub fn reference_ratchets(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    against: &str,
+) -> BTreeMap<String, Ratchet> {
+    crate::git::list_tree(env, root, against, DIR)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| {
+            let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
+            let text = crate::git::show(env, root, against, &format!("{DIR}/{file}")).ok()?;
+            Some((file, parse_ratchet(&text)))
+        })
+        .collect()
 }
 
 /// The paths a range changed, read only when asked.
@@ -681,7 +674,7 @@ pub fn run_from(
             let head = crate::git::head_commit(&cache.env(), root)?;
             crate::git::paths_changed_between(&cache.env(), root, against, &head)
         };
-        let reference = reference_ratchets(root, against);
+        let reference = reference_ratchets(&cache.env(), root, against);
         if let Some(code) = refused_loosening(files, &reference, root, ask.cases, &changed, out)? {
             return Ok(code);
         }

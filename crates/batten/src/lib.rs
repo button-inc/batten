@@ -40058,7 +40058,8 @@ fn register_completion(
         Some(_) => match worktree::land_target(repo, config.must_land_on.as_deref())? {
             Some(target) => {
                 let clone_is_shallow = git::is_shallow(&cache.env(), repo)?;
-                let landing = worktree::landing_or_shallow(repo, &target, clone_is_shallow)?;
+                let landing =
+                    worktree::landing_or_shallow(&cache.env(), repo, &target, clone_is_shallow)?;
                 shallow = landing.is_none();
                 landing.map(|landing| (landing, target))
             }
@@ -40238,7 +40239,7 @@ fn push_state(
         return completion::PushState::NoUpstream;
     };
     let shallow = git::is_shallow(&cache.env(), repo).unwrap_or(true);
-    match worktree::landing_or_shallow(repo, &upstream, shallow) {
+    match worktree::landing_or_shallow(&cache.env(), repo, &upstream, shallow) {
         Ok(Some(landing)) if landing.is_landed() => completion::PushState::Pushed,
         Ok(Some(_)) => completion::PushState::Unpushed,
         _ => completion::PushState::NotComputable,
@@ -43085,7 +43086,7 @@ fn run_config(
             // answer the human gave — before any commit exists and after it lands
             // on a runner alike. The claim-armed and explicit-base runs differ only
             // in which base they compare against, which the arm above decided.
-            let ledger = asked::added_since(cache.files(), root, base)?;
+            let ledger = asked::added_since(&cache.env(), cache.files(), root, base)?;
             let adjudicated = lint::admissions(&smells, &ledger);
             let refused = adjudicated
                 .iter()

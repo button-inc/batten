@@ -268,7 +268,7 @@ pub fn gate(
     for base in bases(cache, repo)? {
         // Absent at the base: there is no history to preserve, so every row is
         // an append. This is the first-commit case, not a skipped check.
-        if let Some(text) = at_rev(repo, &base, &declared.path)?
+        if let Some(text) = at_rev(&cache.env(), repo, &base, &declared.path)?
             && let Some(line) = first_divergence(&text, &working)
         {
             problems.push(Problem {
@@ -355,14 +355,13 @@ pub fn first_divergence(base: &str, working: &str) -> Option<usize> {
 /// # Errors
 ///
 /// Infallible today; the signature matches its caller's so both read the same.
-pub fn at_rev(repo: &Path, rev: &str, path: &str) -> Result<Option<String>> {
-    Ok(crate::git::show(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        rev,
-        path,
-    )
-    .ok())
+pub fn at_rev(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    rev: &str,
+    path: &str,
+) -> Result<Option<String>> {
+    Ok(crate::git::show(env, repo, rev, path).ok())
 }
 
 /// Which ids `filter` selects, given the whole ledger.
@@ -732,6 +731,35 @@ mod tests {
         (repo, declared, row)
     }
 
+    /// A LEDGER AT A REVISION IS READ UNDER THE RUN'S CEILING (26 Dec, ring
+    /// CL1, CLOUD-2904): the committed rows are read from the repository the
+    /// run's own environment finds.
+    ///
+    /// Fails by: `at_rev` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then finds another
+    /// repository's ledger and judges this run against it.
+    #[test]
+    fn a_ledger_at_a_revision_is_read_under_the_runs_ceiling() {
+        let (repo, declared, row) = committed_ledger("defects-ceiling");
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        );
+        assert_eq!(
+            at_rev(&open, &nested, "HEAD", &declared.path).unwrap(),
+            Some(format!("{row}\n")),
+            "the premise: an unfenced run reads it"
+        );
+        assert_eq!(
+            at_rev(&fenced, &nested, "HEAD", &declared.path).unwrap(),
+            None,
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// Fails by: a base dropped, or the committed ledger not read back at it,
     /// so a rewritten row passes the append-only half.
     #[test]
@@ -742,10 +770,25 @@ mod tests {
             vec!["HEAD".to_owned()]
         );
         assert_eq!(
-            at_rev(&repo, "HEAD", &declared.path).unwrap(),
+            at_rev(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                "HEAD",
+                &declared.path
+            )
+            .unwrap(),
             Some(format!("{row}\n"))
         );
-        assert_eq!(at_rev(&repo, "HEAD", "absent.jsonl").unwrap(), None);
+        assert_eq!(
+            at_rev(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                "HEAD",
+                "absent.jsonl"
+            )
+            .unwrap(),
+            None
+        );
         assert!(
             gate(&crate::config::ParseCache::off(), &repo, &declared)
                 .unwrap()

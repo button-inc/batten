@@ -571,8 +571,15 @@ fn release_previous_names_the_nearest_ancestor_release_only() {
     );
     let previous = |tag: &str| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = batten::release::run_previous(&dir, tag, "v[0-9]*", &mut out, &mut err)
-            .expect("the streams take a write");
+        let code = batten::release::run_previous(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            tag,
+            "v[0-9]*",
+            &mut out,
+            &mut err,
+        )
+        .expect("the streams take a write");
         (code, String::from_utf8_lossy(&out).into_owned())
     };
     let (code, text) = previous("v0.0.3");

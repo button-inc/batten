@@ -996,7 +996,7 @@ fn admit(
             id: finding.id,
         })
         .collect();
-    let ledger = crate::asked::added_since(cache.files(), root, base)?;
+    let ledger = crate::asked::added_since(&cache.env(), cache.files(), root, base)?;
     let admitted = crate::lint::admissions(&smells, &ledger);
     let verdicts: Vec<crate::lint::Admission> = admitted.iter().map(|(_, a)| *a).collect();
     write_rows(findings, &verdicts, json, out)?;

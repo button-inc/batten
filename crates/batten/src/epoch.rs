@@ -195,7 +195,7 @@ pub fn describe(
     let tracked = tracked_paths(&config)?;
     let mut entries = Vec::new();
     for path in &tracked {
-        let contents = read_tracked(cache.files(), dir, path, base_ref)?;
+        let contents = read_tracked(&cache.env(), cache.files(), dir, path, base_ref)?;
         entries.push((path.clone(), contents));
     }
     Ok((surface_fingerprint(&entries).to_hex(), tracked))
@@ -380,7 +380,7 @@ pub fn for_rule(
     let reads = match row.and_then(|row| row.module.as_deref()) {
         Some(module) => {
             let path = canonical_repo_path(module)?;
-            let source = read_tracked(cache.files(), dir, &path, base_ref)?;
+            let source = read_tracked(&cache.env(), cache.files(), dir, &path, base_ref)?;
             Some(Reads {
                 patterns: pattern_reads(&source),
                 input: std::str::from_utf8(&source)
@@ -417,7 +417,7 @@ pub fn for_rule(
         {
             continue;
         }
-        let contents = read_tracked(cache.files(), dir, path, base_ref)?;
+        let contents = read_tracked(&cache.env(), cache.files(), dir, path, base_ref)?;
         if is_config && !config_read_whole {
             let answer = |_: &str| -> Result<Reads> { Ok(reads.clone().unwrap_or_default()) };
             let (projected, declared) = project_reading(&contents, rule, verdict, &answer)?;
@@ -432,7 +432,7 @@ pub fn for_rule(
     }
     if let Some(module) = module {
         let path = canonical_repo_path(&module)?;
-        let contents = read_tracked(cache.files(), dir, &path, base_ref)?;
+        let contents = read_tracked(&cache.env(), cache.files(), dir, &path, base_ref)?;
         entries.push((path, contents));
     }
     entries.push((
@@ -490,7 +490,7 @@ fn admission_entries(
     subject: &str,
 ) -> Result<Option<Entries>> {
     let config_file = crate::config_model::CONFIG_FILE;
-    let text = read_tracked(cache.files(), dir, config_file, base_ref)?;
+    let text = read_tracked(&cache.env(), cache.files(), dir, config_file, base_ref)?;
     let table: toml::Table = std::str::from_utf8(&text)
         .ok()
         .and_then(|text| toml::from_str(text).ok())
@@ -528,7 +528,7 @@ fn admission_entries(
         .find_map(|row| row.get("module").and_then(toml::Value::as_str))
     {
         let path = canonical_repo_path(module)?;
-        let contents = read_tracked(cache.files(), dir, &path, base_ref)?;
+        let contents = read_tracked(&cache.env(), cache.files(), dir, &path, base_ref)?;
         entries.push((path, contents));
     }
     // THE SUBJECT AS COMMITTED, never the working tree: an admitted write
@@ -539,8 +539,13 @@ fn admission_entries(
     let path = crate::admission::subject_path(subject);
     if !path.is_empty()
         && let Ok(path) = canonical_repo_path(path)
-        && let Ok(contents) =
-            read_tracked(cache.files(), dir, &path, Some(base_ref.unwrap_or("HEAD")))
+        && let Ok(contents) = read_tracked(
+            &cache.env(),
+            cache.files(),
+            dir,
+            &path,
+            Some(base_ref.unwrap_or("HEAD")),
+        )
     {
         entries.push((format!("subject:{path}"), contents));
     }
@@ -1016,19 +1021,14 @@ fn rego_code(source: &str) -> String {
 /// A failure names the path: a refusal the reader cannot act on is barely
 /// better than a silent skip.
 fn read_tracked(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     path: &str,
     base_ref: Option<&str>,
 ) -> Result<Vec<u8>> {
     match base_ref {
-        Some(reference) => git::show(
-            &batten_ambient::host::current().unwrap_or_default(),
-            dir,
-            reference,
-            path,
-        )
-        .map(String::into_bytes),
+        Some(reference) => git::show(env, dir, reference, path).map(String::into_bytes),
         None => files
             .open(&dir.join(path))
             .and_then(crate::fsio::stream::whole_bytes_of)

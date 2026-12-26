@@ -760,24 +760,17 @@ fn bounded(verb: &str, flag: &str, value: &str, ceiling: u32) -> Result<u32> {
 
 /// Write a produced window, or clear the stale one and say what could not be asked.
 fn settle(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
-    verb: &str,
-    family: &str,
+    (verb, family): (&str, &str),
     produced: Produced,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(
-                &batten_ambient::host::current().unwrap_or_default(),
-                stores,
-                files,
-                verb,
-                family,
-                &body,
-            )?;
+            crate::record::store_named(env, stores, files, verb, family, &body)?;
             // THE SAME BYTES TO STDOUT, where a scheduled job publishes them: the
             // numbers are the point, and a summary that only appears on green is a
             // report nobody reads at the moment it matters.
@@ -785,13 +778,7 @@ fn settle(
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(
-                &batten_ambient::host::current().unwrap_or_default(),
-                stores,
-                files,
-                verb,
-                family,
-            )?;
+            crate::record::clear_named(env, stores, files, verb, family)?;
             writeln!(err, "batten: {verb}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -897,10 +884,10 @@ pub fn run_divergence(
         )),
     };
     settle(
+        &cache.env(),
         stores,
         files,
-        DIVERGENCE,
-        DIVERGENCE_FAMILY,
+        (DIVERGENCE, DIVERGENCE_FAMILY),
         produced,
         out,
         err,
@@ -967,10 +954,10 @@ pub fn run_nonverdict(
         )),
     };
     settle(
+        &cache.env(),
         stores,
         files,
-        NONVERDICT,
-        NONVERDICT_FAMILY,
+        (NONVERDICT, NONVERDICT_FAMILY),
         produced,
         out,
         err,

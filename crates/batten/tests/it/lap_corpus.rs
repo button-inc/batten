@@ -723,7 +723,14 @@ fn the_reference_ratchets_are_read_out_of_git() {
     let _scope = batten::git::open_scope();
     let expected: BTreeMap<String, corpus::Ratchet> =
         [(stage_file("t"), corpus::parse_ratchet("m2 100\n"))].into();
-    assert_eq!(corpus::reference_ratchets(&root, "main"), expected);
+    assert_eq!(
+        corpus::reference_ratchets(
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &root,
+            "main"
+        ),
+        expected
+    );
 }
 
 /// THE REFUSAL OVER THE TREE ON DISK (CLOUD-3123), the reference and the

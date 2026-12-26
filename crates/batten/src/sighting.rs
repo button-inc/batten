@@ -90,7 +90,7 @@ pub fn first_sighting(
     key: &str,
     full: &str,
 ) -> bool {
-    let Some(dir) = context_dir(root, context) else {
+    let Some(dir) = context_dir(&cache.env(), root, context) else {
         return true;
     };
     // One file per key, CREATED EXCLUSIVELY (CLOUD-2145): the existence test and
@@ -141,11 +141,12 @@ pub fn with_legend(
 }
 
 /// The directory one context's sightings live in.
-fn context_dir(root: &Path, context: &str) -> Option<std::path::PathBuf> {
-    let store =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?
-            .join(STORE);
+fn context_dir(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    context: &str,
+) -> Option<std::path::PathBuf> {
+    let store = crate::git::store_git_dir(env, root).ok()?.join(STORE);
     Some(store.join(crate::digest::sha256_hex(context.as_bytes())))
 }
 
@@ -177,7 +178,7 @@ pub fn peek(
     context: &str,
     refusal: &Refusal,
 ) -> Arm {
-    let Some(dir) = context_dir(root, context) else {
+    let Some(dir) = context_dir(&cache.env(), root, context) else {
         return Arm::Full;
     };
     let key = refusal.sighting_key();
@@ -194,7 +195,7 @@ pub fn peek(
 /// Forget every item this ONE context has seen (CLOUD-2075). Other contexts in
 /// the clone are never touched.
 pub fn forget_sightings(cache: &crate::config::ParseCache, root: &Path, context: &str) {
-    if let Some(dir) = context_dir(root, context) {
+    if let Some(dir) = context_dir(&cache.env(), root, context) {
         let _ = cache.files().remove_dir_all(&dir);
     }
 }

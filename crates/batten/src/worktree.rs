@@ -262,17 +262,12 @@ pub const SHALLOW: &str = "the clone is shallow; `git fetch --unshallow` deepens
 ///
 /// Propagates a usage error, and any error on a full clone.
 pub fn landing_or_shallow(
+    env: &batten_ambient::host::HostEnv,
     repo: &Path,
     target: &str,
     shallow: bool,
 ) -> Result<Option<git::Landing>> {
-    match git::landing(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-        target,
-        "HEAD",
-        git::Window::DEFAULT,
-    ) {
+    match git::landing(env, repo, target, "HEAD", git::Window::DEFAULT) {
         Ok(landing) => Ok(Some(landing)),
         Err(err) if shallow && err.downcast_ref::<UsageError>().is_none() => Ok(None),
         Err(err) => Err(err),
@@ -500,7 +495,7 @@ pub fn status(
     // Computed first, because the upstream half consults it: a branch with no
     // upstream is judged against the target instead.
     let unlanded = match target {
-        Some(target) => match landing_or_shallow(repo, &target, shallow)? {
+        Some(target) => match landing_or_shallow(env, repo, &target, shallow)? {
             Some(landing) => match pointer_if_outstanding(&landing, &label) {
                 Some(pointer) => Unlanded::Outstanding { pointer, target },
                 None => Unlanded::Landed,
@@ -523,7 +518,7 @@ pub fn status(
     // sends a reader to `git push`, which fails. It is its own category.
     let upstream = git::upstream_of_head(env, repo)?;
     let (unpushed, no_upstream, upstream_not_computable) = match upstream {
-        Some(ref upstream) => match landing_or_shallow(repo, upstream, shallow)? {
+        Some(ref upstream) => match landing_or_shallow(env, repo, upstream, shallow)? {
             Some(landing) => (pointer_if_outstanding(&landing, &label), None, None),
             // Could-not-look, never "pushed" (CLOUD-2655).
             None => (None, None, Some(label.clone())),

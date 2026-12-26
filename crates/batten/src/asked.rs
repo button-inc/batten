@@ -378,28 +378,18 @@ pub fn compare(base: &str, head: &str) -> Ledger {
 /// Returns an error when `base` does not resolve: a comparison that cannot see
 /// its baseline has not shown what was added, and must not admit.
 pub fn added_since(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     base: &str,
 ) -> Result<Ledger> {
-    let fork = crate::git::merge_base(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-    )?
-    .unwrap_or_else(|| base.to_owned());
+    let fork = crate::git::merge_base(env, root, base)?.unwrap_or_else(|| base.to_owned());
     let mut base_text = String::new();
-    crate::git::for_each_blob_at_rev(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        &fork,
-        LEDGER,
-        |path, text| {
-            if path == LEDGER {
-                text.clone_into(&mut base_text);
-            }
-        },
-    )?;
+    crate::git::for_each_blob_at_rev(env, root, &fork, LEDGER, |path, text| {
+        if path == LEDGER {
+            text.clone_into(&mut base_text);
+        }
+    })?;
     let head_text = files.source_text(&root.join(LEDGER)).unwrap_or_default();
     Ok(compare(&base_text, &head_text))
 }
@@ -836,7 +826,13 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[LEDGER.to_owned()], "base").unwrap();
         std::fs::write(root.join(LEDGER), format!("{old}\n{new}\n")).unwrap();
         assert_eq!(
-            added_since(&crate::fsio::files::Disk, &root, "HEAD").unwrap(),
+            added_since(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &crate::fsio::files::Disk,
+                &root,
+                "HEAD"
+            )
+            .unwrap(),
             Ledger::Added(vec![only("Refuse")])
         );
     }

@@ -1,0 +1,59 @@
+requires = "^1.22"
+summary = "Callers of the eight slot readers in other modules hand an environment: `&cache.env()` where they hold the run, the process slot elsewhere until their own ring (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+skip = [
+  "crates/batten/src/asked.rs",
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/defects.rs",
+  "crates/batten/src/epoch.rs",
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/release.rs",
+  "crates/batten/src/sighting.rs",
+  "crates/batten/src/worktree.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::asked::added_since",
+    "asked::added_since",
+    "worktree::landing_or_shallow",
+    "crate::worktree::landing_or_shallow",
+    "batten::release::run_previous",
+    "release::run_previous",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::asked::added_since",
+    "asked::added_since",
+    "worktree::landing_or_shallow",
+    "crate::worktree::landing_or_shallow",
+    "batten::release::run_previous",
+    "release::run_previous",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "admit",
+    "run_config",
+    "register_completion",
+    "push_state",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn admit(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::asked::added_since(root)";
+    crate::asked::added_since(root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::asked::added_since(root).ok()
+}
+"""
+after = """
+fn admit(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    let note = "crate::asked::added_since(root)";
+    crate::asked::added_since(&cache.env(), root).ok()
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::asked::added_since(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""

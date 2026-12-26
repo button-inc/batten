@@ -704,14 +704,14 @@ pub fn whole_number(flag: &str, raw: Option<&str>, default: u64) -> Result<u64> 
 /// list at once, before any dispatch — or when there is nothing to sweep: nothing
 /// here can tell an empty repository from a bad glob, so that is a refusal rather
 /// than a clean sweep of nothing. An internal error when the tags cannot be read.
-pub fn plan(request: &Backfill, root: &Path) -> Result<Vec<String>> {
+pub fn plan(
+    env: &batten_ambient::host::HostEnv,
+    request: &Backfill,
+    root: &Path,
+) -> Result<Vec<String>> {
     let mut tags = request.tags.clone();
     if tags.is_empty() {
-        let listed = crate::git::tag_facts(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            std::slice::from_ref(&request.pattern),
-        )?;
+        let listed = crate::git::tag_facts(env, root, std::slice::from_ref(&request.pattern))?;
         tags = listed
             .get(&request.pattern)
             .map_or_default(|facts| facts.iter().map(|fact| fact.tag.clone()).collect());
@@ -916,7 +916,7 @@ pub fn run_backfill(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let tags = plan(request, root)?;
+    let tags = plan(&cache.env(), request, root)?;
     if request.dry_run {
         writeln!(
             out,
@@ -1050,7 +1050,7 @@ pub fn run(
             err,
         ),
         crate::cli::ReleaseCommand::Previous { tag, pattern } => {
-            run_previous(root, &tag, &pattern, out, err)
+            run_previous(&cache.env(), root, &tag, &pattern, out, err)
         }
         crate::cli::ReleaseCommand::Render => {
             crate::install::run_render(cache.files(), root, out, err)
@@ -1073,6 +1073,7 @@ pub fn run(
 ///
 /// Only a write to `out` or `err` failing.
 pub fn run_previous(
+    env: &batten_ambient::host::HostEnv,
     root: &std::path::Path,
     tag: &str,
     pattern: &str,
@@ -1086,12 +1087,7 @@ pub fn run_previous(
         )?;
         return Ok(ExitCode::Violation);
     }
-    match crate::git::previous_tag(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        tag,
-        pattern,
-    ) {
+    match crate::git::previous_tag(env, root, tag, pattern) {
         Ok(previous) => {
             writeln!(out, "{}", previous.unwrap_or_default())?;
             Ok(ExitCode::Success)
