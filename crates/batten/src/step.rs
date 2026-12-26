@@ -3152,6 +3152,7 @@ fn record_as(
     if failed.is_none()
         && let Some(family) = row.as_ref().and_then(|row| row.replays.as_deref())
         && let Some(text) = crate::record::stored_derived(
+            &cache.env(),
             cache.stores(),
             cache.files(),
             std::path::Path::new("."),
@@ -3970,7 +3971,14 @@ fn answer_hit(
     // nothing, so a row whose command writes a record leaves it only this way.
     if let Some(family) = declared(cache, root, step).and_then(|row| row.replays)
         && let Some(text) = body.as_deref().and_then(replayed)
-        && crate::record::restore_derived(cache.stores(), cache.files(), &family, &text).is_err()
+        && crate::record::restore_derived(
+            &cache.env(),
+            cache.stores(),
+            cache.files(),
+            &family,
+            &text,
+        )
+        .is_err()
     {
         let _ = writeln!(
             err,

@@ -113,11 +113,18 @@ pub fn run(
     let root = Path::new(".");
     match produce(cache, fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
-            crate::record::store_named(cache.stores(), cache.files(), VERB, FAMILY, &body)?;
+            crate::record::store_named(
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                FAMILY,
+                &body,
+            )?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(cache.stores(), cache.files(), VERB, FAMILY)?;
+            crate::record::clear_named(&cache.env(), cache.stores(), cache.files(), VERB, FAMILY)?;
             writeln!(err, "batten: {VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }

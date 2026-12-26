@@ -362,7 +362,13 @@ pub fn run(
         Err(error) => match error.downcast::<CouldNotLook>() {
             Ok(CouldNotLook(why)) => {
                 if let Some(family) = stale_record(&mode, declared) {
-                    crate::record::clear_named(cache.stores(), cache.files(), VERB, family)?;
+                    crate::record::clear_named(
+                        &cache.env(),
+                        cache.stores(),
+                        cache.files(),
+                        VERB,
+                        family,
+                    )?;
                 }
                 writeln!(err, "batten: {VERB}: could not look: {why}")?;
                 Ok(ExitCode::Internal)
@@ -1376,7 +1382,7 @@ fn derive_binary(
     for entry in &recovered {
         let _ = writeln!(body, "crate\t{entry}");
     }
-    crate::record::store_named(stores, files, VERB, BINARY_FAMILY, &body)?;
+    crate::record::store_named(&cache.env(), stores, files, VERB, BINARY_FAMILY, &body)?;
     Ok(recovered.len())
 }
 
@@ -1760,7 +1766,14 @@ fn record_conformance(
         };
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");
     }
-    crate::record::store_named(stores, files, VERB, &conformance.record, &body)
+    crate::record::store_named(
+        &cache.env(),
+        stores,
+        files,
+        VERB,
+        &conformance.record,
+        &body,
+    )
 }
 
 /// A checker's exit code; a checker that cannot start or dies on a signal

@@ -496,11 +496,11 @@ pub fn run_record(
     );
     match produced {
         Ok(body) => {
-            crate::record::store_named(stores, files, RECORD_VERB, FAMILY, &body)?;
+            crate::record::store_named(&cache.env(), stores, files, RECORD_VERB, FAMILY, &body)?;
             Ok(ExitCode::Success)
         }
         Err(why) => {
-            crate::record::clear_named(stores, files, RECORD_VERB, FAMILY)?;
+            crate::record::clear_named(&cache.env(), stores, files, RECORD_VERB, FAMILY)?;
             writeln!(err, "batten: {RECORD_VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }

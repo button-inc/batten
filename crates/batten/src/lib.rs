@@ -2461,10 +2461,8 @@ fn engine_update(
     let moving = target != current;
     // ONE FETCH OF THE MANIFEST, AND ONLY WHEN A COPY NEEDS A DIGEST: the copy
     // cached beside the release, which `engine gate` judges by too.
-    let sums_dir = crate::state::repo_state_dir_in(
-        &cache.env(),
-        &crate::git::state_checkout(&cache.env(), &root),
-    )?;
+    let env = cache.env();
+    let sums_dir = crate::state::repo_state_dir_in(&env, &crate::git::state_checkout(&env, &root))?;
     let sums = || engine::pinned_sums(answering, &sums_dir, &repository, &target);
     let synced = sync_declarations(&text, &target, &sums)?;
     let mut published = std::collections::BTreeSet::new();
@@ -2523,7 +2521,14 @@ fn engine_update(
             .filter_map(|doc| doc.get("record")?.as_array_of_tables())
             .flat_map(toml_edit::ArrayOfTables::iter)
             .filter_map(|row| row.get("record")?.as_str());
-        cleared = record::clear_kind(stores, files, "engine update", "engine-fresh", families);
+        cleared = record::clear_kind(
+            &env,
+            stores,
+            files,
+            "engine update",
+            "engine-fresh",
+            families,
+        );
     }
     let installed = install_wanted(cache, answering, want, Some(root), &repository, out)?;
     cleared?;
@@ -2829,6 +2834,7 @@ fn record_freshness(
         u64::try_from(behind).unwrap_or(u64::MAX) > record.max_releases || days > record.max_days;
     let verdict = if stale { "stale" } else { "fresh" };
     record::store_named(
+        &batten_ambient::host::current().unwrap_or_default(),
         stores,
         files,
         "engine outdated",
@@ -2848,7 +2854,13 @@ fn clear_outdated(
     ask: &Outdated,
 ) -> Result<()> {
     match &ask.record {
-        Some(record) => record::clear_named(stores, files, "engine outdated", &record.family),
+        Some(record) => record::clear_named(
+            &batten_ambient::host::current().unwrap_or_default(),
+            stores,
+            files,
+            "engine outdated",
+            &record.family,
+        ),
         None => Ok(()),
     }
 }
@@ -9707,6 +9719,7 @@ fn run_record_decide(
     // which the retired body (stderr and an exit code, no record) never was.
     // Removed whatever the decision said, so no rule reads it afterwards.
     record::clear_named(
+        &cache.env(),
         cache.stores(),
         cache.files(),
         "record decide",
@@ -9757,6 +9770,7 @@ fn run_pr_unsubscribed(
             };
             let reading = unsubscribe::reading(cache, &git_dir, &host, pr);
             record::store_named(
+                &cache.env(),
                 cache.stores(),
                 cache.files(),
                 "pr unsubscribed",

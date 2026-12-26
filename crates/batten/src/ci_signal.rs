@@ -770,7 +770,14 @@ fn settle(
 ) -> Result<ExitCode> {
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(stores, files, verb, family, &body)?;
+            crate::record::store_named(
+                &batten_ambient::host::current().unwrap_or_default(),
+                stores,
+                files,
+                verb,
+                family,
+                &body,
+            )?;
             // THE SAME BYTES TO STDOUT, where a scheduled job publishes them: the
             // numbers are the point, and a summary that only appears on green is a
             // report nobody reads at the moment it matters.
@@ -778,7 +785,13 @@ fn settle(
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(stores, files, verb, family)?;
+            crate::record::clear_named(
+                &batten_ambient::host::current().unwrap_or_default(),
+                stores,
+                files,
+                verb,
+                family,
+            )?;
             writeln!(err, "batten: {verb}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -858,7 +871,7 @@ pub fn run_divergence(
         (text.trim().to_owned(), at)
     } else {
         let Some(window) = day_before(crate::clock::now_unix()) else {
-            crate::record::clear_named(stores, files, DIVERGENCE, DIVERGENCE_FAMILY)?;
+            crate::record::clear_named(&cache.env(), stores, files, DIVERGENCE, DIVERGENCE_FAMILY)?;
             writeln!(
                 err,
                 "batten: {DIVERGENCE}: could not look: the clock did not read, so the window has no start"
