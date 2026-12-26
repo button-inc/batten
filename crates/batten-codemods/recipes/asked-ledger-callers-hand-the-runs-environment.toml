@@ -1,0 +1,66 @@
+requires = "^1.22"
+summary = "The post-call recorder hands the owner's-answer ledger the run's environment: `record_asked` and `record_asked_at` take it, the recorder hands its cache's, the integration entry a default one (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "asked::record",
+    "record_asked_at",
+    "record_asked",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "asked::record",
+    "record_asked_at",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "record_asked_at",
+    "record_asked",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "record_asked",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "record_post_tool",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "record_asked_at",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&batten_ambient::host::HostEnv::default()", within = [
+    "record_asked_for_test",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn record_asked_at(files: &dyn Files, root: &Path) -> usize {
+    let note = "asked::record(files, root)";
+    asked::record(files, root).unwrap_or(0)
+}
+fn record_asked(files: &dyn Files, root: &Path) {
+    record_asked_at(files, root);
+}
+fn record_post_tool(cache: &config::ParseCache, root: &Path) {
+    record_asked(cache.files(), root);
+}
+pub fn record_asked_for_test(root: &Path) -> usize {
+    record_asked_at(&Disk, root)
+}
+"""
+after = """
+fn record_asked_at(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) -> usize {
+    let note = "asked::record(files, root)";
+    asked::record(env, files, root).unwrap_or(0)
+}
+fn record_asked(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) {
+    record_asked_at(env, files, root);
+}
+fn record_post_tool(cache: &config::ParseCache, root: &Path) {
+    record_asked(&cache.env(), cache.files(), root);
+}
+pub fn record_asked_for_test(root: &Path) -> usize {
+    record_asked_at(&batten_ambient::host::HostEnv::default(), &Disk, root)
+}
+"""

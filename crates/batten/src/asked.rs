@@ -303,13 +303,13 @@ pub fn ledger_roots(
 /// be durably appended. The hook boundary swallows it, as every recorder there
 /// does: the admission that reads the ledger simply refuses again.
 pub fn record(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     result: &batten_facts::json::Value,
     at: u64,
 ) -> Result<usize> {
-    let head =
-        crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok();
+    let head = crate::git::head_commit(env, root).ok();
     let found = entries(result, at, head.as_deref());
     if found.is_empty() {
         return Ok(0);
@@ -798,8 +798,28 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let root = std::path::PathBuf::from("/asked-record");
         files.create_dir_all(&root).unwrap();
-        assert_eq!(record(&files, &root, &result("Admit it"), 7).unwrap(), 1);
-        assert_eq!(record(&files, &root, &result("Refuse"), 8).unwrap(), 1);
+        assert_eq!(
+            record(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                &result("Admit it"),
+                7
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            record(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                &result("Refuse"),
+                8
+            )
+            .unwrap(),
+            1
+        );
         let text = files.source_text(&root.join(LEDGER)).unwrap();
         assert_eq!(text.lines().count(), 2);
         let answers: Vec<String> = ledger_entries(&files, std::slice::from_ref(&root))
@@ -810,7 +830,59 @@ mod tests {
         assert!(!root.join(LEDGER).exists(), "the disk holds no ledger");
         let mut unanswered = result("Admit it");
         unanswered["answers"] = batten_facts::json::json!({});
-        assert_eq!(record(&files, &root, &unanswered, 9).unwrap(), 0);
+        assert_eq!(
+            record(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &root,
+                &unanswered,
+                9
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    /// AN ANSWER IS STAMPED WITH THE HEAD THE RUN CAN SEE (26 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `record` handing git the process slot instead of the
+    /// environment it is handed — the fenced run then stamps a head its run
+    /// cannot see.
+    #[test]
+    fn an_answer_is_stamped_with_the_head_under_the_runs_ceiling() {
+        use crate::fsio::files::Files as _;
+        let top = crate::scratch::scratch("asked-record-ceiling");
+        crate::gitwrite::init_on_main(&top).unwrap();
+        std::fs::write(top.join("seed"), "seed\n").unwrap();
+        crate::gitwrite::commit_paths(&top, &["seed".to_owned()], "base").unwrap();
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            top.join("a").display().to_string(),
+        );
+        let stamped = |env: &batten_ambient::host::HostEnv| {
+            let files = crate::fsio::files::Memory::new();
+            files.create_dir_all(&nested).unwrap();
+            assert_eq!(
+                record(env, &files, &nested, &result("Admit it"), 7).unwrap(),
+                1
+            );
+            ledger_entries(&files, std::slice::from_ref(&nested))
+                .into_iter()
+                .map(|entry| entry.head)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            stamped(&open)[0].is_some(),
+            "the premise: an unfenced run stamps the repository's head"
+        );
+        assert_eq!(
+            stamped(&fenced),
+            [None],
+            "the run's own ceiling fences the repository"
+        );
     }
 
     /// Fails by: the fork point's own ledger not read, so every inherited line

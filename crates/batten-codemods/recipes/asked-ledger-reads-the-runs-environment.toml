@@ -1,0 +1,39 @@
+requires = "^1.22"
+summary = "An owner's answer is recorded against the head the run's environment finds: `asked::record` takes `env` and hands it to git (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/asked.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record",
+    "super::record",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::head_commit",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "record",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn record(files: &dyn Files, root: &Path, at: u64) -> Result<usize> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    let head = crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok();
+    Ok(usize::from(head.is_some()))
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""
+after = """
+pub fn record(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path, at: u64) -> Result<usize> {
+    let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
+    let head = crate::git::head_commit(env, root).ok();
+    Ok(usize::from(head.is_some()))
+}
+fn elsewhere(root: &Path) -> Option<String> {
+    crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+"""

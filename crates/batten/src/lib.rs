@@ -33578,7 +33578,7 @@ fn record_post_tool(
     // CLOUD-1078's: the host's question tool, and nothing configured. What it
     // records is the only thing `config lint` accepts as admitting a weakening,
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
-    record_asked(cache.files(), envelope, harness);
+    record_asked(&cache.env(), cache.files(), envelope, harness);
     record_history_reads(cache, cache.files(), envelope);
     record_dispatch_goal(cache, cache.files(), envelope);
     // CLOUD-1051's, on the same selector and after it. A mint renders a closed
@@ -37399,6 +37399,7 @@ fn clear_minted(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::
 /// the input, which the agent wrote. Silent on every failure, as every recorder
 /// on this boundary is: the admission that reads the ledger refuses again.
 fn record_asked(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
@@ -37407,6 +37408,7 @@ fn record_asked(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since_epoch| since_epoch.as_secs());
     record_asked_at(
+        env,
         files,
         harness,
         &envelope.raw_tool,
@@ -37419,6 +37421,7 @@ fn record_asked(
 /// The one selector-and-write both [`record_asked`] and the integration tier
 /// reach, so the tier proves the boundary rather than a copy of it.
 fn record_asked_at(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     raw_tool: &str,
@@ -37436,7 +37439,7 @@ fn record_asked_at(
     // (`asked::ledger_roots`): a ledger no commit carries is an answer lost.
     asked::ledger_roots(files, root)
         .iter()
-        .filter_map(|ledger| asked::record(files, ledger, &payload, now).ok())
+        .filter_map(|ledger| asked::record(env, files, ledger, &payload, now).ok())
         .sum()
 }
 
@@ -37452,6 +37455,7 @@ pub fn record_asked_for_test(
     root: &Path,
 ) -> usize {
     record_asked_at(
+        &batten_ambient::host::HostEnv::default(),
         &crate::fsio::files::Disk,
         harness,
         raw_tool,
