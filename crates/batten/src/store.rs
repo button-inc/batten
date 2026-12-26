@@ -357,35 +357,26 @@ pub fn canonical_remote_url(url: &str) -> String {
 /// # Errors
 ///
 /// Returns an error when `repo_root` is not a readable git repository.
-pub fn observe(repo_root: &Path) -> Result<KeyMaterial> {
-    let mut observed = observe_cheap(repo_root)?;
-    observed.root_commits = git::root_commits(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    )?;
+pub fn observe(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<KeyMaterial> {
+    let mut observed = observe_cheap(env, repo_root)?;
+    observed.root_commits = git::root_commits(env, repo_root)?;
     Ok(observed)
 }
 
 /// [`observe`] without the root commits, which are the one costly field: they
 /// are found by walking every commit every ref reaches. Measured on this
 /// repository on 2026-11-15, the walk was 99% of a `Stop` hook's 185 ms.
-fn observe_cheap(repo_root: &Path) -> Result<KeyMaterial> {
-    let remotes = git::remotes(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    )?
-    .into_iter()
-    .map(|(name, url)| Remote {
-        canonical_url: canonical_remote_url(&url),
-        name,
-        url,
-    })
-    .collect();
+fn observe_cheap(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<KeyMaterial> {
+    let remotes = git::remotes(env, repo_root)?
+        .into_iter()
+        .map(|(name, url)| Remote {
+            canonical_url: canonical_remote_url(&url),
+            name,
+            url,
+        })
+        .collect();
     Ok(KeyMaterial {
-        common_dir: git::common_dir(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo_root,
-        )?,
+        common_dir: git::common_dir(env, repo_root)?,
         root_commits: Vec::new(),
         remotes,
         repo_name: state::derive_repo_name(repo_root)?,
@@ -560,13 +551,10 @@ pub fn resolve(
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
 ) -> Result<Opened> {
-    let mut observed = observe_cheap(repo_root)?;
+    let mut observed = observe_cheap(&cache.env(), repo_root)?;
     let expected = state::repo_state_dir_in(
         &cache.env(),
-        &crate::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo_root,
-        ),
+        &crate::git::state_checkout(&cache.env(), repo_root),
     )?;
 
     // 1. The repository's own marker is the most direct answer there is.
@@ -589,10 +577,7 @@ pub fn resolve(
                 migrations,
             });
         }
-        observed.root_commits = git::root_commits(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo_root,
-        )?;
+        observed.root_commits = git::root_commits(&cache.env(), repo_root)?;
         if let Some((dir, record)) = scan_stores(cache, files)?
             .into_iter()
             .find(|(_, record)| record.id == marked)
@@ -608,10 +593,7 @@ pub fn resolve(
         // criteria below may still find it, and a dangling marker must not
         // short-circuit into a fresh mint.
     } else {
-        observed.root_commits = git::root_commits(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo_root,
-        )?;
+        observed.root_commits = git::root_commits(&cache.env(), repo_root)?;
     }
 
     // 2. The store at the expected location — is it ours, or a stranger's?
@@ -1195,7 +1177,7 @@ fn adopt_in(
                     Some(record) => Opened::Adopted {
                         record,
                         dir,
-                        observed: observe(root)?,
+                        observed: observe(&cache.env(), root)?,
                         criterion,
                     },
                     None => {
@@ -1208,7 +1190,7 @@ fn adopt_in(
             other => other,
         },
         Some(named) => {
-            let observed = observe(root)?;
+            let observed = observe(&cache.env(), root)?;
             let Some((dir, record)) = scan_stores(cache, files)?
                 .into_iter()
                 .find(|(_, record)| record.id.as_str() == named)
@@ -1711,7 +1693,8 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         let repo = repo_in(&dir, "proj");
 
-        let observed = observe(&repo).unwrap();
+        let observed =
+            observe(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap();
         assert_eq!(
             observed.common_dir,
             git::common_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap()
@@ -1813,6 +1796,38 @@ mod tests {
         }
     }
 
+    /// A STORE'S IDENTITY IS OBSERVED UNDER THE RUN'S CEILING (26 Dec, ring
+    /// ST1, CLOUD-2904): the remotes, common directory and root commits a
+    /// findings store is keyed by are read from the repository the run's own
+    /// environment finds.
+    ///
+    /// Fails by: `observe_cheap` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then walks past its ceiling
+    /// and keys the store by a repository its run cannot see. Red only with
+    /// both of its reads planted: either one alone still errors, the other
+    /// read fenced.
+    #[test]
+    fn a_stores_identity_is_observed_under_the_runs_ceiling() {
+        let root = crate::scratch::scratch("store-identity-ceiling");
+        crate::gitwrite::init_on_main(&root).unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap_or_else(|err| panic!("{err}"));
+        let nested = root.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("{err}"));
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            root.join("a").display().to_string(),
+        );
+        assert!(
+            observe(&open, &nested).is_ok(),
+            "the premise: an unfenced run observes the store's repository"
+        );
+        assert!(
+            observe(&fenced, &nested).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// Fails by: a store its own marker names being resolved by a walk of every
     /// commit, which was 99% of a `Stop` hook's cost (2026-11-15).
     #[test]
@@ -1840,7 +1855,14 @@ mod tests {
         std::fs::write(&head, "ref: refs/heads/other\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &[], "another root").unwrap();
         std::fs::write(&head, was).unwrap();
-        assert_eq!(observe(&repo).unwrap().root_commits.len(), 2, "the premise");
+        assert_eq!(
+            observe(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .unwrap()
+                .root_commits
+                .len(),
+            2,
+            "the premise"
+        );
 
         match resolve(
             &crate::config::ParseCache::off(),
@@ -1889,7 +1911,9 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let common = observe(&one).unwrap().common_dir;
+        let common = observe(&batten_ambient::host::current().unwrap_or_default(), &one)
+            .unwrap()
+            .common_dir;
 
         // Candidate: only the common dir matches, so resolution refuses to
         // bind and the verb binds it deliberately.

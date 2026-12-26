@@ -1,0 +1,56 @@
+requires = "^1.22"
+summary = "A findings store's identity (remotes, root commits, common dir) is observed under an environment handed in; `resolve` and `adopt_in` hand the run's `&cache.env()` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/store.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "observe",
+    "observe_cheap",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "git::common_dir",
+    "git::remotes",
+    "git::root_commits",
+    "crate::git::state_checkout",
+    "observe",
+    "observe_cheap",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "observe",
+    "observe_cheap",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "git::common_dir",
+    "git::remotes",
+    "git::root_commits",
+    "crate::git::state_checkout",
+    "observe",
+    "observe_cheap",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "resolve",
+    "adopt_in",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn observe(root: &Path) -> Option<String> {
+    let note = "git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)";
+    git::remotes(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn resolve(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    observe(root)
+}
+"""
+after = """
+fn observe(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)";
+    git::remotes(env, root).ok()
+}
+fn resolve(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+    observe(&cache.env(), root)
+}
+"""
