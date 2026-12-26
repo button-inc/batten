@@ -1002,7 +1002,13 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["a.txt".to_owned()], "first").unwrap();
         files
-            .create_dir_all(Path::new(&crate::git::common_dir(&repo).unwrap()))
+            .create_dir_all(Path::new(
+                &crate::git::common_dir(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &repo,
+                )
+                .unwrap(),
+            ))
             .unwrap();
         store::commit(
             files,

@@ -305,7 +305,7 @@ pub(crate) fn store_tool(
     };
 
     let key = tools::record_key(&row, &digested);
-    let git_dir = crate::git::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), Path::new("."))?;
     store(
         cache.files(),
         Path::new("."),
@@ -366,7 +366,7 @@ pub fn run_validate(
         )));
     };
     let key = tools::record_key(&row, &digested);
-    let git_dir = crate::git::store_git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), Path::new("."))?;
     let record = tools::record_path(&git_dir, &key);
     let receipt = git_dir.join(RECEIPTS).join(&key);
     let asked = tools::digest(row.run.join("\0").as_bytes());
@@ -572,13 +572,13 @@ pub fn run_forge(
     // RESOLVED, never taken literally, because the reader keys on a sha and a
     // producer naturally holds a ref. Recording under the ref's own spelling would
     // put the record beside the key every reader composes rather than under it.
-    let Some(sha) = git::resolve_ref(root, reference)? else {
+    let Some(sha) = git::resolve_ref(&cache.env(), root, reference)? else {
         return Err(UsageError::raise(format!(
             "`{reference}` resolves to no commit, so there is no sha to key this verdict to"
         )));
     };
 
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     store(
         files,
         root,
@@ -648,7 +648,7 @@ fn run_forge_fetch(
     fetch: &Fetch,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Some(sha) = git::resolve_ref(root, reference)? else {
+    let Some(sha) = git::resolve_ref(&cache.env(), root, reference)? else {
         return Err(UsageError::raise(format!(
             "`{reference}` resolves to no commit, so there is no sha to key this verdict to"
         )));
@@ -727,7 +727,7 @@ fn run_forge_fetch(
     if let Some(note) = dropped_note(dropped) {
         writeln!(err, "{note}")?;
     }
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     store(files, root, &forge::record_path(&git_dir, &sha), &body)?;
     Ok(ExitCode::Success)
 }
@@ -789,10 +789,11 @@ pub fn run_suites(
     // THE TRACKED SET FROM GIT, never a directory walk: an untracked scratch file
     // beside the suites is not something the corpus should have to carry, and a
     // walk would put it there.
-    let tracked: std::collections::BTreeSet<String> = crate::git::tracked_paths(root)?
-        .into_iter()
-        .filter(|path| is_bats_suite(path))
-        .collect();
+    let tracked: std::collections::BTreeSet<String> =
+        crate::git::tracked_paths(&cache.env(), root)?
+            .into_iter()
+            .filter(|path| is_bats_suite(path))
+            .collect();
     // TWO RUNNERS, ONE VERB (CLOUD-2059). The bats report is read where the tree
     // still TRACKS a bats suite — a consumer with a bats lane keeps exactly what
     // it had — and nextest's own JUnit report otherwise, for the profile the run
@@ -1077,12 +1078,12 @@ pub fn run_closes(
         format!("closes {}:{}\n", keys.len(), keys.join(","))
     };
 
-    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).map_err(|_| {
         UsageError::raise(
             "record closes: not a git repository, so there is nothing to key on".to_owned(),
         )
     })?;
-    let Ok(Some(branch)) = git::current_branch(root) else {
+    let Ok(Some(branch)) = git::current_branch(&cache.env(), root) else {
         return Err(UsageError::raise(
             "record closes: a detached HEAD has no branch to key the body on".to_owned(),
         ));
@@ -1158,12 +1159,16 @@ pub fn run_plan(
     let raw = verdict_lines(input)?;
     plan_validated(&raw)?;
 
-    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
-        UsageError::raise(
-            "record plan: not a git repository, so there is nothing to key on".to_owned(),
-        )
-    })?;
-    let Ok(Some(branch)) = git::current_branch(root) else {
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .map_err(|_| {
+                UsageError::raise(
+                    "record plan: not a git repository, so there is nothing to key on".to_owned(),
+                )
+            })?;
+    let Ok(Some(branch)) =
+        git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return Err(UsageError::raise(
             "record plan: a detached HEAD has no branch to key the plan on".to_owned(),
         ));
@@ -1278,7 +1283,8 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
         };
         return Ok(common.join("batten-records").join("units.redb"));
     }
-    let common = git::common_dir(root).context("units: locate the common git dir")?;
+    let common = git::common_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+        .context("units: locate the common git dir")?;
     let common = PathBuf::from(common);
     let common = if common.is_absolute() {
         common
@@ -1446,7 +1452,11 @@ pub(crate) fn origin(root: &Path) -> (String, String) {
     let branch = named(LAP_BRANCH)
         .or_else(|| match head_branch(root) {
             Ok(read) => read,
-            Err(()) => git::current_branch(root).ok().flatten(),
+            Err(()) => {
+                git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+                    .ok()
+                    .flatten()
+            }
         })
         .unwrap_or_else(none);
     (step, branch)
@@ -2015,7 +2025,7 @@ pub fn decide_record(
     // OUTSIDE A CHECKOUT THERE IS NO STORE TO DECIDE OVER, and a `stop` handler
     // runs wherever the session stands: could-not-look, which the handler door
     // reads as a pass, never a usage error said on every turn.
-    if crate::git::store_git_dir(root).is_err() {
+    if crate::git::store_git_dir(&cache.env(), root).is_err() {
         return Ok(Decision::Abstained(
             "not a git repository, so no record store",
         ));
@@ -2140,7 +2150,7 @@ fn turn_reading(
     let crate::turn::Reading::Read(turn) = crate::turn::read(&body, &vocabulary) else {
         return Ok(None);
     };
-    let git_dir = crate::git::store_git_dir(root).ok();
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok();
     let rendered = crate::turn::render(&turn, &|row: &str| {
         crate::turn::column(cache.files(), git_dir.as_deref(), &receipt, field, row)
     });
@@ -2488,7 +2498,9 @@ pub(crate) fn stored_derived(
     root: &Path,
     family: &str,
 ) -> Option<String> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     let branch = crate::lap_tree::record_key(root).ok()?;
     let claim = claim_of(stores, files, &git_dir, &branch);
     files
@@ -2530,11 +2542,13 @@ fn store_derived(
     family: &str,
     derived: &str,
 ) -> Result<()> {
-    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
-        UsageError::raise(
-            "record derive: not a git repository, so there is nothing to key on".to_owned(),
-        )
-    })?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .map_err(|_| {
+                UsageError::raise(
+                    "record derive: not a git repository, so there is nothing to key on".to_owned(),
+                )
+            })?;
     let Ok(branch) = crate::lap_tree::record_key(root) else {
         return Err(UsageError::raise(
             "record derive: HEAD resolves to no commit, so there is nothing to key the record on"
@@ -2632,11 +2646,13 @@ fn named_path(
     verb: &str,
     family: &str,
 ) -> Result<PathBuf> {
-    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
-        UsageError::raise(format!(
-            "{verb}: not a git repository, so there is nothing to key on"
-        ))
-    })?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .map_err(|_| {
+                UsageError::raise(format!(
+                    "{verb}: not a git repository, so there is nothing to key on"
+                ))
+            })?;
     let Ok(branch) = crate::lap_tree::record_key(root) else {
         return Err(UsageError::raise(format!(
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
@@ -2802,7 +2818,7 @@ pub(crate) fn hold_decide(
 ) -> Result<Option<batten_ambient::lock_wait::Held>> {
     use batten_ambient::lock_wait::{Mode, Taken};
 
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Ok(None);
     };
     let path = git_dir.join(DECIDE_LOCK);
@@ -3010,7 +3026,8 @@ pub fn run_keyed(
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let value = verdict_lines(input)?;
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)?;
     store(files, root, &keyed_path(&git_dir, &family, key), &value)?;
     Ok(ExitCode::Success)
 }
@@ -3051,7 +3068,7 @@ pub fn run_journal(
             "a record is one line; a multi-line append would fold back as several records",
         )));
     }
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let store_dir = journal_store(&git_dir, &family);
     let shard = crate::journal::shard_id(root);
     crate::journal::append_line(cache, &store_dir, &shard, record)?;
@@ -3078,7 +3095,8 @@ pub fn run_keyed_show(
     out: &mut dyn std::io::Write,
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)?;
     match files.source_text(&keyed_path(&git_dir, &family, key)) {
         Ok(value) => {
             writeln!(out, "hit")?;
@@ -3105,7 +3123,7 @@ pub fn run_journal_show(
     out: &mut dyn std::io::Write,
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let store_dir = journal_store(&git_dir, &family);
     match crate::journal::fold_lines(cache, &store_dir) {
         crate::journal::Fold::Nothing => writeln!(out, "nothing")?,
@@ -3413,7 +3431,12 @@ mod tests {
         let files = crate::fsio::files::Memory::default();
         let mut input = crate::input::Input::new(Some("engine x\n".to_owned()), None, None);
         run_keyed(&files, &root, &mut input, "fam", "k").unwrap();
-        let path = keyed_path(&crate::git::store_git_dir(&root).unwrap(), "fam", "k");
+        let path = keyed_path(
+            &crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap(),
+            "fam",
+            "k",
+        );
         assert_eq!(files.source_text(&path).unwrap(), "engine x\n");
         assert!(crate::fsio::files::Disk.source_text(&path).is_err());
     }

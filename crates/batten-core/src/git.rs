@@ -541,7 +541,7 @@ pub enum Placement {
 /// **gix's error is kept**, because `repo_root`'s untyped one cannot tell "in no
 /// repository" from "in one this cannot root", and only the first allows.
 #[must_use]
-pub fn placement(target: &Path, file: &str) -> Placement {
+pub fn placement(env: &batten_ambient::host::HostEnv, target: &Path, file: &str) -> Placement {
     let mut probe = target.to_path_buf();
     while !probe.exists() {
         if !probe.pop() {
@@ -554,7 +554,7 @@ pub fn placement(target: &Path, file: &str) -> Placement {
     if !probe.is_dir() {
         probe.pop();
     }
-    match gix::discover::upwards_opts(&probe, discovery(&ceiling_dirs())) {
+    match gix::discover::upwards_opts(&probe, discovery(&ceiling_dirs(env))) {
         Ok((found, _)) => {
             let (git_dir, worktree) = found.into_repository_and_work_tree_directories();
             crate::testing::refuse_fall_through(&probe, &git_dir);
@@ -799,7 +799,7 @@ pub fn repo_root(start: &Path) -> Result<PathBuf> {
 ///
 /// Returns a [`UsageError`] when `dir` is not a directory or not inside a git
 /// repository.
-pub fn common_dir(dir: &Path) -> Result<String> {
+pub fn common_dir(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<String> {
     if !dir.is_dir() {
         return Err(UsageError::raise(format!(
             "{} is not a directory",
@@ -814,7 +814,7 @@ pub fn common_dir(dir: &Path) -> Result<String> {
             .to_string_lossy()
             .into_owned());
     }
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     // Absolute, as `--path-format=absolute` asked for: the value is recorded as
     // store metadata, and a relative one would be read against whatever
     // directory the reader happens to be in.
@@ -837,11 +837,11 @@ pub fn common_dir(dir: &Path) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error only when `git` itself cannot run or emits non-UTF-8.
-pub fn remotes(dir: &Path) -> Result<Vec<(String, String)>> {
+pub fn remotes(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Vec<(String, String)>> {
     // No remotes configured is the normal empty case, and so is a directory this
     // cannot open — both were an empty list under the shell-out, where a
     // non-zero exit could not be told apart from one.
-    let Ok(repo) = open(dir) else {
+    let Ok(repo) = open(env, dir) else {
         return Ok(Vec::new());
     };
     let mut found: Vec<(String, String)> = Vec::new();
@@ -886,9 +886,9 @@ pub fn remotes(dir: &Path) -> Result<Vec<(String, String)>> {
 /// # Errors
 ///
 /// Returns an error only when `git` itself cannot run or emits non-UTF-8.
-pub fn root_commits(dir: &Path) -> Result<Vec<String>> {
+pub fn root_commits(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Vec<String>> {
     // An unborn HEAD with no refs at all: no commits to list, not a failure.
-    let Ok(repo) = open(dir) else {
+    let Ok(repo) = open(env, dir) else {
         return Ok(Vec::new());
     };
     let Ok(references) = repo.references() else {
@@ -1118,8 +1118,8 @@ fn write_roots(path: &Path, cache_key: &str, held: &RootsEntry) {
 ///
 /// Returns a [`UsageError`] (→ exit `1`) when `dir` is not inside a repository
 /// this binary can open.
-fn open(dir: &Path) -> Result<gix::Repository> {
-    open_upwards(dir, ceiling_dirs())
+fn open(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
+    open_upwards(dir, ceiling_dirs(env))
 }
 
 /// `GIT_CEILING_DIRECTORIES`, as discovery ceilings.
@@ -1141,11 +1141,16 @@ fn open(dir: &Path) -> Result<gix::Repository> {
 /// checkout, and a walk out of it found whatever repository happened to enclose
 /// the state root: the pin record of a checkout the sweep never read (#1276). A
 /// repository inside the root (a lap's worktree) is still found below it.
-fn ceiling_dirs() -> Vec<PathBuf> {
-    let mut ceilings: Vec<PathBuf> = batten_ambient::host::var("GIT_CEILING_DIRECTORIES")
+///
+/// **READ FROM THE ENVIRONMENT HANDED IN** (CLOUD-2904 AU30): the run's, so an
+/// in-process run fencing its own walk is fenced by its own ceiling, and its
+/// state root is the one it states.
+fn ceiling_dirs(env: &batten_ambient::host::HostEnv) -> Vec<PathBuf> {
+    let mut ceilings: Vec<PathBuf> = env
+        .var("GIT_CEILING_DIRECTORIES")
         .map(std::ffi::OsString::from)
         .map_or_default(|raw| std::env::split_paths(&raw).collect());
-    if let Ok(root) = crate::state::state_root() {
+    if let Ok(root) = crate::state::state_root_in(env) {
         ceilings.push(root);
     }
     ceilings
@@ -1606,8 +1611,8 @@ pub fn walker(root: &Path) -> ignore::WalkBuilder {
 /// # Errors
 ///
 /// An I/O failure while walking propagates as an internal error (→ exit `3`).
-pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
-    tree_files_on(root, &batten_ambient::clock::Clock::host())
+pub fn tree_files(env: &batten_ambient::host::HostEnv, root: &Path) -> anyhow::Result<Vec<String>> {
+    tree_files_on(env, root, &batten_ambient::clock::Clock::host())
 }
 
 /// [`tree_files`], its walk memo judged settled against `clock` (AU30): the
@@ -1618,6 +1623,7 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
 ///
 /// An I/O failure while walking propagates as an internal error (→ exit `3`).
 pub fn tree_files_on(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     clock: &batten_ambient::clock::Clock,
 ) -> anyhow::Result<Vec<String>> {
@@ -1630,9 +1636,9 @@ pub fn tree_files_on(
     // in git's listing; the 7 more it holds are symlinks, which this drops as
     // the walk does. Prior art: Bazel and Shake key a listing explicitly; hk
     // and pre-commit take their file sets from git.
-    if lap_owner(root).is_some()
-        && let Some(files) = index_files(root)
-        && let Some(prefix) = workdir_prefix(root)
+    if lap_owner(env, root).is_some()
+        && let Some(files) = index_files(env, root)
+        && let Some(prefix) = workdir_prefix(env, root)
     {
         // RELATIVE TO `root`, AS THE WALK IS (#1276): the index lists the
         // whole worktree from its top, so a `root` below it got every file
@@ -1772,11 +1778,12 @@ pub fn tree_files_on(
 ///
 /// A listing or read the seam refuses, as an internal error (→ exit `3`).
 pub fn tree_files_in(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> anyhow::Result<Vec<String>> {
     if files.is_host() {
-        return tree_files(root);
+        return tree_files(env, root);
     }
     let mut found = Vec::new();
     seam_walk(files, root, root, &mut Vec::new(), &mut found)?;
@@ -2091,7 +2098,7 @@ impl Opens {
 /// Returns a [`UsageError`] (→ exit `1`) when `dir` is not inside a repository
 /// this binary can open.
 fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
-    let isolated = open(dir)?;
+    let isolated = open(env, dir)?;
     let refused = || UsageError::raise(format!("{} is not a git repository", dir.display()));
     // A SCOPED `HOME` NAMES THE USER SCOPE (CLOUD-2904): gix reads `$HOME` from
     // the process, which an in-process caller cannot set, so the user files are
@@ -2186,8 +2193,13 @@ fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gi
 /// policy verdict. The non-UTF-8 case is exit `1` rather than the internal `3`
 /// it used to be: §7 routes unreadable *config* to `1`, and `epoch.rs` already
 /// cites this function as the precedent for that.
-pub fn show(dir: &Path, reference: &str, path: &str) -> Result<String> {
-    match read_at(dir, reference, path)? {
+pub fn show(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    reference: &str,
+    path: &str,
+) -> Result<String> {
+    match read_at(env, dir, reference, path)? {
         BaseBlob::Found { text, .. } => Ok(text),
         BaseBlob::RefUnreachable { reference } => Err(UsageError::raise(format!(
             "cannot resolve {reference} in this repository"
@@ -2243,14 +2255,19 @@ pub enum BaseBlob {
 /// not a tree, when the object at `path` is not a file, or when its bytes are
 /// not UTF-8. The two states a caller can act on come back as [`BaseBlob`]
 /// variants instead.
-pub fn read_at(dir: &Path, reference: &str, path: &str) -> Result<BaseBlob> {
+pub fn read_at(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    reference: &str,
+    path: &str,
+) -> Result<BaseBlob> {
     if !dir.is_dir() {
         return Err(UsageError::raise(format!(
             "{} is not a directory",
             dir.display()
         )));
     }
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
 
     // State one: the revspec does not resolve here. gix's error is
     // version-dependent prose in the same way git's stderr was, so it never
@@ -2346,14 +2363,19 @@ pub fn unified_hunks(before: &str, after: &str) -> std::io::Result<String> {
 /// Returns a [`UsageError`] (→ exit `1`) when the ref does not resolve, the
 /// path is absent at that ref, or the object there is not a directory — bad
 /// input naming config this binary cannot honour, never a policy verdict.
-pub fn list_tree(dir: &Path, reference: &str, directory: &str) -> Result<Vec<String>> {
+pub fn list_tree(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    reference: &str,
+    directory: &str,
+) -> Result<Vec<String>> {
     if !dir.is_dir() {
         return Err(UsageError::raise(format!(
             "{} is not a directory",
             dir.display()
         )));
     }
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let resolved = repository
         .rev_parse_single(reference)
         .map_err(|_| UsageError::raise(format!("cannot resolve {reference} in this repository")))?;
@@ -2510,7 +2532,11 @@ pub fn blob_id_of(bytes: &[u8]) -> Option<String> {
 /// # Errors
 ///
 /// Failing to run `git` at all is an internal error (exit `3`).
-pub fn resolve_ref(dir: &Path, name: &str) -> Result<Option<String>> {
+pub fn resolve_ref(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    name: &str,
+) -> Result<Option<String>> {
     // A FULL REF NAME OFF THE FILES (CLOUD-3126); any other revision spec — a
     // short name, `HEAD~1`, an id prefix — and a ref the files do not settle
     // go through the open's `rev_parse`, as before.
@@ -2534,7 +2560,7 @@ pub fn resolve_ref(dir: &Path, name: &str) -> Result<Option<String>> {
     // safe answer. `rev-parse` also has no file-writing option, so there is no
     // `show`-shaped write here (CLOUD-718). The token makes that hold by
     // construction instead of by two other functions' behaviour.
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     // `--end-of-options` has nothing to be carried on: `name` is an argument to
     // a resolver, never a token on a command line, so an option-shaped value is
     // a ref that does not resolve rather than a flag. That is the difference
@@ -2649,7 +2675,7 @@ fn working_tree_changes(
     dir: &Path,
     want: Changes,
 ) -> Result<BTreeSet<String>> {
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     // THIS CHECKOUT'S OWN WORKDIR, never [`repo_root`]. That helper answers with
     // the COMMON dir's parent on purpose (CLOUD-164), so every linked worktree
     // resolves to ONE store — which is right for a store path and wrong for
@@ -2783,7 +2809,7 @@ fn working_tree_changes(
     // Untracked: the crate's one tree walker, so "ignored" means here exactly
     // what it means to every rule that reads the tree.
     if want != Changes::Staged {
-        for path in tree_files(&root)? {
+        for path in tree_files(env, &root)? {
             // `.git` IS NOT TREE CONTENT, and in a LINKED WORKTREE it is a
             // regular FILE rather than the directory every walker skips by
             // name. Measured: a `git worktree add` checkout reported exactly one
@@ -2827,8 +2853,8 @@ fn working_tree_changes(
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository. Every
 /// caller reads that as could-not-look and allows, so a tree this cannot
 /// enumerate is never refused on the strength of a count nobody took.
-pub fn tracked_paths(dir: &Path) -> Result<BTreeSet<String>> {
-    let repo = open(dir)?;
+pub fn tracked_paths(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<BTreeSet<String>> {
+    let repo = open(env, dir)?;
     // The INDEX is what `ls-files` printed, so this is the same membership test
     // rather than a similar one — which CLOUD-312's differential obligation
     // needs, since a different test would diverge on exactly the paths a
@@ -2858,7 +2884,7 @@ pub fn tracked_paths(dir: &Path) -> Result<BTreeSet<String>> {
 /// # Errors
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository.
-pub fn current_branch(dir: &Path) -> Result<Option<String>> {
+pub fn current_branch(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Option<String>> {
     // `HEAD` OFF ITS FILE (CLOUD-3126): a `refs/heads/` link is the branch, an
     // unborn one included, as `head()` names it; a bare object id is detached.
     // Anything else opens, as before.
@@ -2873,7 +2899,7 @@ pub fn current_branch(dir: &Path) -> Result<Option<String>> {
             return Ok(None);
         }
     }
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let head = repo.head().map_err(|_| {
         UsageError::raise(
             "cannot resolve HEAD; this is not a git repository, or it has no commits".to_owned(),
@@ -2898,11 +2924,11 @@ pub fn current_branch(dir: &Path) -> Result<Option<String>> {
 /// # Errors
 ///
 /// A usage error when `dir` is not inside a repository or has no commits.
-pub fn record_key(dir: &Path) -> Result<String> {
-    if let Some(branch) = current_branch(dir)? {
+pub fn record_key(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<String> {
+    if let Some(branch) = current_branch(env, dir)? {
         return Ok(branch);
     }
-    let head = head_commit(dir)?;
+    let head = head_commit(env, dir)?;
     Ok(format!("detached-{}", &head[..head.len().min(12)]))
 }
 
@@ -2927,11 +2953,11 @@ pub fn record_key(dir: &Path) -> Result<String> {
 /// any repository — so it is read as the conservative `true`: unable to
 /// establish that history is complete is not the same as establishing that it
 /// is.
-pub fn is_shallow(dir: &Path) -> Result<bool> {
+pub fn is_shallow(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<bool> {
     // A directory this cannot open is read as the conservative `true`, matching
     // what an unreadable answer meant before: unable to establish that history
     // is complete is not the same as establishing that it is.
-    let Ok(repo) = open(dir) else {
+    let Ok(repo) = open(env, dir) else {
         return Ok(true);
     };
     // gix 0.90 answers a `Result`: an unreadable shallow file is the same
@@ -2948,8 +2974,9 @@ pub fn is_shallow(dir: &Path) -> Result<bool> {
 ///
 /// `dir` will not open as a repository, or its shallow file's path will not
 /// resolve.
-pub fn shallow(dir: &Path) -> Result<bool> {
-    let repo = open(dir).map_err(|error| anyhow::anyhow!("open {}: {error:#}", dir.display()))?;
+pub fn shallow(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<bool> {
+    let repo =
+        open(env, dir).map_err(|error| anyhow::anyhow!("open {}: {error:#}", dir.display()))?;
     repo.is_shallow()
         .map_err(|error| anyhow::anyhow!("read the shallow file of {}: {error}", dir.display()))
 }
@@ -2972,11 +2999,15 @@ pub fn shallow(dir: &Path) -> Result<bool> {
 ///
 /// Raises when `git` cannot be run at all, or its output is not UTF-8 — only the
 /// verdict is optional, never the mechanism.
-pub fn log_messages(dir: &Path, base: &str) -> Result<Option<String>> {
+pub fn log_messages(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base: &str,
+) -> Result<Option<String>> {
     // A `base` this cannot resolve is COULD NOT LOOK, and the mediated call it
     // gates allows — the same fail-open posture the shell-out's non-zero exit
     // carried, now spelled as a value rather than as an exit status.
-    let Ok(repo) = open(dir) else {
+    let Ok(repo) = open(env, dir) else {
         return Ok(None);
     };
     let (Ok(base_id), Ok(head_id)) = (repo.rev_parse_single(base), repo.head_id()) else {
@@ -3011,8 +3042,13 @@ pub fn log_messages(dir: &Path, base: &str) -> Result<Option<String>> {
 /// # Errors
 ///
 /// Never in practice: every failure here is could-not-look.
-pub fn messages_hiding(dir: &Path, head: &str, hidden: &[&str]) -> Result<Option<Vec<String>>> {
-    let Ok(repo) = open(dir) else {
+pub fn messages_hiding(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    head: &str,
+    hidden: &[&str],
+) -> Result<Option<Vec<String>>> {
+    let Ok(repo) = open(env, dir) else {
         return Ok(None);
     };
     let Ok(head_id) = repo.rev_parse_single(head) else {
@@ -3052,8 +3088,12 @@ pub type Identities = (String, String, String, String);
 /// # Errors
 ///
 /// None today; the `Result` matches [`log_messages`] for one call shape.
-pub fn log_identities(dir: &Path, base: &str) -> Result<Option<Vec<Identities>>> {
-    let Ok(repo) = open(dir) else {
+pub fn log_identities(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base: &str,
+) -> Result<Option<Vec<Identities>>> {
+    let Ok(repo) = open(env, dir) else {
         return Ok(None);
     };
     let (Ok(base_id), Ok(head_id)) = (repo.rev_parse_single(base), repo.head_id()) else {
@@ -3106,8 +3146,12 @@ pub fn log_identities(dir: &Path, base: &str) -> Result<Option<Vec<Identities>>>
 /// which is the direction the paragraph above warns about. The retired
 /// `git log ... || true` swallowed the same failure; the port refuses it.
 #[must_use]
-pub fn messages_reachable_from(dir: &Path, tip: &str) -> Option<String> {
-    let repo = open(dir).ok()?;
+pub fn messages_reachable_from(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    tip: &str,
+) -> Option<String> {
+    let repo = open(env, dir).ok()?;
     let tip_id = repo.rev_parse_single(tip).ok()?;
     let walk = repo.rev_walk([tip_id.detach()]).all().ok()?;
     let mut messages = String::new();
@@ -3153,8 +3197,13 @@ fn peeled(repo: &gix::Repository, rev: &str) -> Option<gix::ObjectId> {
 /// A [`UsageError`] (exit `1`) when the repository cannot be opened, a tip or a
 /// hidden rev does not resolve, or a commit on the walk cannot be read — could
 /// not look, never an empty history standing in for one nobody read.
-pub fn messages_reachable(dir: &Path, tips: &[String], hidden: &[String]) -> Result<String> {
-    let repo = open(dir)?;
+pub fn messages_reachable(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    tips: &[String],
+    hidden: &[String],
+) -> Result<String> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not walk the commit history".to_owned());
     let mut from = Vec::new();
     for tip in tips {
@@ -3195,11 +3244,12 @@ pub fn messages_reachable(dir: &Path, tips: &[String], hidden: &[String]) -> Res
 /// As [`messages_reachable`]: could not look, never an empty range standing in
 /// for one nobody walked.
 pub fn commits_reachable(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     tips: &[String],
     hidden: &[String],
 ) -> Result<BTreeSet<String>> {
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not walk the commit history".to_owned());
     let resolve = |rev: &String| peeled(&repo, rev).ok_or_else(refused);
     let from = tips.iter().map(resolve).collect::<Result<Vec<_>>>()?;
@@ -3241,13 +3291,18 @@ pub fn commits_reachable(
 ///
 /// A [`UsageError`] when the repository cannot be opened, `refs/tags/<tag>`
 /// does not name a commit, or the graph walk fails — could not look.
-pub fn previous_tag(dir: &Path, tag: &str, pattern: &str) -> Result<Option<String>> {
+pub fn previous_tag(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    tag: &str,
+    pattern: &str,
+) -> Result<Option<String>> {
     // A tag that is not itself a RELEASE under the glob has no release
     // predecessor to range from (CLOUD-2906): `v2` is not semver.
     if !batten_base::version::is_release_under(tag, pattern) {
         return Ok(None);
     }
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise(format!("could not describe the tag before {tag}"));
     let id = repo
         .rev_parse_single(format!("refs/tags/{tag}^{{commit}}").as_str())
@@ -3314,8 +3369,11 @@ fn release_tags(
 /// # Errors
 ///
 /// A [`UsageError`] when the repository or its references cannot be read.
-pub fn newest_version_tag(dir: &Path) -> Result<Option<String>> {
-    let repo = open(dir)?;
+pub fn newest_version_tag(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+) -> Result<Option<String>> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not list this repository's tags".to_owned());
     let references = repo.references().map_err(|_| refused())?;
     let tags = references.tags().map_err(|_| refused())?;
@@ -3373,8 +3431,12 @@ pub struct CommitRecord {
 /// Raises a [`UsageError`] (exit `1`) when the commit cannot be read, or when
 /// its record does not carry all four fields — "could not look", never a
 /// verdict built out of blanks.
-pub fn commit_record(dir: &Path, commit: &str) -> Result<CommitRecord> {
-    let repo = open(dir)?;
+pub fn commit_record(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    commit: &str,
+) -> Result<CommitRecord> {
+    let repo = open(env, dir)?;
     let refusal = || UsageError::raise("could not read a commit in the range".to_owned());
     let object = repo
         .rev_parse_single(commit)
@@ -3415,8 +3477,13 @@ pub fn commit_record(dir: &Path, commit: &str) -> Result<CommitRecord> {
 /// # Errors
 ///
 /// When the repository cannot be opened or `from` does not resolve.
-pub fn first_parents(dir: &Path, from: &str, limit: usize) -> Result<Vec<String>> {
-    let repo = open(dir)?;
+pub fn first_parents(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    from: &str,
+    limit: usize,
+) -> Result<Vec<String>> {
+    let repo = open(env, dir)?;
     let mut id = repo
         .rev_parse_single(from)
         .map_err(|_| UsageError::raise(format!("{from:?} does not resolve")))?
@@ -3450,7 +3517,12 @@ pub fn first_parents(dir: &Path, from: &str, limit: usize) -> Result<Vec<String>
 ///
 /// Raises a [`UsageError`] (exit `1`) when the range does not resolve — "could
 /// not look", never a clean pass over commits nobody read.
-pub fn commits_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+pub fn commits_in_range(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>> {
     // ONE WALK PER (REPOSITORY, BASE, HEAD) PER PROCESS (S5, the N+1 gate): a
     // lap asks this once per step with the same pair, and the walk was 57% of
     // F1's 59 s over 79 steps. Keyed by the resolved commit ids, which are
@@ -3459,7 +3531,7 @@ pub fn commits_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<String
     // PROCESS-WIDE: a pure walk keyed by two content-hashed commit ids, which fix the history between them; any run asking with them is owed this range
     static RANGES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Key, Vec<String>>>> =
         std::sync::OnceLock::new();
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not resolve the commit range".to_owned());
     let (base_id, head_id) = (
         repo.rev_parse_single(base).map_err(|_| refused())?,
@@ -3537,8 +3609,12 @@ fn walk_range(
 /// A target that will not resolve, or a directory that is not a repository. Both
 /// are could-not-look at the boundary rather than a refusal: a gate that denies
 /// because it could not run its own query is the wall this class must not be.
-pub fn unpushed_in_range(dir: &Path, target: &str) -> Result<Vec<String>> {
-    let repo = open(dir)?;
+pub fn unpushed_in_range(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    target: &str,
+) -> Result<Vec<String>> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not resolve the reset target".to_owned());
     let target_id = repo.rev_parse_single(target).map_err(|_| refused())?;
     unreachable_from_remotes(&repo, vec![target_id.detach()])
@@ -3555,8 +3631,8 @@ pub fn unpushed_in_range(dir: &Path, target: &str) -> Result<Vec<String>> {
 /// `None` when it could not look — no repository, an unresolvable `HEAD`, a walk
 /// that failed. The caller decides which direction that reads.
 #[must_use]
-pub fn head_on_a_remote(dir: &Path) -> Option<bool> {
-    let repo = open(dir).ok()?;
+pub fn head_on_a_remote(env: &batten_ambient::host::HostEnv, dir: &Path) -> Option<bool> {
+    let repo = open(env, dir).ok()?;
     unreachable_from_remotes(&repo, Vec::new())
         .ok()
         .map(|unpushed| unpushed.is_empty())
@@ -3615,8 +3691,8 @@ fn unreachable_from_remotes(
 /// # Errors
 ///
 /// A directory that is not a repository, or one discovery cannot reach.
-pub fn open_for_write(dir: &Path) -> Result<gix::Repository> {
-    let repo = open_fresh(dir)?;
+pub fn open_for_write(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
+    let repo = open_fresh(env, dir)?;
     spend_scope();
     Ok(repo)
 }
@@ -3631,8 +3707,8 @@ pub fn open_for_write(dir: &Path) -> Result<gix::Repository> {
 /// # Errors
 ///
 /// A directory that is not a repository, or one discovery cannot reach.
-pub fn open_fresh(dir: &Path) -> Result<gix::Repository> {
-    open_isolated(dir, ceiling_dirs(), false)
+pub fn open_fresh(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
+    open_isolated(dir, ceiling_dirs(env), false)
 }
 
 /// Spend the hook call's memo for a write that opened its own handle rather than
@@ -3653,9 +3729,13 @@ pub fn spend_scope() {
     clippy::expect_used,
     reason = "a test fixture that is not a repository is a broken test"
 )]
-pub fn memo_after(dir: &Path, act: impl FnOnce(&Path)) -> Option<usize> {
+pub fn memo_after(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    act: impl FnOnce(&Path),
+) -> Option<usize> {
     let _scope = open_scope();
-    open(dir).expect("a repository");
+    open(env, dir).expect("a repository");
     assert_eq!(
         with_opens(|opens| opens.0.len()),
         Some(1),
@@ -3698,8 +3778,8 @@ pub const fn utc_at(seconds: i64) -> gix::date::Time {
 /// which errs toward asking the remote for something already held — a wasted
 /// round trip, never a missing object.
 #[must_use]
-pub fn has_object(dir: &Path, id: &str) -> bool {
-    let Ok(repo) = open(dir) else {
+pub fn has_object(env: &batten_ambient::host::HostEnv, dir: &Path, id: &str) -> bool {
+    let Ok(repo) = open(env, dir) else {
         return false;
     };
     let Ok(id) = gix::ObjectId::from_hex(id.as_bytes()) else {
@@ -3718,8 +3798,12 @@ pub fn has_object(dir: &Path, id: &str) -> bool {
 /// an empty list — a negotiation with no `have` lines is correct and merely
 /// expensive, which is the right direction for a helper that cannot look.
 #[must_use]
-pub fn recent_commits(dir: &Path, window: usize) -> Vec<String> {
-    let Ok(repo) = open(dir) else {
+pub fn recent_commits(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    window: usize,
+) -> Vec<String> {
+    let Ok(repo) = open(env, dir) else {
         return Vec::new();
     };
     // Every local tip, not just HEAD: a lap's branch and the trunk it is landing
@@ -3792,8 +3876,13 @@ pub struct RawObject {
 /// odb cannot produce. **A missing object is an error rather than a silent
 /// omission** — a pack quietly short one blob is a push the server rejects with a
 /// message about the wrong thing.
-pub fn objects_to_send(dir: &Path, base: Option<&str>, head: &str) -> Result<Vec<RawObject>> {
-    let repo = open(dir)?;
+pub fn objects_to_send(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base: Option<&str>,
+    head: &str,
+) -> Result<Vec<RawObject>> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not resolve the push range".to_owned());
     let head_id = repo.rev_parse_single(head).map_err(|_| refused())?;
     // `None` is a ref the remote does not have yet, and it is a real state rather
@@ -3905,9 +3994,14 @@ fn collect_tree(
 ///
 /// A `source` that will not open, a `tip` that is not an object id, or an object
 /// `source` cannot produce: a remote short one object has not answered the fetch.
-pub fn objects_missing(source: &Path, local: &Path, tip: &str) -> Result<Vec<RawObject>> {
-    let repo = open_fresh(source)?;
-    let held = open(local).ok();
+pub fn objects_missing(
+    env: &batten_ambient::host::HostEnv,
+    source: &Path,
+    local: &Path,
+    tip: &str,
+) -> Result<Vec<RawObject>> {
+    let repo = open_fresh(env, source)?;
+    let held = open(env, local).ok();
     let tip = gix::ObjectId::from_hex(tip.as_bytes())
         .map_err(|err| anyhow::anyhow!("git: {tip} is not an object id: {err}"))?;
     let mut seen = std::collections::BTreeSet::new();
@@ -4021,9 +4115,14 @@ pub fn config_value(
 /// # Errors
 ///
 /// Raises a [`UsageError`] (exit `1`) when the write fails.
-pub fn set_config_local(dir: &Path, key: &str, value: &str) -> Result<()> {
+pub fn set_config_local(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    key: &str,
+    value: &str,
+) -> Result<()> {
     // A WRITE, so opened as one (CLOUD-2526): fresh, and spending the memo.
-    let repo = open_for_write(dir)?;
+    let repo = open_for_write(env, dir)?;
     let refusal = || UsageError::raise("could not write the repo-local config value".to_owned());
     // `user.name`, or `remote.origin.url` — section, an optional subsection, and
     // the key. The shell-out handed git one dotted string and let it do this
@@ -4114,7 +4213,7 @@ pub fn stamped_identity(
 /// [`git_dir`], or `None` where `dir` is in no repository, building no error
 /// ([`found_isolated`]): for a caller that would discard one.
 #[must_use]
-pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
+pub fn found_git_dir(env: &batten_ambient::host::HostEnv, dir: &Path) -> Option<PathBuf> {
     if let Some(own) = git_dir_off_files(dir) {
         return Some(own);
     }
@@ -4122,7 +4221,7 @@ pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
     // parses the repository's config to produce it — ~2M Ir of a one-row
     // decision, every process. The walk is the one `found_isolated` takes,
     // ceilings and the fall-through refusal included.
-    let ceilings = resolved_ceilings(ceiling_dirs());
+    let ceilings = resolved_ceilings(ceiling_dirs(env));
     let start = absolute_start(dir);
     let start = start.as_deref().unwrap_or(dir);
     let (found, _trust) = gix::discover::upwards_opts(start, discovery(&ceilings)).ok()?;
@@ -4272,11 +4371,11 @@ fn ref_off_files(own: &Path, name: &str) -> Option<String> {
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository —
 /// "could not look", never an answer about a repository that is not there.
-pub fn git_dir(dir: &Path) -> Result<PathBuf> {
+pub fn git_dir(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<PathBuf> {
     if let Some(own) = git_dir_off_files(dir) {
         return Ok(own);
     }
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     // PER-WORKTREE, which is the whole reason this and `common_dir` both exist:
     // `git_dir()` is the linked worktree's own directory where `common_dir()` is
     // the shared one, and a receipt keyed through the wrong one answers about a
@@ -4303,8 +4402,8 @@ pub fn git_dir(dir: &Path) -> Result<PathBuf> {
 /// the output is not a number — the second cannot happen with `--count` and is
 /// therefore refused rather than defaulted, since it would mean git answered a
 /// different question.
-pub fn commit_count(dir: &Path, range: &str) -> Result<usize> {
-    let repo = open(dir)?;
+pub fn commit_count(env: &batten_ambient::host::HostEnv, dir: &Path, range: &str) -> Result<usize> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("the commit range cannot be counted".to_owned());
     let (exclude, include) = match range.split_once("..") {
         Some((from, to)) => (Some(from), to),
@@ -4360,8 +4459,13 @@ pub struct CommitSubject {
 /// that carries no space is refused rather than read as a subject-less commit:
 /// `%H %s` cannot produce one, so seeing one means the walk answered something
 /// other than the question asked.
-pub fn subjects_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<CommitSubject>> {
-    let repo = open(dir)?;
+pub fn subjects_in_range(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Vec<CommitSubject>> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not resolve the commit range".to_owned());
     let (base_id, head_id) = (
         repo.rev_parse_single(base).map_err(|_| refused())?,
@@ -4536,9 +4640,15 @@ impl Ignores {
 /// A repository that will not open, an odb that refuses an object, or a ref the
 /// backend will not move. A note that did not land is one a later read will not
 /// find, so every failure is an error rather than a skip.
-pub fn append_note(dir: &Path, name: &str, commit: &str, body: &str) -> Result<()> {
+pub fn append_note(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    name: &str,
+    commit: &str,
+    body: &str,
+) -> Result<()> {
     // A write: never a hook call's remembered handle (CLOUD-2433).
-    let repo = open_for_write(dir)?;
+    let repo = open_for_write(env, dir)?;
     let reference = format!("refs/notes/{name}");
     // Parsed for its REFUSAL rather than its value: a caller handing this a
     // branch name or a short sha would otherwise write a note under a tree entry
@@ -4638,12 +4748,12 @@ pub fn append_note(dir: &Path, name: &str, commit: &str, body: &str) -> Result<(
 ///
 /// A usage error when `dir` is not inside a git repository, or when the
 /// repository carries no commit for `HEAD` to name.
-pub fn head_commit(dir: &Path) -> Result<String> {
+pub fn head_commit(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<String> {
     // OFF THE FILES WHERE THEY SETTLE IT (CLOUD-3126): 19 of a lap's opens.
     if let Some(id) = git_dir_off_files(dir).and_then(|own| ref_off_files(&own, "HEAD")) {
         return Ok(id);
     }
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let refusal = || {
         UsageError::raise(
             "cannot resolve HEAD; this is not a git repository, or it has no commits".to_owned(),
@@ -4668,8 +4778,8 @@ pub fn head_commit(dir: &Path) -> Result<String> {
 /// # Errors
 ///
 /// Raises a [`UsageError`] (exit `1`) when `dir` is not inside a repository.
-pub fn refs(dir: &Path) -> Result<Vec<String>> {
-    let repo = open(dir)?;
+pub fn refs(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Vec<String>> {
+    let repo = open(env, dir)?;
     let refusal = || UsageError::raise("cannot list refs; this is not a git repository".to_owned());
     let references = repo.references().map_err(|_| refusal())?;
     // REF EXISTENCE, never reachability: these consumers land by rebase and
@@ -4709,8 +4819,8 @@ pub fn refs(dir: &Path) -> Result<Vec<String>> {
 /// # Errors
 ///
 /// Internal only — no upstream is `None`, not a failure.
-pub fn upstream_of_head(dir: &Path) -> Result<Option<String>> {
-    let Ok(repo) = open(dir) else {
+pub fn upstream_of_head(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Option<String>> {
+    let Ok(repo) = open(env, dir) else {
         return Ok(None);
     };
     // The `--end-of-options` trap this function's doc records is GONE with the
@@ -4768,9 +4878,15 @@ pub fn upstream_of_head(dir: &Path) -> Result<Option<String>> {
 /// pass. A ratchet that cannot see its baseline has not established that the
 /// count held, and reporting zero would read as "nothing was deleted" having
 /// looked at nothing.
-pub fn count_at_rev(dir: &Path, rev: &str, glob: &str, pattern: &str) -> Result<usize> {
+pub fn count_at_rev(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    rev: &str,
+    glob: &str,
+    pattern: &str,
+) -> Result<usize> {
     let mut total = 0;
-    for_each_blob_at_rev(dir, rev, glob, |_, text| {
+    for_each_blob_at_rev(env, dir, rev, glob, |_, text| {
         total += text.matches(pattern).count();
     })?;
     Ok(total)
@@ -4795,11 +4911,12 @@ pub fn count_at_rev(dir: &Path, rev: &str, glob: &str, pattern: &str) -> Result<
 /// [`count_at_rev`] — a lookup that could not see the baseline must not answer
 /// "absent", which is the admitting direction.
 pub fn paths_present_at_rev(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     rev: &str,
     paths: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let unresolved = || {
         UsageError::raise(format!(
             "ratchet base {rev:?} does not resolve to a tree in this repository"
@@ -4846,12 +4963,13 @@ pub fn paths_present_at_rev(
 /// reason [`count_at_rev`] gives: a baseline that could not be read is never a
 /// pass.
 pub fn for_each_blob_at_rev(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     rev: &str,
     glob: &str,
     mut visit: impl FnMut(&str, &str),
 ) -> Result<()> {
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     walk_blob_ids(&repository, rev, glob, |path, id| {
         // A read that fails is treated as an empty file rather than aborting,
         // for the same reason non-UTF-8 content is: an unrelated asset must not
@@ -4994,12 +5112,13 @@ pub struct CommitWrite {
 /// cannot be walked — "could not look", never a clean pass over commits nobody
 /// read.
 pub fn writes_in_range(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     base: &str,
     head: &str,
     globs: &[String],
 ) -> Result<Vec<CommitWrite>> {
-    writes_in_range_except(dir, base, head, globs, &BTreeSet::new())
+    writes_in_range_except(env, dir, base, head, globs, &BTreeSet::new())
 }
 
 /// [`writes_in_range`] over every commit but those `skipped` names by full id:
@@ -5009,13 +5128,14 @@ pub fn writes_in_range(
 ///
 /// As [`writes_in_range`].
 pub fn writes_in_range_except(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     base: &str,
     head: &str,
     globs: &[String],
     skipped: &BTreeSet<String>,
 ) -> Result<Vec<CommitWrite>> {
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not resolve the commit range".to_owned());
     let (base_id, head_id) = (
         repo.rev_parse_single(base).map_err(|_| refused())?,
@@ -5110,6 +5230,7 @@ pub struct ReceiptFacts {
 /// With `after`, the commits in `base..after` are not read: they are hidden
 /// from the walk and returned only as a count beside the facts.
 pub fn receipt_facts_in_range(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     base: &str,
     head: &str,
@@ -5117,7 +5238,7 @@ pub fn receipt_facts_in_range(
     after: Option<&str>,
 ) -> Result<(Vec<ReceiptFacts>, usize)> {
     use gix_diff::tree::recorder::Change as Recorded;
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise("could not resolve the commit range".to_owned());
     let (base_id, head_id) = (
         repo.rev_parse_single(base).map_err(|_| refused())?,
@@ -5415,8 +5536,13 @@ pub fn without_comments(path: &str, text: &str) -> String {
 /// when the traversal selected **nothing**. An empty destination is the vacuous
 /// shape: a doc build over it would fail with a message about a missing
 /// manifest, which is a true statement about the wrong question.
-pub fn materialize_rev(dir: &Path, rev: &str, dest: &Path) -> Result<()> {
-    let repository = open(dir)?;
+pub fn materialize_rev(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    rev: &str,
+    dest: &Path,
+) -> Result<()> {
+    let repository = open(env, dir)?;
 
     // COLLECTED FIRST, because the visitor is `FnMut` and writing inside it
     // would make every filesystem error a value the traversal cannot carry out.
@@ -5496,13 +5622,17 @@ pub fn pair_moves<'a>(
 /// # Errors
 ///
 /// `dir` is not a repository, or `rev` does not resolve.
-pub fn moves_since(dir: &Path, rev: &str) -> Result<BTreeMap<String, String>> {
-    let repository = open(dir)?;
+pub fn moves_since(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    rev: &str,
+) -> Result<BTreeMap<String, String>> {
+    let repository = open(env, dir)?;
     let mut at_base: BTreeSet<String> = BTreeSet::new();
     walk_blob_ids(&repository, rev, "**", |path, _| {
         at_base.insert(path.to_owned());
     })?;
-    let now = tracked_paths(dir)?;
+    let now = tracked_paths(env, dir)?;
     Ok(pair_moves(
         at_base.difference(&now),
         now.difference(&at_base),
@@ -5563,12 +5693,13 @@ pub fn unmoved(path: &str, moves: &BTreeMap<String, String>) -> String {
 ///
 /// Raises only when the repository cannot be opened at all.
 pub fn base_delta(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     base: &str,
     globs: &[String],
     wants_patch_id: bool,
 ) -> Result<Option<BaseDelta>> {
-    base_delta_within(dir, base, globs, wants_patch_id, None)
+    base_delta_within(env, dir, base, globs, wants_patch_id, None)
 }
 
 /// [`base_delta`] over a CHANGE-SET: only the paths in `within` are read, hashed
@@ -5590,13 +5721,14 @@ pub fn base_delta(
 ///
 /// As [`base_delta`].
 pub fn base_delta_within(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     base: &str,
     globs: &[String],
     wants_patch_id: bool,
     within: Option<&BTreeSet<String>>,
 ) -> Result<Option<BaseDelta>> {
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let hash = repository.object_hash();
 
     // IDS, NOT TEXT, and that is the whole cost of this function (CLOUD-1051).
@@ -5643,7 +5775,7 @@ pub fn base_delta_within(
 
     let mut delta = BaseDelta::default();
     let mut present: BTreeSet<String> = BTreeSet::new();
-    for path in tree_files(dir)? {
+    for path in tree_files(env, dir)? {
         if !selects(&path) {
             continue;
         }
@@ -5752,7 +5884,7 @@ pub fn base_delta_within(
     // any `delta_sources`, which is most of them. Ungated it charged the whole
     // tree for a field one module reads.
     if wants_patch_id {
-        delta.patch_id = branch_patch_id(dir, base).ok().flatten();
+        delta.patch_id = branch_patch_id(env, dir, base).ok().flatten();
     }
     // THE BASE'S OWN TIMESTAMP, resolved here because this is where the base rev
     // has already been resolved. Every failure leaves `None` rather than a
@@ -5832,8 +5964,11 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// # Errors
 ///
 /// Internal only — an unresolvable default is `None`, not a failure.
-pub fn remote_default_branch(dir: &Path) -> Result<Option<String>> {
-    let remotes = remotes(dir)?;
+pub fn remote_default_branch(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+) -> Result<Option<String>> {
+    let remotes = remotes(env, dir)?;
     // `origin` when it exists, else the first configured remote in the sorted
     // listing — deterministic, so the answer is byte-stable for a given repo.
     let remote = if remotes.iter().any(|(name, _)| name == "origin") {
@@ -5846,7 +5981,7 @@ pub fn remote_default_branch(dir: &Path) -> Result<Option<String>> {
     };
     // A missing HEAD is an absent ref rather than a non-zero exit now, which is
     // the same answer arriving as a value instead of as an exit status.
-    let Ok(repo) = open(dir) else {
+    let Ok(repo) = open(env, dir) else {
         return Ok(None);
     };
     let Ok(reference) = repo.find_reference(&format!("refs/remotes/{remote}/HEAD")) else {
@@ -5867,8 +6002,13 @@ pub fn remote_default_branch(dir: &Path) -> Result<Option<String>> {
 /// Peeled to a commit deliberately: a tag, tree or blob is refused here rather
 /// than going on to diff something meaningless. Reads through
 /// [`open`]'s isolated handle, so an ambient `GIT_DIR` cannot redirect it.
-fn resolve_commit(dir: &Path, rev: &str, role: &str) -> Result<String> {
-    let repo = open(dir)?;
+fn resolve_commit(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    rev: &str,
+    role: &str,
+) -> Result<String> {
+    let repo = open(env, dir)?;
     let refused = || {
         UsageError::raise(format!(
             "{role} {rev:?} does not resolve to a commit in this repository"
@@ -5897,8 +6037,13 @@ fn resolve_commit(dir: &Path, rev: &str, role: &str) -> Result<String> {
 /// reachability answer** — the distinction `no_ancestry_decides_merged_ness`
 /// draws, and the reason this is allowed to walk parents at all while nothing
 /// here may ask whether one commit contains another.
-fn rev_list(dir: &Path, window: Window, range: &str) -> Result<Vec<String>> {
-    let repo = open(dir)?;
+fn rev_list(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    window: Window,
+    range: &str,
+) -> Result<Vec<String>> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise(format!("cannot enumerate commits for {range:?}"));
     let (exclude, include) = match range.split_once("..") {
         Some((from, to)) => (Some(from), to),
@@ -6091,14 +6236,15 @@ fn blob_side(
 /// The caller holds `memo` across both sides of a landing and saves it once, so
 /// the store is read and rewritten once per call rather than once per side.
 fn patch_id_index(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     memo: &mut IdentityMemo,
     window: Window,
     range: &str,
 ) -> Result<BTreeMap<PatchId, String>> {
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let mut index = BTreeMap::new();
-    for commit in rev_list(dir, window, range)? {
+    for commit in rev_list(env, dir, window, range)? {
         let id = gix::ObjectId::from_hex(commit.as_bytes())
             .map_err(|_| UsageError::raise(format!("cannot read commits for {range:?}")))?;
         if let Some(hex) = memo.identity(&repo, &commit, &id)? {
@@ -6261,8 +6407,12 @@ pub fn commit_identity(repo: &gix::Repository, id: &gix::ObjectId) -> Option<Str
 /// commit is one it already carries, and an identity it cannot compute must
 /// answer "not ours" rather than be matched against anything.
 #[must_use]
-pub fn commit_identities(dir: &Path, commits: &[String]) -> Vec<Option<String>> {
-    let repo = open(dir).ok();
+pub fn commit_identities(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    commits: &[String],
+) -> Vec<Option<String>> {
+    let repo = open(env, dir).ok();
     commits
         .iter()
         .map(|commit| {
@@ -6283,14 +6433,15 @@ pub fn commit_identities(dir: &Path, commits: &[String]) -> Vec<Option<String>> 
 ///
 /// As [`rev_list`]: a range that will not resolve or a commit that will not read.
 pub fn patch_identities(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     window: Window,
     range: &str,
 ) -> Result<std::collections::BTreeSet<String>> {
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let mut memo = IdentityMemo::load(dir);
     let mut found = std::collections::BTreeSet::new();
-    for commit in rev_list(dir, window, range)? {
+    for commit in rev_list(env, dir, window, range)? {
         let id = gix::ObjectId::from_hex(commit.as_bytes())
             .map_err(|_| UsageError::raise(format!("cannot read commits for {range:?}")))?;
         // As [`commit_identity`]: a commit that will not read has no identity.
@@ -6318,13 +6469,18 @@ pub fn patch_identities(
 /// being overwritten. So is any range that will not resolve, including an
 /// `other` this clone has not fetched.
 #[must_use]
-pub fn patches_contained(dir: &Path, tip: &str, other: &str) -> bool {
-    let Ok(repo) = open(dir) else {
+pub fn patches_contained(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    tip: &str,
+    other: &str,
+) -> bool {
+    let Ok(repo) = open(env, dir) else {
         return false;
     };
     let (Ok(theirs), Ok(ours)) = (
-        rev_list(dir, Window::DEFAULT, &format!("{tip}..{other}")),
-        patch_identities(dir, Window::DEFAULT, &format!("{other}..{tip}")),
+        rev_list(env, dir, Window::DEFAULT, &format!("{tip}..{other}")),
+        patch_identities(env, dir, Window::DEFAULT, &format!("{other}..{tip}")),
     ) else {
         return false;
     };
@@ -6358,22 +6514,26 @@ pub fn patches_contained(dir: &Path, tip: &str, other: &str) -> bool {
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn merge_base(dir: &Path, base_ref: &str) -> Result<Option<String>> {
-    let repo = open(dir)?;
-    let Some(base) = resolve_ref(dir, base_ref)? else {
+pub fn merge_base(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base_ref: &str,
+) -> Result<Option<String>> {
+    let repo = open(env, dir)?;
+    let Some(base) = resolve_ref(env, dir, base_ref)? else {
         return Ok(None);
     };
     let Ok(base_id) = gix::ObjectId::from_hex(base.as_bytes()) else {
         return Ok(None);
     };
-    let Ok(head_id) = gix::ObjectId::from_hex(head_commit(dir)?.as_bytes()) else {
+    let Ok(head_id) = gix::ObjectId::from_hex(head_commit(env, dir)?.as_bytes()) else {
         return Ok(None);
     };
     drop(repo);
     // THROUGH [`merge_base_of`]'S CACHE, keyed by the two commit ids (S5, the
     // N+1 gate): a lap asked this once per step with the same pair, and the
     // uncached walk was 65% of F1 after the range walk was memoized.
-    merge_base_of(dir, &base_id.to_string(), &head_id.to_string())
+    merge_base_of(env, dir, &base_id.to_string(), &head_id.to_string())
 }
 
 /// Where two named revisions diverged, or `None` when either does not resolve
@@ -6383,8 +6543,13 @@ pub fn merge_base(dir: &Path, base_ref: &str) -> Result<Option<String>> {
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn merge_base_of(dir: &Path, one: &str, other: &str) -> Result<Option<String>> {
-    let repo = open(dir)?;
+pub fn merge_base_of(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    one: &str,
+    other: &str,
+) -> Result<Option<String>> {
+    let repo = open(env, dir)?;
     let (Ok(one), Ok(other)) = (repo.rev_parse_single(one), repo.rev_parse_single(other)) else {
         return Ok(None);
     };
@@ -6478,8 +6643,13 @@ fn merge_base_entry(
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<Option<bool>> {
-    let repo = open(dir)?;
+pub fn is_ancestor(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<Option<bool>> {
+    let repo = open(env, dir)?;
     let (Ok(ancestor), Ok(descendant)) = (
         repo.rev_parse_single(ancestor),
         repo.rev_parse_single(descendant),
@@ -6521,8 +6691,12 @@ pub const REVISION_WALK_BUDGET_GRAPH: usize = 50_000;
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn revision_presence(dir: &Path, revision: &str) -> Result<Option<(bool, bool)>> {
-    let repo = open(dir)?;
+pub fn revision_presence(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    revision: &str,
+) -> Result<Option<(bool, bool)>> {
+    let repo = open(env, dir)?;
     let Ok(id) = gix::ObjectId::from_hex(revision.as_bytes()) else {
         return Ok(Some((false, false)));
     };
@@ -6598,8 +6772,13 @@ pub fn revision_presence(dir: &Path, revision: &str) -> Result<Option<(bool, boo
 /// pushed by somebody else. A branch with no reflog, or an unreadable one,
 /// held nothing — the answer that cancels nothing.
 #[must_use]
-pub fn branch_once_held(dir: &Path, branch: &str, commit: &str) -> bool {
-    let Ok(repo) = open_fresh(dir) else {
+pub fn branch_once_held(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    branch: &str,
+    commit: &str,
+) -> bool {
+    let Ok(repo) = open_fresh(env, dir) else {
         return false;
     };
     let Ok(reference) = repo.find_reference(format!("refs/heads/{branch}").as_str()) else {
@@ -6620,13 +6799,18 @@ pub fn branch_once_held(dir: &Path, branch: &str, commit: &str) -> bool {
 /// # Errors
 ///
 /// When the repository cannot be opened or either revision is not a tree.
-pub fn paths_changed_between(dir: &Path, from: &str, to: &str) -> Result<BTreeSet<String>> {
+pub fn paths_changed_between(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    from: &str,
+    to: &str,
+) -> Result<BTreeSet<String>> {
     // BY MODE AND ID, AND EVERY ENTRY A STEP CAN READ (CLOUD-3044, conformance
     // B20): a flipped executable bit, a symlink's target and a submodule
     // pointer each change what a step reads while a blob-only walk saw the
     // same ids, so the record compared equal and the step reading the path
     // did not run.
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let entries = |rev: &str| -> Result<BTreeMap<Vec<u8>, (u16, gix::ObjectId)>> {
         let tree = repository
             .rev_parse_single(rev)
@@ -6669,8 +6853,8 @@ pub fn paths_changed_between(dir: &Path, from: &str, to: &str) -> Result<BTreeSe
 /// # Errors
 ///
 /// When the repository cannot be opened or `commit` is not a commit here.
-pub fn tree_of(dir: &Path, commit: &str) -> Result<String> {
-    let repository = open(dir)?;
+pub fn tree_of(env: &batten_ambient::host::HostEnv, dir: &Path, commit: &str) -> Result<String> {
+    let repository = open(env, dir)?;
     let id = repository
         .rev_parse_single(commit)
         .map_err(|_| UsageError::raise(format!("{commit:?} is not a commit in this repository")))?;
@@ -6690,12 +6874,13 @@ pub fn tree_of(dir: &Path, commit: &str) -> Result<String> {
 ///
 /// When the repository cannot be opened or either revision is not a tree.
 pub fn paths_changed_in(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     from_tree: &str,
     to_tree: &str,
     pathspecs: &[String],
 ) -> Result<BTreeSet<String>> {
-    Ok(paths_changed_between(dir, from_tree, to_tree)?
+    Ok(paths_changed_between(env, dir, from_tree, to_tree)?
         .into_iter()
         .filter(|path| pathspecs.iter().any(|spec| pathspec_matches(spec, path)))
         .collect())
@@ -6716,12 +6901,13 @@ pub type ChangedBlob = (String, Option<String>, Option<String>);
 ///
 /// When the repository cannot be opened or either revision is not a tree.
 pub fn blobs_changed_between(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     from: &str,
     to: &str,
     glob: &str,
 ) -> Result<Vec<ChangedBlob>> {
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let mut before: BTreeMap<String, gix::ObjectId> = BTreeMap::new();
     walk_blob_ids(&repository, from, glob, |path, id| {
         before.insert(path.to_owned(), id);
@@ -6763,8 +6949,8 @@ pub fn blobs_changed_between(
 /// reads as "nothing was pushed" — the direction that excuses nothing. Opened
 /// fresh, because the call may have moved the refs after any memo was filled.
 #[must_use]
-pub fn remote_tips_before(dir: &Path, at: i64) -> Vec<String> {
-    let Ok(repo) = open_fresh(dir) else {
+pub fn remote_tips_before(env: &batten_ambient::host::HostEnv, dir: &Path, at: i64) -> Vec<String> {
+    let Ok(repo) = open_fresh(env, dir) else {
         return Vec::new();
     };
     let mut tips = Vec::new();
@@ -6826,8 +7012,13 @@ fn tip_before(reference: &gix::Reference<'_>, at: i64) -> Option<gix::ObjectId> 
 /// Opened fresh: the act may have moved `HEAD` after this process's memo was
 /// filled. `None` when it could not look; the caller reads that as "no".
 #[must_use]
-pub fn head_moved_onto(dir: &Path, before: &str, tips: &[String]) -> Option<bool> {
-    let repo = open_fresh(dir).ok()?;
+pub fn head_moved_onto(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    before: &str,
+    tips: &[String],
+) -> Option<bool> {
+    let repo = open_fresh(env, dir).ok()?;
     let head = repo.head_id().ok()?.detach();
     let before = gix::ObjectId::from_hex(before.as_bytes()).ok()?;
     let mut hidden = Vec::with_capacity(tips.len());
@@ -6859,8 +7050,12 @@ pub fn head_moved_onto(dir: &Path, before: &str, tips: &[String]) -> Option<bool
 /// `HEAD`, which a remembered handle would not show. A path absent at `HEAD`
 /// is absent from the map; `None` when `HEAD` does not resolve to a tree.
 #[must_use]
-pub fn head_blob_ids(dir: &Path, paths: &[&str]) -> Option<BTreeMap<String, String>> {
-    let repo = open_fresh(dir).ok()?;
+pub fn head_blob_ids(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    paths: &[&str],
+) -> Option<BTreeMap<String, String>> {
+    let repo = open_fresh(env, dir).ok()?;
     let tree = repo.head_commit().ok()?.tree().ok()?;
     let mut ids = BTreeMap::new();
     for path in paths {
@@ -6889,12 +7084,13 @@ pub fn head_blob_ids(dir: &Path, paths: &[&str]) -> Option<BTreeMap<String, Stri
 /// `None` when it could not look; the caller reads that as "nothing excused".
 #[must_use]
 pub fn rebased_in_from_tips(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     before: &str,
     tips: &[String],
     paths: &[&str],
 ) -> Option<std::collections::BTreeSet<String>> {
-    let repo = open_fresh(dir).ok()?;
+    let repo = open_fresh(env, dir).ok()?;
     let head = repo.head_id().ok()?.detach();
     let before = gix::ObjectId::from_hex(before.as_bytes()).ok()?;
     let mut moved_in = std::collections::BTreeSet::new();
@@ -6947,11 +7143,12 @@ pub fn rebased_in_from_tips(
 ///
 /// When the repository cannot be opened or `reference` is not a tree.
 pub fn blob_ids_at(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     reference: &str,
     paths: &[&str],
 ) -> Result<BTreeMap<String, String>> {
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let tree = repository
         .rev_parse_single(reference)
         .map_err(|_| UsageError::raise(format!("{reference} does not resolve")))?
@@ -6979,8 +7176,12 @@ pub fn blob_ids_at(
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn rev_ids(dir: &Path, revs: &[&str]) -> Result<Vec<Option<String>>> {
-    let repository = open(dir)?;
+pub fn rev_ids(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    revs: &[&str],
+) -> Result<Vec<Option<String>>> {
+    let repository = open(env, dir)?;
     Ok(revs
         .iter()
         .map(|rev| {
@@ -7016,8 +7217,8 @@ pub fn will_need(path: &Path) {
 /// ignored, and off Linux it is a no-op. Answers how many pack and index files
 /// it hinted, the one thing a hint can be checked by.
 #[must_use]
-pub fn prefetch_packs(dir: &Path) -> usize {
-    let Ok(repository) = open(dir) else {
+pub fn prefetch_packs(env: &batten_ambient::host::HostEnv, dir: &Path) -> usize {
+    let Ok(repository) = open(env, dir) else {
         return 0;
     };
     let Ok(entries) = std::fs::read_dir(repository.objects.store_ref().path().join("pack")) else {
@@ -7051,11 +7252,12 @@ pub fn prefetch_packs(dir: &Path) -> usize {
 ///
 /// When the repository cannot be opened.
 pub fn map_blobs<R>(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     ids: &[&str],
     each: &dyn Fn(&str) -> R,
 ) -> Result<BTreeMap<String, R>> {
-    let repository = open(dir)?;
+    let repository = open(env, dir)?;
     let mut all = BTreeMap::new();
     for id in ids {
         let Ok(oid) = gix::ObjectId::from_hex(id.as_bytes()) else {
@@ -7100,8 +7302,12 @@ pub fn map_blobs<R>(
 /// # Errors
 ///
 /// When the repository cannot be opened.
-pub fn branch_patch_id(dir: &Path, base_ref: &str) -> Result<Option<String>> {
-    let Some(base) = resolve_ref(dir, base_ref)? else {
+pub fn branch_patch_id(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base_ref: &str,
+) -> Result<Option<String>> {
+    let Some(base) = resolve_ref(env, dir, base_ref)? else {
         return Ok(None);
     };
     // `None` RATHER THAN `?`, so the doc above is true of the body. `head_commit`
@@ -7109,10 +7315,10 @@ pub fn branch_patch_id(dir: &Path, base_ref: &str) -> Result<Option<String>> {
     // propagating that would make this function raise where it promises
     // could-not-look. Latent while both callers swallow the error, and a trap for
     // the next one that follows the doc instead of reading the code.
-    let Ok(head) = head_commit(dir) else {
+    let Ok(head) = head_commit(env, dir) else {
         return Ok(None);
     };
-    Ok(cumulative_patch_id(dir, &base, &head)
+    Ok(cumulative_patch_id(env, dir, &base, &head)
         .ok()
         .flatten()
         .map(|id| id.as_str().to_owned()))
@@ -7129,8 +7335,13 @@ pub fn branch_patch_id(dir: &Path, base_ref: &str) -> Result<Option<String>> {
 ///
 /// `None` when the diff is empty — an absent identity must never compare equal
 /// to another absent identity.
-fn cumulative_patch_id(dir: &Path, target: &str, head: &str) -> Result<Option<PatchId>> {
-    let repo = open(dir)?;
+fn cumulative_patch_id(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    target: &str,
+    head: &str,
+) -> Result<Option<PatchId>> {
+    let repo = open(env, dir)?;
     let refused = || UsageError::raise(format!("cannot diff {target:?} against {head:?}"));
     let target_id = gix::ObjectId::from_hex(target.as_bytes()).map_err(|_| refused())?;
     let head_id = gix::ObjectId::from_hex(head.as_bytes()).map_err(|_| refused())?;
@@ -7181,17 +7392,23 @@ fn cumulative_patch_id(dir: &Path, target: &str, head: &str) -> Result<Option<Pa
 /// `head` does not resolve to a commit, when `repo` is not inside a repository,
 /// or when the two commits share no history. Returns an internal error when
 /// `git` cannot be run or prints output this module cannot parse.
-pub fn landing(repo: &Path, target: &str, head: &str, window: Window) -> Result<Landing> {
-    let target_commit = resolve_commit(repo, target, "target")?;
-    let head_commit = resolve_commit(repo, head, "head")?;
+pub fn landing(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    target: &str,
+    head: &str,
+    window: Window,
+) -> Result<Landing> {
+    let target_commit = resolve_commit(env, repo, target, "target")?;
+    let head_commit = resolve_commit(env, repo, head, "head")?;
 
-    let target_commits = rev_list(repo, window, &target_commit)?;
+    let target_commits = rev_list(env, repo, window, &target_commit)?;
     let mut memo = IdentityMemo::load(repo);
-    let target_index = patch_id_index(repo, &mut memo, window, &target_commit)?;
+    let target_index = patch_id_index(env, repo, &mut memo, window, &target_commit)?;
 
     let range = format!("{target_commit}..{head_commit}");
-    let head_commits = rev_list(repo, window, &range)?;
-    let head_index = patch_id_index(repo, &mut memo, window, &range)?;
+    let head_commits = rev_list(env, repo, window, &range)?;
+    let head_index = patch_id_index(env, repo, &mut memo, window, &range)?;
     memo.save();
     // `patch_id_index` is keyed by identity for target lookups; the head side
     // needs the inverse, and building it here keeps one pipeline per side.
@@ -7227,7 +7444,7 @@ pub fn landing(repo: &Path, target: &str, head: &str, window: Window) -> Result<
 
     // Computed unconditionally, never short-circuited: a field whose presence
     // depends on an early return is not byte-stable for identical input.
-    let cumulative = cumulative_patch_id(repo, &target_commit, &head_commit)?;
+    let cumulative = cumulative_patch_id(env, repo, &target_commit, &head_commit)?;
     let cumulative_evidence = cumulative.as_ref().and_then(|id| {
         target_index.get(id).map(|target_commit| Evidence::Squash {
             target_commit: target_commit.clone(),
@@ -7529,7 +7746,7 @@ pub struct GitFacts {
 /// Raises when `dir` is not inside a repository. A repository with no commits is
 /// an ANSWER (`commit: None`), never an error: an empty checkout is a state a
 /// gate may legitimately decide about.
-pub fn head_fact(dir: &Path) -> Result<HeadFact> {
+pub fn head_fact(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<HeadFact> {
     // REPO-NESS FIRST, because the reads below cannot tell it apart from an
     // answer (CLOUD-480, found on review of #660). This mattered more under the
     // shell-out, where every non-zero git exit became `None` and an out-of-repo
@@ -7538,7 +7755,7 @@ pub fn head_fact(dir: &Path) -> Result<HeadFact> {
     // repository, but the call stays: the doc promises this raises, and the
     // promise should not rest on a later line happening to fail.
     repo_root(dir)?;
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let head = repo
         .head()
         .map_err(|_| UsageError::raise(format!("{} is not a git repository", dir.display())))?;
@@ -7579,7 +7796,7 @@ pub fn status_fact(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<St
 /// # Errors
 ///
 /// Raises when the repository's config cannot be read.
-pub fn remote_fact(dir: &Path) -> Result<RemoteFact> {
+pub fn remote_fact(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<RemoteFact> {
     // The same reason as `head_fact` (CLOUD-480): `remotes` reads a `--get-regexp`
     // failure as "no remotes configured", which is sound INSIDE a repository —
     // the invocation is a fixed literal, so no-match is the only reachable cause
@@ -7588,8 +7805,8 @@ pub fn remote_fact(dir: &Path) -> Result<RemoteFact> {
     // stays a valid value.
     repo_root(dir)?;
     Ok(RemoteFact {
-        remotes: remotes(dir)?.into_iter().collect(),
-        upstream: upstream_of_head(dir)?,
+        remotes: remotes(env, dir)?.into_iter().collect(),
+        upstream: upstream_of_head(env, dir)?,
     })
 }
 
@@ -7616,9 +7833,9 @@ pub fn remote_fact(dir: &Path) -> Result<RemoteFact> {
 /// (CLOUD-480): a checkout with no linked worktrees and a path that is not a
 /// checkout at all both have an empty list to offer, and only one of them is an
 /// answer.
-pub fn worktree_fact(dir: &Path) -> Result<WorktreeFact> {
+pub fn worktree_fact(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<WorktreeFact> {
     repo_root(dir)?;
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     let mut linked: Vec<WorktreeRegistration> = Vec::new();
     for proxy in repo.worktrees()? {
         let id = proxy.id()?.to_string();
@@ -7646,8 +7863,8 @@ pub fn worktree_fact(dir: &Path) -> Result<WorktreeFact> {
 /// Empty outside a repository, or where none is linked: the collector's caller
 /// then ranks the checkout's tree alone, which is the answer for both.
 #[must_use]
-pub fn linked_worktree_dirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(repo) = open(dir) else {
+pub fn linked_worktree_dirs(env: &batten_ambient::host::HostEnv, dir: &Path) -> Vec<PathBuf> {
+    let Ok(repo) = open(env, dir) else {
         return Vec::new();
     };
     let Ok(worktrees) = repo.worktrees() else {
@@ -7686,10 +7903,14 @@ pub fn linked_worktree_dirs(dir: &Path) -> Vec<PathBuf> {
 ///
 /// Raises only when `git` cannot be run at all. An unresolvable ref is an
 /// answer, not a failure.
-pub fn ref_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, String>> {
+pub fn ref_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, String>> {
     let mut facts = BTreeMap::new();
     for name in declared {
-        if let Some(commit) = resolve_ref(dir, name)? {
+        if let Some(commit) = resolve_ref(env, dir, name)? {
             facts.insert(name.clone(), commit);
         }
     }
@@ -7706,16 +7927,20 @@ pub fn ref_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, Str
 /// # Errors
 ///
 /// Raises only when `git` cannot be run at all.
-pub fn range_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, Vec<RangeCommit>>> {
+pub fn range_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, Vec<RangeCommit>>> {
     let mut facts = BTreeMap::new();
     for range in declared {
         let Some((base, head)) = range.split_once("..") else {
             continue;
         };
-        if resolve_ref(dir, base)?.is_none() || resolve_ref(dir, head)?.is_none() {
+        if resolve_ref(env, dir, base)?.is_none() || resolve_ref(env, dir, head)?.is_none() {
             continue;
         }
-        let commits = subjects_in_range(dir, base, head)?
+        let commits = subjects_in_range(env, dir, base, head)?
             .into_iter()
             .map(|subject| RangeCommit {
                 commit: subject.commit,
@@ -7757,8 +7982,12 @@ pub fn range_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, V
 /// Raises when the repository cannot be opened or its index cannot be read —
 /// which is could-not-look about the whole family rather than about any one
 /// path, and so is the caller's to project as `null`.
-pub fn staged_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, String>> {
-    let repo = open(dir)?;
+pub fn staged_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, String>> {
+    let repo = open(env, dir)?;
     let index = repo
         .index_or_empty()
         .map_err(|_| UsageError::raise("could not read the git index".to_owned()))?;
@@ -7826,10 +8055,11 @@ pub struct HistoryCommit {
 /// could-not-look above, carried as an error so the caller's existing
 /// `.ok().flatten()` shape projects `null` without a second channel.
 pub fn history_facts(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     declared: &[crate::facts::HistoryQuery],
 ) -> Result<BTreeMap<String, Vec<HistoryCommit>>> {
-    let repo = open(dir)?;
+    let repo = open(env, dir)?;
     // SHALLOW IS COULD-NOT-LOOK, decided once for the family rather than per
     // query: a shallow clone's missing history is missing for every pattern, and
     // answering some of them would be a partial result nothing marks as partial.
@@ -7947,8 +8177,8 @@ pub enum Tagger {
 /// Returns a [`UsageError`] (→ exit `1`) when the repository will not open, the
 /// ref does not resolve, or the object will not read. Every one of those is "could
 /// not look", and none is an answer about who cut the tag.
-pub fn tagger_of(dir: &Path, tag: &str) -> Result<Tagger> {
-    let repo = open(dir)?;
+pub fn tagger_of(env: &batten_ambient::host::HostEnv, dir: &Path, tag: &str) -> Result<Tagger> {
+    let repo = open(env, dir)?;
     let reference = repo
         .find_reference(&format!("refs/tags/{tag}"))
         .map_err(|_| UsageError::raise(format!("no tag named `{tag}` in this repository")))?;
@@ -8060,8 +8290,12 @@ fn path_transitions(
 /// # Errors
 ///
 /// Raises when `dir` is not a repository.
-pub fn path_was_deleted(dir: &Path, path: &str) -> Result<Option<bool>> {
-    let repo = open(dir)?;
+pub fn path_was_deleted(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    path: &str,
+) -> Result<Option<bool>> {
+    let repo = open(env, dir)?;
     if repo.is_shallow().unwrap_or(true) {
         return Ok(None);
     }
@@ -8082,8 +8316,12 @@ pub fn path_was_deleted(dir: &Path, path: &str) -> Result<Option<bool>> {
 ///
 /// Raises when `dir` is not a repository, or is shallow — a truncated walk is
 /// could-not-look, never a short history.
-pub fn path_changes(dir: &Path, path: &str) -> Result<Vec<(String, String)>> {
-    let repo = open(dir)?;
+pub fn path_changes(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    path: &str,
+) -> Result<Vec<(String, String)>> {
+    let repo = open(env, dir)?;
     if repo.is_shallow().unwrap_or(true) {
         return Err(UsageError::raise(
             "the repository is shallow, so a path's history cannot be walked".to_owned(),
@@ -8123,8 +8361,8 @@ pub fn path_changes(dir: &Path, path: &str) -> Result<Vec<(String, String)>> {
 /// # Errors
 ///
 /// Raises when `dir` is not a repository or `sha` names no commit.
-pub fn message_of(dir: &Path, sha: &str) -> Result<String> {
-    let repo = open(dir)?;
+pub fn message_of(env: &batten_ambient::host::HostEnv, dir: &Path, sha: &str) -> Result<String> {
+    let repo = open(env, dir)?;
     let id = gix::ObjectId::from_hex(sha.as_bytes())
         .map_err(|_| UsageError::raise(format!("`{sha}` is not a commit id")))?;
     let commit = repo
@@ -8174,6 +8412,7 @@ fn subject_of(commit: &gix::Commit<'_>) -> String {
 ///
 /// Propagates a ref resolution failure, exactly as [`range_facts`] does.
 pub fn metadata_facts(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     declared: &[String],
 ) -> Result<BTreeMap<String, Vec<CommitMeta>>> {
@@ -8182,7 +8421,7 @@ pub fn metadata_facts(
         let Some((base, head)) = range.split_once("..") else {
             continue;
         };
-        if resolve_ref(dir, base)?.is_none() || resolve_ref(dir, head)?.is_none() {
+        if resolve_ref(env, dir, base)?.is_none() || resolve_ref(env, dir, head)?.is_none() {
             continue;
         }
         // ONE open for the range, where this used to open the repository once per
@@ -8190,13 +8429,13 @@ pub fn metadata_facts(
         // diff per commit, and paying a repository open on top of it for every
         // commit in an unbounded range is the cost `COMMIT_META`'s doc says to
         // measure rather than quote.
-        let repo = open(dir)?;
+        let repo = open(env, dir)?;
         let cache = crate::state::repo_state_dir(dir)
             .ok()
             .and_then(|state| batten_facts::cache::root_under(&state))
             .map(|root| root.join("commit-meta"));
         let mut commits = Vec::new();
-        for subject in subjects_in_range(dir, base, head)? {
+        for subject in subjects_in_range(env, dir, base, head)? {
             // A COMMIT IS IMMUTABLE, SO ITS META IS KEPT BY ITS ID (CLOUD-2904):
             // a tree diff per commit per scan made every `state record` on a
             // 2,447-commit branch spin for minutes, its cost growing with each
@@ -8393,7 +8632,11 @@ impl serde::Serialize for LandingFact {
 ///
 /// Raises only when `git` cannot be run at all. Every per-target failure is
 /// absence, which is the whole point above.
-pub fn landing_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, LandingFact>> {
+pub fn landing_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, LandingFact>> {
     let mut facts = BTreeMap::new();
     for target in declared {
         // `landing` raises a UsageError for an unresolvable endpoint or an
@@ -8401,7 +8644,7 @@ pub fn landing_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String,
         // asked about one target and wants to be told it could not be read — and
         // the wrong shape here, where one bad declaration must not take the whole
         // fact set down with it.
-        let Ok(scan) = landing(dir, target, "HEAD", Window::DEFAULT) else {
+        let Ok(scan) = landing(env, dir, target, "HEAD", Window::DEFAULT) else {
             continue;
         };
         facts.insert(
@@ -8476,8 +8719,12 @@ pub struct TagFact {
 ///
 /// Raises when the repository cannot be opened or its references cannot be read —
 /// could-not-look about the whole family, which the caller projects as `null`.
-pub fn tag_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, Vec<TagFact>>> {
-    let repo = open(dir)?;
+pub fn tag_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, Vec<TagFact>>> {
+    let repo = open(env, dir)?;
     let refusal = || UsageError::raise("could not read this repository's tags".to_owned());
     let platform = repo.references().map_err(|_| refusal())?;
     let mut every: Vec<TagFact> = Vec::new();
@@ -8776,8 +9023,12 @@ pub struct IndexFact {
 ///
 /// Raises when the repository cannot be opened, its index cannot be read, or the
 /// working tree cannot be walked — could-not-look for the whole family.
-pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, IndexFact>> {
-    let repo = open(dir)?;
+pub fn index_facts(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    declared: &[String],
+) -> Result<BTreeMap<String, IndexFact>> {
+    let repo = open(env, dir)?;
     // THIS CHECKOUT'S OWN WORKDIR, for `working_tree_changes`' measured reason:
     // `repo_root` answers with the common dir's parent, so a linked worktree
     // would compare its own index against the MAIN checkout's files.
@@ -8879,7 +9130,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
             .cloned()
             .collect()
     } else {
-        tree_files(&root)?
+        tree_files(env, &root)?
     };
     for path in candidates {
         // `.git` in a LINKED worktree is a regular file, and it is never tree
@@ -9321,7 +9572,7 @@ mod tests {
         fs::write(small.join("dropped.log"), "x").expect("an ignored file");
         let before = PARALLEL_WALKS.load(Relaxed);
         assert_eq!(
-            tree_files(&small).expect("walk"),
+            tree_files(&batten_ambient::host::HostEnv::default(), &small).expect("walk"),
             [".gitignore", "b.txt"].map(String::from).to_vec()
         );
         assert_eq!(
@@ -9337,7 +9588,10 @@ mod tests {
             fs::write(dir.join("f.txt"), "x").expect("a file");
             want.push(format!("d{n:03}/f.txt"));
         }
-        assert_eq!(tree_files(&large).expect("walk"), want);
+        assert_eq!(
+            tree_files(&batten_ambient::host::HostEnv::default(), &large).expect("walk"),
+            want
+        );
         assert_eq!(
             PARALLEL_WALKS.load(Relaxed),
             before + 1,
@@ -9384,7 +9638,7 @@ mod tests {
             fs::write(root.join("kept.txt"), "x").expect("a file");
             controls.push(stamped(&root.join(".gitignore"), "*.log\n"));
             assert_eq!(
-                tree_files(root).expect("walk"),
+                tree_files(&batten_ambient::host::HostEnv::default(), root).expect("walk"),
                 [".gitignore", "kept.txt"].map(String::from).to_vec()
             );
         }
@@ -9432,8 +9686,8 @@ mod tests {
         };
         crate::gitwrite::commit_paths(&root, &paths, "fixture").expect("commit");
         assert_eq!(
-            index_files(&root).expect("the index"),
-            tree_files(&root).expect("walk")
+            index_files(&batten_ambient::host::HostEnv::default(), &root).expect("the index"),
+            tree_files(&batten_ambient::host::HostEnv::default(), &root).expect("walk")
         );
     }
 
@@ -9492,7 +9746,10 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        assert_eq!(tree_files(&disk).expect("the ignore walk"), want);
+        assert_eq!(
+            tree_files(&batten_ambient::host::HostEnv::default(), &disk).expect("the ignore walk"),
+            want
+        );
         let mut generic = Vec::new();
         super::seam_walk(
             &crate::fsio::files::Disk,
@@ -9505,7 +9762,8 @@ mod tests {
         generic.sort();
         assert_eq!(generic, want, "the seam walk over the disk");
         assert_eq!(
-            tree_files_in(&memory, &held).expect("the seam walk over the double"),
+            tree_files_in(&batten_ambient::host::HostEnv::default(), &memory, &held)
+                .expect("the seam walk over the double"),
             want
         );
         assert!(!memory.is_host() && crate::fsio::files::Disk.is_host());
@@ -9540,7 +9798,7 @@ mod tests {
     fn an_opened_repository_skips_the_index_checksum() {
         let root = crate::scratch::scratch("git-skip-hash");
         crate::gitwrite::init_on_main(&root).expect("init");
-        let repo = open(&root).expect("open");
+        let repo = open(&batten_ambient::host::HostEnv::default(), &root).expect("open");
         assert_eq!(repo.config_snapshot().boolean("index.skipHash"), Some(true));
     }
 
@@ -9559,7 +9817,9 @@ mod tests {
         // fixture made is settled, so the memo is kept and believed.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
         let clock = batten_ambient::clock::Clock::fake_at(later);
-        let walk = || tree_files_on(&root, &clock).expect("walk");
+        let walk = || {
+            tree_files_on(&batten_ambient::host::HostEnv::default(), &root, &clock).expect("walk")
+        };
         let walks = || PARALLEL_WALKS.load(Relaxed);
         let first = walk();
         let before = walks();
@@ -9600,7 +9860,7 @@ mod tests {
             .expect("the marker file");
         fs::write(root.join("kept.txt"), "x").expect("a file");
         assert_eq!(
-            tree_files(&root).expect("walk"),
+            tree_files(&batten_ambient::host::HostEnv::default(), &root).expect("walk"),
             vec![String::from("kept.txt")]
         );
     }
@@ -9622,7 +9882,7 @@ mod tests {
             fs::write(root.join(file), "x").expect("a file");
         }
         assert_eq!(
-            tree_files(&root).expect("walk"),
+            tree_files(&batten_ambient::host::HostEnv::default(), &root).expect("walk"),
             [".gitignore", "b.txt", "secret.txt"]
                 .map(String::from)
                 .to_vec()
@@ -9719,7 +9979,8 @@ mod tests {
             "the premise: a fresh repository has no index file yet"
         );
         assert_eq!(
-            tracked_paths(&dir).expect("an empty answer, as ls-files gives"),
+            tracked_paths(&batten_ambient::host::HostEnv::default(), &dir)
+                .expect("an empty answer, as ls-files gives"),
             BTreeSet::new()
         );
     }
@@ -9735,8 +9996,17 @@ mod tests {
         for name in ["p.pack", "p.idx", "p.keep", "p.rev"] {
             std::fs::write(packs.join(name), "x").unwrap();
         }
-        assert_eq!(prefetch_packs(&repo), 2);
-        assert_eq!(prefetch_packs(&repo.join("nowhere")), 0);
+        assert_eq!(
+            prefetch_packs(&batten_ambient::host::HostEnv::default(), &repo),
+            2
+        );
+        assert_eq!(
+            prefetch_packs(
+                &batten_ambient::host::HostEnv::default(),
+                &repo.join("nowhere")
+            ),
+            0
+        );
     }
 
     /// A ceiling that contains nothing here fences nothing, which is how git reads
@@ -9842,7 +10112,8 @@ mod tests {
         let _scope = open_scope();
         open_upwards(&dir, Vec::new()).expect("read");
         plant(&other);
-        let written = open_for_write(&dir).expect("write open");
+        let written =
+            open_for_write(&batten_ambient::host::HostEnv::default(), &dir).expect("write open");
         assert_eq!(
             tree(&written),
             canonical(&dir),
@@ -9945,7 +10216,7 @@ mod tests {
     #[test]
     fn a_write_spends_the_scopes_memo() {
         let _ = assert_write_spends("git-memo-spent", |dir| {
-            open_for_write(dir).expect("write open");
+            open_for_write(&batten_ambient::host::HostEnv::default(), dir).expect("write open");
         });
     }
 
@@ -9954,7 +10225,13 @@ mod tests {
     #[test]
     fn a_config_write_spends_the_scopes_memo() {
         let after = assert_write_spends("git-memo-config-spent", |dir| {
-            set_config_local(dir, "user.name", "spent").expect("config write");
+            set_config_local(
+                &batten_ambient::host::HostEnv::default(),
+                dir,
+                "user.name",
+                "spent",
+            )
+            .expect("config write");
         });
         assert_eq!(
             after
@@ -10028,6 +10305,36 @@ mod tests {
         assert!(
             open_upwards(&nested, vec![repo.join("a")]).is_err(),
             "a ceiling between the directory and its repository fences the walk"
+        );
+    }
+
+    /// The ceiling a discovery honours is the one the RUN states (CLOUD-2904
+    /// AU30): two runs in one process, one fenced and one not, each get their
+    /// own answer, whatever the process's environment holds.
+    ///
+    /// Fails by: `ceiling_dirs` reading the process's environment
+    /// (`batten_ambient::host::var`) instead of the one it is handed — the
+    /// fenced run then walks past its ceiling.
+    #[test]
+    fn a_ceiling_stated_on_the_run_fences_its_walk() {
+        let repo = crate::scratch::scratch("git-ceiling-run");
+        crate::gitwrite::init_on_main(&repo).expect("init");
+        let nested = repo.join("a").join("b");
+        fs::create_dir_all(&nested).expect("nested");
+        let open_run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        let fenced_run = open_run.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        );
+        assert!(
+            common_dir(&open_run, &nested).is_ok(),
+            "the premise: an unfenced run resolves the nested directory"
+        );
+        assert!(
+            common_dir(&fenced_run, &nested).is_err(),
+            "the run's own ceiling fences its walk"
         );
     }
 
@@ -10120,13 +10427,18 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).expect("init");
         fs::write(dir.join("a.txt"), "a\n").expect("write");
         crate::gitwrite::commit_paths(&dir, &["a.txt".to_owned()], "a\n").expect("commit");
-        assert_eq!(newest_version_tag(&dir).expect("readable"), None);
-        let head = head_commit(&dir).expect("head");
+        assert_eq!(
+            newest_version_tag(&batten_ambient::host::HostEnv::default(), &dir).expect("readable"),
+            None
+        );
+        let head = head_commit(&batten_ambient::host::HostEnv::default(), &dir).expect("head");
         for name in ["v0.0.9", "v0.0.10", "v0.0.2", "vnext", "w9.9.9"] {
             fixture_ref(&dir, &format!("refs/tags/{name}"), &head);
         }
         assert_eq!(
-            newest_version_tag(&dir).expect("readable").as_deref(),
+            newest_version_tag(&batten_ambient::host::HostEnv::default(), &dir)
+                .expect("readable")
+                .as_deref(),
             Some("v0.0.10")
         );
     }
@@ -10144,7 +10456,7 @@ mod tests {
             }
             let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&dir, &paths, message).expect("commit");
-            head_commit(&dir).expect("head")
+            head_commit(&batten_ambient::host::HostEnv::default(), &dir).expect("head")
         };
         let first = commit(
             &[("a.txt", "one\n"), ("b.txt", "b\n")],
@@ -10171,8 +10483,13 @@ mod tests {
             "ref: refs/remotes/origin/main\n",
         )
         .expect("the remote HEAD");
-        set_config_local(&dir, "remote.origin.url", "https://example.invalid/r.git")
-            .expect("the remote");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "remote.origin.url",
+            "https://example.invalid/r.git",
+        )
+        .expect("the remote");
         (dir, [first, second, third])
     }
 
@@ -10183,10 +10500,28 @@ mod tests {
     fn a_root_added_mid_scope_is_seen_by_the_next_read() {
         let (dir, [first, _, _]) = history("roots-memo");
         let _scope = open_scope();
-        assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
-        assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
-        set_config_local(&dir, "user.name", "Fixture").expect("name");
-        set_config_local(&dir, "user.email", "fixture@example.invalid").expect("email");
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            std::slice::from_ref(&first)
+        );
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            std::slice::from_ref(&first)
+        );
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.name",
+            "Fixture",
+        )
+        .expect("name");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.email",
+            "fixture@example.invalid",
+        )
+        .expect("email");
         let repo = gix::open(&dir).expect("open");
         let tree = repo.empty_tree().id;
         let orphan = repo
@@ -10197,7 +10532,10 @@ mod tests {
             .to_string();
         let mut both = vec![first, orphan];
         both.sort();
-        assert_eq!(root_commits(&dir).unwrap(), both);
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            both
+        );
     }
 
     /// Fails by: the cross-call root cache answering other than a full walk
@@ -10207,10 +10545,22 @@ mod tests {
     #[test]
     fn the_root_cache_agrees_with_a_full_walk_across_ref_changes() {
         let (dir, [first, _, third]) = history("roots-cache");
-        set_config_local(&dir, "user.name", "Fixture").expect("name");
-        set_config_local(&dir, "user.email", "fixture@example.invalid").expect("email");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.name",
+            "Fixture",
+        )
+        .expect("name");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.email",
+            "fixture@example.invalid",
+        )
+        .expect("email");
         let full = |dir: &Path| {
-            let repo = open_fresh(dir).expect("open");
+            let repo = open_fresh(&batten_ambient::host::HostEnv::default(), dir).expect("open");
             let mut tips: Vec<gix::ObjectId> = repo
                 .references()
                 .unwrap()
@@ -10225,7 +10575,7 @@ mod tests {
             all_roots(&repo, &tips)
         };
         let tips_now = |dir: &Path| -> Vec<gix::ObjectId> {
-            let repo = open_fresh(dir).expect("open");
+            let repo = open_fresh(&batten_ambient::host::HostEnv::default(), dir).expect("open");
             let mut tips: Vec<gix::ObjectId> = repo
                 .references()
                 .unwrap()
@@ -10241,8 +10591,13 @@ mod tests {
         };
         // A first answer is written to the cache, which must exist: a cache
         // that silently never writes would pass every equality below.
-        assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
-        let (entry, _) = roots_entry(&open_fresh(&dir).unwrap()).expect("a cache entry path");
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            std::slice::from_ref(&first)
+        );
+        let (entry, _) =
+            roots_entry(&open_fresh(&batten_ambient::host::HostEnv::default(), &dir).unwrap())
+                .expect("a cache entry path");
         assert!(
             batten_facts::cache::held(&batten_facts::unit_store::OnDisk, &entry),
             "the roots cache was never written"
@@ -10259,13 +10614,16 @@ mod tests {
             roots_since(&repo, &after, &before, std::slice::from_ref(&first)),
             Some(full(&dir))
         );
-        assert_eq!(root_commits(&dir).unwrap(), full(&dir));
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            full(&dir)
+        );
         // A new orphan root under a new ref.
         let orphan = repo
             .commit("refs/heads/orphan", "orphan\n", tree, None::<gix::ObjectId>)
             .expect("an orphan")
             .detach();
-        let with_orphan = root_commits(&dir).unwrap();
+        let with_orphan = root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         assert!(with_orphan.contains(&orphan.to_hex().to_string()));
         assert_eq!(with_orphan, full(&dir));
         // A deleted ref: the orphan's root is unreachable and must go. The
@@ -10276,8 +10634,14 @@ mod tests {
             roots_since(&repo, &tips_now(&dir), &with_ref, &with_orphan),
             None
         );
-        assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
-        assert_eq!(root_commits(&dir).unwrap(), full(&dir));
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            std::slice::from_ref(&first)
+        );
+        assert_eq!(
+            root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            full(&dir)
+        );
     }
 
     /// Fails by: any history walk answering other than git does over the
@@ -10285,20 +10649,27 @@ mod tests {
     /// merge base — or answering nothing.
     #[test]
     fn the_history_reads_answer_as_git_does() {
+        let env = batten_ambient::host::HostEnv::default();
         let (dir, [first, second, third]) = history("history-reads");
         let range = format!("{first}..{third}");
-        assert_eq!(root_commits(&dir).unwrap(), std::slice::from_ref(&first));
         assert_eq!(
-            commits_in_range(&dir, &first, &third).unwrap(),
+            root_commits(&env, &dir).unwrap(),
+            std::slice::from_ref(&first)
+        );
+        assert_eq!(
+            commits_in_range(&env, &dir, &first, &third).unwrap(),
             [third.clone(), second.clone()]
         );
         assert_eq!(
-            rev_list(&dir, Window::DEFAULT, &range).unwrap(),
+            rev_list(&env, &dir, Window::DEFAULT, &range).unwrap(),
             [third.clone(), second.clone()]
         );
-        assert_eq!(commit_count(&dir, &range).unwrap(), 2);
-        assert_eq!(recent_commits(&dir, 2), [third.clone(), second.clone()]);
-        let subjects: Vec<(String, String)> = subjects_in_range(&dir, &first, &third)
+        assert_eq!(commit_count(&env, &dir, &range).unwrap(), 2);
+        assert_eq!(
+            recent_commits(&env, &dir, 2),
+            [third.clone(), second.clone()]
+        );
+        let subjects: Vec<(String, String)> = subjects_in_range(&env, &dir, &first, &third)
             .unwrap()
             .into_iter()
             .map(|subject| (subject.commit, subject.subject))
@@ -10312,6 +10683,7 @@ mod tests {
         );
         assert_eq!(
             commits_reachable(
+                &env,
                 &dir,
                 std::slice::from_ref(&third),
                 std::slice::from_ref(&first)
@@ -10321,6 +10693,7 @@ mod tests {
         );
         assert_eq!(
             messages_reachable(
+                &env,
                 &dir,
                 std::slice::from_ref(&third),
                 std::slice::from_ref(&first)
@@ -10329,54 +10702,73 @@ mod tests {
             "third\n\nTrailer: x\n\nsecond\n\n"
         );
         assert_eq!(
-            messages_reachable_from(&dir, "HEAD").as_deref(),
+            messages_reachable_from(&env, &dir, "HEAD").as_deref(),
             Some("third\n\nTrailer: x\n\nsecond\n\nfirst\n\nThe body.\n\n")
         );
         assert_eq!(
-            log_messages(&dir, &first).unwrap().as_deref(),
+            log_messages(&env, &dir, &first).unwrap().as_deref(),
             Some("third\n\nTrailer: x\n\nsecond\n\n")
         );
-        assert_eq!(message_of(&dir, &third).unwrap(), "third\n\nTrailer: x\n");
+        assert_eq!(
+            message_of(&env, &dir, &third).unwrap(),
+            "third\n\nTrailer: x\n"
+        );
         // `v1`/`v2` are not semver, so they are no releases (CLOUD-2906); the
         // graph predecessor is asserted over release tags on the same commits.
         fixture_ref(&dir, "refs/tags/v1.0.0", &first);
         fixture_ref(&dir, "refs/tags/v2.0.0", &third);
         assert_eq!(
-            previous_tag(&dir, "v2.0.0", "v[0-9]*").unwrap().as_deref(),
+            previous_tag(&env, &dir, "v2.0.0", "v[0-9]*")
+                .unwrap()
+                .as_deref(),
             Some("v1.0.0")
         );
-        assert_eq!(previous_tag(&dir, "v2", "v*").unwrap(), None);
-        assert!(has_object(&dir, &first));
-        assert!(!has_object(&dir, &"0".repeat(40)));
-        assert_eq!(resolve_commit(&dir, "HEAD", "head").unwrap(), third);
-        assert_eq!(is_ancestor(&dir, &first, &third).unwrap(), Some(true));
-        assert_eq!(is_ancestor(&dir, &third, &first).unwrap(), Some(false));
+        assert_eq!(previous_tag(&env, &dir, "v2", "v*").unwrap(), None);
+        assert!(has_object(&env, &dir, &first));
+        assert!(!has_object(&env, &dir, &"0".repeat(40)));
+        assert_eq!(resolve_commit(&env, &dir, "HEAD", "head").unwrap(), third);
+        assert_eq!(is_ancestor(&env, &dir, &first, &third).unwrap(), Some(true));
+        assert_eq!(
+            is_ancestor(&env, &dir, &third, &first).unwrap(),
+            Some(false)
+        );
+    }
+
+    /// Fails by: a revision's presence or a merge base answering other than
+    /// git does over the fixture, or answering nothing.
+    #[test]
+    fn the_presence_and_base_reads_answer_as_git_does() {
+        let env = batten_ambient::host::HostEnv::default();
+        let (dir, [first, second, third]) = history("presence-reads");
         // CLOUD-3021: an id naming nothing, a ref name, a pushed commit (the
         // tip and an ancestor of it), and a local commit no remote reaches.
         fixture_ref(&dir, "refs/remotes/origin/main", &second);
         assert_eq!(
-            revision_presence(&dir, &"0".repeat(40)).unwrap(),
+            revision_presence(&env, &dir, &"0".repeat(40)).unwrap(),
             Some((false, false))
         );
         assert_eq!(
-            revision_presence(&dir, "main").unwrap(),
+            revision_presence(&env, &dir, "main").unwrap(),
             Some((false, false))
         );
         assert_eq!(
-            revision_presence(&dir, &second).unwrap(),
+            revision_presence(&env, &dir, &second).unwrap(),
             Some((true, true))
         );
-        assert_eq!(revision_presence(&dir, &first).unwrap(), Some((true, true)));
         assert_eq!(
-            revision_presence(&dir, &third).unwrap(),
+            revision_presence(&env, &dir, &first).unwrap(),
+            Some((true, true))
+        );
+        assert_eq!(
+            revision_presence(&env, &dir, &third).unwrap(),
             Some((true, false))
         );
         assert_eq!(
-            merge_base_of(&dir, &third, &second).unwrap(),
+            merge_base_of(&env, &dir, &third, &second).unwrap(),
             Some(second.clone())
         );
         assert_eq!(
-            merge_base(&dir, "refs/remotes/origin/main").unwrap(),
+            merge_base(&env, &dir, "refs/remotes/origin/main").unwrap(),
             Some(second)
         );
     }
@@ -10387,10 +10779,16 @@ mod tests {
     fn a_kept_merge_base_answers_without_the_walk() {
         let (dir, [first, second, third]) = history("kept-base-of");
         assert_eq!(
-            merge_base_of(&dir, &third, &second).unwrap(),
+            merge_base_of(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &third,
+                &second
+            )
+            .unwrap(),
             Some(second.clone())
         );
-        let repo = open(&dir).unwrap();
+        let repo = open(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).unwrap();
         let (path, key) = merge_base_entry(&repo, id(&third), id(&second)).expect("a kept entry");
         batten_facts::cache::write(
@@ -10414,6 +10812,7 @@ mod tests {
     /// answering other than the fixture's commits made, or nothing.
     #[test]
     fn the_change_reads_name_what_each_commit_did() {
+        let env = batten_ambient::host::HostEnv::default();
         let (dir, [first, second, third]) = history("change-reads");
         let set = |items: &[&str]| {
             items
@@ -10422,26 +10821,26 @@ mod tests {
                 .collect::<BTreeSet<String>>()
         };
         assert_eq!(
-            paths_changed_between(&dir, &first, &third).unwrap(),
+            paths_changed_between(&env, &dir, &first, &third).unwrap(),
             set(&["a.txt", "b.txt", "c.txt"])
         );
-        assert_eq!(path_was_deleted(&dir, "b.txt").unwrap(), Some(true));
-        assert_eq!(path_was_deleted(&dir, "a.txt").unwrap(), Some(false));
+        assert_eq!(path_was_deleted(&env, &dir, "b.txt").unwrap(), Some(true));
+        assert_eq!(path_was_deleted(&env, &dir, "a.txt").unwrap(), Some(false));
         assert_eq!(
-            path_changes(&dir, "a.txt").unwrap(),
+            path_changes(&env, &dir, "a.txt").unwrap(),
             [
                 (second.clone(), "second".to_owned()),
                 (first.clone(), "first".to_owned())
             ]
         );
         assert_eq!(
-            paths_present_at_rev(&dir, &first, &set(&["a.txt", "b.txt", "c.txt"])).unwrap(),
+            paths_present_at_rev(&env, &dir, &first, &set(&["a.txt", "b.txt", "c.txt"])).unwrap(),
             set(&["a.txt", "b.txt"])
         );
-        assert_eq!(count_at_rev(&dir, "HEAD", "*.txt", "two").unwrap(), 1);
-        assert_eq!(count_at_rev(&dir, &second, "*.txt", "\n").unwrap(), 3);
+        assert_eq!(count_at_rev(&env, &dir, "HEAD", "*.txt", "two").unwrap(), 1);
+        assert_eq!(count_at_rev(&env, &dir, &second, "*.txt", "\n").unwrap(), 3);
         let writes: Vec<(String, BTreeSet<String>)> =
-            writes_in_range(&dir, &first, &third, &["*.txt".to_owned()])
+            writes_in_range(&env, &dir, &first, &third, &["*.txt".to_owned()])
                 .unwrap()
                 .into_iter()
                 .map(|write| (write.commit, write.paths))
@@ -10453,9 +10852,10 @@ mod tests {
                 (second, set(&["a.txt", "c.txt"]))
             ]
         );
-        let cumulative = branch_patch_id(&dir, "refs/remotes/origin/main").unwrap();
+        let cumulative = branch_patch_id(&env, &dir, "refs/remotes/origin/main").unwrap();
         assert!(cumulative.is_some());
         let delta = base_delta(
+            &env,
             &dir,
             "refs/remotes/origin/main",
             &["*.txt".to_owned()],
@@ -10466,14 +10866,22 @@ mod tests {
         assert_eq!(delta.deleted, ["b.txt"]);
         assert_eq!(delta.patch_id, cumulative);
         let identities =
-            patch_identities(&dir, Window::DEFAULT, &format!("{first}..{third}")).unwrap();
+            patch_identities(&env, &dir, Window::DEFAULT, &format!("{first}..{third}")).unwrap();
         assert_eq!(identities.len(), 2);
         assert!(identities.contains(cumulative.as_deref().unwrap()));
-        let landed = landing(&dir, "refs/remotes/origin/main", "HEAD", Window::DEFAULT).unwrap();
+        let landed = landing(
+            &env,
+            &dir,
+            "refs/remotes/origin/main",
+            "HEAD",
+            Window::DEFAULT,
+        )
+        .unwrap();
         assert!(!landed.is_landed());
         assert_eq!(landed.unlanded(), [third.as_str()]);
         assert!(!landed.scanned.target_truncated && !landed.scanned.head_truncated);
         let narrow = landing(
+            &env,
             &dir,
             "refs/remotes/origin/main",
             "HEAD",
@@ -10490,7 +10898,7 @@ mod tests {
             cumulative
         );
         assert!(
-            landing(&dir, "HEAD", "HEAD", Window::DEFAULT)
+            landing(&env, &dir, "HEAD", "HEAD", Window::DEFAULT)
                 .unwrap()
                 .is_landed()
         );
@@ -10504,7 +10912,13 @@ mod tests {
         let (dir, [first, second, third]) = history("identity-memo");
         crate::testing::contain_state(&dir.join(".git").join("batten-state"));
         let range = format!("{first}..{third}");
-        let computed = patch_identities(&dir, Window::DEFAULT, &range).unwrap();
+        let computed = patch_identities(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            Window::DEFAULT,
+            &range,
+        )
+        .unwrap();
         assert_eq!(computed.len(), 2);
         let mut memo = IdentityMemo::load(&dir);
         assert_eq!(memo.known.len(), 2, "both commits were remembered");
@@ -10513,7 +10927,13 @@ mod tests {
         memo.known.insert(second, None);
         memo.grown = true;
         memo.save();
-        let served = patch_identities(&dir, Window::DEFAULT, &range).unwrap();
+        let served = patch_identities(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            Window::DEFAULT,
+            &range,
+        )
+        .unwrap();
         assert_eq!(served, BTreeSet::from([forged]));
     }
 
@@ -10526,10 +10946,19 @@ mod tests {
     fn commit_identities_answers_each_commit_in_order() {
         let (dir, [first, second, third]) = history("commit-identities");
         crate::testing::contain_state(&dir.join(".git").join("batten-state"));
-        let computed =
-            patch_identities(&dir, Window::DEFAULT, &format!("{first}..{third}")).unwrap();
+        let computed = patch_identities(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            Window::DEFAULT,
+            &format!("{first}..{third}"),
+        )
+        .unwrap();
         let missing = "f".repeat(40);
-        let answered = commit_identities(&dir, &[second, third, missing]);
+        let answered = commit_identities(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &[second, third, missing],
+        );
         assert_eq!(answered.len(), 3, "one answer per commit asked");
         assert!(
             answered[2].is_none(),
@@ -10549,13 +10978,25 @@ mod tests {
         let (dir, [first, _, third]) = history("identity-memo-malformed");
         crate::testing::contain_state(&dir.join(".git").join("batten-state"));
         let range = format!("{first}..{third}");
-        let computed = patch_identities(&dir, Window::DEFAULT, &range).unwrap();
+        let computed = patch_identities(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            Window::DEFAULT,
+            &range,
+        )
+        .unwrap();
         let mut memo = IdentityMemo::load(&dir);
         memo.known.insert(third, Some("not-an-identity".to_owned()));
         memo.grown = true;
         memo.save();
-        let index =
-            patch_id_index(&dir, &mut IdentityMemo::load(&dir), Window::DEFAULT, &range).unwrap();
+        let index = patch_id_index(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &mut IdentityMemo::load(&dir),
+            Window::DEFAULT,
+            &range,
+        )
+        .unwrap();
         let served: BTreeSet<String> = index.keys().map(|id| id.as_str().to_owned()).collect();
         assert_eq!(served, computed);
     }
@@ -10572,7 +11013,13 @@ mod tests {
             .collect();
         memo.grown = true;
         memo.save_unpruned();
-        patch_identities(&dir, Window::DEFAULT, &format!("{first}..{third}")).unwrap();
+        patch_identities(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            Window::DEFAULT,
+            &format!("{first}..{third}"),
+        )
+        .unwrap();
         assert!(IdentityMemo::load(&dir).known.len() > IDENTITY_MEMO_BOUND);
     }
 
@@ -10599,13 +11046,19 @@ mod tests {
     #[test]
     fn a_remote_with_a_blank_url_is_not_listed() {
         let (dir, _) = history("blank-remote");
-        set_config_local(&dir, "remote.blank.url", "").expect("write a blank url");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "remote.blank.url",
+            "",
+        )
+        .expect("write a blank url");
         // And a remote with no name at all, which no config key can spell.
         let mut config = crate::fsio::stream::source_text(dir.join(".git/config")).expect("config");
         config.push_str("[remote \"\"]\n\turl = https://example.invalid/unnamed.git\n");
         fs::write(dir.join(".git/config"), config).expect("config");
         assert_eq!(
-            remotes(&dir).unwrap(),
+            remotes(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
             [(
                 "origin".to_owned(),
                 "https://example.invalid/r.git".to_owned()
@@ -10619,7 +11072,13 @@ mod tests {
     fn a_materialised_rev_holds_exactly_its_tree() {
         let (dir, [first, ..]) = history("materialize");
         let dest = scratch("materialize-dest");
-        materialize_rev(&dir, &first, &dest).expect("materialise");
+        materialize_rev(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &first,
+            &dest,
+        )
+        .expect("materialise");
         assert_eq!(
             crate::fsio::stream::source_text(dest.join("a.txt")).unwrap(),
             "one\n"
@@ -10654,7 +11113,7 @@ mod tests {
             format!("gitdir: {}\n", dir.join(".git/worktrees/present").display()),
         )
         .unwrap();
-        let listed = linked_worktree_dirs(&dir);
+        let listed = linked_worktree_dirs(&batten_ambient::host::HostEnv::default(), &dir);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_same_dir(&listed[0], &present);
     }
@@ -10720,7 +11179,12 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("sub/inner.txt"), "i\n").unwrap();
         let untracked = |spec: &str| {
-            index_facts(&dir, &[spec.to_owned()]).unwrap()[spec]
+            index_facts(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &[spec.to_owned()],
+            )
+            .unwrap()[spec]
                 .untracked
                 .clone()
         };
@@ -10761,7 +11225,10 @@ mod tests {
         }
         let owned: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
         crate::gitwrite::commit_paths(&dir, &owned, "m\n").expect("commit");
-        let index = open(&dir).unwrap().index_or_empty().unwrap();
+        let index = open(&batten_ambient::host::HostEnv::default(), &dir)
+            .unwrap()
+            .index_or_empty()
+            .unwrap();
         let selected = |declared: &[&str], visited: Vec<&gix::index::Entry>| {
             let declared: Vec<String> = declared.iter().map(|spec| (*spec).to_owned()).collect();
             visited
@@ -10805,7 +11272,12 @@ mod tests {
             .unwrap();
         let read = |dir: &Path| {
             let before = HASHED.load(std::sync::atomic::Ordering::Relaxed);
-            let diverged = index_facts(dir, &["*".to_owned()]).unwrap()["*"]
+            let diverged = index_facts(
+                &batten_ambient::host::HostEnv::default(),
+                dir,
+                &["*".to_owned()],
+            )
+            .unwrap()["*"]
                 .diverged
                 .clone();
             (
@@ -10860,7 +11332,12 @@ mod tests {
         // `run.sh` was committed plain; its bit flips on where there is one.
         crate::durable::make_executable(&dir.join("run.sh")).unwrap();
         let diverged = |dir: &Path| {
-            index_facts(dir, &["*".to_owned()]).unwrap()["*"]
+            index_facts(
+                &batten_ambient::host::HostEnv::default(),
+                dir,
+                &["*".to_owned()],
+            )
+            .unwrap()["*"]
                 .diverged
                 .clone()
         };
@@ -10871,7 +11348,13 @@ mod tests {
             (&[], &[])
         };
         assert_eq!(diverged(&dir), both);
-        set_config_local(&dir, "core.filemode", "false").unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "core.filemode",
+            "false",
+        )
+        .unwrap();
         assert_eq!(diverged(&dir), link);
     }
 
@@ -10881,41 +11364,68 @@ mod tests {
     fn the_repository_reads_name_its_own_state() {
         let (dir, [_, _, third]) = history("repository-reads");
         assert_eq!(
-            remotes(&dir).unwrap(),
+            remotes(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
             [(
                 "origin".to_owned(),
                 "https://example.invalid/r.git".to_owned()
             )]
         );
         assert_eq!(
-            remote_default_branch(&dir).unwrap().as_deref(),
+            remote_default_branch(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap()
+                .as_deref(),
             Some("refs/remotes/origin/main")
         );
-        assert_eq!(current_branch(&dir).unwrap().as_deref(), Some("main"));
-        assert_eq!(record_key(&dir).unwrap(), "main");
         assert_eq!(
-            refs(&dir).unwrap(),
+            current_branch(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap()
+                .as_deref(),
+            Some("main")
+        );
+        assert_eq!(
+            record_key(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            refs(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
             [
                 "refs/heads/main",
                 "refs/remotes/origin/HEAD",
                 "refs/remotes/origin/main"
             ]
         );
-        assert_eq!(head_on_a_remote(&dir), Some(false));
         assert_eq!(
-            unpushed_in_range(&dir, "refs/remotes/origin/main").unwrap(),
+            head_on_a_remote(&batten_ambient::host::HostEnv::default(), &dir),
+            Some(false)
+        );
+        assert_eq!(
+            unpushed_in_range(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "refs/remotes/origin/main"
+            )
+            .unwrap(),
             [third[..12].to_owned()]
         );
-        assert_same_dir(&git_dir(&dir).unwrap(), &dir.join(".git"));
-        assert_same_dir(&PathBuf::from(common_dir(&dir).unwrap()), &dir.join(".git"));
+        assert_same_dir(
+            &git_dir(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
+            &dir.join(".git"),
+        );
+        assert_same_dir(
+            &PathBuf::from(common_dir(&batten_ambient::host::HostEnv::default(), &dir).unwrap()),
+            &dir.join(".git"),
+        );
         assert_same_dir(&worktree_root(&dir).unwrap(), &dir);
         assert_eq!(
             blob_id("x").as_deref(),
             Some("c1b0730e0133447badcfd47fd144e254807b06e1")
         );
-        assert_eq!(tagger_of(&dir, "v1").unwrap(), Tagger::Lightweight);
         assert_eq!(
-            tracked_paths(&dir).unwrap(),
+            tagger_of(&batten_ambient::host::HostEnv::default(), &dir, "v1").unwrap(),
+            Tagger::Lightweight
+        );
+        assert_eq!(
+            tracked_paths(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
             BTreeSet::from(["a.txt".to_owned(), "c.txt".to_owned()])
         );
         assert_eq!(
@@ -10934,9 +11444,9 @@ mod tests {
         fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
         assert!(check_ignore(&dir, "x.log").unwrap());
         assert!(!check_ignore(&dir, "a.txt").unwrap());
-        assert!(!is_shallow(&dir).unwrap());
+        assert!(!is_shallow(&batten_ambient::host::HostEnv::default(), &dir).unwrap());
         fs::write(dir.join(".git/shallow"), format!("{third}\n")).unwrap();
-        assert!(is_shallow(&dir).unwrap());
+        assert!(is_shallow(&batten_ambient::host::HostEnv::default(), &dir).unwrap());
     }
 
     /// Fails by: a declared fact resolving other than git does over the
@@ -10944,15 +11454,22 @@ mod tests {
     /// answering nothing.
     #[test]
     fn each_declared_fact_family_resolves_what_its_rows_name() {
+        let env = batten_ambient::host::HostEnv::default();
         let (dir, [first, second, third]) = history("fact-families");
         assert_eq!(
-            ref_facts(&dir, &names(&["HEAD", "refs/tags/v1", "refs/tags/nope"])).unwrap(),
+            ref_facts(
+                &env,
+                &dir,
+                &names(&["HEAD", "refs/tags/v1", "refs/tags/nope"])
+            )
+            .unwrap(),
             BTreeMap::from([
                 ("HEAD".to_owned(), third.clone()),
                 ("refs/tags/v1".to_owned(), first.clone()),
             ])
         );
         let ranges = range_facts(
+            &env,
             &dir,
             &names(&["v1..HEAD", "nope..HEAD", "v1..nope", "bare"]),
         )
@@ -10970,7 +11487,7 @@ mod tests {
             subjects,
             [(third.as_str(), "third"), (second.as_str(), "second")]
         );
-        let metadata = metadata_facts(&dir, &names(&["v1..HEAD", "v1..nope"])).unwrap();
+        let metadata = metadata_facts(&env, &dir, &names(&["v1..HEAD", "v1..nope"])).unwrap();
         assert_eq!(metadata.len(), 1);
         let latest = &metadata["v1..HEAD"][0];
         assert_eq!(
@@ -10987,13 +11504,21 @@ mod tests {
         assert_eq!(metadata["v1..HEAD"][1].paths, ["a.txt", "c.txt"]);
         // A SECOND READ IS ANSWERED FROM THE PER-COMMIT CACHE and says the same.
         assert_eq!(
-            metadata_facts(&dir, &names(&["v1..HEAD", "v1..nope"])).unwrap(),
+            metadata_facts(&env, &dir, &names(&["v1..HEAD", "v1..nope"])).unwrap(),
             metadata
         );
         assert_eq!(
-            staged_facts(&dir, &names(&["a.txt", "b.txt"])).unwrap(),
+            staged_facts(&env, &dir, &names(&["a.txt", "b.txt"])).unwrap(),
             BTreeMap::from([("a.txt".to_owned(), "two\n".to_owned())])
         );
+    }
+
+    /// Fails by: a declared history query or landing reading resolving other
+    /// than git does over the fixture, or an unresolvable ref present.
+    #[test]
+    fn each_declared_history_and_landing_family_resolves_what_its_rows_name() {
+        let env = batten_ambient::host::HostEnv::default();
+        let (dir, [first, second, third]) = history("history-families");
         let query = |id: &str, tags: Option<&str>, path: Option<&str>, filter: Option<&str>| {
             crate::facts::HistoryQuery {
                 id: id.to_owned(),
@@ -11003,6 +11528,7 @@ mod tests {
             }
         };
         let history = history_facts(
+            &env,
             &dir,
             &[
                 query("tags", Some("v*"), None, None),
@@ -11027,6 +11553,7 @@ mod tests {
         assert_eq!(commits("deleted"), [(third.clone(), None)]);
         assert_eq!(commits("added"), [(second.clone(), None)]);
         let landed = landing_facts(
+            &env,
             &dir,
             &names(&["refs/remotes/origin/main", "refs/tags/nope"]),
         )
@@ -11044,7 +11571,12 @@ mod tests {
     #[test]
     fn the_tag_config_and_index_families_resolve_what_their_rows_name() {
         let (dir, [first, _, third]) = history("fact-families-tree");
-        let tags = tag_facts(&dir, &names(&["v*"])).unwrap();
+        let tags = tag_facts(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &names(&["v*"]),
+        )
+        .unwrap();
         let cut: Vec<(&str, &str, bool)> = tags["v*"]
             .iter()
             .map(|tag| (tag.tag.as_str(), tag.commit.as_str(), tag.annotated))
@@ -11078,7 +11610,12 @@ mod tests {
         fs::write(dir.join("a.txt"), "dirty\n").unwrap();
         fs::remove_file(dir.join("c.txt")).unwrap();
         fs::write(dir.join("new.txt"), "new\n").unwrap();
-        let index = index_facts(&dir, &names(&["*.txt", "a.txt"])).unwrap();
+        let index = index_facts(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &names(&["*.txt", "a.txt"]),
+        )
+        .unwrap();
         let paths = |fact: &IndexFact| -> Vec<String> {
             fact.entries
                 .iter()
@@ -11156,18 +11693,41 @@ mod tests {
         fs::write(dir.join("top.txt"), "t\n").unwrap();
         crate::gitwrite::commit_paths(&dir, &["d/e.txt".to_owned(), "top.txt".to_owned()], "tree")
             .expect("commit");
-        let listed = list_tree(&dir, "HEAD", "d").unwrap();
+        let listed =
+            list_tree(&batten_ambient::host::HostEnv::default(), &dir, "HEAD", "d").unwrap();
         assert!(listed.iter().any(|path| path == "d/e.txt"), "{listed:?}");
         assert!(
             listed.iter().all(|path| path.starts_with("d/")),
             "{listed:?}"
         );
         assert!(
-            list_tree(&dir, "HEAD", "top.txt").is_err(),
+            list_tree(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "HEAD",
+                "top.txt"
+            )
+            .is_err(),
             "a file is not a directory"
         );
-        assert!(list_tree(&dir, "HEAD", "absent").is_err());
-        assert!(list_tree(&dir.join("top.txt"), "HEAD", "d").is_err());
+        assert!(
+            list_tree(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "HEAD",
+                "absent"
+            )
+            .is_err()
+        );
+        assert!(
+            list_tree(
+                &batten_ambient::host::HostEnv::default(),
+                &dir.join("top.txt"),
+                "HEAD",
+                "d"
+            )
+            .is_err()
+        );
     }
 
     /// Fails by: a pending message's trailers misread, or the identity git
@@ -11181,9 +11741,27 @@ mod tests {
             message_trailers(&dir, &message).unwrap(),
             ["Signed-off-by: a <b@c>"]
         );
-        set_config_local(&dir, "user.name", "U").unwrap();
-        set_config_local(&dir, "user.email", "u@x").unwrap();
-        set_config_local(&dir, "committer.name", "C").unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.name",
+            "U",
+        )
+        .unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.email",
+            "u@x",
+        )
+        .unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "committer.name",
+            "C",
+        )
+        .unwrap();
         // A SEALED ENVIRONMENT STATES NO `GIT_*` IDENTITY, so config alone
         // answers, whatever the runner exports (perf.yml does).
         let sealed = batten_ambient::host::HostEnv::default().sealed();
@@ -11206,8 +11784,20 @@ mod tests {
     #[test]
     fn a_stated_identity_outranks_config() {
         let (dir, _) = history("stated-identity");
-        set_config_local(&dir, "user.name", "U").unwrap();
-        set_config_local(&dir, "user.email", "u@x").unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.name",
+            "U",
+        )
+        .unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "user.email",
+            "u@x",
+        )
+        .unwrap();
         let stated = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("GIT_AUTHOR_NAME", "A")
@@ -11244,12 +11834,42 @@ mod tests {
     #[test]
     fn a_note_appends_and_keeps_every_other_commits() {
         let (dir, [first, second, _]) = history("notes");
-        append_note(&dir, "perf", &first, "one").unwrap();
-        append_note(&dir, "perf", &first, "two\n").unwrap();
-        append_note(&dir, "perf", &second, "other").unwrap();
+        append_note(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "perf",
+            &first,
+            "one",
+        )
+        .unwrap();
+        append_note(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "perf",
+            &first,
+            "two\n",
+        )
+        .unwrap();
+        append_note(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "perf",
+            &second,
+            "other",
+        )
+        .unwrap();
         assert_eq!(note(&dir, "perf", &first).as_deref(), Some("one\ntwo\n"));
         assert_eq!(note(&dir, "perf", &second).as_deref(), Some("other\n"));
-        assert!(append_note(&dir, "perf", "main", "x").is_err());
+        assert!(
+            append_note(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "perf",
+                "main",
+                "x"
+            )
+            .is_err()
+        );
     }
 
     /// Fails by: a push sending an object the base already carries, missing one
@@ -11265,14 +11885,26 @@ mod tests {
                 count(gix::object::Kind::Blob),
             )
         };
-        let onto_second = objects_to_send(&dir, Some(&second), "HEAD").unwrap();
+        let onto_second = objects_to_send(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            Some(&second),
+            "HEAD",
+        )
+        .unwrap();
         assert_eq!(
             kinds(&onto_second),
             (1, 1, 0),
             "the third commit and its new tree"
         );
         assert_eq!(onto_second[0].id, third);
-        let everything = objects_to_send(&dir, None, "HEAD").unwrap();
+        let everything = objects_to_send(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            None,
+            "HEAD",
+        )
+        .unwrap();
         assert_eq!(
             kinds(&everything),
             (3, 3, 4),
@@ -11301,9 +11933,15 @@ mod tests {
         fs::write(dir.join("z.txt"), "new\n").unwrap();
         fs::write(dir.join("other.rs"), "fn f() {}\n").unwrap();
         let globs = ["*.sh", "*.md", "*.txt"].map(str::to_owned);
-        let delta = base_delta(&dir, "HEAD", &globs, false)
-            .unwrap()
-            .expect("a delta");
+        let delta = base_delta(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "HEAD",
+            &globs,
+            false,
+        )
+        .unwrap()
+        .expect("a delta");
         assert_eq!(delta.added, ["z.txt"]);
         assert_eq!(delta.edited, ["x.sh"]);
         assert_eq!(delta.deleted, ["y.md"]);
@@ -11317,7 +11955,17 @@ mod tests {
         );
         assert_eq!(delta.patch_id, None, "not asked for");
         assert!(delta.base_date.is_some());
-        assert!(base_delta(&dir, "nope", &globs, false).unwrap().is_none());
+        assert!(
+            base_delta(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "nope",
+                &globs,
+                false
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     /// Fails by: a move left unpaired, a copy or a merge paired as a move, or a
@@ -11375,9 +12023,15 @@ mod tests {
             fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
             fs::write(dir.join(path), "#[cfg(unix)]\n#[test]\nfn t() {}\n").unwrap();
         }
-        let delta = base_delta(&dir, "HEAD", &["**/*.rs".to_owned()], false)
-            .unwrap()
-            .expect("a delta");
+        let delta = base_delta(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "HEAD",
+            &["**/*.rs".to_owned()],
+            false,
+        )
+        .unwrap()
+        .expect("a delta");
         assert_eq!(
             delta.base_lines.get("b/src/x.rs").map(Vec::len),
             Some(3),
@@ -11398,7 +12052,13 @@ mod tests {
     fn the_default_branch_is_read_off_the_one_remote_there_is() {
         let dir = scratch("upstream-only");
         crate::gitwrite::init_on_main(&dir).expect("init");
-        set_config_local(&dir, "remote.upstream.url", "https://example.invalid/u.git").unwrap();
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "remote.upstream.url",
+            "https://example.invalid/u.git",
+        )
+        .unwrap();
         fs::create_dir_all(dir.join(".git/refs/remotes/upstream")).unwrap();
         fs::write(
             dir.join(".git/refs/remotes/upstream/HEAD"),
@@ -11406,7 +12066,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            remote_default_branch(&dir).unwrap().as_deref(),
+            remote_default_branch(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap()
+                .as_deref(),
             Some("refs/remotes/upstream/main")
         );
     }
@@ -11444,11 +12106,19 @@ mod tests {
         );
         tag("v4", None);
         assert_eq!(
-            tagger_of(&dir, "v3").unwrap(),
+            tagger_of(&batten_ambient::host::HostEnv::default(), &dir, "v3").unwrap(),
             Tagger::Signed("batten <batten@localhost>".to_owned())
         );
-        assert_eq!(tagger_of(&dir, "v4").unwrap(), Tagger::Unsigned);
-        let facts = tag_facts(&dir, &["v3".to_owned()]).unwrap();
+        assert_eq!(
+            tagger_of(&batten_ambient::host::HostEnv::default(), &dir, "v4").unwrap(),
+            Tagger::Unsigned
+        );
+        let facts = tag_facts(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &["v3".to_owned()],
+        )
+        .unwrap();
         let cut = &facts["v3"][0];
         assert_eq!(
             (cut.commit.as_str(), cut.annotated, cut.created.as_deref()),
@@ -11482,21 +12152,64 @@ mod tests {
         let tips = ["refs/tags/v0.0.2".to_owned()];
         let hidden = ["refs/tags/v0.0.1".to_owned()];
         assert_eq!(
-            previous_tag(&dir, "v0.0.2", "v[0-9]*").unwrap().as_deref(),
+            previous_tag(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "v0.0.2",
+                "v[0-9]*"
+            )
+            .unwrap()
+            .as_deref(),
             Some("v0.0.1")
         );
         assert_eq!(
-            commits_reachable(&dir, &tips, &hidden).unwrap(),
+            commits_reachable(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &tips,
+                &hidden
+            )
+            .unwrap(),
             BTreeSet::from([second, third])
         );
         assert_eq!(
-            messages_reachable(&dir, &tips, &hidden).unwrap(),
+            messages_reachable(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &tips,
+                &hidden
+            )
+            .unwrap(),
             "third\n\nTrailer: x\n\nsecond\n\n"
         );
-        assert_eq!(resolve_ref(&dir, "refs/tags/v9.9.9").unwrap(), None);
+        assert_eq!(
+            resolve_ref(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "refs/tags/v9.9.9"
+            )
+            .unwrap(),
+            None
+        );
         let absent = ["refs/tags/v9.9.9".to_owned()];
-        assert!(messages_reachable(&dir, &absent, &[]).is_err());
-        assert!(commits_reachable(&dir, &absent, &[]).is_err());
+        assert!(
+            messages_reachable(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &absent,
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            commits_reachable(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &absent,
+                &[]
+            )
+            .is_err()
+        );
     }
 
     /// Fails by: a branch's configured upstream not read, or a `HEAD` a remote
@@ -11509,15 +12222,24 @@ mod tests {
             ("branch.main.remote", "origin"),
             ("branch.main.merge", "refs/heads/main"),
         ] {
-            set_config_local(&dir, key, value).unwrap();
+            set_config_local(&batten_ambient::host::HostEnv::default(), &dir, key, value).unwrap();
         }
         assert_eq!(
-            upstream_of_head(&dir).unwrap().as_deref(),
+            upstream_of_head(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap()
+                .as_deref(),
             Some("refs/remotes/origin/main")
         );
         fixture_ref(&dir, "refs/remotes/origin/main", &third);
-        assert_eq!(head_on_a_remote(&dir), Some(true));
-        assert!(unpushed_in_range(&dir, &third).unwrap().is_empty());
+        assert_eq!(
+            head_on_a_remote(&batten_ambient::host::HostEnv::default(), &dir),
+            Some(true)
+        );
+        assert!(
+            unpushed_in_range(&batten_ambient::host::HostEnv::default(), &dir, &third)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Commit a merge of `parents` on `HEAD`, carrying the first parent's tree.
@@ -11563,22 +12285,56 @@ mod tests {
         };
         let expected = sorted(vec![second.clone(), third.clone()]);
         assert_eq!(
-            sorted(commits_in_range(&dir, &first, &merged).unwrap()),
+            sorted(
+                commits_in_range(
+                    &batten_ambient::host::HostEnv::default(),
+                    &dir,
+                    &first,
+                    &merged
+                )
+                .unwrap()
+            ),
             expected
         );
         let range = format!("{first}..{merged}");
         assert_eq!(
-            sorted(rev_list(&dir, Window::DEFAULT, &range).unwrap()),
+            sorted(
+                rev_list(
+                    &batten_ambient::host::HostEnv::default(),
+                    &dir,
+                    Window::DEFAULT,
+                    &range
+                )
+                .unwrap()
+            ),
             expected
         );
         let one = Window::of(NonZeroUsize::MIN);
-        assert_eq!(rev_list(&dir, one, &range).unwrap().len(), 1);
-        let subjects = subjects_in_range(&dir, &first, &merged).unwrap();
+        assert_eq!(
+            rev_list(&batten_ambient::host::HostEnv::default(), &dir, one, &range)
+                .unwrap()
+                .len(),
+            1
+        );
+        let subjects = subjects_in_range(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &first,
+            &merged,
+        )
+        .unwrap();
         assert_eq!(
             sorted(subjects.into_iter().map(|subject| subject.commit).collect()),
             expected
         );
-        let writes = writes_in_range(&dir, &first, &merged, &["*.txt".to_owned()]).unwrap();
+        let writes = writes_in_range(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &first,
+            &merged,
+            &["*.txt".to_owned()],
+        )
+        .unwrap();
         assert_eq!(
             sorted(writes.into_iter().map(|write| write.commit).collect()),
             expected
@@ -11684,7 +12440,10 @@ mod tests {
         // start directory's own `.git` (`git_dir_off_files`).
         let below = dir.join("nested");
         fs::create_dir_all(&below).unwrap();
-        assert_eq!(found_git_dir(&below), Some(canonical(&git_dir)));
+        assert_eq!(
+            found_git_dir(&batten_ambient::host::HostEnv::default(), &below),
+            Some(canonical(&git_dir))
+        );
     }
 
     /// A `--depth 1` clone's first-parent walk is its one commit (CLOUD-3044,
@@ -11693,7 +12452,13 @@ mod tests {
     #[test]
     fn a_shallow_boundary_ends_the_first_parent_walk() {
         let shallow = fixture("shallow_clone.sh").join("shallow");
-        let walked = first_parents(&shallow, "HEAD", 10).unwrap();
+        let walked = first_parents(
+            &batten_ambient::host::HostEnv::default(),
+            &shallow,
+            "HEAD",
+            10,
+        )
+        .unwrap();
         assert_eq!(walked.len(), 1, "{walked:?}");
     }
 
@@ -11704,7 +12469,9 @@ mod tests {
     fn the_newest_version_tag_is_compared_numerically() {
         let dir = fixture("version_tags.sh");
         assert_eq!(
-            newest_version_tag(&dir).unwrap().as_deref(),
+            newest_version_tag(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap()
+                .as_deref(),
             Some("v1.10.0")
         );
     }
@@ -11715,7 +12482,9 @@ mod tests {
     fn the_newest_release_tag_skips_pre_releases_partials_and_tags_outside_v() {
         let dir = fixture("release_tags.sh");
         assert_eq!(
-            newest_version_tag(&dir).unwrap().as_deref(),
+            newest_version_tag(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap()
+                .as_deref(),
             Some("v0.0.220")
         );
     }
@@ -11728,10 +12497,26 @@ mod tests {
         // gix-testtools, and no case spawns git.
         let dir = fixture("previous_release_tags.sh");
         assert_eq!(
-            previous_tag(&dir, "v1.1.0", "v[0-9]*").unwrap().as_deref(),
+            previous_tag(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "v1.1.0",
+                "v[0-9]*"
+            )
+            .unwrap()
+            .as_deref(),
             Some("v1.0.0")
         );
-        assert_eq!(previous_tag(&dir, "v1.0.0", "v[0-9]*").unwrap(), None);
+        assert_eq!(
+            previous_tag(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                "v1.0.0",
+                "v[0-9]*"
+            )
+            .unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -11779,9 +12564,13 @@ mod tests {
 
     /// The id a fixture's tag names, read in process.
     fn rev(dir: &Path, name: &str) -> String {
-        resolve_ref(dir, &format!("refs/tags/{name}"))
-            .unwrap()
-            .expect("the fixture tags it")
+        resolve_ref(
+            &batten_ambient::host::HostEnv::default(),
+            dir,
+            &format!("refs/tags/{name}"),
+        )
+        .unwrap()
+        .expect("the fixture tags it")
     }
 
     /// Compare directories after canonicalizing both sides: the system temp
@@ -11804,7 +12593,13 @@ mod tests {
             .expect("the fixture builds");
         let repo = kept.path();
 
-        set_config_local(repo, "user.name", "Accountable Human").expect("write the local value");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            repo,
+            "user.name",
+            "Accountable Human",
+        )
+        .expect("write the local value");
         assert_eq!(
             config_value(
                 &batten_ambient::host::HostEnv::default().sealed(),
@@ -11818,8 +12613,13 @@ mod tests {
         );
 
         // And a subsectioned key, which is the other shape callers use.
-        set_config_local(repo, "remote.origin.url", "https://example.test/x")
-            .expect("write a subsectioned value");
+        set_config_local(
+            &batten_ambient::host::HostEnv::default(),
+            repo,
+            "remote.origin.url",
+            "https://example.test/x",
+        )
+        .expect("write a subsectioned value");
         assert_eq!(
             config_value(
                 &batten_ambient::host::HostEnv::default().sealed(),
@@ -11842,7 +12642,10 @@ mod tests {
     fn a_ref_moved_after_the_instant_counts_at_its_prior_tip_and_a_created_one_at_none() {
         let repo = fixture("remote_tips_reflog.sh");
         let first = rev(&repo, "first");
-        assert_eq!(remote_tips_before(&repo, 0), vec![first]);
+        assert_eq!(
+            remote_tips_before(&batten_ambient::host::HostEnv::default(), &repo, 0),
+            vec![first]
+        );
     }
 
     /// A head the branch held before a rebase replaced it is one it once
@@ -11855,9 +12658,24 @@ mod tests {
         let repo = fixture("rebased_topic.sh");
         let replaced = rev(&repo, "replaced");
         let foreign = rev(&repo, "foreign");
-        assert!(branch_once_held(&repo, "topic", &replaced));
-        assert!(!branch_once_held(&repo, "topic", &foreign));
-        assert!(!branch_once_held(&repo, "other", &replaced));
+        assert!(branch_once_held(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "topic",
+            &replaced
+        ));
+        assert!(!branch_once_held(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "topic",
+            &foreign
+        ));
+        assert!(!branch_once_held(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "other",
+            &replaced
+        ));
     }
 
     #[test]
@@ -11898,15 +12716,20 @@ mod tests {
         let repo = show_fixture("resolve-ref-option", "tracked.txt", b"x\n");
         for name in ["--local-env-vars", "--git-dir", "--all", "--show-toplevel"] {
             assert_eq!(
-                resolve_ref(&repo, name).unwrap(),
+                resolve_ref(&batten_ambient::host::HostEnv::default(), &repo, name).unwrap(),
                 None,
                 "an option-shaped ref resolves to nothing, never to an option's output"
             );
         }
         // And an ordinary ref still resolves, so the token did not break the
         // read it protects.
-        let head = head_commit(&repo).unwrap();
-        assert_eq!(resolve_ref(&repo, "HEAD").unwrap().as_deref(), Some(&*head));
+        let head = head_commit(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
+        assert_eq!(
+            resolve_ref(&batten_ambient::host::HostEnv::default(), &repo, "HEAD")
+                .unwrap()
+                .as_deref(),
+            Some(&*head)
+        );
     }
 
     #[test]
@@ -12154,13 +12977,22 @@ mod tests {
             .keep()
         };
         let (gits, ours) = (built(["note", BODY]), built(["bare", ""]));
-        let head = resolve_ref(&ours, "HEAD").unwrap().expect("a commit");
+        let head = resolve_ref(&batten_ambient::host::HostEnv::default(), &ours, "HEAD")
+            .unwrap()
+            .expect("a commit");
         assert_eq!(
-            resolve_ref(&gits, "HEAD").unwrap(),
+            resolve_ref(&batten_ambient::host::HostEnv::default(), &gits, "HEAD").unwrap(),
             Some(head.clone()),
             "the fixture's two builds are one commit"
         );
-        append_note(&ours, "perf", &head, &format!("{BODY}\n")).expect("append");
+        append_note(
+            &batten_ambient::host::HostEnv::default(),
+            &ours,
+            "perf",
+            &head,
+            &format!("{BODY}\n"),
+        )
+        .expect("append");
         let notes_tree = |dir: &Path| {
             gix::open(dir)
                 .expect("open")
@@ -12204,7 +13036,13 @@ mod tests {
         let reference = format!("--output={}", repo.join("pwned.toml").display());
 
         let before = listing(&repo);
-        let err = show(&repo, &reference, "batten.toml").unwrap_err();
+        let err = show(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            &reference,
+            "batten.toml",
+        )
+        .unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
             "a ref this binary cannot honour is bad input, not an internal failure"
@@ -12247,10 +13085,22 @@ mod tests {
         // git's own stderr told them apart only in version-dependent prose.
         let repo = show_fixture("show-two-states", "batten.toml", b"version = 1\n");
 
-        let no_ref = show(&repo, "refs/heads/does-not-exist", "batten.toml")
-            .unwrap_err()
-            .to_string();
-        let no_path = show(&repo, "HEAD", "absent.toml").unwrap_err().to_string();
+        let no_ref = show(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "refs/heads/does-not-exist",
+            "batten.toml",
+        )
+        .unwrap_err()
+        .to_string();
+        let no_path = show(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "HEAD",
+            "absent.toml",
+        )
+        .unwrap_err()
+        .to_string();
 
         assert_ne!(
             no_ref, no_path,
@@ -12284,19 +13134,25 @@ mod tests {
         // destroyed for the code that has to branch on it.
         assert!(
             matches!(
-                read_at(&repo, "refs/heads/does-not-exist", "batten.toml").unwrap(),
+                read_at(&batten_ambient::host::HostEnv::default(), &repo, "refs/heads/does-not-exist", "batten.toml").unwrap(),
                 BaseBlob::RefUnreachable { ref reference } if reference == "refs/heads/does-not-exist"
             ),
             "an unresolvable ref is `RefUnreachable`, carrying the ref it could not resolve"
         );
         assert!(
             matches!(
-                read_at(&repo, "HEAD", "absent.toml").unwrap(),
+                read_at(&batten_ambient::host::HostEnv::default(), &repo, "HEAD", "absent.toml").unwrap(),
                 BaseBlob::AbsentAtRef { ref path, .. } if path == "absent.toml"
             ),
             "a resolvable ref with no such path is `AbsentAtRef`, carrying the path"
         );
-        let found = read_at(&repo, "HEAD", "batten.toml").unwrap();
+        let found = read_at(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "HEAD",
+            "batten.toml",
+        )
+        .unwrap();
         let BaseBlob::Found { text, commit } = found else {
             panic!("a readable file at a resolvable ref is `Found`");
         };
@@ -12312,7 +13168,16 @@ mod tests {
         );
         // And the ordinary read still works, or the two refusals above prove
         // only that everything fails.
-        assert_eq!(show(&repo, "HEAD", "batten.toml").unwrap(), "version = 1\n");
+        assert_eq!(
+            show(
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+                "HEAD",
+                "batten.toml"
+            )
+            .unwrap(),
+            "version = 1\n"
+        );
     }
 
     #[test]
@@ -12327,7 +13192,13 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &["nested/inner.toml".to_owned()], "a directory")
             .expect("commit");
 
-        let err = show(&repo, "HEAD", "nested").unwrap_err();
+        let err = show(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "HEAD",
+            "nested",
+        )
+        .unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());
         let text = err.to_string();
         assert!(
@@ -12337,7 +13208,13 @@ mod tests {
         // The file inside it still reads, so the refusal is about the KIND of
         // object and not about the path being unreachable.
         assert_eq!(
-            show(&repo, "HEAD", "nested/inner.toml").unwrap(),
+            show(
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+                "HEAD",
+                "nested/inner.toml"
+            )
+            .unwrap(),
             "version = 1\n"
         );
     }
@@ -12349,7 +13226,13 @@ mod tests {
         // not readable". `epoch.rs` already cites this function as the
         // precedent for the 1, so the code and the citation now agree.
         let repo = show_fixture("show-non-utf8", "batten.toml", &[0xff, 0xfe, 0x00, 0x9f]);
-        let err = show(&repo, "HEAD", "batten.toml").unwrap_err();
+        let err = show(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            "HEAD",
+            "batten.toml",
+        )
+        .unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
             "unreadable config is exit 1, never the internal 3"
@@ -13098,9 +13981,20 @@ mod tests {
         crate::durable::replace(src.join("batten.toml"), "version = 1\n").unwrap();
         crate::durable::replace(src.join("a.rs"), "").unwrap();
         let here = Placement::Root(canonical(&src));
-        assert_eq!(placement(&src.join("a.rs"), "batten.toml"), here);
         assert_eq!(
-            placement(&src.join("new").join("b.rs"), "batten.toml"),
+            placement(
+                &batten_ambient::host::HostEnv::default(),
+                &src.join("a.rs"),
+                "batten.toml"
+            ),
+            here
+        );
+        assert_eq!(
+            placement(
+                &batten_ambient::host::HostEnv::default(),
+                &src.join("new").join("b.rs"),
+                "batten.toml"
+            ),
             here
         );
     }
@@ -13216,8 +14110,8 @@ pub fn marker_in(git_dir: &Path) -> Option<Marker> {
 /// repository is a boundary, CLOUD-328) and no symlink (the walk does not
 /// follow one), sorted. `None` where the index cannot be read.
 #[must_use]
-pub fn index_files(root: &Path) -> Option<Vec<String>> {
-    let repo = open(root).ok()?;
+pub fn index_files(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Vec<String>> {
+    let repo = open(env, root).ok()?;
     let index = repo.index_or_empty().ok()?;
     let mut files: Vec<String> = index
         .entries()
@@ -13236,8 +14130,8 @@ pub fn index_files(root: &Path) -> Option<Vec<String>> {
 
 /// Where `root` sits under its worktree's top, `/`-separated with a trailing
 /// `/`, or empty at the top itself; `None` where either will not resolve.
-fn workdir_prefix(root: &Path) -> Option<String> {
-    let repo = open(root).ok()?;
+fn workdir_prefix(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let repo = open(env, root).ok()?;
     let top = canonical(repo.workdir()?);
     let here = canonical(root);
     let rel = here.strip_prefix(&top).ok()?;
@@ -13258,8 +14152,8 @@ fn under_prefix(files: Vec<String>, prefix: &str) -> Vec<String> {
 }
 
 /// The lap marker of the worktree holding `dir`, if `dir` is in a lap worktree.
-fn lap_owner(dir: &Path) -> Option<PathBuf> {
-    let own = crate::git::found_git_dir(dir)?;
+fn lap_owner(env: &batten_ambient::host::HostEnv, dir: &Path) -> Option<PathBuf> {
+    let own = crate::git::found_git_dir(env, dir)?;
     marker_in(&own).map(|marker| marker.owner)
 }
 
@@ -13269,26 +14163,26 @@ fn lap_owner(dir: &Path) -> Option<PathBuf> {
 /// # Errors
 ///
 /// As [`crate::git::git_dir`].
-pub fn store_git_dir(dir: &Path) -> Result<PathBuf> {
+pub fn store_git_dir(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<PathBuf> {
     // ONE DISCOVERY OFF A LAP (perf-gate, `check` 1.54x Ir): the own git
     // directory found to read the marker IS the answer when no marker is
     // there, so it is returned rather than discovered a second time.
-    match crate::git::found_git_dir(dir) {
+    match crate::git::found_git_dir(env, dir) {
         Some(own) => match marker_in(&own) {
-            Some(marker) => crate::git::git_dir(&marker.owner),
+            Some(marker) => crate::git::git_dir(env, &marker.owner),
             None => Ok(own),
         },
-        None => crate::git::git_dir(dir),
+        None => crate::git::git_dir(env, dir),
     }
 }
 
 /// [`store_git_dir`], or `None` where `dir` is in no repository, building no
 /// error ([`crate::git::found_git_dir`]): for a caller that would discard one.
 #[must_use]
-pub fn found_store_git_dir(dir: &Path) -> Option<PathBuf> {
-    let own = crate::git::found_git_dir(dir)?;
+pub fn found_store_git_dir(env: &batten_ambient::host::HostEnv, dir: &Path) -> Option<PathBuf> {
+    let own = crate::git::found_git_dir(env, dir)?;
     match marker_in(&own) {
-        Some(marker) => crate::git::found_git_dir(&marker.owner),
+        Some(marker) => crate::git::found_git_dir(env, &marker.owner),
         None => Some(own),
     }
 }
@@ -13296,8 +14190,8 @@ pub fn found_store_git_dir(dir: &Path) -> Option<PathBuf> {
 /// The checkout a state directory under `dir` is named by: the owner in a lap
 /// worktree, `dir` everywhere else.
 #[must_use]
-pub fn state_checkout(dir: &Path) -> PathBuf {
-    lap_owner(dir).unwrap_or_else(|| dir.to_path_buf())
+pub fn state_checkout(env: &batten_ambient::host::HostEnv, dir: &Path) -> PathBuf {
+    lap_owner(env, dir).unwrap_or_else(|| dir.to_path_buf())
 }
 
 #[cfg(test)]
@@ -13310,7 +14204,8 @@ mod store_root_tests {
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
         crate::gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
             .unwrap_or_else(|err| panic!("{err}"));
-        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top)
+            .unwrap_or_else(|err| panic!("{err}"));
         (top, head)
     }
 
@@ -13334,10 +14229,15 @@ mod store_root_tests {
         )
         .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            store_git_dir(&lap).unwrap_or_else(|err| panic!("{err}")),
-            crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"))
+            store_git_dir(&batten_ambient::host::HostEnv::default(), &lap)
+                .unwrap_or_else(|err| panic!("{err}")),
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"))
         );
-        assert_eq!(state_checkout(&lap), top);
+        assert_eq!(
+            state_checkout(&batten_ambient::host::HostEnv::default(), &lap),
+            top
+        );
     }
 
     /// Fails by: an ordinary linked worktree redirected (CLOUD-2971).
@@ -13349,14 +14249,21 @@ mod store_root_tests {
         crate::gitwrite::link_detached(&common, &other, &head, "other")
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            store_git_dir(&other).unwrap_or_else(|err| panic!("{err}")),
-            crate::git::git_dir(&other).unwrap_or_else(|err| panic!("{err}"))
+            store_git_dir(&batten_ambient::host::HostEnv::default(), &other)
+                .unwrap_or_else(|err| panic!("{err}")),
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &other)
+                .unwrap_or_else(|err| panic!("{err}"))
         );
         assert_ne!(
-            store_git_dir(&other).unwrap_or_else(|err| panic!("{err}")),
-            crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"))
+            store_git_dir(&batten_ambient::host::HostEnv::default(), &other)
+                .unwrap_or_else(|err| panic!("{err}")),
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"))
         );
-        assert_eq!(state_checkout(&other), other);
+        assert_eq!(
+            state_checkout(&batten_ambient::host::HostEnv::default(), &other),
+            other
+        );
     }
 
     /// Fails by: a main checkout resolved anywhere but its own git directory.
@@ -13364,10 +14271,15 @@ mod store_root_tests {
     fn a_main_checkout_resolves_as_today() {
         let (top, _) = seeded("store-root-main");
         assert_eq!(
-            store_git_dir(&top).unwrap_or_else(|err| panic!("{err}")),
-            crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"))
+            store_git_dir(&batten_ambient::host::HostEnv::default(), &top)
+                .unwrap_or_else(|err| panic!("{err}")),
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"))
         );
-        assert_eq!(state_checkout(&top), top);
+        assert_eq!(
+            state_checkout(&batten_ambient::host::HostEnv::default(), &top),
+            top
+        );
     }
 
     /// Fails by: a malformed marker read as a lap.

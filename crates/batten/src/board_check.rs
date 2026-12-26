@@ -371,9 +371,11 @@ fn corpus_paths(
     keep: &[crate::selector::Selector],
     drop: &[crate::selector::Selector],
 ) -> std::result::Result<Vec<String>, String> {
-    let tracked = crate::git::tracked_paths(root).map_err(|_| {
-        "no repository root to scan — this reads the tree and must not guess".to_owned()
-    })?;
+    let tracked =
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .map_err(|_| {
+                "no repository root to scan — this reads the tree and must not guess".to_owned()
+            })?;
     Ok(tracked
         .into_iter()
         .filter(|path| keep.iter().any(|glob| glob.matches(path)))
@@ -1187,7 +1189,10 @@ fn mint_receipts(declared: &Declared<'_>, ids: &[String], now: u64) {
     else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(declared.root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        declared.root,
+    ) else {
         return;
     };
     let files = declared.cache.files();
@@ -1292,7 +1297,11 @@ impl Cites {
             })
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
-        let history = !crate::git::is_shallow(declared.root).unwrap_or(true);
+        let history = !crate::git::is_shallow(
+            &batten_ambient::host::current().unwrap_or_default(),
+            declared.root,
+        )
+        .unwrap_or(true);
         let mut lines = BTreeSet::new();
         for value in set {
             let Some(key) = value.get("id").filter(|id| present(id)).map(scalar) else {
@@ -1399,7 +1408,11 @@ impl Cites {
             let deleted = if exists || !marked || !history {
                 "unknown"
             } else {
-                match crate::git::path_was_deleted(root, path) {
+                match crate::git::path_was_deleted(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root,
+                    path,
+                ) {
                     Ok(Some(true)) => "yes",
                     Ok(Some(false)) => "no",
                     Ok(None) | Err(_) => "unknown",

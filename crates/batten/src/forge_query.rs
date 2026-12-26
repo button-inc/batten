@@ -716,7 +716,8 @@ pub fn run(
     };
     let inputs = crate::record::inputs_of(VERB, inputs)?;
     let root = Path::new(".");
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)?;
     let files = cache.files();
     let slug = crate::race::repo_slug(cache, root);
     let transport = |path: &str, etag: Option<&str>| crate::rest::get(fixture, path, etag);

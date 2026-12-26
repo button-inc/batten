@@ -410,18 +410,30 @@ pub(crate) fn plain(path: &str) -> String {
 /// tree's crates, so it reads any layout rather than this repository's.
 fn manifests(root: &Path, rev: &str) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    crate::git::for_each_blob_at_rev(root, rev, "**/Cargo.toml", |path, text| {
-        files.insert(path.to_owned(), text.to_owned());
-    })?;
+    crate::git::for_each_blob_at_rev(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        rev,
+        "**/Cargo.toml",
+        |path, text| {
+            files.insert(path.to_owned(), text.to_owned());
+        },
+    )?;
     Ok(files)
 }
 
 /// Every `.rs` blob at `rev`, by path.
 fn rust_files(root: &Path, rev: &str) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    crate::git::for_each_blob_at_rev(root, rev, "**/*.rs", |path, text| {
-        files.insert(path.to_owned(), text.to_owned());
-    })?;
+    crate::git::for_each_blob_at_rev(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        rev,
+        "**/*.rs",
+        |path, text| {
+            files.insert(path.to_owned(), text.to_owned());
+        },
+    )?;
     Ok(files)
 }
 
@@ -843,7 +855,7 @@ fn run_over(
     runners: Option<(Runner<'_>, Runner<'_>)>,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let fork = crate::git::merge_base(root, base)?.unwrap_or_else(|| base.to_owned());
+    let fork = crate::git::merge_base(&cache.env(), root, base)?.unwrap_or_else(|| base.to_owned());
     let before = rust_files(root, &fork)?;
     let after = rust_files(root, "HEAD")?;
 
@@ -994,9 +1006,12 @@ fn admit(
     write_rows(findings, &verdicts, json, out)?;
     // UNDER THE RUN'S STATE ROOT, WHERE THE BUILD KEPT IT (AU30): read from the
     // process's, an in-process run stating its own home named no kept log.
-    let kept = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
-        .join("replay")
-        .join(BUILD_LOG);
+    let kept = crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), root),
+    )?
+    .join("replay")
+    .join(BUILD_LOG);
     if !json && !structural && kept.is_file() {
         writeln!(
             out,
@@ -1082,11 +1097,14 @@ fn replay(
     runners: Option<(Runner<'_>, Runner<'_>)>,
 ) -> Result<Vec<Finding>> {
     let root = worktree.path();
-    let state = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
-        .join("replay");
+    let state = crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), root),
+    )?
+    .join("replay");
     let tree = state.join("tree");
-    let head =
-        crate::git::resolve_ref(root, "HEAD^{tree}")?.context("test replay: HEAD names no tree")?;
+    let head = crate::git::resolve_ref(&cache.env(), root, "HEAD^{tree}")?
+        .context("test replay: HEAD names no tree")?;
     // THE BASE BY CONTENT (CLOUD-2787), never by a name that can move under the
     // journal nor by a commit id that moves with an unrelated trunk commit.
     let journal = Journal::open(cache, worktree, &state, base, &head, splices);
@@ -1258,7 +1276,12 @@ fn place_tree(
             std::fs::remove_dir_all(&fresh)
                 .with_context(|| format!("test replay: clear {}", fresh.display()))?;
         }
-        crate::git::materialize_rev(root, "HEAD", &fresh)?;
+        crate::git::materialize_rev(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            "HEAD",
+            &fresh,
+        )?;
         sync_tree(&fresh, tree)?;
         std::fs::remove_dir_all(&fresh)
             .with_context(|| format!("test replay: clear {}", fresh.display()))?;
@@ -1268,7 +1291,12 @@ fn place_tree(
                 .with_context(|| format!("test replay: clear {}", borrowed.display()))?;
         }
     } else {
-        crate::git::materialize_rev(root, "HEAD", tree)?;
+        crate::git::materialize_rev(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            "HEAD",
+            tree,
+        )?;
     }
     crate::durable::replace(&marker, head)
         .with_context(|| format!("test replay: record {}", marker.display()))
@@ -1634,9 +1662,13 @@ fn crate_sources(root: &Path, path: &str) -> Option<String> {
     let ids: Vec<String> = ["src", "tests"]
         .iter()
         .filter_map(|dir| {
-            crate::git::resolve_ref(root, &format!("HEAD:{crate_dir}/{dir}"))
-                .ok()
-                .flatten()
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                &format!("HEAD:{crate_dir}/{dir}"),
+            )
+            .ok()
+            .flatten()
         })
         .collect();
     (!ids.is_empty()).then(|| ids.join(" "))
@@ -3382,9 +3414,13 @@ mod tests {
             base: String::from("b"),
             build: Some(String::from("c")),
             case_build: Some(String::from("w")),
-            tree: crate::git::resolve_ref(&repo, "HEAD^{tree}")
-                .unwrap()
-                .unwrap(),
+            tree: crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                "HEAD^{tree}",
+            )
+            .unwrap()
+            .unwrap(),
             root: repo.clone(),
             deps: BTreeMap::new(),
         };
@@ -4173,7 +4209,8 @@ mod structural_tests {
             std::fs::write(root.join("src/lib.rs"), text).expect("write");
             crate::gitwrite::commit_paths(&root, &[String::from("src/lib.rs")], message)
                 .expect("commit");
-            crate::git::head_commit(&root).expect("head")
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .expect("head")
         };
         let base = commit(
             "#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {\n        assert_eq!(1, 1);\n    }\n}\n",
@@ -4530,7 +4567,13 @@ pub mod select {
     ///
     /// When the repository cannot be opened.
     pub fn changed(root: &Path, base: &str) -> crate::Result<Option<Vec<String>>> {
-        let delta = crate::git::base_delta(root, base, &["**".to_owned()], false)?;
+        let delta = crate::git::base_delta(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            base,
+            &["**".to_owned()],
+            false,
+        )?;
         Ok(delta.map(|d| {
             let all: BTreeSet<String> = d
                 .added

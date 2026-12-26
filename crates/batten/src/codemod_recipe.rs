@@ -710,11 +710,9 @@ fn respell_leading(
 ) -> Result<String, crate::codemod::CouldNotLook> {
     let from: Vec<&str> = from.iter().map(String::as_str).collect();
     let within: Vec<&str> = within.iter().map(String::as_str).collect();
-    functions
-        .iter()
-        .try_fold(text.to_owned(), |text, function| {
-            crate::codemod::respell_leading_argument(&text, edition, function, (&from, to, &within))
-        })
+    // ONE PARSE FOR EVERY NAME (CLOUD-2904): folding name by name re-parsed
+    // the file per name, and a 300-name step never finished on `lib.rs`.
+    crate::codemod::respell_leading_arguments(text, edition, &strs(functions), (&from, to, &within))
 }
 
 /// The test-door steps — a chain's root respelled, a stdin pipe folded, a
@@ -1081,7 +1079,15 @@ fn threaded(
 ) -> Result<String, crate::codemod::CouldNotLook> {
     let mut text = source.to_owned();
     let among: Vec<&str> = functions.iter().map(String::as_str).collect();
+    // A NAME THE FILE NEVER SPELLS IS NEVER PARSED FOR (CLOUD-2904): each
+    // name re-parses the whole file, and a 400-name step over 697 files spent
+    // 37 minutes parsing files that call none of them. A definition or a call
+    // spells the name's last segment, so a file without it has neither.
     for function in functions {
+        let last = function.rsplit("::").next().unwrap_or(function).trim();
+        if !text.contains(last) {
+            continue;
+        }
         text = crate::codemod::add_leading_argument_among(
             &text,
             edition,
@@ -1426,7 +1432,8 @@ pub fn run(
         }
     }
     let literals = literals(recipe);
-    let files = crate::git::tree_files(root).map_err(|_| NotRun::Unlisted)?;
+    let files = crate::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root)
+        .map_err(|_| NotRun::Unlisted)?;
     let mut ran = Ran::default();
     for relative in files.iter().filter(|file| {
         Path::new(file.as_str())

@@ -142,7 +142,10 @@ pub fn with_legend(
 
 /// The directory one context's sightings live in.
 fn context_dir(root: &Path, context: &str) -> Option<std::path::PathBuf> {
-    let store = crate::git::store_git_dir(root).ok()?.join(STORE);
+    let store =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?
+            .join(STORE);
     Some(store.join(crate::digest::sha256_hex(context.as_bytes())))
 }
 

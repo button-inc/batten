@@ -603,7 +603,8 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
 
     let dir = doc_fixture("mediated-admission-legacy-call");
     assert_eq!(verdict(&dir, DOC), Some(2), "the premise");
-    let head = batten::git::head_commit(&dir).expect("a head");
+    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("a head");
     let epoch = batten::epoch::for_admission(
         &batten::loader::config::ParseCache::off(),
         &dir,

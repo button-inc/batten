@@ -848,10 +848,22 @@ fn the_base_is_subtracted_rather_than_resent() {
         git_in(&dir, &["add", "-A"]);
         git_in(&dir, &["commit", "-qm", &format!("edit file {n}")]);
     }
-    let head = batten::git::head_commit(&dir).expect("resolve the fixture head");
-    let narrow =
-        batten::git::objects_to_send(&dir, Some("HEAD~1"), &head).expect("the narrow base");
-    let whole = batten::git::objects_to_send(&dir, None, &head).expect("no base at all");
+    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("resolve the fixture head");
+    let narrow = batten::git::objects_to_send(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        Some("HEAD~1"),
+        &head,
+    )
+    .expect("the narrow base");
+    let whole = batten::git::objects_to_send(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        None,
+        &head,
+    )
+    .expect("no base at all");
     assert!(
         whole.len() >= narrow.len(),
         "subtracting a base cannot enumerate more than sending everything: {} vs {}",
@@ -914,10 +926,22 @@ fn a_wider_base_may_enumerate_fewer_objects_than_a_narrower_one() {
     }
     crate::common::commit_all(&dir, "and the remedy restores them");
 
-    let head = batten::git::head_commit(&dir).expect("resolve the fixture head");
-    let narrow =
-        batten::git::objects_to_send(&dir, Some("HEAD~1"), &head).expect("the narrow base");
-    let wide = batten::git::objects_to_send(&dir, Some("HEAD~2"), &head).expect("the wider base");
+    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("resolve the fixture head");
+    let narrow = batten::git::objects_to_send(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        Some("HEAD~1"),
+        &head,
+    )
+    .expect("the narrow base");
+    let wide = batten::git::objects_to_send(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        Some("HEAD~2"),
+        &head,
+    )
+    .expect("the wider base");
 
     assert!(
         wide.len() < narrow.len(),
@@ -929,7 +953,13 @@ fn a_wider_base_may_enumerate_fewer_objects_than_a_narrower_one() {
 
     // And the bound the corrected case asserts still holds over the same history,
     // which is the point: `None` is sound where a wider base is not.
-    let whole = batten::git::objects_to_send(&dir, None, &head).expect("no base at all");
+    let whole = batten::git::objects_to_send(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        None,
+        &head,
+    )
+    .expect("no base at all");
     assert!(
         whole.len() >= narrow.len() && whole.len() >= wide.len(),
         "no base can enumerate more than sending everything: whole {} vs narrow {} / wide {}",

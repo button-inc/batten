@@ -1910,7 +1910,13 @@ fn read_sources(
     let mut sources = Vec::new();
     for path in paths {
         let source = match reference {
-            Some(reference) => crate::git::show(root, reference, path).map_err(|_| {
+            Some(reference) => crate::git::show(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                reference,
+                path,
+            )
+            .map_err(|_| {
                 UsageError::raise(format!(
                     "rule `{rule_id}` registers `{path}`, which is absent at {reference}"
                 ))
@@ -3507,9 +3513,10 @@ fn with_bytecode(
         // THE RETIRED LOCATION GOES ON A MISS (CLOUD-2315): format 1 wrote
         // beside the state rather than under `cache/`, and nothing reads it now.
         // Here, never on a hit, so the warm path pays nothing for the move.
-        if let Ok(dir) =
-            crate::state::repo_state_dir(&crate::git::state_checkout(&crate::git::canonical(root)))
-        {
+        if let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::git::canonical(root),
+        )) {
             let _ = std::fs::remove_dir_all(dir.join("policy"));
         }
     }
@@ -3976,11 +3983,13 @@ fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
         }
         // Canonical first: the hook hands `.`, and the state directory is named
         // from the repository's own directory, which `.` does not carry.
-        let dir =
-            crate::state::repo_state_dir(&crate::git::state_checkout(&crate::git::canonical(root)))
-                .ok()
-                .and_then(|dir| crate::cache::root_under(&dir))
-                .map(|cache| cache.join("policy"));
+        let dir = crate::state::repo_state_dir(&crate::git::state_checkout(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::git::canonical(root),
+        ))
+        .ok()
+        .and_then(|dir| crate::cache::root_under(&dir))
+        .map(|cache| cache.join("policy"));
         *held = Some((asked, dir.clone()));
         dir
     })?;
@@ -4978,7 +4987,13 @@ fn bundle_members(
         // tree's module SET — an agent could add a module and change what the
         // base policy decides, which is precisely the influence that flag exists
         // to exclude, arriving through the folder instead of through a file.
-        crate::git::list_tree(root, reference, prefix).map_err(|_| {
+        crate::git::list_tree(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            reference,
+            prefix,
+        )
+        .map_err(|_| {
             UsageError::raise(format!(
                 "rule `{rule_id}` enables `{prefix}`, which cannot be listed at {reference}"
             ))
@@ -9121,7 +9136,7 @@ pub fn case(
     let Some(bundle) = bundles.iter().find(|bundle| bundle.id() == rule.id) else {
         return Ok(None);
     };
-    let tracked = crate::git::tree_files(root)?;
+    let tracked = crate::git::tree_files(&cache.env(), root)?;
     let documents = crate::rules::acquire_declared(
         &crate::rules::Reads::counting(cache.rule_census()),
         stores,
@@ -9237,7 +9252,7 @@ pub(crate) fn policy_rule_verdict(
     let Some(row) = config.rules.iter().find(|rule| rule.id == bundle.id()) else {
         return Ok(None);
     };
-    let tracked = crate::git::tree_files(root)?;
+    let tracked = crate::git::tree_files(&cache.env(), root)?;
     let documents = crate::rules::acquire_declared(
         &crate::rules::Reads::counting(cache.rule_census()),
         stores,

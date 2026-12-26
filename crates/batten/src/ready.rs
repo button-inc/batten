@@ -2023,7 +2023,12 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
             .next()
             .and_then(|range| range.rsplit('-').next())
             .and_then(|n| n.parse::<usize>().ok());
-        let note = match crate::git::read_at(root, "HEAD", path) {
+        let note = match crate::git::read_at(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            "HEAD",
+            path,
+        ) {
             Ok(crate::git::BaseBlob::Found { text, .. }) => {
                 if last.is_none_or(|last| last <= text.lines().count()) {
                     continue;
@@ -2432,7 +2437,9 @@ pub fn adjudicate(
 #[must_use]
 pub fn named_paths(payload: &batten_facts::json::Value, root: &Path) -> Option<(i32, String)> {
     let body = body_text(payload)?;
-    let tracked = crate::git::tracked_paths(root).ok()?;
+    let tracked =
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     if tracked.is_empty() {
         return None;
     }

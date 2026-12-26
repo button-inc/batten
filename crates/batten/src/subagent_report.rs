@@ -439,8 +439,10 @@ impl<'a> Store<'a> {
     /// `cache`. `None` with no branch or no claim.
     #[must_use]
     pub fn for_checkout(cache: &'a crate::config::ParseCache, dir: &Path) -> Option<Self> {
-        let branch = crate::git::current_branch(dir).ok().flatten()?;
-        let git_dir = crate::git::git_dir(dir).ok()?;
+        let branch = crate::git::current_branch(&cache.env(), dir)
+            .ok()
+            .flatten()?;
+        let git_dir = crate::git::git_dir(&cache.env(), dir).ok()?;
         let claim = crate::claim::claimed_token(
             cache.stores(),
             cache.files(),

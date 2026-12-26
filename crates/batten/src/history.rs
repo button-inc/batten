@@ -368,8 +368,17 @@ impl<'a> Assembler<'a> {
         Ok(Self {
             root,
             config,
-            head: crate::git::show(root, "HEAD", config)?,
-            versions: crate::git::path_changes(root, config)?,
+            head: crate::git::show(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                "HEAD",
+                config,
+            )?,
+            versions: crate::git::path_changes(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                config,
+            )?,
             texts: std::collections::HashMap::new(),
             shown: BTreeSet::new(),
         })
@@ -381,7 +390,15 @@ impl<'a> Assembler<'a> {
         let (root, config) = (self.root, self.config);
         self.texts
             .entry(sha)
-            .or_insert_with_key(|sha| crate::git::show(root, sha, config).ok())
+            .or_insert_with_key(|sha| {
+                crate::git::show(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root,
+                    sha,
+                    config,
+                )
+                .ok()
+            })
             .as_deref()
             .and_then(|text| owned_text(text, id))
     }
@@ -420,7 +437,12 @@ impl<'a> Assembler<'a> {
             // otherwise print no change at all.
             let fits = |entry_len: usize| within_cap(out.len() - row, entry_len);
             let message = (!self.shown.contains(sha) && index < FULL_MESSAGES).then(|| {
-                crate::git::message_of(self.root, sha).unwrap_or_else(|_| subject.clone())
+                crate::git::message_of(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    self.root,
+                    sha,
+                )
+                .unwrap_or_else(|_| subject.clone())
             });
             let full = message
                 .as_ref()

@@ -512,10 +512,11 @@ impl Capture {
 ///
 /// When the state root cannot be resolved.
 pub(crate) fn captures_dir(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
-    Ok(
-        state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))?
-            .join("captures"),
-    )
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), repo_root),
+    )?
+    .join("captures"))
 }
 
 /// The capture store's mode: owner only (CLOUD-918).
@@ -721,7 +722,11 @@ impl Index {
     /// When the repository's state directory cannot be resolved.
     pub fn open(repo_root: &Path) -> Result<Index> {
         Ok(Index {
-            at: state::repo_state_dir(&crate::git::state_checkout(repo_root))?.join(INDEX_FILE),
+            at: state::repo_state_dir(&crate::git::state_checkout(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo_root,
+            ))?
+            .join(INDEX_FILE),
         })
     }
 

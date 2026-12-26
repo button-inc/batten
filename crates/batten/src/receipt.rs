@@ -512,7 +512,7 @@ struct RepoFacts {
 }
 
 fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFacts> {
-    let git_dir = crate::git::store_git_dir(root)
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)
         .map_err(|_| {
             UsageError::raise("not a git repository, so there is no HEAD to key a receipt to")
         })?
@@ -527,7 +527,7 @@ fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFact
         .to_str()
         .ok_or_else(|| UsageError::raise("the repository root is not valid UTF-8"))?
         .to_owned();
-    let head = git::head_commit(root).map_err(|_| {
+    let head = git::head_commit(&cache.env(), root).map_err(|_| {
         UsageError::raise("HEAD does not resolve, so there is no commit to key a receipt to")
     })?;
     // THE DECLARED TRUNK, NEVER `origin/main` BY NAME (CLOUD-2188, CLOUD-1795):
@@ -545,7 +545,7 @@ fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFact
     // `resolve_ref` answers `None` for a ref that is simply not there, and this
     // caller owes that case its own reading (CLOUD-51): a missing trunk is a
     // checkout that cannot be judged, never a checkout that is current.
-    let main = git::resolve_ref(root, &trunk.tracking)?.ok_or_else(|| {
+    let main = git::resolve_ref(&cache.env(), root, &trunk.tracking)?.ok_or_else(|| {
         UsageError::raise(format!(
             "{} does not resolve, so currency cannot be judged. This is a checkout problem, not a verification failure",
             trunk.tracking
@@ -568,7 +568,7 @@ fn receipt_path(
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
     Ok(state::repo_state_dir_in(
         &cache.env(),
-        &crate::git::state_checkout(Path::new(repo_root)),
+        &crate::git::state_checkout(&cache.env(), Path::new(repo_root)),
     )?
     .join("receipts")
     .join(format!("{}.json", fingerprint.to_hex())))
@@ -614,7 +614,11 @@ fn judged_base(cache: &crate::config::ParseCache, root: &Path, facts: &RepoFacts
         .env()
         .var(crate::speculation::PUBLISHED_AS)
         .filter(|base| !base.trim().is_empty())
-        .and_then(|base| git::resolve_ref(root, base.trim()).ok().flatten())
+        .and_then(|base| {
+            git::resolve_ref(&cache.env(), root, base.trim())
+                .ok()
+                .flatten()
+        })
         .unwrap_or_else(|| facts.main.clone())
 }
 
@@ -637,7 +641,7 @@ fn published_path(
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
     Ok(state::repo_state_dir_in(
         &cache.env(),
-        &crate::git::state_checkout(Path::new(repo_root)),
+        &crate::git::state_checkout(&cache.env(), Path::new(repo_root)),
     )?
     .join("receipts")
     .join(PUBLISHED_DIR)
@@ -646,7 +650,7 @@ fn published_path(
 
 /// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
 fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
-    let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
+    let policy = git::show(&cache.env(), root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
                 "batten.toml is not committed at HEAD, so there is no policy to digest",
@@ -876,18 +880,23 @@ fn sourced_store_in(
             subjects: BTreeMap::new(),
         });
     }
-    let git_dir = crate::git::store_git_dir(here).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), here)
+            .ok()?;
     // Resolved once, and only where a row asked — a head-keyed caller must not
     // pay a branch lookup for a question it never asks. `current_branch` rather
     // than `branch_facts`: that one also counts this branch's own commits, which
     // `branch_validity` needs and a record filed by name does not.
     let head = if checks.iter().any(|(_, key)| **key == ReceiptKey::Head) {
-        Some(git::head_commit(here).ok()?)
+        Some(git::head_commit(&batten_ambient::host::current().unwrap_or_default(), here).ok()?)
     } else {
         None
     };
     let branch = if checks.iter().any(|(_, key)| **key == ReceiptKey::Branch) {
-        Some(git::current_branch(here).ok()??)
+        Some(
+            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), here)
+                .ok()??,
+        )
     } else {
         None
     };
@@ -933,8 +942,12 @@ fn sourced_store_in(
 /// unreachable through a loaded config and is written out rather than wildcarded.
 fn sourced_subject(here: &Path, key: ReceiptKey, named: Option<&str>) -> Option<String> {
     match key {
-        ReceiptKey::Head => git::head_commit(here).ok(),
-        ReceiptKey::Branch => git::current_branch(here).ok()?,
+        ReceiptKey::Head => {
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), here).ok()
+        }
+        ReceiptKey::Branch => {
+            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), here).ok()?
+        }
         ReceiptKey::Named => named
             .filter(|value| safe_subject(value))
             .map(ToOwned::to_owned),
@@ -986,7 +999,11 @@ fn record_sourced_in(
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    let git_dir = crate::git::store_git_dir(here).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        here,
+    )
+    .map_err(|_| {
         UsageError::raise(
             "not a git repository, so there is nowhere an agent-sourced fact could be recorded",
         )
@@ -1038,10 +1055,14 @@ fn record_sourced_in(
 /// [`RepoFacts`]; this one now does too, so a single reading of "where is the
 /// repository" serves them all.
 fn delta_subject(repo_root: &str, base: &str) -> Option<String> {
-    git::branch_patch_id(Path::new(repo_root), base)
-        .ok()
-        .flatten()
-        .filter(|identity| safe_subject(identity))
+    git::branch_patch_id(
+        &batten_ambient::host::current().unwrap_or_default(),
+        Path::new(repo_root),
+        base,
+    )
+    .ok()
+    .flatten()
+    .filter(|identity| safe_subject(identity))
 }
 
 /// Where a receipt for `check` under `key` lives, so its age can be read.
@@ -1287,7 +1308,9 @@ pub(crate) fn verdicts(
 /// the branch-keyed question in shell as a presence test — strictly weaker than
 /// this, and green on the exact restart CLOUD-516 was filed for.
 fn branch_facts(root: &Path, main: &str) -> Option<(String, usize)> {
-    let branch = crate::git::current_branch(root).ok()??;
+    let branch =
+        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()??;
     let own = own_commit_count(root, main)?;
     Some((branch, own))
 }
@@ -1306,7 +1329,12 @@ fn branch_facts(root: &Path, main: &str) -> Option<(String, usize)> {
 /// from concluding one commit contains another. This counts; it concludes
 /// nothing about whether the branch landed.
 fn own_commit_count(root: &Path, main: &str) -> Option<usize> {
-    git::commit_count(root, &format!("{main}..HEAD")).ok()
+    git::commit_count(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &format!("{main}..HEAD"),
+    )
+    .ok()
 }
 
 /// The filename a branch-keyed receipt takes: `<check>.<branch>`, with every
@@ -1450,7 +1478,7 @@ fn branch_validity(
     if judged != Validity::Missing {
         return judged;
     }
-    match crate::git::common_dir(root) {
+    match crate::git::common_dir(&batten_ambient::host::current().unwrap_or_default(), root) {
         Ok(common) if common != git_dir => {
             branch_validity_with(files, &common, check, branch, head, own, |base, head| {
                 moved_forward(root, base, head)
@@ -1469,7 +1497,12 @@ fn branch_validity(
 /// from drawing that conclusion. This counts; it concludes nothing about
 /// landing.
 fn moved_forward(root: &Path, base: &str, head: &str) -> Option<usize> {
-    git::commit_count(root, &format!("{base}..{head}")).ok()
+    git::commit_count(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &format!("{base}..{head}"),
+    )
+    .ok()
 }
 
 /// [`branch_validity`] with the range reader injected, so the direction below is
@@ -1743,7 +1776,7 @@ pub fn run_clean(
     // the tree to HEAD and nothing else, so requiring a remote would make it
     // refuse in a fresh clone that has none — a could-not-look manufactured out
     // of a fact the question does not use.
-    let Ok(Some(head)) = crate::git::resolve_ref(root, "HEAD") else {
+    let Ok(Some(head)) = crate::git::resolve_ref(env, root, "HEAD") else {
         writeln!(
             err,
             "::error:: receipt clean: HEAD does not resolve, so there is no commit for a receipt \
@@ -1877,7 +1910,7 @@ pub fn run_record(
     validate_check_name(check)?;
     let facts = repo_facts(cache, root)?;
     tree_is_head(&cache.env(), root, &facts, err)?;
-    let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
+    let policy = git::show(&cache.env(), root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
                 "batten.toml is not committed at HEAD, so there is no policy to digest",
@@ -2126,7 +2159,7 @@ fn agent_path(
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
     Ok(state::repo_state_dir_in(
         &cache.env(),
-        &crate::git::state_checkout(Path::new(repo_root)),
+        &crate::git::state_checkout(&cache.env(), Path::new(repo_root)),
     )?
     .join("receipts")
     .join(format!("{}.agent-context.json", fingerprint.to_hex())))
@@ -2235,7 +2268,7 @@ pub fn run_status(
             // whose remedy (review again) can never clear it.
             // A repository that cannot be read stays an error of its own: only
             // a ref that resolves to nothing is the caller's to fix.
-            if git::resolve_ref(Path::new(&facts.repo_root), base)?.is_none() {
+            if git::resolve_ref(&cache.env(), Path::new(&facts.repo_root), base)?.is_none() {
                 return Err(UsageError::raise(format!(
                     "receipt status --base {base}: the ref does not resolve in this checkout, so there is no change to judge; fetch it or name the declaring row's `key_base`"
                 )));
@@ -2805,7 +2838,8 @@ mod tests {
             "the_agent_sourced_subject_is_resolved_from_the_checkout",
         );
         crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
-        let head = git::head_commit(&root).unwrap();
+        let head =
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
         assert_eq!(
             sourced_subject(&root, ReceiptKey::Head, None),
             Some(head.clone())
@@ -2843,7 +2877,8 @@ mod tests {
         let (open, closed) = (String::from("open"), String::from("closed"));
         let checks = [(&open, &ReceiptKey::Branch), (&closed, &ReceiptKey::Head)];
         let store = sourced_store_in(&dir, &checks, None).unwrap();
-        let head = git::head_commit(&dir).unwrap();
+        let head =
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         assert_eq!(store.subjects.get("open").map(String::as_str), Some("main"));
         assert_eq!(store.subjects.get("closed"), Some(&head));
         assert_eq!(store.subjects.len(), 2);
@@ -3376,14 +3411,19 @@ mod tests {
         crate::gitwrite::init_on_main(&top).expect("init");
         std::fs::write(top.join("plain"), "one\n").expect("write");
         crate::gitwrite::commit_paths(&top, &["plain".to_owned()], "seed").expect("commit");
-        let head = crate::git::head_commit(&top).expect("head");
-        let common = crate::git::git_dir(&top).expect("git dir");
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .expect("head");
+        let common =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .expect("git dir");
         let lap = top.with_extension("lap");
         crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0").expect("link");
         let receipts = common.join("batten-receipts");
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), minted(Some(&head))).expect("mint");
-        let own = crate::git::git_dir(&lap).expect("own git dir");
+        let own = crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &lap)
+            .expect("own git dir");
         assert_ne!(own, common);
         assert_eq!(
             branch_validity(
@@ -4009,7 +4049,7 @@ mod tests {
         assert_eq!(moved_forward(&root, "HEAD", "HEAD"), Some(0));
         assert_eq!(
             branch_facts(&root, "HEAD"),
-            git::current_branch(&root)
+            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap()
                 .map(|branch| (branch, 0))
         );
@@ -4033,7 +4073,15 @@ mod tests {
     fn a_delta_subject_is_the_branch_patch_identity() {
         let root = crate::scratch::scratch("delta");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let head = || git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let head = || {
+            git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let base = head();
         let text = root.to_str().unwrap();
@@ -4043,7 +4091,12 @@ mod tests {
         let identity = delta_subject(text, &base).expect("a change has an identity");
         assert_eq!(
             Some(identity),
-            git::branch_patch_id(&root, &base).unwrap(),
+            git::branch_patch_id(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                &base
+            )
+            .unwrap(),
             "the mint's own identity"
         );
         let _ = std::fs::remove_dir_all(&root);

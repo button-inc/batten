@@ -156,8 +156,11 @@ pub fn dir_of(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathB
         Some(tree) if git_dir.file_name() == Some(std::ffi::OsStr::new(".git")) => tree,
         _ => git_dir,
     };
-    crate::state::repo_state_dir_in(host_env, &crate::git::state_checkout(anchor))
-        .map_or_else(|_| git_dir.join(DIR), |state| state.join(DIR))
+    crate::state::repo_state_dir_in(
+        host_env,
+        &crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), anchor),
+    )
+    .map_or_else(|_| git_dir.join(DIR), |state| state.join(DIR))
 }
 
 /// The git dir the setup task lives under for the authority at `root`, or
@@ -177,7 +180,11 @@ pub fn git_dir_of(root: &Path) -> Option<PathBuf> {
         return Some(dot);
     }
     if dot.is_file() {
-        return crate::git::store_git_dir(root).ok();
+        return crate::git::store_git_dir(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+        )
+        .ok();
     }
     None
 }

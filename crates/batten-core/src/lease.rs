@@ -304,12 +304,14 @@ mod local {
     use std::path::Path;
 
     fn open(path: &Path) -> Result<gix::Repository> {
-        crate::git::open_fresh(path).map_err(|err| {
-            anyhow::anyhow!(
-                "lease: the remote {} will not open as a repository: {err}",
-                path.display()
-            )
-        })
+        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), path).map_err(
+            |err| {
+                anyhow::anyhow!(
+                    "lease: the remote {} will not open as a repository: {err}",
+                    path.display()
+                )
+            },
+        )
     }
 
     /// Every ref the repository carries, peeled to the object it names. The
@@ -955,7 +957,8 @@ pub fn commit_tree(body: &[u8]) -> Result<String> {
 /// A repository that will not open, an id that is not hex, or an object the
 /// odb does not hold.
 pub fn odb_object(repo: &Path, id: &str) -> Result<(ObjectKind, Vec<u8>)> {
-    let opened = crate::git::open_fresh(repo)?;
+    let opened =
+        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), repo)?;
     let oid = gix::hash::ObjectId::from_hex(id.as_bytes())?;
     let found = opened
         .find_object(oid)
@@ -2303,8 +2306,10 @@ pub fn terms(
     root: &Path,
 ) -> std::result::Result<Terms, TermsMissing> {
     let name = remote_name_from(&|name| env.var(name));
-    let remotes = crate::git::remotes(root)
-        .map_err(|err| TermsMissing::Unreadable(format!("cannot read this repository: {err}")))?;
+    let remotes = crate::git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)
+        .map_err(|err| {
+        TermsMissing::Unreadable(format!("cannot read this repository: {err}"))
+    })?;
     let url = remotes
         .iter()
         .find(|(configured, _)| *configured == name)
@@ -2553,7 +2558,10 @@ pub fn adjudicate(
             Some((0, format!("{next}\n")))
         }
         Asked::Status => {
-            let Ok(git_dir) = crate::git::store_git_dir(root) else {
+            let Ok(git_dir) = crate::git::store_git_dir(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+            ) else {
                 return unknown;
             };
             let Ok(holder) = Local::under(files, &git_dir).holder(env) else {
@@ -3814,14 +3822,19 @@ pub fn push(
     // and any base but the advertised one either sends too little (a broken
     // push) or re-sends history the remote has had for months.
     let base = (old != ZERO).then_some(old);
-    let objects: Vec<Object> = crate::git::objects_to_send(repo, base, head)?
-        .into_iter()
-        .map(|raw| Object {
-            id: raw.id,
-            kind: raw.kind,
-            body: raw.body,
-        })
-        .collect();
+    let objects: Vec<Object> = crate::git::objects_to_send(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+        base,
+        head,
+    )?
+    .into_iter()
+    .map(|raw| Object {
+        id: raw.id,
+        kind: raw.kind,
+        body: raw.body,
+    })
+    .collect();
     let update = Update {
         old: old.to_owned(),
         new: head.to_owned(),
@@ -3980,6 +3993,7 @@ fn fetch_advertised(
     blobs: bool,
     negotiate: bool,
 ) -> Result<Fetched> {
+    let env = batten_ambient::host::current().unwrap_or_default();
     let advertisement = advertise(fixture, remote, Service::UploadPack)?;
     // **QUALIFIED, BECAUSE THE ADVERTISEMENT IS KEYED BY FULL REF NAME.**
     // `Advertisement::refs` says so in its own field doc and `head_of` is an
@@ -4004,7 +4018,7 @@ fn fetch_advertised(
     // Already in hand: the local odb has it, so there is nothing on the wire to
     // ask for. Reported as a fetch that moved nothing rather than as a no-op,
     // because the caller's next question is "what does the ref read now".
-    if negotiate && crate::git::has_object(repo, want) {
+    if negotiate && crate::git::has_object(&env, repo, want) {
         return Ok(Fetched {
             head: want.to_owned(),
             objects: Vec::new(),
@@ -4012,7 +4026,7 @@ fn fetch_advertised(
         });
     }
     if let Some(path) = local_remote(remote) {
-        let objects = crate::git::objects_missing(path, repo, want)?
+        let objects = crate::git::objects_missing(&env, path, repo, want)?
             .into_iter()
             .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
             .map(|raw| Object {
@@ -4028,7 +4042,11 @@ fn fetch_advertised(
         });
     }
     let haves = if negotiate {
-        crate::git::recent_commits(repo, HAVE_WINDOW)
+        crate::git::recent_commits(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            HAVE_WINDOW,
+        )
     } else {
         Vec::new()
     };
@@ -4118,7 +4136,14 @@ pub fn fetch_heads(
     let wants: Vec<&str> = wants
         .iter()
         .map(String::as_str)
-        .filter(|want| !(negotiate && crate::git::has_object(repo, want)))
+        .filter(|want| {
+            !(negotiate
+                && crate::git::has_object(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    repo,
+                    want,
+                ))
+        })
         .collect();
     if wants.is_empty() {
         return Ok(Vec::new());
@@ -4127,20 +4152,29 @@ pub fn fetch_heads(
         let mut objects = Vec::new();
         for want in &wants {
             objects.extend(
-                crate::git::objects_missing(path, repo, want)?
-                    .into_iter()
-                    .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
-                    .map(|raw| Object {
-                        id: raw.id,
-                        kind: raw.kind,
-                        body: raw.body,
-                    }),
+                crate::git::objects_missing(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    path,
+                    repo,
+                    want,
+                )?
+                .into_iter()
+                .filter(|raw| blobs || raw.kind != ObjectKind::Blob)
+                .map(|raw| Object {
+                    id: raw.id,
+                    kind: raw.kind,
+                    body: raw.body,
+                }),
             );
         }
         return Ok(objects);
     }
     let haves = if negotiate {
-        crate::git::recent_commits(repo, HAVE_WINDOW)
+        crate::git::recent_commits(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            HAVE_WINDOW,
+        )
     } else {
         Vec::new()
     };
@@ -4748,8 +4782,9 @@ pub fn identity<'files>(
     files: &'files dyn crate::fsio::files::Files,
     root: &Path,
 ) -> std::result::Result<(Local<'files>, String), String> {
-    let git_dir = crate::git::store_git_dir(root)
-        .map_err(|err| format!("cannot read this repository: {err}"))?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .map_err(|err| format!("cannot read this repository: {err}"))?;
     let local = Local::under(files, &git_dir);
     let holder = local
         .holder(env)
@@ -4936,7 +4971,8 @@ mod tests {
     fn own_holder(root: &Path) -> String {
         Local::under(
             &crate::fsio::files::Disk,
-            &crate::git::git_dir(root).expect("git dir"),
+            &crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+                .expect("git dir"),
         )
         .holder(&batten_ambient::host::HostEnv::default().sealed())
         .expect("holder")
@@ -5013,7 +5049,9 @@ mod tests {
     #[test]
     fn a_push_sends_only_what_was_admitted() {
         let dir = leased_clone("push");
-        let head = crate::git::head_commit(&dir).expect("head");
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("head");
         let stand = standing(&[], Vec::new());
         let refused = push(
             stand.forge(),
@@ -5053,7 +5091,9 @@ mod tests {
     #[test]
     fn a_push_of_the_advertised_value_sends_nothing() {
         let dir = leased_clone("push-noop");
-        let head = crate::git::head_commit(&dir).expect("head");
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("head");
         let stand = standing(&[("refs/heads/topic", &head)], Vec::new());
         let pushed = push(
             stand.forge(),
@@ -5399,8 +5439,13 @@ mod tests {
     fn the_terms_are_the_ones_the_environment_states() {
         let dir = scratch("terms-env");
         crate::gitwrite::init_on_main(&dir).expect("init");
-        crate::git::set_config_local(&dir, "remote.au30.url", "https://example.invalid/au30.git")
-            .expect("a remote");
+        crate::git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "remote.au30.url",
+            "https://example.invalid/au30.git",
+        )
+        .expect("a remote");
         let env = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("LAND_LOCK_REMOTE", "au30")
@@ -6571,6 +6616,7 @@ mod tests {
         let dir = scratch("terms-remote");
         crate::gitwrite::init_on_main(&dir).expect("init");
         crate::git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
             &dir,
             &format!(
                 "remote.{}.url",
@@ -7105,7 +7151,11 @@ mod tests {
         // case exists for.
         for object in &fetched.objects {
             assert!(
-                crate::git::has_object(repo, &object.id),
+                crate::git::has_object(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    repo,
+                    &object.id
+                ),
                 "{} was written and cannot be found",
                 object.id
             );
@@ -7115,7 +7165,12 @@ mod tests {
         let landed = "refs/batten-fetch-probe/head";
         crate::gitwrite::set_ref(repo, landed, &fetched.head).expect("move the ref");
         assert_eq!(
-            crate::git::resolve_ref(repo, landed).expect("read it back"),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo,
+                landed
+            )
+            .expect("read it back"),
             Some(fetched.head.clone()),
             "the ref must read what the fetch landed"
         );
@@ -7159,7 +7214,9 @@ mod tests {
             .expect("`live-remote` names the ref in BATTEN_LIVE_PUSH_REF");
         let repo = std::path::Path::new(".");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
-        let head = crate::git::head_commit(repo).expect("head");
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), repo)
+                .expect("head");
         let outcome = push(
             &crate::rest::Fixture::live(),
             &remote,
@@ -7194,8 +7251,16 @@ mod tests {
         }
         let branch: Vec<String> = branch.iter().map(|path| (*path).to_owned()).collect();
         crate::gitwrite::commit_paths(&repo, &branch, "branch").expect("the branch commit");
-        let head = crate::git::head_commit(&repo).expect("the fixture's head");
-        let objects = crate::git::objects_to_send(&repo, Some("HEAD~1"), &head).expect("enumerate");
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("the fixture's head");
+        let objects = crate::git::objects_to_send(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+            Some("HEAD~1"),
+            &head,
+        )
+        .expect("enumerate");
         // The commit, three trees (the root, `src`, `src/nested`) and three blobs.
         // A smaller set is an enumeration that skipped a level, and a larger one
         // resent what the base already holds.
@@ -7963,7 +8028,12 @@ mod file_remote {
         crate::gitwrite::write_objects(&local, &fetched.objects).expect("written");
         crate::gitwrite::set_ref(&local, "refs/remotes/origin/main", &fetched.head).expect("moved");
         assert_eq!(
-            crate::git::resolve_ref(&local, "refs/remotes/origin/main").expect("read"),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &local,
+                "refs/remotes/origin/main"
+            )
+            .expect("read"),
             Some(object.id.clone())
         );
         assert_eq!(
@@ -8047,7 +8117,11 @@ mod file_remote {
             ),
             Outcome::Applied
         );
-        assert!(crate::git::has_object(&dir, &object.id));
+        assert!(crate::git::has_object(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &object.id
+        ));
         assert_eq!(
             advertise(&crate::rest::Fixture::live(), &remote, Service::ReceivePack)
                 .expect("advertised")

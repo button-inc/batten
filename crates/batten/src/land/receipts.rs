@@ -1194,7 +1194,7 @@ fn publish_slot(
     // touches (F3 read one more ref's line per round; F4's store holds
     // 10,000 branches). A rejection or a transport failure here falls through
     // to the observed path, whose answer is the authoritative one.
-    match crate::git::resolve_ref(repo, &cache_ref(name)) {
+    match crate::git::resolve_ref(&cache.env(), repo, &cache_ref(name)) {
         Ok(Some(cached)) => {
             if let Ok(Ok(moved)) = publish_over(
                 cache,
@@ -1335,7 +1335,7 @@ fn publish_over(
                 // clone's own rows, so the next lap's pull skips the slot.
                 // Left behind, it read the clone's own push as news and spent
                 // a second listing on it.
-                let pulled = crate::git::resolve_ref(repo, &pulled_ref(store, name))
+                let pulled = crate::git::resolve_ref(&cache.env(), repo, &pulled_ref(store, name))
                     .ok()
                     .flatten();
                 let caught_up = match pulled {
@@ -2061,14 +2061,16 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         return;
     }
     let value = fixture.answering().var(crate::session::STATE_REPO_ENV);
-    let origin = crate::git::remotes(root)
+    let origin = crate::git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)
         .unwrap_or_default()
         .into_iter()
         .find_map(|(name, url)| (name == "origin").then_some(url));
     let Remote::At(remote) = state_remote(value.as_deref(), origin.as_deref()) else {
         return;
     };
-    let Ok(repo) = crate::git::store_git_dir(root) else {
+    let Ok(repo) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return;
     };
     {
@@ -2344,14 +2346,14 @@ pub fn pull_at_start(
     root: &Path,
 ) -> Option<usize> {
     let value = cache.env().var(crate::session::STATE_REPO_ENV);
-    let origin = crate::git::remotes(root)
+    let origin = crate::git::remotes(&cache.env(), root)
         .unwrap_or_default()
         .into_iter()
         .find_map(|(name, url)| (name == "origin").then_some(url));
     let Remote::At(remote) = state_remote(value.as_deref(), origin.as_deref()) else {
         return None;
     };
-    let repo = crate::git::store_git_dir(root).ok()?;
+    let repo = crate::git::store_git_dir(&cache.env(), root).ok()?;
     // OPENED HERE AND CLOSED ON RETURN, NEVER ARMED OR CACHED: redb allows one
     // open of a store at a time, and this verb's step processes open it next.
     // Through `open_units` the parent held it for the whole lap, and a step
@@ -2435,9 +2437,13 @@ fn moved_slots(
         .map(slot_ref)
         .filter_map(|name| {
             let tip = advertised.head_of(&name).to_owned();
-            let held = crate::git::resolve_ref(repo, &pulled_ref(store, &name))
-                .ok()
-                .flatten();
+            let held = crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo,
+                &pulled_ref(store, &name),
+            )
+            .ok()
+            .flatten();
             (tip != ZERO && held.as_deref() != Some(tip.as_str())).then_some((name, tip))
         })
         .collect()

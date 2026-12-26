@@ -169,7 +169,11 @@ pub fn surface(
     if tracked.is_empty() {
         return Ok(Look::CouldNotLook);
     }
-    let tree = crate::git::tree_files_in(files, root)?;
+    let tree = crate::git::tree_files_in(
+        &batten_ambient::host::current().unwrap_or_default(),
+        files,
+        root,
+    )?;
     let mut manifest = Manifest::new();
     for entry in tracked {
         for path in tree.iter().filter(|path| glob_match(entry, path)) {

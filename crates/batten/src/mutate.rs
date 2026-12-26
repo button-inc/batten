@@ -1229,7 +1229,7 @@ fn committed(
     crate::path_set::PathSet::scope(&table.scope)?;
     let declared = &table.gates;
     let tracked = if declared.iter().any(|entry| entry.contains('*')) {
-        crate::git::tracked_paths(root)
+        crate::git::tracked_paths(&cache.env(), root)
             .context("mutate: could not list the tracked tree to expand `[mutate].gates`")?
     } else {
         std::collections::BTreeSet::new()
@@ -1413,7 +1413,7 @@ pub fn enrolled_since(
     let mut grown: BTreeMap<String, isize> = BTreeMap::new();
     for path in declaring.iter().filter(|path| changed.contains(*path)) {
         let now = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
-        let then = crate::git::show(root, base, path).unwrap_or_default();
+        let then = crate::git::show(&cache.env(), root, base, path).unwrap_or_default();
         for word in set_words(&now) {
             *grown.entry(word.to_owned()).or_default() += 1;
         }
@@ -1992,8 +1992,9 @@ impl Staged {
     ///
     /// Any failure to stage is could-not-look (→ exit `3`).
     pub fn new(root: &Path, dir: PathBuf) -> Result<Self> {
-        let tracked = crate::git::tracked_paths(root)
-            .context("mutate: could not list the tracked tree to stage it")?;
+        let tracked =
+            crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+                .context("mutate: could not list the tracked tree to stage it")?;
         reconcile(&dir, &tracked)?;
         let mut tree = blake3::Hasher::new();
         for path in &tracked {
@@ -2251,7 +2252,12 @@ pub fn in_diff_patch(root: &Path, base: &str, sources: &[String]) -> Result<Stri
     use std::fmt::Write as _;
     let mut patch = String::new();
     for source in sources {
-        let before = match crate::git::read_at(root, base, source)? {
+        let before = match crate::git::read_at(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            base,
+            source,
+        )? {
             crate::git::BaseBlob::Found { text, .. } => text,
             _ => String::new(),
         };
@@ -4943,8 +4949,11 @@ const CAUGHT_RECORD: &str = "rows.tsv";
 /// again. The state directory is what the schema's own verdict journal already
 /// uses. Falls back to the build root only where no state directory resolves.
 fn record_dir(root: &Path) -> PathBuf {
-    crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .map_or_else(|_| target_dir(root), |state| state.join("mutate"))
+    crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+    ))
+    .map_or_else(|_| target_dir(root), |state| state.join("mutate"))
 }
 
 /// A row's key: its script, the bytes it mutates, and its suite's CODE, the
@@ -6471,7 +6480,10 @@ fn declaring_files(
 ) {
     let scope = crate::path_set::PathSet::scope(&table.scope).ok();
     let claimed: Vec<String> = found.values().cloned().collect();
-    for path in crate::git::tracked_paths(root).unwrap_or_default() {
+    for path in
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .unwrap_or_default()
+    {
         if !table.scope.is_empty() && !scope.as_ref().is_some_and(|set| set.contains(&path)) {
             continue;
         }
@@ -6877,7 +6889,14 @@ pub fn write_change(
     base: &str,
     diff: &Path,
 ) -> Result<Option<usize>> {
-    let Some(delta) = crate::git::base_delta(root, base, &[String::from("**")], false)? else {
+    let Some(delta) = crate::git::base_delta(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+        &[String::from("**")],
+        false,
+    )?
+    else {
         bail!("mutate cargo: no {base} to compare against");
     };
     let changed: std::collections::BTreeSet<String> =
@@ -6906,7 +6925,14 @@ pub fn write_change(
 ///
 /// `base` does not resolve.
 pub fn changed_tests(root: &Path, registry: &Registry, base: &str) -> Result<bool> {
-    let Some(delta) = crate::git::base_delta(root, base, &[String::from("**")], false)? else {
+    let Some(delta) = crate::git::base_delta(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+        &[String::from("**")],
+        false,
+    )?
+    else {
         bail!("mutate cargo: no {base} to compare against");
     };
     let changed: std::collections::BTreeSet<String> =
@@ -7267,7 +7293,10 @@ mod tests {
             .and_then(Path::parent)
             .expect("the workspace root");
         let mut out = crate::exec::stdout().lock();
-        for path in crate::git::tracked_paths(root).expect("the tracked tree") {
+        for path in
+            crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+                .expect("the tracked tree")
+        {
             let rust = Path::new(&path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
@@ -7564,7 +7593,11 @@ mod tests {
         use batten_facts::lap_probe::TASK_PID;
         use std::io::Write as _;
         const TASK: &str = "4000002905";
-        let git_dir = crate::git::store_git_dir(std::path::Path::new(".")).unwrap();
+        let git_dir = crate::git::store_git_dir(
+            &batten_ambient::host::current().unwrap_or_default(),
+            std::path::Path::new("."),
+        )
+        .unwrap();
         crate::task::unregister(&git_dir, TASK);
         crate::task::register(&git_dir, "probe", TASK, "mutant:changed", 1);
         let say = |env: HostEnv, line: &str| {

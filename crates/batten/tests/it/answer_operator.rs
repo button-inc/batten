@@ -62,7 +62,8 @@ fn ended() -> batten_facts::json::Value {
 
 /// This process holding the fixture's `land` lock, as a live lap does.
 fn hold_land(dir: &Path) {
-    let git_dir = batten::git::git_dir(dir).expect("the fixture has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("the fixture has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),

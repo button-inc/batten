@@ -540,15 +540,26 @@ pub fn refuse_loosenings(
 #[doc(hidden)]
 #[must_use]
 pub fn reference_ratchets(root: &Path, against: &str) -> BTreeMap<String, Ratchet> {
-    crate::git::list_tree(root, against, DIR)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|name| {
-            let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
-            let text = crate::git::show(root, against, &format!("{DIR}/{file}")).ok()?;
-            Some((file, parse_ratchet(&text)))
-        })
-        .collect()
+    crate::git::list_tree(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        against,
+        DIR,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|name| {
+        let file = name.rsplit('/').next().unwrap_or(&name).to_owned();
+        let text = crate::git::show(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            against,
+            &format!("{DIR}/{file}"),
+        )
+        .ok()?;
+        Some((file, parse_ratchet(&text)))
+    })
+    .collect()
 }
 
 /// The paths a range changed, read only when asked.
@@ -606,7 +617,10 @@ impl Lap {
         let var = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
         Self {
             probes: var(batten_facts::lap_probe::TASK_PID)
-                .zip(crate::git::found_store_git_dir(root))
+                .zip(crate::git::found_store_git_dir(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root,
+                ))
                 .map_or_else(Default::default, |(pid, git_dir)| {
                     let entries = crate::record::keyed_group_entries(
                         &crate::fsio::files::Disk,
@@ -664,8 +678,8 @@ pub fn run_from(
     let files = cache.files();
     if let Some(against) = ask.against {
         let changed = || {
-            let head = crate::git::head_commit(root)?;
-            crate::git::paths_changed_between(root, against, &head)
+            let head = crate::git::head_commit(&cache.env(), root)?;
+            crate::git::paths_changed_between(&cache.env(), root, against, &head)
         };
         let reference = reference_ratchets(root, against);
         if let Some(code) = refused_loosening(files, &reference, root, ask.cases, &changed, out)? {

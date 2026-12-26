@@ -832,13 +832,19 @@ pub fn run(
     let Ok(working) = config::parse(cache, &text, &path.display().to_string()) else {
         return Ok(found);
     };
-    let Ok(moves) = crate::git::moves_since(dir, reference) else {
+    let Ok(moves) = crate::git::moves_since(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        reference,
+    ) else {
         return Ok(found);
     };
     if moves.is_empty() {
         return Ok(found);
     }
-    let tracked = crate::git::tracked_paths(dir).unwrap_or_default();
+    let tracked =
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), dir)
+            .unwrap_or_default();
     Ok(found
         .into_iter()
         .filter(|smell| !explained_by_moves(smell, base, &working, &moves, &tracked))

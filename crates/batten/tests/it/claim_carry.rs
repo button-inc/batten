@@ -48,9 +48,13 @@ fn carry_branch(name: &str, head: &str) -> PathBuf {
         .build();
     // IN PROCESS (CLOUD-3129): the branch and its commit are written through
     // `gitwrite`, where `checkout -b`, `add` and `commit` were three processes.
-    let base = batten::git::resolve_ref(&dir, "HEAD")
-        .expect("HEAD resolves")
-        .expect("the base commit");
+    let base = batten::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "HEAD",
+    )
+    .expect("HEAD resolves")
+    .expect("the base commit");
     batten::gitwrite::set_ref(&dir, "refs/heads/sbom-actions/carry-probe", &base)
         .expect("the branch");
     std::fs::write(

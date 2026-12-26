@@ -266,7 +266,13 @@ pub fn landing_or_shallow(
     target: &str,
     shallow: bool,
 ) -> Result<Option<git::Landing>> {
-    match git::landing(repo, target, "HEAD", git::Window::DEFAULT) {
+    match git::landing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+        target,
+        "HEAD",
+        git::Window::DEFAULT,
+    ) {
         Ok(landing) => Ok(Some(landing)),
         Err(err) if shallow && err.downcast_ref::<UsageError>().is_none() => Ok(None),
         Err(err) => Err(err),
@@ -308,15 +314,19 @@ pub struct Trunk {
 pub fn land_trunk(repo: &Path, must_land_on: Option<&str>) -> Result<Option<Trunk>> {
     let declared = match must_land_on {
         Some(declared) => declared.to_owned(),
-        None => match git::remote_default_branch(repo)? {
+        None => match git::remote_default_branch(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+        )? {
             Some(found) => found,
             None => return Ok(None),
         },
     };
-    let remotes: Vec<String> = git::remotes(repo)?
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let remotes: Vec<String> =
+        git::remotes(&batten_ambient::host::current().unwrap_or_default(), repo)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
     Ok(normalise(&declared, &remotes))
 }
 
@@ -387,7 +397,7 @@ pub fn claim_trunk(
     };
     let remotes = match git::remote_names_off_files(repo) {
         Some(names) => names,
-        None => git::remotes(repo)?
+        None => git::remotes(&cache.env(), repo)?
             .into_iter()
             .map(|(name, _)| name)
             .collect(),
@@ -478,14 +488,14 @@ pub fn status(
     must_land_on: Option<&str>,
 ) -> Result<AtRisk> {
     let uncommitted = git::uncommitted(env, repo)?;
-    let branch = git::current_branch(repo)?;
+    let branch = git::current_branch(env, repo)?;
     let label = branch.clone().unwrap_or_else(|| DETACHED.to_owned());
 
     // The landing target, resolved by the one resolver. What it must never
     // become is a *pass*, which is what the third arm below is for.
     let target = land_target(repo, must_land_on)?;
     // Read once: both halves map a failed walk the same way on a shallow clone.
-    let shallow = git::is_shallow(repo)?;
+    let shallow = git::is_shallow(env, repo)?;
 
     // Computed first, because the upstream half consults it: a branch with no
     // upstream is judged against the target instead.
@@ -511,7 +521,7 @@ pub fn status(
     // The upstream half, now two distinct facts. A branch that tracks nothing is
     // not "unpushed" — there is nowhere to have pushed it to — and saying so
     // sends a reader to `git push`, which fails. It is its own category.
-    let upstream = git::upstream_of_head(repo)?;
+    let upstream = git::upstream_of_head(env, repo)?;
     let (unpushed, no_upstream, upstream_not_computable) = match upstream {
         Some(ref upstream) => match landing_or_shallow(repo, upstream, shallow)? {
             Some(landing) => (pointer_if_outstanding(&landing, &label), None, None),

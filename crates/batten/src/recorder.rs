@@ -195,7 +195,7 @@ pub(crate) fn recorded_stores(
     std::collections::BTreeMap<String, String>,
 ) {
     match (
-        crate::git::store_git_dir(root),
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root),
         crate::lap_tree::record_key(root),
     ) {
         (Ok(git_dir), Ok(branch)) => (
@@ -1020,7 +1020,9 @@ pub fn record_wait_entry(
     root: &Path,
     line: &str,
 ) {
-    if let Ok(Some(branch)) = crate::git::current_branch(root) {
+    if let Ok(Some(branch)) =
+        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+    {
         // EVERY WAIT IS TIMED (plan step 8, 8 Dec): laps of four 0.5 s hits
         // took 109–291 s, and the record named its waits (`decide-lock`, `push
         // receipts`, `read receipts`) with no time, so none could be priced.
@@ -1079,7 +1081,9 @@ pub(crate) fn append_lap(
     lines: &[String],
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return Ok(());
     };
     let claim =

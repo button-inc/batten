@@ -98,7 +98,11 @@ const STEPS: &str = "steps";
 /// The run state's root in the checkout at `root`: the lap's seed marker and
 /// the pass store every step shares ([`pass_home`]).
 fn run_root(root: &Path) -> Result<PathBuf> {
-    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(root))?.join("test-run"))
+    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+    ))?
+    .join("test-run"))
 }
 
 /// The run state of journaled `step` in the checkout at `root`.
@@ -1386,10 +1390,13 @@ pub fn held_census_with(
     env: &str,
     build: impl FnOnce() -> Result<String>,
 ) -> Result<Judged> {
-    let base = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))?
-        .join("mutate")
-        .join("schema")
-        .join("reach");
+    let base = crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), root),
+    )?
+    .join("mutate")
+    .join("schema")
+    .join("reach");
     held_census_in(cache, stores, root, &base, resources, env, build)
 }
 
@@ -2885,7 +2892,7 @@ fn nested(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
 
 /// Spawn the seed, or leave it owed while a lap holds the land singleton.
 fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Seeded::Covered;
     };
     // THE LAP'S OWN STAGE SEEDS IN ITS OWN TIME (9 Dec, crash-only): deferred
@@ -2950,14 +2957,19 @@ fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
 /// does, the seed is left owed ([`lap_ended`] spawns it).
 #[must_use]
 pub fn lap_live(root: &Path) -> bool {
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return false;
     };
     if batten_base::task::singleton_holder(&git_dir, LAND_TASK).is_none() {
         return false;
     }
-    if let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .map(|dir| dir.join("test-run"))
+    if let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+    ))
+    .map(|dir| dir.join("test-run"))
     {
         let _ = std::fs::create_dir_all(&state);
         let _ = crate::durable::replace(state.join(SEED_PENDING), "");
@@ -2969,9 +2981,12 @@ pub fn lap_live(root: &Path) -> bool {
 /// the seed a run during it left owed. `None` when none was owed.
 #[must_use]
 pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seeded> {
-    let state = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(root))
-        .ok()?
-        .join("test-run");
+    let state = crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), root),
+    )
+    .ok()?
+    .join("test-run");
     std::fs::remove_file(state.join(SEED_PENDING)).ok()?;
     if ci_named(
         cache
@@ -2994,7 +3009,9 @@ pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seede
 /// `carry_forward` keeps what the ended seed finished.
 #[must_use]
 pub fn preempt(root: &Path) -> bool {
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return false;
     };
     let Some(holder) = batten_base::task::singleton_holder(&git_dir, SEED_TASK) else {
@@ -3005,8 +3022,11 @@ pub fn preempt(root: &Path) -> bool {
     let ended = crate::exec::terminate_group(&holder);
     batten_base::task::unregister(&git_dir, &holder);
     batten_base::task::singleton_release(&git_dir, SEED_TASK);
-    if let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(root))
-        .map(|dir| dir.join("test-run"))
+    if let Ok(state) = crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+    ))
+    .map(|dir| dir.join("test-run"))
     {
         let _ = std::fs::create_dir_all(&state);
         let _ = crate::durable::replace(state.join(SEED_PENDING), "");
@@ -6165,7 +6185,9 @@ mod tests {
         let root = scratch.join("repo");
         std::fs::create_dir_all(&root).unwrap();
         crate::gitwrite::init_on_main(&root).unwrap();
-        let git_dir = crate::git::git_dir(&root).unwrap();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
         assert!(!lap_live(&root), "anti-vacuity: no lap holds the singleton");
         assert_eq!(
             lap_ended(&crate::config::ParseCache::off(), &root),
@@ -6215,7 +6237,9 @@ mod tests {
         // (`git_dir_off_files`): no repository is opened, so none is made.
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let git_dir = crate::git::git_dir(&root).unwrap();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
         let state = steps_state(&run_root(&root).unwrap(), "suite");
         std::fs::create_dir_all(state.join(RAN)).unwrap();
         std::fs::write(

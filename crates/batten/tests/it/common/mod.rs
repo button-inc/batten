@@ -1681,7 +1681,10 @@ fn committed_copy(name: &str, crates: bool) -> PathBuf {
     {
         let dir = scratch_repo(&format!("{name}-{}", std::process::id()));
         let root = at_root(".");
-        for relative in batten::git::tree_files(&root).expect("the committed tree is walkable") {
+        for relative in
+            batten::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .expect("the committed tree is walkable")
+        {
             if !crates && relative.starts_with("crates/") {
                 continue;
             }
@@ -3450,7 +3453,8 @@ pub(crate) fn init_main(dir: &Path) {
 
 /// `git rev-parse HEAD` in `dir`, IN THIS PROCESS (CLOUD-3135).
 pub(crate) fn head(dir: &Path) -> String {
-    batten::git::head_commit(dir).expect("resolve HEAD in process")
+    batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("resolve HEAD in process")
 }
 
 /// `git update-ref <reference> <rev>` in `dir`, IN THIS PROCESS (CLOUD-3135):
@@ -3459,9 +3463,13 @@ pub(crate) fn set_ref(dir: &Path, reference: &str, rev: &str) {
     let id = match rev {
         "HEAD" => head(dir),
         id if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) => id.to_owned(),
-        branch => batten::git::resolve_ref(dir, &format!("refs/heads/{branch}"))
-            .expect("read the branch")
-            .expect("the branch exists"),
+        branch => batten::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            &format!("refs/heads/{branch}"),
+        )
+        .expect("read the branch")
+        .expect("the branch exists"),
     };
     batten::gitwrite::set_ref(dir, reference, &id).expect("set the ref in process");
 }
@@ -3473,7 +3481,7 @@ pub(crate) fn branch_here(dir: &Path, branch: &str) {
     let reference = format!("refs/heads/{branch}");
     // AN UNBORN HEAD ONLY MOVES, as `git checkout -b` does on a repository
     // with no commits: there is nothing for the branch to point at yet.
-    if batten::git::head_commit(dir).is_ok() {
+    if batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir).is_ok() {
         set_ref(dir, &reference, "HEAD");
     }
     let repo = gix::open(dir).expect("open in process");
@@ -4284,7 +4292,8 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
     let files = if !root.exists() {
         Vec::new()
     } else if root.join(".gitignore").exists() {
-        batten::git::tree_files(root).expect("the vocabulary root is walkable")
+        batten::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root)
+            .expect("the vocabulary root is walkable")
     } else {
         // A ROOT THAT IGNORES NOTHING NEEDS NO IGNORE ENGINE (CLOUD-2904):
         // `tree_files`' parallel walker built a gitignore matcher and a pool of
@@ -4455,7 +4464,12 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
     ]
     .map(str::to_owned)
     .to_vec();
-    for path in batten::git::tree_files(&at_root("policy")).expect("the committed modules") {
+    for path in batten::git::tree_files(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &at_root("policy"),
+    )
+    .expect("the committed modules")
+    {
         if std::path::Path::new(&path)
             .extension()
             .is_some_and(|ext| ext == "rego")

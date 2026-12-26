@@ -285,9 +285,10 @@ pub fn digest(root: &Path) -> Result<String> {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     let mut inputs = 0_usize;
-    for path in crate::git::tracked_paths(root)?
-        .iter()
-        .filter(|path| is_input(path))
+    for path in
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)?
+            .iter()
+            .filter(|path| is_input(path))
     {
         hasher.update(path.as_bytes());
         hasher.update([0]);
@@ -328,7 +329,7 @@ pub fn untracked_among(
 /// When `root` is not inside a repository.
 pub fn untracked_inputs(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
     Ok(untracked_among(
-        &crate::git::tracked_paths(root)?,
+        &crate::git::tracked_paths(env, root)?,
         &crate::git::changed_paths(env, root)?,
     ))
 }
@@ -748,17 +749,18 @@ fn built_in_at(exe: &Path, source: &str) -> bool {
     // copies the tree's own build into its store's LAP_ENGINE_DIR, which lives
     // in the owner checkout's git dir, outside the lap worktree's path. Only
     // that directory is admitted, and only for the store `root` resolves to.
-    let lap_engine = crate::git::store_git_dir(&root)
-        .ok()
-        .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
-        .is_some_and(|engines| exe.starts_with(engines));
+    let lap_engine =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+            .ok()
+            .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
+            .is_some_and(|engines| exe.starts_with(engines));
     // A LAP TREE'S BUILD LIVES IN ITS OWNER'S `target/` (CLOUD-2904), so the
     // test binaries a lap builds there are that tree's own build too. Before
     // this arm every test that loads the lap tree's authority was refused the
     // dev pin it carries, the lap tree's HEAD being detached: `test:cargo`
     // failed ten such cases in lap 4 on 5994007d9.
     lap_engine
-        || crate::git::git_dir(&root)
+        || crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
             .ok()
             .and_then(|own| crate::git::marker_in(&own))
             .is_some_and(|marker| {
@@ -2857,8 +2859,12 @@ check = "regal lint"
         crate::gitwrite::init_on_main(&top).unwrap();
         std::fs::write(top.join("batten.toml"), "version = 1\n").unwrap();
         crate::gitwrite::commit_paths(&top, &["batten.toml".to_owned()], "seed").unwrap();
-        let head = crate::git::head_commit(&top).unwrap();
-        let common = crate::git::git_dir(&top).unwrap();
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap();
+        let common =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap();
         let lap = top.with_extension("lap");
         crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0").unwrap();
         let marker = crate::git::Marker {
@@ -3392,7 +3398,10 @@ pub(crate) fn pinned_path(
     else {
         return Ok(None);
     };
-    let cache = crate::state::repo_state_dir(&crate::git::state_checkout(root))?;
+    let cache = crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+    ))?;
     let path = cached_release(&cache, &tag);
     Ok(Some((tag, path)))
 }

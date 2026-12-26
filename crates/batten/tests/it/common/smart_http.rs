@@ -58,7 +58,8 @@ pub(crate) fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
 /// The repository at `bare`, opened fresh so a write since the last request is
 /// seen.
 fn open(bare: &Path) -> gix::Repository {
-    batten::git::open_fresh(bare).expect("open the served repository")
+    batten::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), bare)
+        .expect("open the served repository")
 }
 
 /// Every ref under `refs/`, by name, with the id it names and, for an annotated
@@ -688,15 +689,20 @@ pub(crate) fn first_parent_subjects(bare: &Path, name: &str) -> Vec<String> {
 /// Every object `tip` reaches in `source` that the repository at `target` lacks,
 /// copied into it, and `name` there moved to `tip`: a push's effect, in process.
 pub(crate) fn push_effect(source: &Path, target: &Path, tip: &str, name: &str) {
-    let objects: Vec<Object> = batten::git::objects_missing(source, target, tip)
-        .expect("the objects a push sends")
-        .into_iter()
-        .map(|raw| Object {
-            id: raw.id,
-            kind: raw.kind,
-            body: raw.body,
-        })
-        .collect();
+    let objects: Vec<Object> = batten::git::objects_missing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        source,
+        target,
+        tip,
+    )
+    .expect("the objects a push sends")
+    .into_iter()
+    .map(|raw| Object {
+        id: raw.id,
+        kind: raw.kind,
+        body: raw.body,
+    })
+    .collect();
     batten::gitwrite::write_objects(target, &objects).expect("write the pushed objects");
     batten::gitwrite::set_ref(target, name, tip).expect("move the pushed ref");
 }

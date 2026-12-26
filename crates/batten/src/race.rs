@@ -307,19 +307,39 @@ pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<St
         // itself". `merge_base` already answers against HEAD, so an unrelated or
         // unwound base disagrees with its own resolved id and the range falls
         // back — which is the wider, refusing direction the shell chose.
-        let resolved = crate::git::resolve_ref(dir, &spec_base).ok().flatten();
-        let shared = crate::git::merge_base(dir, &spec_base).ok().flatten();
+        let resolved = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            &spec_base,
+        )
+        .ok()
+        .flatten();
+        let shared = crate::git::merge_base(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            &spec_base,
+        )
+        .ok()
+        .flatten();
         if resolved.is_some()
             && resolved == shared
-            && let Ok(Some(text)) = crate::git::log_messages(dir, &spec_base)
+            && let Ok(Some(text)) = crate::git::log_messages(
+                &batten_ambient::host::current().unwrap_or_default(),
+                dir,
+                &spec_base,
+            )
         {
             return text;
         }
     }
-    crate::git::log_messages(dir, base)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    crate::git::log_messages(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        base,
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// Upper-cased, because a key pattern is not obliged to be case-insensitive and
@@ -884,7 +904,7 @@ pub fn repo_slug(cache: &crate::config::ParseCache, root: &std::path::Path) -> O
         .env()
         .var("LAND_LOCK_REMOTE")
         .unwrap_or_else(|| String::from("origin"));
-    let remotes = crate::git::remotes(root).ok()?;
+    let remotes = crate::git::remotes(&cache.env(), root).ok()?;
     remotes
         .iter()
         .find(|(configured, _)| *configured == name)
@@ -1296,9 +1316,13 @@ mod tests {
         let dir = crate::scratch::scratch("race-authored-log");
         crate::gitwrite::init_on_main(&dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();
-        let base = crate::git::head_commit(&dir).unwrap();
+        let base =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: theirs").unwrap();
-        let published = crate::git::head_commit(&dir).unwrap();
+        let published =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: mine").unwrap();
 
         let whole = authored_log_from(&dir, &base, None);

@@ -694,11 +694,12 @@ pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
     let anchored = repo_root
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", repo_root.display()))?;
-    Ok(
-        crate::state::repo_state_dir(&crate::git::state_checkout(&anchored))?
-            .join("receipts")
-            .join("overrides"),
-    )
+    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &anchored,
+    ))?
+    .join("receipts")
+    .join("overrides"))
 }
 
 /// Where one admission's record lives.
@@ -1021,7 +1022,12 @@ fn chain_terminates(
             continue;
         }
         let Some(spent) = history.get_or_insert_with(|| {
-            crate::git::messages_reachable_from(repo_root, "HEAD").map(|log| blocks(&log))
+            crate::git::messages_reachable_from(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo_root,
+                "HEAD",
+            )
+            .map(|log| blocks(&log))
         }) else {
             return false;
         };

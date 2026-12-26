@@ -199,7 +199,12 @@ pub fn repair(
     match read(env, files, dir)? {
         Posture::Verifiable => Ok(Repair::LeftOn),
         Posture::Broken(why) => {
-            crate::git::set_config_local(dir, "commit.gpgsign", "false")?;
+            crate::git::set_config_local(
+                &batten_ambient::host::current().unwrap_or_default(),
+                dir,
+                "commit.gpgsign",
+                "false",
+            )?;
             Ok(Repair::Disabled(why))
         }
     }

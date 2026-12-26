@@ -20,11 +20,12 @@ use std::path::{Path, PathBuf};
 ///
 /// The repository state directory cannot be resolved.
 pub fn mirror_state(root: &Path) -> anyhow::Result<PathBuf> {
-    Ok(
-        crate::state::repo_state_dir(&crate::git::state_checkout(root))?
-            .join("mutate")
-            .join("schema"),
-    )
+    Ok(crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+    ))?
+    .join("mutate")
+    .join("schema"))
 }
 
 /// The schema build's target under the mirror `state` holds.

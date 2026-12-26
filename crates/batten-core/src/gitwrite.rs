@@ -73,7 +73,8 @@ pub fn write_objects(dir: &Path, objects: &[Object]) -> Result<usize> {
     if objects.is_empty() {
         return Ok(0);
     }
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let mut written = 0;
     for object in objects {
         let id = gix::ObjectId::from_hex(object.id.as_bytes())
@@ -119,7 +120,8 @@ pub fn write_objects(dir: &Path, objects: &[Object]) -> Result<usize> {
 /// A repository that will not open, an id that will not parse, or a ref the
 /// backend refuses to move.
 pub fn set_ref(dir: &Path, reference: &str, id: &str) -> Result<()> {
-    let mut repo = crate::git::open_for_write(dir)?;
+    let mut repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     with_fallback_committer(&mut repo);
     let target = gix::ObjectId::from_hex(id.as_bytes())
         .map_err(|err| anyhow::anyhow!("gitwrite: {id} is not an object id: {err}"))?;
@@ -182,7 +184,8 @@ fn with_fallback_committer(repo: &mut gix::Repository) {
 pub fn compare_and_swap_ref(dir: &Path, reference: &str, old: &str, new: &str) -> Result<bool> {
     use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
     let zero = crate::lease::ZERO;
-    let mut repo = crate::git::open_for_write(dir)?;
+    let mut repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     with_fallback_committer(&mut repo);
     let parse = |id: &str| {
         gix::ObjectId::from_hex(id.as_bytes())
@@ -298,7 +301,8 @@ pub enum Rebase {
 /// A repository that will not open, a name that will not parse, or a backend
 /// that refuses the edit.
 pub fn delete_ref(dir: &Path, reference: &str) -> Result<()> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let name: gix::refs::FullName = reference
         .try_into()
         .map_err(|err| anyhow::anyhow!("gitwrite: {reference} is not a ref name: {err}"))?;
@@ -340,7 +344,8 @@ pub fn delete_ref(dir: &Path, reference: &str) -> Result<()> {
 ///
 /// A repository that will not open, or a backend that refuses the edit.
 pub fn attach_detached(dir: &Path) -> Result<Option<String>> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let Ok(head) = repo.head() else {
         return Ok(None);
     };
@@ -464,7 +469,9 @@ pub fn attach_detached(dir: &Path) -> Result<Option<String>> {
 /// A READ, so it opens fresh without spending the hook call's memo (CLOUD-2526).
 #[must_use]
 pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
-    let Ok(repo) = crate::git::open_fresh(dir) else {
+    let Ok(repo) =
+        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), dir)
+    else {
         return false;
     };
     let resolve = |rev: &str| repo.rev_parse_single(rev).ok().map(gix::Id::detach);
@@ -485,7 +492,8 @@ pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
 /// A READ, so it opens fresh without spending the hook call's memo (CLOUD-2526).
 #[must_use]
 pub fn merges_in(dir: &Path, base: &str, tip: &str) -> Option<Vec<String>> {
-    let repo = crate::git::open_fresh(dir).ok()?;
+    let repo =
+        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), dir).ok()?;
     let resolve = |rev: &str| repo.rev_parse_single(rev).ok().map(gix::Id::detach);
     let (base, tip) = (resolve(base)?, resolve(tip)?);
     let walk = repo.rev_walk([tip]).with_hidden([base]).all().ok()?;
@@ -778,7 +786,8 @@ fn replay_range(
     propose_into: Option<&Path>,
     merge_ok: bool,
 ) -> Result<(Rebase, Vec<Candidate>)> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let resolve = |rev: &str| {
         repo.rev_parse_single(rev)
             .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
@@ -1018,7 +1027,8 @@ fn finish(
 /// A repository that will not open, a rev that will not resolve, or a worktree
 /// write that fails.
 pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let resolve = |rev: &str| {
         repo.rev_parse_single(rev)
             .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
@@ -1046,17 +1056,28 @@ pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
 /// A repository that will not open, a rev that will not resolve, or a write
 /// that fails.
 pub fn follow_branch(dir: &Path, branch: &str, was: &str, to: &str) -> Result<bool> {
-    if crate::git::current_branch(dir).ok().flatten().as_deref() != Some(branch) {
+    if crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some(branch)
+    {
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
-    let Some(now) = crate::git::resolve_ref(dir, &reference)? else {
+    let Some(now) = crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        &reference,
+    )?
+    else {
         return Ok(false);
     };
     if (now != was && now != to) || !carries(dir, was, to) {
         return Ok(false);
     }
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let resolve = |rev: &str| {
         repo.rev_parse_single(rev)
             .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
@@ -1745,7 +1766,8 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
     if dir.exists() || admin.exists() {
         return Err(anyhow::anyhow!("worktree {name} exists"));
     }
-    let mut main = crate::git::open_for_write(top)?;
+    let mut main =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), top)?;
     let head = main
         .head_id()
         .map_err(|err| anyhow::anyhow!("worktree: HEAD will not resolve: {err}"))?
@@ -1869,7 +1891,8 @@ fn write_link(
         persist,
     )
     .map_err(|err| anyhow::anyhow!("worktree: .git will not write: {err}"))?;
-    let linked = crate::git::open_for_write(dir)?;
+    let linked =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let empty = gix::ObjectId::empty_tree(linked.object_hash());
     checkout_between(&linked, empty, tree_of(&linked, commit)?)
 }
@@ -1937,7 +1960,8 @@ pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow::anyhow!("worktree: {id}'s gitdir has no parent"))?
         .to_path_buf();
-    let linked = crate::git::open_for_write(&dir)?;
+    let linked =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), &dir)?;
     let was = linked
         .head_id()
         .map_err(|err| anyhow::anyhow!("worktree: {id}'s HEAD will not resolve: {err}"))?
@@ -2358,7 +2382,8 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
 /// A repository or index that will not open, an index entry whose mode is not
 /// a blob, link or gitlink, or an object that will not write.
 pub fn index_commit(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<String> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let index = crate::git::current_index(env, &repo).map_err(|err| {
         anyhow::anyhow!(
             "gitwrite: the index of {} will not read: {err}",
@@ -2512,7 +2537,8 @@ pub fn clone_shared(source: &Path, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)
         .map_err(|err| anyhow::anyhow!("gitwrite: cannot create {}: {err}", dest.display()))?;
     borrow_repository(source, dest)?;
-    let repo = crate::git::open_for_write(dest)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dest)?;
     let head = repo
         .head_id()
         .map_err(|err| anyhow::anyhow!("gitwrite: HEAD will not resolve: {err}"))?
@@ -2539,7 +2565,8 @@ pub fn commit_regenerated(
     paths: &[String],
     message: &str,
 ) -> Result<Option<String>> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let head = repo
         .rev_parse_single(reference)
         .map_err(|err| anyhow::anyhow!("gitwrite: {reference} will not resolve: {err}"))?
@@ -2615,7 +2642,8 @@ pub fn commit_regenerated(
 /// A path the index does not track, a file that will not read or stat, or an
 /// index that will not write.
 pub fn stage_paths(dir: &Path, paths: &[String]) -> Result<()> {
-    let repo = crate::git::open_for_write(dir)?;
+    let repo =
+        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
     let mut index = repo
         .open_index()
         .map_err(|err| anyhow::anyhow!("gitwrite: no index in {}: {err}", dir.display()))?;
@@ -2957,6 +2985,7 @@ fn drop_set(
     widen: bool,
 ) -> std::collections::BTreeSet<String> {
     let mut already = crate::git::patch_identities(
+        &batten_ambient::host::current().unwrap_or_default(),
         dir,
         crate::git::Window::DEFAULT,
         &format!("{branch}..{onto}"),
@@ -2974,6 +3003,7 @@ fn drop_set(
     if widen {
         already.extend(
             crate::git::patch_identities(
+                &batten_ambient::host::current().unwrap_or_default(),
                 dir,
                 crate::git::Window::DEFAULT,
                 &format!("{branch}..{upstream}"),
@@ -3016,10 +3046,14 @@ mod tests {
     fn an_ancestry_read_leaves_the_memo_standing() {
         let dir = crate::scratch::scratch("gitwrite-memo-read");
         init_on_main(&dir).expect("init");
-        let left = crate::git::memo_after(&dir, |dir| {
-            let _ = carries(dir, "HEAD", "HEAD");
-            let _ = merges_in(dir, "HEAD", "HEAD");
-        });
+        let left = crate::git::memo_after(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            |dir| {
+                let _ = carries(dir, "HEAD", "HEAD");
+                let _ = merges_in(dir, "HEAD", "HEAD");
+            },
+        );
         assert_eq!(left, Some(1), "a read spends nothing");
     }
 
@@ -3033,9 +3067,13 @@ mod tests {
     fn a_commit_spends_the_scopes_memo() {
         let dir = crate::scratch::scratch("gitwrite-memo-commit");
         init_on_main(&dir).expect("init");
-        let left = crate::git::memo_after(&dir, |dir| {
-            commit_paths(dir, &[], "spend").expect("commit");
-        });
+        let left = crate::git::memo_after(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            |dir| {
+                commit_paths(dir, &[], "spend").expect("commit");
+            },
+        );
         assert_eq!(left, Some(0), "a commit forgets what the call remembered");
     }
 
@@ -3103,7 +3141,13 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "a\n").unwrap_or_else(|err| panic!("fixture: {err}"));
         seed(&dir).unwrap_or_else(|err| panic!("seed: {err}"));
         assert_eq!(
-            crate::git::show(&dir, "HEAD", "a.txt").unwrap_or_else(|err| panic!("show: {err}")),
+            crate::git::show(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "HEAD",
+                "a.txt"
+            )
+            .unwrap_or_else(|err| panic!("show: {err}")),
             "a\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3120,9 +3164,13 @@ mod tests {
             "ref: refs/heads/main\n"
         );
         let head = || {
-            crate::git::resolve_ref(&dir, "HEAD")
-                .unwrap_or_else(|err| panic!("resolve: {err}"))
-                .unwrap_or_else(|| panic!("a commit"))
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "HEAD",
+            )
+            .unwrap_or_else(|err| panic!("resolve: {err}"))
+            .unwrap_or_else(|| panic!("a commit"))
         };
         commit_paths(&dir, &[], "one").unwrap_or_else(|err| panic!("commit: {err}"));
         let first = head();
@@ -3144,18 +3192,39 @@ mod tests {
         commit_paths(&source, &["a.txt".to_owned()], "one")
             .unwrap_or_else(|err| panic!("commit: {err}"));
         let copy = crate::scratch::scratch("gitwrite-borrow-copy");
-        crate::git::materialize_rev(&source, "HEAD", &copy)
-            .unwrap_or_else(|err| panic!("materialise: {err}"));
+        crate::git::materialize_rev(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &source,
+            "HEAD",
+            &copy,
+        )
+        .unwrap_or_else(|err| panic!("materialise: {err}"));
         borrow_repository(&source, &copy).unwrap_or_else(|err| panic!("borrow: {err}"));
-        let head = |dir: &Path| crate::git::resolve_ref(dir, "HEAD").ok().flatten();
+        let head = |dir: &Path| {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                dir,
+                "HEAD",
+            )
+            .ok()
+            .flatten()
+        };
         assert_eq!(head(&copy), head(&source));
         assert_eq!(
-            crate::git::current_branch(&copy).ok().flatten().as_deref(),
+            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &copy)
+                .ok()
+                .flatten()
+                .as_deref(),
             Some("main")
         );
         assert_eq!(
-            crate::git::tracked_paths(&copy).ok(),
-            crate::git::tracked_paths(&source).ok()
+            crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), &copy)
+                .ok(),
+            crate::git::tracked_paths(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &source
+            )
+            .ok()
         );
         let status = |dir: &Path| {
             crate::git::status_fact(&batten_ambient::host::HostEnv::default().sealed(), dir)
@@ -3269,7 +3338,13 @@ mod tests {
             ("branch.main.remote", "origin"),
             ("branch.main.merge", "refs/heads/main"),
         ] {
-            crate::git::set_config_local(&dir, key, value).unwrap_or_else(|err| panic!("{err}"));
+            crate::git::set_config_local(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                key,
+                value,
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
         }
         std::fs::write(dir.join(".git/HEAD"), format!("{c}\n"))
             .unwrap_or_else(|err| panic!("{err}"));
@@ -3287,11 +3362,17 @@ mod tests {
             Some(String::from("main"))
         );
         assert_eq!(
-            crate::git::current_branch(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             Some(String::from("main"))
         );
         assert_eq!(
-            crate::git::resolve_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("{err}")),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/heads/main"
+            )
+            .unwrap_or_else(|err| panic!("{err}")),
             Some(c)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3313,11 +3394,17 @@ mod tests {
             None
         );
         assert_eq!(
-            crate::git::resolve_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("{err}")),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/heads/main"
+            )
+            .unwrap_or_else(|err| panic!("{err}")),
             Some(own)
         );
         assert_eq!(
-            crate::git::current_branch(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3342,7 +3429,12 @@ mod tests {
             Some(String::from("main"))
         );
         assert_eq!(
-            crate::git::resolve_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("{err}")),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/heads/main"
+            )
+            .unwrap_or_else(|err| panic!("{err}")),
             Some(c)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3359,7 +3451,12 @@ mod tests {
             None
         );
         assert_eq!(
-            crate::git::resolve_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("{err}")),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/heads/main"
+            )
+            .unwrap_or_else(|err| panic!("{err}")),
             Some(b)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3374,14 +3471,21 @@ mod tests {
             ("branch.other.remote", "origin"),
             ("branch.other.merge", "refs/heads/main"),
         ] {
-            crate::git::set_config_local(&dir, key, value).unwrap_or_else(|err| panic!("{err}"));
+            crate::git::set_config_local(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                key,
+                value,
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
         }
         assert_eq!(
             attach_detached(&dir).unwrap_or_else(|err| panic!("{err}")),
             None
         );
         assert_eq!(
-            crate::git::current_branch(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3394,7 +3498,12 @@ mod tests {
         commit_paths(&dir, &[], "one").unwrap_or_else(|err| panic!("commit: {err}"));
         delete_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("delete: {err}"));
         assert_eq!(
-            crate::git::resolve_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("{err}")),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/heads/main"
+            )
+            .unwrap_or_else(|err| panic!("{err}")),
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3415,7 +3524,13 @@ mod tests {
         )
         .unwrap_or_else(|err| panic!("commit: {err}"));
         assert_eq!(
-            crate::git::show(&dir, "HEAD", "sub/a.txt").unwrap_or_else(|err| panic!("show: {err}")),
+            crate::git::show(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "HEAD",
+                "sub/a.txt"
+            )
+            .unwrap_or_else(|err| panic!("show: {err}")),
             "a\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3489,7 +3604,13 @@ mod tests {
         let dir = crate::scratch::scratch(case);
         init_on_main(&dir).unwrap_or_else(|err| panic!("init: {err}"));
         for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
-            crate::git::set_config_local(&dir, key, value).unwrap_or_else(|err| panic!("{err}"));
+            crate::git::set_config_local(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                key,
+                value,
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
         }
         dir
     }
@@ -3500,9 +3621,13 @@ mod tests {
         std::fs::write(&path, text).unwrap_or_else(|err| panic!("{err}"));
         set_mode(&path, true).unwrap_or_else(|err| panic!("{err}"));
         commit_paths(dir, &[String::from("tool")], message).unwrap_or_else(|err| panic!("{err}"));
-        crate::git::resolve_ref(dir, "HEAD")
-            .unwrap_or_else(|err| panic!("{err}"))
-            .unwrap_or_else(|| panic!("a HEAD"))
+        crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            "HEAD",
+        )
+        .unwrap_or_else(|err| panic!("{err}"))
+        .unwrap_or_else(|| panic!("a HEAD"))
     }
 
     /// `main` holding `ours` on the root `tool` commit, and `refs/heads/base`
@@ -3511,9 +3636,13 @@ mod tests {
     fn diverged(dir: &Path, base: &str, ours: Option<&str>) -> String {
         let root = commit_tool(dir, "1\n", "root");
         commit_tool(dir, base, "base");
-        let moved = crate::git::resolve_ref(dir, "HEAD")
-            .unwrap_or_else(|err| panic!("{err}"))
-            .unwrap_or_else(|| panic!("a HEAD"));
+        let moved = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            "HEAD",
+        )
+        .unwrap_or_else(|err| panic!("{err}"))
+        .unwrap_or_else(|| panic!("a HEAD"));
         set_ref(dir, "refs/heads/base", &moved).unwrap_or_else(|err| panic!("{err}"));
         reset_hard(dir, "refs/heads/main", &root).unwrap_or_else(|err| panic!("{err}"));
         commit_tool(dir, ours.unwrap_or("1\n"), "ours");
@@ -3789,7 +3918,9 @@ mod tests {
         link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(lap.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         commit_paths(&lap, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
-        let second = crate::git::head_commit(&lap).unwrap_or_else(|err| panic!("{err}"));
+        let second =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &lap)
+                .unwrap_or_else(|err| panic!("{err}"));
         assert_ne!(first, second);
         // The branch moved under the checkout, as a lap's publish moves it.
         set_ref(&top, "refs/heads/main", &second).unwrap_or_else(|err| panic!("{err}"));
@@ -3815,14 +3946,20 @@ mod tests {
         let (top, first) = seeded("follow-branch-back");
         std::fs::write(top.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         commit_paths(&top, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
-        let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let second =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         assert!(
             !follow_branch(&top, "main", &second, &first).unwrap_or_else(|err| panic!("{err}"))
         );
         assert!(
             !follow_branch(&top, "other", &first, &second).unwrap_or_else(|err| panic!("{err}"))
         );
-        assert_eq!(crate::git::head_commit(&top).ok(), Some(second));
+        assert_eq!(
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .ok(),
+            Some(second)
+        );
     }
 
     /// Fails by: an uncommitted edit to a path the follow writes overwritten
@@ -3835,7 +3972,9 @@ mod tests {
         link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(lap.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         commit_paths(&lap, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
-        let second = crate::git::head_commit(&lap).unwrap_or_else(|err| panic!("{err}"));
+        let second =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &lap)
+                .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("plain"), "edited\n").unwrap_or_else(|err| panic!("{err}"));
         assert!(
             !follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}"))
@@ -3845,7 +3984,11 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{err}")),
             "edited\n"
         );
-        assert_eq!(crate::git::head_commit(&top).ok(), Some(first));
+        assert_eq!(
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .ok(),
+            Some(first)
+        );
     }
 
     /// Fails by: a lap worktree that cannot move a shared tracking ref, which
@@ -3858,9 +4001,13 @@ mod tests {
         link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
         set_ref(&lap, "refs/remotes/origin/main", &first).unwrap_or_else(|err| panic!("{err:#?}"));
         assert_eq!(
-            crate::git::resolve_ref(&top, "refs/remotes/origin/main")
-                .ok()
-                .flatten(),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &top,
+                "refs/remotes/origin/main"
+            )
+            .ok()
+            .flatten(),
             Some(first)
         );
     }
@@ -3880,7 +4027,9 @@ mod tests {
         }
         let paths = ["plain", "run", "link"].map(str::to_owned);
         commit_paths(&top, &paths, "seed").unwrap_or_else(|err| panic!("{err}"));
-        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         (top, head)
     }
 
@@ -3893,7 +4042,8 @@ mod tests {
         let dir = top.with_extension("lap");
         link_detached(&common, &dir, &head, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            crate::git::head_commit(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             head
         );
         assert_eq!(
@@ -3947,10 +4097,13 @@ mod tests {
             .unwrap_or_else(|err| panic!("{err}"));
         let all = ["plain", "run", "link"].map(str::to_owned);
         commit_paths(&top, &all, "two").unwrap_or_else(|err| panic!("{err}"));
-        let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let second =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         move_detached(&common, "batten-lap-0", &second).unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            crate::git::head_commit(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             second
         );
         let after = std::fs::metadata(dir.join("plain"))
@@ -4021,13 +4174,17 @@ mod tests {
         let mut with_other = seed.to_vec();
         with_other.push("other".to_owned());
         commit_paths(&trunk, &with_other, "trunk").unwrap_or_else(|err| panic!("{err}"));
-        let moved = crate::git::head_commit(&trunk).unwrap_or_else(|err| panic!("{err}"));
+        let moved =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &trunk)
+                .unwrap_or_else(|err| panic!("{err}"));
         // The branch adds a feature on the base.
         std::fs::write(top.join("feature"), "f\n").unwrap_or_else(|err| panic!("{err}"));
         let mut with_feature = seed.to_vec();
         with_feature.push("feature".to_owned());
         commit_paths(&top, &with_feature, "feature").unwrap_or_else(|err| panic!("{err}"));
-        let tip = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let tip =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         let branch_ref = crate::fsio::stream::source_text(common.join("refs/heads/main"))
             .unwrap_or_else(|err| panic!("{err}"));
         let dir = top.with_extension("lap");
@@ -4039,12 +4196,14 @@ mod tests {
         };
         assert_eq!(commits, 1);
         assert_eq!(
-            crate::git::head_commit(&dir).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             head
         );
         assert!(dir.join("other").is_file() && dir.join("feature").is_file());
         assert_eq!(
-            crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}")),
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}")),
             tip
         );
         assert_eq!(

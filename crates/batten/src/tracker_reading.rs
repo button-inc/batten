@@ -267,10 +267,14 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
             "stdin is not a set of tracker payloads (need id and status per issue)",
         ));
     }
-    if crate::git::resolve_ref(root, landed)
-        .ok()
-        .flatten()
-        .is_none()
+    if crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        landed,
+    )
+    .ok()
+    .flatten()
+    .is_none()
     {
         return Err(refuse(
             FAMILY,
@@ -280,13 +284,17 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
     // ONLY A RELEASE SHIPS (CLOUD-2906): a pre-release the glob matches
     // (`v1.1.0-rc.1` under `v[0-9]*`) or a tag that is not semver under the
     // glob's prefix shipped nothing, so its reach is no release's.
-    let tags: Vec<String> = crate::git::tag_facts(root, &[glob.to_owned()])?
-        .remove(glob)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|tag| crate::version::is_release_under(&tag.tag, glob))
-        .map(|tag| tag.commit)
-        .collect();
+    let tags: Vec<String> = crate::git::tag_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &[glob.to_owned()],
+    )?
+    .remove(glob)
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|tag| crate::version::is_release_under(&tag.tag, glob))
+    .map(|tag| tag.commit)
+    .collect();
     if tags.is_empty() {
         return Err(refuse(
             FAMILY,
@@ -298,8 +306,18 @@ fn done(inputs: &BTreeMap<String, String>, root: &Path, stdin: &str) -> Result<S
     }
     // Each history read ONCE, into a value: the retired body learned that a
     // `git log | grep -q` under `pipefail` reports SIGPIPE even when it matched.
-    let released = crate::git::messages_reachable(root, &tags, &[])?;
-    let unreleased = crate::git::messages_reachable(root, &[landed.to_owned()], &tags)?;
+    let released = crate::git::messages_reachable(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &tags,
+        &[],
+    )?;
+    let unreleased = crate::git::messages_reachable(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &[landed.to_owned()],
+        &tags,
+    )?;
 
     let rows: BTreeSet<(u64, String, &str)> = issues
         .iter()
@@ -597,7 +615,10 @@ fn claimed(
     body: &str,
     grammar: &Grammar,
 ) -> Vec<String> {
-    let Some(branch) = crate::git::current_branch(root).ok().flatten() else {
+    let Some(branch) = crate::git::current_branch(&cache.env(), root)
+        .ok()
+        .flatten()
+    else {
         return Vec::new();
     };
     let log = crate::race::authored_log(cache, root, base);
@@ -715,7 +736,10 @@ fn closing_key(
         &grammar,
         crate::race::Source::ClosingOnly,
     ));
-    let served = match crate::git::current_branch(root).ok().flatten() {
+    let served = match crate::git::current_branch(&cache.env(), root)
+        .ok()
+        .flatten()
+    {
         Some(branch) => by_ordinal(crate::race::claimed_from(
             &branch,
             "",

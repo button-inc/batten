@@ -224,7 +224,8 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     // by `gitwrite`, the writer, so the reader is not judged by itself and no
     // case spawns git.
     common::commit_all(&dir, "base");
-    let head = batten::git::head_commit(&dir).expect("the base commit");
+    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("the base commit");
     batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
     let base = value(&epoch(&dir));
 
@@ -619,7 +620,8 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     // by `gitwrite`, the writer, so the reader is not judged by itself and no
     // case spawns git.
     common::commit_all(&dir, "base");
-    let head = batten::git::head_commit(&dir).expect("the base commit");
+    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("the base commit");
     batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
 
     // Diverge the working tree from the ref, so a cache confusion between them

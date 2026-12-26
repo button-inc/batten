@@ -50,7 +50,9 @@ const NEEDLE: &str = ".canonicalize()";
 /// into `batten-core`, and a walk of `crates/batten/src` alone stopped seeing
 /// the one file [`the_census_sees_the_calls_it_ratchets`] names.
 fn bare_calls(root: &Path) -> BTreeMap<String, usize> {
-    let tracked = batten::git::tracked_paths(root).expect("the tracked set");
+    let tracked =
+        batten::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .expect("the tracked set");
     let sources: Vec<(String, String)> = tracked
         .iter()
         .filter(|path| {

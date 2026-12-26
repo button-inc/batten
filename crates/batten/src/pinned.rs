@@ -349,7 +349,7 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
 
 /// Where the record lives for `root`'s checkout.
 fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::git::store_git_dir(root)
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
         .ok()
         .map(|dir| dir.join(STORE).join(RECORD))
 }

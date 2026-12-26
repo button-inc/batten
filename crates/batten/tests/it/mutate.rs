@@ -389,7 +389,7 @@ fn a_mutation_whose_sed_times_out_is_not_unappliable() {
 /// The tracked sources whose rows the declared runner applies: everything but
 /// the Rust sources `MUTANT_RUNNERS` gives cargo-mutants.
 fn declared_runner_sources(root: &Path) -> Vec<String> {
-    batten::git::tracked_paths(root)
+    batten::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
         .expect("list the tracked tree")
         .into_iter()
         .filter(|path| {

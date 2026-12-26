@@ -1776,9 +1776,12 @@ fn archive_store(repo: &Path) -> Option<PathBuf> {
 
 /// Where [`archive_store`] is, whether or not it exists yet.
 fn archive_store_at(repo: &Path) -> Option<PathBuf> {
-    crate::state::repo_state_dir(&crate::git::state_checkout(repo))
-        .ok()
-        .map(|state| state.join(crate::state::ARCHIVE_STORE))
+    crate::state::repo_state_dir(&crate::git::state_checkout(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+    ))
+    .ok()
+    .map(|state| state.join(crate::state::ARCHIVE_STORE))
 }
 
 /// Every path under `repo` that `pattern` names, one `/`-separated segment at a
@@ -2286,7 +2289,10 @@ pub fn trees(repo: &Path, prune: &crate::config_model::Prune) -> Vec<PathBuf> {
 pub fn worktree_trees(repo: &Path, root: &str) -> Vec<PathBuf> {
     distinct(
         std::iter::once(repo.to_path_buf())
-            .chain(crate::git::linked_worktree_dirs(repo))
+            .chain(crate::git::linked_worktree_dirs(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo,
+            ))
             .map(|dir| dir.join(root))
             .filter(|tree| tree.is_dir()),
     )
@@ -2390,7 +2396,8 @@ pub(crate) fn collect_toward_max_in(
     // table said: a window of `None` (no writer alive at the scan) let a pass
     // remove a fixture a suite created after it looked.
     let scanned = std::time::SystemTime::now();
-    let git_dir = crate::git::store_git_dir(repo).ok();
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), repo).ok();
     let pass = collect(&Request {
         traces: git_dir.as_deref(),
         copies: deadline.is_none().then_some(temp),
@@ -3853,7 +3860,9 @@ mod tests {
         std::fs::create_dir_all(&repo).expect("mkdir");
         std::fs::write(repo.join("f"), b"f").expect("write");
         crate::gitwrite::commit_paths(&repo, &["f".to_owned()], "fixture").expect("commit");
-        let git_dir = crate::git::git_dir(&repo).expect("the fixture's git dir");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("the fixture's git dir");
         std::fs::write(git_dir.join("batten-step-trace-killed.trace"), b"orphaned")
             .expect("write the trace");
         let mut request = ask(&[], &[], u64::MAX);

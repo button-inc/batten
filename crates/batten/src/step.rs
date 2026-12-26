@@ -263,7 +263,9 @@ fn receipt_write(
 ) -> Option<()> {
     let here = root;
     let units = crate::record::open_units(stores, here)?;
-    let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
+    let commit =
+        crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), here)
+            .unwrap_or_else(|_| "-".to_owned());
     let table = batten_facts::unit_store::STEP;
     // A PASS REPLACES A FAILURE RECORDED FLAKY-SUSPECT (CLOUD-2253): every
     // failing case's reach missed the change, so the failure was never this
@@ -461,7 +463,7 @@ fn push_to_supervisor(
     let Some(pid) = cache.env().var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
     crate::task::push(&git_dir, &pid, signal, value, crate::clock::now_unix());
@@ -745,7 +747,7 @@ fn material_with(
             quoted(said)
         ));
     }
-    let facts = crate::git::index_facts(root, inputs).ok()?;
+    let facts = crate::git::index_facts(&cache.env(), root, inputs).ok()?;
     let mut entries: BTreeMap<(String, u32), String> = BTreeMap::new();
     for fact in facts.values() {
         // THE INDEX IS WHAT THE KEY HASHES, so the worktree must agree with it
@@ -844,7 +846,7 @@ fn at_commit(
             crate::git::staged_paths(&cache.env(), root)
                 .ok()?
                 .is_empty()
-                && crate::git::index_facts(root, &inputs)
+                && crate::git::index_facts(&cache.env(), root, &inputs)
                     .ok()?
                     .values()
                     .all(|fact| fact.diverged.is_empty() && fact.untracked.is_empty())
@@ -857,7 +859,7 @@ fn at_commit(
         }
     };
     if clean {
-        let head = crate::git::head_commit(root).ok()?;
+        let head = crate::git::head_commit(&cache.env(), root).ok()?;
         return Some(AtCommit { head, shards });
     }
     None
@@ -1178,7 +1180,7 @@ fn record_at_start(
     if record_at(cache.stores(), root, step, &run, at).is_some_and(|held| !held.owed) {
         return;
     }
-    let Ok(tree) = crate::git::tree_of(root, &at.head) else {
+    let Ok(tree) = crate::git::tree_of(&cache.env(), root, &at.head) else {
         return;
     };
     let record = StepRecord {
@@ -1353,7 +1355,7 @@ fn record_close(
     if held {
         return;
     }
-    let Ok(tree) = crate::git::tree_of(root, &start.head) else {
+    let Ok(tree) = crate::git::tree_of(&cache.env(), root, &start.head) else {
         return;
     };
     let Some(nonfile) = current_nonfile(cache, root, &row, args, command) else {
@@ -1623,8 +1625,8 @@ fn base_answer(
     // THE BRANCH'S OWN COMMITS: `target..HEAD`, or with no target resolvable,
     // `HEAD`'s own first-parent ancestry.
     let branch_commits = match target.as_deref() {
-        Some(target) => crate::git::commits_in_range(root, target, &at.head).ok(),
-        None => crate::git::first_parents(root, &at.head, ANCESTOR_WINDOW).ok(),
+        Some(target) => crate::git::commits_in_range(&cache.env(), root, target, &at.head).ok(),
+        None => crate::git::first_parents(&cache.env(), root, &at.head, ANCESTOR_WINDOW).ok(),
     };
     // BASE 3, A REBASE'S BASE: the record written last under this branch's
     // name, by its write order. A rebase gives every commit a new id, so none
@@ -1642,13 +1644,19 @@ fn base_answer(
         bases_to_supervisor(cache, step, &held, None);
         return None;
     };
-    let tree = crate::git::tree_of(root, &at.head).ok()?;
+    let tree = crate::git::tree_of(&cache.env(), root, &at.head).ok()?;
     // FAILURE WIDENS (CLOUD-3044 item 7): a base whose tree cannot be read
     // (its commit pruned, or never fetched) moves the lookup to the next base,
     // never out of the lookup altogether.
     let (record, kind, diffs) = bases.compared(|record| {
-        crate::git::paths_changed_in(root, &record.tree, &tree, &read_by(root, record, &inputs))
-            .ok()
+        crate::git::paths_changed_in(
+            &cache.env(),
+            root,
+            &record.tree,
+            &tree,
+            &read_by(root, record, &inputs),
+        )
+        .ok()
     })?;
     let nonfile = current_nonfile(cache, root, &row, args, command)?;
     let keyed = keyed_against(&diffs, &nonfile, record);
@@ -1710,13 +1718,31 @@ fn bases_to_supervisor(
 fn target_walk(root: &Path, target: Option<&str>, head: &str) -> Vec<String> {
     let start = target
         .and_then(|target| {
-            crate::git::merge_base(root, target)
+            crate::git::merge_base(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                target,
+            )
+            .ok()
+            .flatten()
+            .or_else(|| {
+                crate::git::resolve_ref(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root,
+                    target,
+                )
                 .ok()
                 .flatten()
-                .or_else(|| crate::git::resolve_ref(root, target).ok().flatten())
+            })
         })
         .unwrap_or_else(|| head.to_owned());
-    crate::git::first_parents(root, &start, ANCESTOR_WINDOW).unwrap_or_default()
+    crate::git::first_parents(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &start,
+        ANCESTOR_WINDOW,
+    )
+    .unwrap_or_default()
 }
 
 /// A base comparison's counters, ONCE A STEP A PROCESS: a miss is compared before
@@ -1938,7 +1964,12 @@ fn config_said(
     root: &Path,
     ask: &ConfigAsk<'_>,
 ) -> Option<String> {
-    let facts = crate::git::index_facts(root, &[String::from(CONFIG_FILE)]).ok()?;
+    let facts = crate::git::index_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &[String::from(CONFIG_FILE)],
+    )
+    .ok()?;
     let fact = facts.values().next()?;
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
@@ -2080,7 +2111,12 @@ fn exists_specs(row: &Step) -> Vec<String> {
 /// select nothing. The worktree must agree over the set, as for `inputs`: a
 /// diverged or untracked path under a spec is `None`, no key.
 fn exists_said(root: &Path, specs: &[String]) -> Option<String> {
-    let facts = crate::git::index_facts(root, specs).ok()?;
+    let facts = crate::git::index_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        specs,
+    )
+    .ok()?;
     let mut present = std::collections::BTreeSet::new();
     for fact in facts.values() {
         if !(fact.diverged.is_empty() && fact.untracked.is_empty()) {
@@ -2422,7 +2458,7 @@ pub fn computed_lap_base(cache: &crate::config::ParseCache, root: &Path) -> Opti
                 .flatten()
                 .map(|trunk| trunk.tracking)
         })?;
-    batten_core::git::merge_base_of(root, "HEAD", &against)
+    batten_core::git::merge_base_of(&cache.env(), root, "HEAD", &against)
         .ok()
         .flatten()
 }
@@ -2585,8 +2621,18 @@ fn base_said(root: &Path, ask: &BaseAsk, var: &dyn Fn(&str) -> Option<String>) -
 /// The union of what the commit-message and attribution gates judge, and
 /// nothing they do not (no timestamps, no tree).
 fn log_lines(root: &Path, base: &str) -> Option<String> {
-    let identities = batten_core::git::log_identities(root, base).ok()??;
-    let messages = batten_core::git::log_messages(root, base).ok()??;
+    let identities = batten_core::git::log_identities(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+    )
+    .ok()??;
+    let messages = batten_core::git::log_messages(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+    )
+    .ok()??;
     let lines: Vec<String> = identities
         .iter()
         .map(|(author, author_email, committer, committer_email)| {
@@ -2615,9 +2661,13 @@ pub(crate) fn base_lines_at(root: &Path, commit: &str, paths: &[String]) -> Opti
         } else {
             format!("{commit}:{trimmed}")
         };
-        let id = crate::git::resolve_ref(root, &rev)
-            .ok()?
-            .unwrap_or_else(|| String::from("absent"));
+        let id = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            &rev,
+        )
+        .ok()?
+        .unwrap_or_else(|| String::from("absent"));
         lines.push(format!("base {path} {id}"));
     }
     Some(lines.join("\n"))
@@ -2792,7 +2842,11 @@ fn slot_write(
         {
             return;
         }
-        let commit = crate::git::head_commit(git_dir).unwrap_or_else(|_| "-".to_owned());
+        let commit = crate::git::head_commit(
+            &batten_ambient::host::current().unwrap_or_default(),
+            git_dir,
+        )
+        .unwrap_or_else(|_| "-".to_owned());
         let _ = units.put(
             batten_facts::unit_store::STEP,
             &key,
@@ -2827,7 +2881,7 @@ fn check(
     // A STEP DECLARED UNRECEIPTED (CLOUD-3044, A9) costs less to run than to
     // key: no key is formed, no receipt read or minted; it runs, every lap.
     if let Some(why) = row.as_ref().and_then(|row| row.unreceipted.clone()) {
-        if let Ok(git_dir) = crate::git::store_git_dir(root) {
+        if let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) {
             slot_write(cache.stores(), &git_dir, PENDING, step, "\n");
         }
         return Answer::Unreceipted(why);
@@ -2841,7 +2895,7 @@ fn check(
     {
         return answer;
     }
-    let git_dir = crate::git::store_git_dir(root).ok();
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok();
     let keying = std::time::Instant::now();
     let material = row
         .as_ref()
@@ -3047,7 +3101,7 @@ fn record_as(
     if bypassed(cache) {
         return Ok(ExitCode::Success);
     }
-    let git_dir = crate::git::store_git_dir(root).ok();
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok();
     let Some(expected) = read_key(cache.stores(), git_dir.as_deref(), PENDING, step) else {
         writeln!(
             err,
@@ -3814,7 +3868,9 @@ const CONFIG_READS_FAMILY: &str = "step-config-reads";
 
 /// Where `step`'s running command appends the config parts it reads.
 fn config_reads_path(root: &Path, step: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     Some(
         git_dir
             .join("batten-config-reads")
@@ -3837,7 +3893,7 @@ fn config_reads_key(step: &str, command: &[String]) -> String {
 fn keep_config_reads(root: &Path, step: &str, command: &[String]) {
     let (Some(path), Ok(git_dir)) = (
         config_reads_path(root, step),
-        crate::git::store_git_dir(root),
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root),
     ) else {
         return;
     };
@@ -3869,7 +3925,7 @@ fn observed_config_said(
     command: &[String],
 ) -> Option<String> {
     let stores = cache.stores();
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     let body = crate::record::keyed_read(
         &crate::fsio::files::Disk,
         &git_dir,
@@ -4377,12 +4433,15 @@ async fn archive_suite(
         // archive where each kept its own ~400 MB copy. Its run's filters and
         // a row's own name (`BATTEN_ARCHIVE_ROW`) select nothing the build
         // produces.
-        let dir = crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&root))
-            .ok()?
-            .join(crate::state::ARCHIVE_STORE)
-            .join(crate::tools::digest(
-                build_key(command).join("\0").as_bytes(),
-            ));
+        let dir = crate::state::repo_state_dir_in(
+            &cache.env(),
+            &crate::git::state_checkout(&cache.env(), &root),
+        )
+        .ok()?
+        .join(crate::state::ARCHIVE_STORE)
+        .join(crate::tools::digest(
+            build_key(command).join("\0").as_bytes(),
+        ));
         let archive = dir.join("suite.tar.zst");
         // BUILT ASIDE, RENAMED IN: a row reading the archive keeps its open
         // file while another row of the same build replaces it, which is what
@@ -5046,7 +5105,12 @@ fn excluded(row: &Step, path: &str) -> bool {
 /// gitlink's are a commit, so neither is content a linter or formatter reads;
 /// handed one, prettier refuses the link outright.
 fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
-    let facts = crate::git::index_facts(root, row.inputs()).ok()?;
+    let facts = crate::git::index_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        row.inputs(),
+    )
+    .ok()?;
     let paths: std::collections::BTreeSet<String> = facts
         .values()
         .flat_map(|fact| fact.entries.iter())
@@ -5062,7 +5126,14 @@ fn files_of(root: &Path, row: &Step) -> Option<Vec<String>> {
 /// either side cannot be read, which widens to every selected file and never
 /// skips one.
 fn changed_files(root: &Path, row: &Step, from: &str, to: &str) -> Option<Vec<String>> {
-    let changed = crate::git::paths_changed_in(root, from, to, row.inputs()).ok()?;
+    let changed = crate::git::paths_changed_in(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        from,
+        to,
+        row.inputs(),
+    )
+    .ok()?;
     let mut files = files_of(root, row)?;
     files.retain(|path| changed.contains(path));
     Some(files)
@@ -5265,8 +5336,12 @@ pub fn answer_no_files(
 
 fn record_pass(stores: &dyn batten_facts::unit_store::Stores, root: &Path, step: &str) {
     let (Ok(git_dir), Ok(Some(tree))) = (
-        crate::git::store_git_dir(root),
-        crate::git::resolve_ref(root, "HEAD^{tree}"),
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root),
+        crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            "HEAD^{tree}",
+        ),
     ) else {
         return;
     };
@@ -5489,7 +5564,7 @@ fn red_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str)
     let Some(pid) = cache.env().var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
     let _ = crate::record::keyed_write(
@@ -5702,8 +5777,8 @@ pub fn run_cover(
     }
     let exempt = listed(&exempt);
     let (Ok(git_dir), Ok(Some(tree))) = (
-        crate::git::store_git_dir(root),
-        crate::git::resolve_ref(root, "HEAD^{tree}"),
+        crate::git::store_git_dir(&cache.env(), root),
+        crate::git::resolve_ref(&cache.env(), root, "HEAD^{tree}"),
     ) else {
         writeln!(err, "step cover: HEAD names no tree")?;
         return Ok(ExitCode::Internal);
@@ -5802,7 +5877,9 @@ fn flaky_listing(trace: Option<std::path::PathBuf>, failed: usize) -> Option<std
 /// linted. `None` where the git dir cannot be found, which runs the step
 /// untraced.
 fn trace_file(root: &Path, step: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     Some(git_dir.join(format!(
         "{TRACES}-{}.trace",
         crate::tools::digest(step.as_bytes())
@@ -5882,7 +5959,7 @@ fn step_lock(
     root: &Path,
     step: &str,
 ) -> Option<batten_ambient::lock_wait::Held> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     let root = crate::git::repo_root(root).ok();
     step_lock_ending(cache, &git_dir, root.as_deref(), step)
 }
@@ -6296,7 +6373,7 @@ fn observed_at(
     // operator's checkout. `store_git_dir` maps a lap tree to its owner's
     // store.
     let root = crate::git::WorktreeRoot::at(root).ok()?;
-    let git_dir = crate::git::store_git_dir(root.path()).ok()?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root.path()).ok()?;
     let material = material_with(cache, root.path(), &row, args, Some(command), artifacts)?;
     Some(ObservedAt {
         root,
@@ -6367,7 +6444,9 @@ fn read_by(root: &Path, record: &StepRecord, inputs: &[String]) -> Vec<String> {
 /// The paths a pass under content key `key` was observed to read, where a
 /// traced pass kept them ([`keep_observed`]); `None` otherwise.
 fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     let body = crate::record::keyed_read(&crate::fsio::files::Disk, &git_dir, OBSERVED_PATHS, key)?;
     let paths: Vec<String> = body
         .lines()
@@ -6720,7 +6799,7 @@ pub fn run_graph_staged(
     // THE COMMIT'S RANGE, `HEAD` TO THE INDEX: the paths a `${FILES}` row is
     // handed, so a hook judges what the commit changes and nothing else.
     let index = crate::gitwrite::index_commit(&cache.env(), &here)?;
-    let range = (crate::git::head_commit(&here)?, index.clone());
+    let range = (crate::git::head_commit(&cache.env(), &here)?, index.clone());
     if crate::git::unstaged(&cache.env(), &here)? == 0 {
         return run_graph_over(
             cache,
@@ -7741,7 +7820,13 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
         frame(&mut hasher, &format!("admission {name}"), Some(bytes));
     }
     for rev in ["HEAD", "HEAD^2"] {
-        let blocks = crate::git::commit_record(root, rev).ok().map(|record| {
+        let blocks = crate::git::commit_record(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            rev,
+        )
+        .ok()
+        .map(|record| {
             let mut text = String::new();
             for block in crate::admission::blocks(&record.body) {
                 text.push_str(&block.claimed);
@@ -9923,8 +10008,12 @@ mod tests {
         std::fs::write(root.join("input"), "x\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("input")], "input").unwrap();
         let before = tree_inputs_digest_in(&crate::config::ParseCache::off(), &root).unwrap();
-        let git_dir = crate::git::git_dir(&root).unwrap();
-        let branch = crate::git::record_key(&root).unwrap();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
+        let branch =
+            crate::git::record_key(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
         let path = crate::recorder::record_path(&git_dir, "plan", &branch, None);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "CLOUD-1 planned\n").unwrap();
@@ -9950,7 +10039,8 @@ mod tests {
         let mark = |file: &str, text: &str| {
             std::fs::write(root.join(file), text).unwrap();
             crate::gitwrite::commit_paths(&root, &paths, file).unwrap();
-            crate::git::head_commit(&root).unwrap()
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap()
         };
         std::fs::write(root.join("docs/a.md"), "1\n").unwrap();
         let marked = vec![
@@ -10159,9 +10249,13 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         std::fs::write(dir.join("a"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&dir, &["a".to_owned()], "one").unwrap();
-        let tree = crate::git::resolve_ref(&dir, "HEAD^{tree}")
-            .unwrap()
-            .unwrap();
+        let tree = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "HEAD^{tree}",
+        )
+        .unwrap()
+        .unwrap();
         for path in [".", "./", "/", ""] {
             assert_eq!(
                 base_lines_at(&dir, "HEAD", &[path.to_owned()]),

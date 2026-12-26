@@ -477,8 +477,19 @@ pub fn arm(root: &Path, branch: &str, undo: &str, bet_head: &str) {
     );
     crate::exec::on_terminate(move || {
         let full = format!("refs/heads/{name}");
-        let checked_out = crate::git::current_branch(&at).ok().flatten().as_deref() == Some(&*name);
-        let tip = crate::git::resolve_ref(&at, &full).ok().flatten();
+        let checked_out =
+            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &at)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(&*name);
+        let tip = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &at,
+            &full,
+        )
+        .ok()
+        .flatten();
         let untouched = checked_out && tip.as_deref() == Some(&*left);
         if !untouched {
             return;
@@ -522,7 +533,12 @@ pub fn recover(dir: &Path, bet: &mut Bet) -> Result<bool> {
     if bet.live() {
         return Ok(false);
     }
-    let Some(recorded) = crate::git::resolve_ref(dir, BASE_REF)? else {
+    let Some(recorded) = crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        BASE_REF,
+    )?
+    else {
         return Ok(false);
     };
     if !carries(dir, &recorded, "HEAD") {

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "9859efc0e65178dd3db14dce2b73461e0cb632bdf561bc3bb02c6169c428edf4" }
+engine = { source = "d4bc1a51dafa4f33053631ab68c5283bed0e956e86c45dde056e00abdbb53ef1" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23599,3 +23599,19 @@ file = "crates/batten-codemods/recipes/session-setup-cases-read-the-doors-enviro
 [[codemod]]
 name = "parse-cache-state-is-shared-by-its-clones"
 file = "crates/batten-codemods/recipes/parse-cache-state-is-shared-by-its-clones.toml"
+
+[[codemod]]
+name = "git-discovery-takes-the-runs-environment"
+file = "crates/batten-codemods/recipes/git-discovery-takes-the-runs-environment.toml"
+
+[[codemod]]
+name = "git-discovery-callers-hand-an-environment"
+file = "crates/batten-codemods/recipes/git-discovery-callers-hand-an-environment.toml"
+
+[[codemod]]
+name = "git-cases-bind-the-default-environment-once"
+file = "crates/batten-codemods/recipes/git-cases-bind-the-default-environment-once.toml"
+
+[[codemod]]
+name = "rules-git-case-binds-one-environment"
+file = "crates/batten-codemods/recipes/rules-git-case-binds-one-environment.toml"

@@ -1594,7 +1594,8 @@ pub fn run_shell(
             crate::config_model::CONFIG_FILE
         ))
     })?;
-    let tracked = crate::git::tracked_paths(root)?;
+    let tracked =
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)?;
     let report = take(files, root, declared, &tracked)?;
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;

@@ -1,0 +1,60 @@
+requires = "^1.22"
+summary = "The git-members case hands one sealed environment to every reader it compares (CLOUD-2904 AU30): `let env = HostEnv::default().sealed();` at its entry, each call handed `&env`, so the expected and the read facts are discovered under the same environment"
+edition = "2024"
+roots = ["crates/batten/src/rules.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "git_facts",
+    "crate::git::base_delta",
+    "crate::git::config_facts",
+    "crate::git::head_fact",
+    "crate::git::history_facts",
+    "crate::git::index_facts",
+    "crate::git::landing_facts",
+    "crate::git::metadata_facts",
+    "crate::git::range_facts",
+    "crate::git::ref_facts",
+    "crate::git::remote_fact",
+    "crate::git::staged_facts",
+    "crate::git::status_fact",
+    "crate::git::tag_facts",
+    "crate::git::worktree_fact",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+    "&batten_ambient::host::HostEnv::default().sealed()",
+  ], to = "&env", within = [
+    "every_declared_git_member_is_read",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "every_declared_git_member_is_read",
+  ], statement = "let env = batten_ambient::host::HostEnv::default().sealed();" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn every_declared_git_member_is_read() {
+    let dir = seeded("x");
+    let facts = git_facts(&batten_ambient::host::HostEnv::default().sealed(), &[], &dir);
+    assert_eq!(facts.head, crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir).ok());
+    let note = "crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir)";
+}
+#[test]
+fn another_case() {
+    assert!(crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir).is_ok());
+}
+"""
+after = """
+#[test]
+fn every_declared_git_member_is_read() {
+    let env = batten_ambient::host::HostEnv::default().sealed();
+    let dir = seeded("x");
+    let facts = git_facts(&env, &[], &dir);
+    assert_eq!(facts.head, crate::git::head_fact(&env, &dir).ok());
+    let note = "crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir)";
+}
+#[test]
+fn another_case() {
+    assert!(crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir).is_ok());
+}
+"""

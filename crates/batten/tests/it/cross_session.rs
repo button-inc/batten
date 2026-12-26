@@ -30,7 +30,8 @@ fn repo(name: &str) -> PathBuf {
 fn seed_parent(dir: &Path, written_by: &str, parent: &str) {
     // WHERE THE BUNDLE KEEPS SETUP RECORDS: under the state root, keyed on the
     // repository (CLOUD-2789), the directory the hook's `parent_record` reads.
-    let git_dir = batten::git::git_dir(dir).expect("the fixture has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("the fixture has a git dir");
     let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
     std::fs::create_dir_all(&setup).unwrap();
     let record = batten_facts::json::json!({

@@ -120,7 +120,14 @@ impl Repo {
     }
 
     fn landing(&self, target: &str, head: &str) -> git::Landing {
-        git::landing(&self.dir, target, head, Window::DEFAULT).expect("compute landing")
+        git::landing(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &self.dir,
+            target,
+            head,
+            Window::DEFAULT,
+        )
+        .expect("compute landing")
     }
 }
 
@@ -575,6 +582,7 @@ fn a_landing_older_than_the_window_is_unproven_rather_than_absent() {
     }
 
     let narrow = git::landing(
+        &batten_ambient::host::current().unwrap_or_default(),
         &repo.dir,
         "main",
         "feature",
@@ -646,7 +654,14 @@ fn a_branch_with_no_common_history_is_a_usage_error() {
     repo.write("f.txt", "unrelated history\n");
     repo.commit("feat: orphan");
 
-    let err = git::landing(&repo.dir, "main", "feature", Window::DEFAULT).unwrap_err();
+    let err = git::landing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &repo.dir,
+        "main",
+        "feature",
+        Window::DEFAULT,
+    )
+    .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "no common history is bad input, not an internal failure"
@@ -657,7 +672,14 @@ fn a_branch_with_no_common_history_is_a_usage_error() {
 fn an_unresolvable_ref_is_a_usage_error() {
     let repo = seeded("landed-bad-ref");
     for (target, head) in [("main", "no-such-branch"), ("no-such-branch", "main")] {
-        let err = git::landing(&repo.dir, target, head, Window::DEFAULT).unwrap_err();
+        let err = git::landing(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo.dir,
+            target,
+            head,
+            Window::DEFAULT,
+        )
+        .unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
             "an unresolvable ref is bad input, not an internal failure"

@@ -118,9 +118,13 @@ fn change(dir: &Path, body: &str) {
 /// The identity the ENGINE resolves — never one this file computes, or the cases
 /// would agree with themselves rather than with the gate.
 fn identity(dir: &Path) -> String {
-    batten::git::branch_patch_id(dir, "refs/remotes/origin/main")
-        .expect("the repository opens")
-        .expect("a branch that changed something has an identity")
+    batten::git::branch_patch_id(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        "refs/remotes/origin/main",
+    )
+    .expect("the repository opens")
+    .expect("a branch that changed something has an identity")
 }
 
 /// File a receipt under `subject`, in the store both halves read.

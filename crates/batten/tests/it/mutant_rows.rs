@@ -26,7 +26,9 @@ fn every_tracked_rust_source_is_owned_by_cargo_mutants() {
         .and_then(|rest| rest.strip_suffix('"'))
         .expect("mise.toml declares the runner registry in [env]");
     let registry = batten::mutate::Registry::parse(declared).expect("the registry parses");
-    let tracked = batten::git::tracked_paths(&root).expect("the tracked set");
+    let tracked =
+        batten::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), &root)
+            .expect("the tracked set");
     let unowned: Vec<&String> = tracked
         .iter()
         .filter(|path| Path::new(path).extension().is_some_and(|ext| ext == "rs"))
@@ -40,7 +42,9 @@ fn every_tracked_rust_source_is_owned_by_cargo_mutants() {
 
 /// The tracked files under `root` whose text contains `needle`, sorted.
 fn files_naming(root: &Path, needle: &str) -> Vec<String> {
-    let tracked = batten::git::tracked_paths(root).expect("the tracked set");
+    let tracked =
+        batten::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .expect("the tracked set");
     let mut found: Vec<String> = tracked
         .into_iter()
         .filter(|path| {

@@ -50,7 +50,8 @@ fn bench(name: &str) -> PathBuf {
 
 /// Record the setup task under `pid` in `phase`, keyed as the registry keys it.
 fn setup(dir: &Path, pid: &str, phase: &str) {
-    let git_dir = batten::git::git_dir(dir).expect("the bench has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("the bench has a git dir");
     // THE SETUP DIRECTORY `SessionStart` PREPARES, with what a task leaves in
     // it for the session it ran for: its start, and its finish once its phase
     // is terminal. The gate reads no registry where no setup was prepared.
@@ -794,7 +795,8 @@ fn a_finished_setup_survives_the_reap() {
     let dir = bench("install-gate-reaped");
     setup(&dir, NO_SUCH_PID, "ok");
     // WHAT THE REAP LEAVES: no registry record at all.
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("the bench has a git dir");
     std::fs::remove_dir_all(git_dir.join("batten-tasks")).expect("reaped");
     let env = shimmed(&dir);
     let env: Vec<(&str, &std::ffi::OsStr)> = env
@@ -812,7 +814,8 @@ fn a_finished_setup_survives_the_reap() {
 
 /// Record how the install phase ended for the session `setup` left (#1276).
 fn installed(dir: &Path, outcome: &str) {
-    let git_dir = batten::git::git_dir(dir).expect("the bench has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
+        .expect("the bench has a git dir");
     let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
     std::fs::write(setup.join("installed"), format!("\t{outcome}")).expect("the install outcome");
 }
@@ -826,7 +829,8 @@ fn a_handler_failure_after_a_clean_install_holds_nothing() {
     let dir = bench("install-gate-handler-failed");
     setup(&dir, NO_SUCH_PID, "failed");
     installed(&dir, "ok");
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("the bench has a git dir");
     std::fs::write(
         batten::session_setup::dir_of(&common::case_env(), &git_dir).join("outcome"),
         "{\"report\":{\"id\":\"session-container-preflight\",\"text\":\"egress failed\"}}\n",
@@ -915,7 +919,8 @@ fn setup_from_outside_the_checkout_sets_up_the_prepared_one() {
         "setup succeeds from outside the checkout: {}",
         common::stderr(&ran)
     );
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+        .expect("the bench has a git dir");
     let done = batten::fsio::stream::source_text(
         batten::session_setup::dir_of(&common::case_env(), &git_dir).join("done"),
     )

@@ -318,7 +318,9 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
         assert_eq!(clippy[lint].as_str(), Some("deny"), "{lint}");
     }
     let mut waived = Vec::new();
-    for path in batten::git::tree_files(root).expect("the tracked files") {
+    for path in batten::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root)
+        .expect("the tracked files")
+    {
         let owned = OWNERS
             .iter()
             .any(|owner| path.starts_with(&format!("crates/{owner}/")));
@@ -410,7 +412,9 @@ fn every_manifest_forbids_unsafe_but_fuzz() {
     );
     let mut open = Vec::new();
     let mut seen = 0_usize;
-    for path in batten::git::tree_files(root).expect("the tracked files") {
+    for path in batten::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root)
+        .expect("the tracked files")
+    {
         if path == "Cargo.toml" || !path.ends_with("Cargo.toml") || EXEMPT.contains(&path.as_str())
         {
             continue;

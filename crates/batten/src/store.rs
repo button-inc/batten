@@ -359,7 +359,10 @@ pub fn canonical_remote_url(url: &str) -> String {
 /// Returns an error when `repo_root` is not a readable git repository.
 pub fn observe(repo_root: &Path) -> Result<KeyMaterial> {
     let mut observed = observe_cheap(repo_root)?;
-    observed.root_commits = git::root_commits(repo_root)?;
+    observed.root_commits = git::root_commits(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo_root,
+    )?;
     Ok(observed)
 }
 
@@ -367,16 +370,22 @@ pub fn observe(repo_root: &Path) -> Result<KeyMaterial> {
 /// are found by walking every commit every ref reaches. Measured on this
 /// repository on 2026-11-15, the walk was 99% of a `Stop` hook's 185 ms.
 fn observe_cheap(repo_root: &Path) -> Result<KeyMaterial> {
-    let remotes = git::remotes(repo_root)?
-        .into_iter()
-        .map(|(name, url)| Remote {
-            canonical_url: canonical_remote_url(&url),
-            name,
-            url,
-        })
-        .collect();
+    let remotes = git::remotes(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo_root,
+    )?
+    .into_iter()
+    .map(|(name, url)| Remote {
+        canonical_url: canonical_remote_url(&url),
+        name,
+        url,
+    })
+    .collect();
     Ok(KeyMaterial {
-        common_dir: git::common_dir(repo_root)?,
+        common_dir: git::common_dir(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo_root,
+        )?,
         root_commits: Vec::new(),
         remotes,
         repo_name: state::derive_repo_name(repo_root)?,
@@ -552,7 +561,13 @@ pub fn resolve(
     repo_root: &Path,
 ) -> Result<Opened> {
     let mut observed = observe_cheap(repo_root)?;
-    let expected = state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))?;
+    let expected = state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo_root,
+        ),
+    )?;
 
     // 1. The repository's own marker is the most direct answer there is.
     //
@@ -574,7 +589,10 @@ pub fn resolve(
                 migrations,
             });
         }
-        observed.root_commits = git::root_commits(repo_root)?;
+        observed.root_commits = git::root_commits(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo_root,
+        )?;
         if let Some((dir, record)) = scan_stores(cache, files)?
             .into_iter()
             .find(|(_, record)| record.id == marked)
@@ -590,7 +608,10 @@ pub fn resolve(
         // criteria below may still find it, and a dangling marker must not
         // short-circuit into a fresh mint.
     } else {
-        observed.root_commits = git::root_commits(repo_root)?;
+        observed.root_commits = git::root_commits(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo_root,
+        )?;
     }
 
     // 2. The store at the expected location — is it ours, or a stranger's?
@@ -1691,7 +1712,10 @@ mod tests {
         let repo = repo_in(&dir, "proj");
 
         let observed = observe(&repo).unwrap();
-        assert_eq!(observed.common_dir, git::common_dir(&repo).unwrap());
+        assert_eq!(
+            observed.common_dir,
+            git::common_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap()
+        );
         assert_eq!(observed.root_commits.len(), 1);
         assert_eq!(observed.repo_name, state::derive_repo_name(&repo).unwrap());
 

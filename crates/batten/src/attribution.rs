@@ -362,12 +362,21 @@ pub fn read_range(
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<CommitMeta>> {
     let mut commits = Vec::new();
-    for sha in git::commits_in_range(dir, base, head)? {
+    for sha in git::commits_in_range(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        base,
+        head,
+    )? {
         // A commit holding a passing receipt is not read (CLOUD-2962).
         if passed.contains(&sha) {
             continue;
         }
-        let record = git::commit_record(dir, &sha)?;
+        let record = git::commit_record(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            &sha,
+        )?;
         commits.push(CommitMeta {
             label: short(&sha),
             author: record.author,
@@ -467,8 +476,8 @@ pub fn set_identity(
     let Some(identity) = first_accountable(candidates, &deny) else {
         return Ok(Outcome::Unresolved);
     };
-    git::set_config_local(dir, "user.name", &identity.name)?;
-    git::set_config_local(dir, "user.email", &identity.email)?;
+    git::set_config_local(env, dir, "user.name", &identity.name)?;
+    git::set_config_local(env, dir, "user.email", &identity.email)?;
     if still_denied(env, dir, &deny)? {
         return Ok(Outcome::Outranked {
             identity,
@@ -1319,8 +1328,20 @@ mod tests {
     fn an_identity_missing_either_half_is_unset() {
         let dir = crate::scratch::scratch("attribution-set-identity-half");
         crate::gitwrite::init_on_main(&dir).unwrap();
-        git::set_config_local(&dir, "user.name", "Somebody").unwrap();
-        git::set_config_local(&dir, "user.email", " ").unwrap();
+        git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "user.name",
+            "Somebody",
+        )
+        .unwrap();
+        git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "user.email",
+            " ",
+        )
+        .unwrap();
         let owner = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("CLAUDE_CODE_USER_EMAIL", "o@example.test");

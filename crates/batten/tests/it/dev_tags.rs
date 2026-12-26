@@ -47,7 +47,9 @@ fn the_dev_tag_is_namespaced() {
 fn a_dev_tag_is_never_the_newest_release_tag() {
     let dir = tagged("dev-tags-newest", &[&dev_tag()]);
     assert_eq!(
-        batten::git::newest_version_tag(&dir).unwrap().as_deref(),
+        batten::git::newest_version_tag(&batten_ambient::host::current().unwrap_or_default(), &dir)
+            .unwrap()
+            .as_deref(),
         Some(RELEASE)
     );
     // ANTI-VACUITY: the reader does read `v*`, so a newer RELEASE beside the
@@ -55,7 +57,12 @@ fn a_dev_tag_is_never_the_newest_release_tag() {
     // a pre-release is never a release (CLOUD-2906), the second guard.
     let newer = tagged("dev-tags-newest-newer", &[&dev_tag(), "v0.0.222"]);
     assert_eq!(
-        batten::git::newest_version_tag(&newer).unwrap().as_deref(),
+        batten::git::newest_version_tag(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &newer
+        )
+        .unwrap()
+        .as_deref(),
         Some("v0.0.222")
     );
     let unspaced = dev_tag()
@@ -63,9 +70,12 @@ fn a_dev_tag_is_never_the_newest_release_tag() {
         .to_owned();
     let exposed = tagged("dev-tags-newest-exposed", &[&unspaced]);
     assert_eq!(
-        batten::git::newest_version_tag(&exposed)
-            .unwrap()
-            .as_deref(),
+        batten::git::newest_version_tag(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &exposed
+        )
+        .unwrap()
+        .as_deref(),
         Some(RELEASE)
     );
 }
@@ -97,9 +107,14 @@ fn nearer(name: &str) -> PathBuf {
 fn a_dev_or_pre_release_tag_is_never_the_previous_release() {
     let dir = nearer("dev-tags-previous");
     assert_eq!(
-        batten::git::previous_tag(&dir, "v0.0.222", "v[0-9]*")
-            .unwrap()
-            .as_deref(),
+        batten::git::previous_tag(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "v0.0.222",
+            "v[0-9]*"
+        )
+        .unwrap()
+        .as_deref(),
         Some(RELEASE)
     );
 }
@@ -149,7 +164,12 @@ fn release_tags_glob() -> String {
 fn a_dev_tag_is_never_among_the_release_tags_the_mint_rule_judges() {
     let glob = release_tags_glob();
     let dir = tagged("dev-tags-glob", &[&dev_tag()]);
-    let facts = batten::git::tag_facts(&dir, std::slice::from_ref(&glob)).unwrap();
+    let facts = batten::git::tag_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        std::slice::from_ref(&glob),
+    )
+    .unwrap();
     let tags: Vec<&str> = facts[&glob].iter().map(|fact| fact.tag.as_str()).collect();
     assert_eq!(tags, [RELEASE]);
 }

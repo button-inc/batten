@@ -807,7 +807,7 @@ fn locate(cache: &crate::config::ParseCache) -> Result<(Option<String>, std::pat
     let root = Path::new(".");
     Ok((
         crate::race::repo_slug(cache, root),
-        crate::git::store_git_dir(root)?,
+        crate::git::store_git_dir(&cache.env(), root)?,
     ))
 }
 

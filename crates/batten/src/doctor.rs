@@ -818,7 +818,10 @@ pub fn record_gap(
     if !refusal.is_counted() {
         return;
     }
-    let (Ok(git_dir), Ok(today)) = (crate::git::store_git_dir(root), crate::waiver::today()) else {
+    let (Ok(git_dir), Ok(today)) = (
+        crate::git::store_git_dir(&cache.env(), root),
+        crate::waiver::today(),
+    ) else {
         return;
     };
     let line = batten_facts::json::json!({
@@ -843,7 +846,10 @@ pub fn record_permission_event(
     event: &str,
     subject: &str,
 ) {
-    let (Ok(git_dir), Ok(today)) = (crate::git::store_git_dir(root), crate::waiver::today()) else {
+    let (Ok(git_dir), Ok(today)) = (
+        crate::git::store_git_dir(&cache.env(), root),
+        crate::waiver::today(),
+    ) else {
         return;
     };
     let line = batten_facts::json::json!({
@@ -890,7 +896,7 @@ pub fn run_gaps(
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let git_dir = crate::git::store_git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
     let records = match crate::journal::fold_lines(cache, &store) {
         crate::journal::Fold::Nothing => Vec::new(),
@@ -1550,7 +1556,7 @@ pub(crate) fn hooks_dir(
             crate::git::repo_root(dir).ok()?.join(at)
         });
     }
-    Some(Path::new(&crate::git::common_dir(dir).ok()?).join("hooks"))
+    Some(Path::new(&crate::git::common_dir(env, dir).ok()?).join("hooks"))
 }
 
 /// Whether `at` is a file this checkout's git would actually run.
@@ -2070,7 +2076,7 @@ fn diagnose_suggestions(cache: &crate::config::ParseCache, dir: &Path) -> Vec<&'
         return Vec::new();
     };
     let (Ok(tracked), Ok(table)) = (
-        git::tracked_paths(&root),
+        git::tracked_paths(&cache.env(), &root),
         crate::file_types::Table::defaults(),
     ) else {
         return Vec::new();
@@ -5276,7 +5282,8 @@ mod probe_tests {
     #[test]
     fn gaps_count_each_pair_and_keep_its_latest_day() {
         let root = repository("doctor-run-gaps", None);
-        let git_dir = git::git_dir(&root).expect("a git dir");
+        let git_dir = git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+            .expect("a git dir");
         let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
         let shard = crate::journal::shard_id(&root);
         for (rule, subject, date) in [

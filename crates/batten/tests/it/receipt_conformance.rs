@@ -10353,21 +10353,59 @@ struct BaseFacts {
 /// [`BaseFacts`] in `clone`, against the tree a lap recorded, `lapped`.
 fn base_facts(clone: &Path, lapped: &str) -> BaseFacts {
     use batten::git;
-    let head = git::head_commit(clone).expect("a head");
+    let head = git::head_commit(&batten_ambient::host::current().unwrap_or_default(), clone)
+        .expect("a head");
     let target = batten::worktree::land_target(clone, None).ok().flatten();
     let branch = target
         .as_deref()
-        .and_then(|target| git::commits_in_range(clone, target, &head).ok())
+        .and_then(|target| {
+            git::commits_in_range(
+                &batten_ambient::host::current().unwrap_or_default(),
+                clone,
+                target,
+                &head,
+            )
+            .ok()
+        })
         .map(|commits| commits.len());
     let walk = target
         .as_deref()
-        .and_then(|target| git::merge_base(clone, target).ok().flatten())
-        .and_then(|start| git::first_parents(clone, &start, 64).ok())
+        .and_then(|target| {
+            git::merge_base(
+                &batten_ambient::host::current().unwrap_or_default(),
+                clone,
+                target,
+            )
+            .ok()
+            .flatten()
+        })
+        .and_then(|start| {
+            git::first_parents(
+                &batten_ambient::host::current().unwrap_or_default(),
+                clone,
+                &start,
+                64,
+            )
+            .ok()
+        })
         .map(|parents| parents.len());
     let inputs: Vec<String> = UNITS.iter().map(|unit| unit.file.to_owned()).collect();
-    let changed = git::tree_of(clone, &head)
+    let changed = git::tree_of(
+        &batten_ambient::host::current().unwrap_or_default(),
+        clone,
+        &head,
+    )
+    .ok()
+    .and_then(|tree| {
+        git::paths_changed_in(
+            &batten_ambient::host::current().unwrap_or_default(),
+            clone,
+            lapped,
+            &tree,
+            &inputs,
+        )
         .ok()
-        .and_then(|tree| git::paths_changed_in(clone, lapped, &tree, &inputs).ok());
+    });
     BaseFacts {
         target,
         branch,

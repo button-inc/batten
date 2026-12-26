@@ -95,7 +95,11 @@ fn a_count_reaches_the_supervisor_the_run_names() {
     use batten_ambient::host::HostEnv;
     use batten_facts::lap_probe::TASK_PID;
     const TASK: u32 = 4_000_002_904;
-    let git_dir = batten::git::store_git_dir(std::path::Path::new(".")).expect("a checkout");
+    let git_dir = batten::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        std::path::Path::new("."),
+    )
+    .expect("a checkout");
     clear(&git_dir, TASK);
     let report = |env: HostEnv| {
         let cache = batten::loader::config::ParseCache::off().with_host_env(env);

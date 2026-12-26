@@ -261,7 +261,10 @@ fn record_path(git_dir: &Path) -> PathBuf {
 /// Returns an error only when `dir` is not a git repository, since then there is
 /// no store to have looked in.
 pub fn read_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<Option<AtLoad>> {
-    let path = record_path(&crate::git::store_git_dir(dir)?);
+    let path = record_path(&crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+    )?);
     let Ok(raw) = files.source_text(&path) else {
         return Ok(None);
     };
@@ -281,7 +284,10 @@ pub fn read_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result
 /// Returns an error when `dir` is not a git repository, or when a record exists
 /// and cannot be removed.
 pub fn clear_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<bool> {
-    let path = record_path(&crate::git::store_git_dir(dir)?);
+    let path = record_path(&crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+    )?);
     // ONE OPERATION, the check and the act: `NotFound` is "there was none".
     match files.remove_file(&path) {
         Ok(()) => Ok(true),
@@ -459,7 +465,10 @@ fn write_at_load(
     dir: &Path,
     rows: &[AtLoadRow],
 ) -> Result<bool> {
-    let path = record_path(&crate::git::store_git_dir(dir)?);
+    let path = record_path(&crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+    )?);
     if let Some(parent) = path.parent() {
         files.create_dir_all(parent)?;
     }
@@ -1244,7 +1253,7 @@ pub fn link_git_hooks(
         .and_then(|config| config.hook.map(|hook| hook.git))
         .unwrap_or_default();
     // The clone's own hooks directory: under its common dir or its work tree.
-    let common = git::common_dir(&root).map(PathBuf::from).ok();
+    let common = git::common_dir(&cache.env(), &root).map(PathBuf::from).ok();
     let canonical_hooks = git::canonical(&hooks);
     let owned = canonical_hooks.starts_with(git::canonical(&root))
         || common.is_some_and(|common| canonical_hooks.starts_with(git::canonical(&common)));
@@ -1860,7 +1869,13 @@ mod tests {
         assert!(
             !crate::fsio::files::Files::exists(
                 &crate::fsio::files::Disk,
-                &record_path(&crate::git::store_git_dir(&dir).unwrap())
+                &record_path(
+                    &crate::git::store_git_dir(
+                        &batten_ambient::host::current().unwrap_or_default(),
+                        &dir
+                    )
+                    .unwrap()
+                )
             ),
             "the record reached the disk"
         );

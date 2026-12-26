@@ -111,7 +111,12 @@ pub fn chosen(
     if ci || candidates.is_empty() {
         return Ok(base.to_owned());
     }
-    let range = crate::git::commits_reachable(dir, &[head.to_owned()], &[base.to_owned()])?;
+    let range = crate::git::commits_reachable(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        &[head.to_owned()],
+        &[base.to_owned()],
+    )?;
     let mut best: Option<(usize, String)> = None;
     // HEAD ITSELF NARROWS NOTHING: a run already passed at this commit is
     // answered by its own pass record over the baseline's range.
@@ -119,9 +124,13 @@ pub fn chosen(
         .into_iter()
         .filter(|commit| commit != head && range.contains(commit))
     {
-        let between =
-            crate::git::commits_reachable(dir, &[head.to_owned()], std::slice::from_ref(&commit))?
-                .len();
+        let between = crate::git::commits_reachable(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            &[head.to_owned()],
+            std::slice::from_ref(&commit),
+        )?
+        .len();
         if best.as_ref().is_none_or(|(count, _)| between < *count) {
             best = Some((between, commit));
         }
@@ -154,9 +163,13 @@ mod tests {
 
     /// The commit the fixture tagged `name`.
     fn commit(dir: &Path, name: &str) -> String {
-        batten_core::git::resolve_ref(dir, &format!("refs/tags/{name}"))
-            .unwrap()
-            .expect("the fixture tags it")
+        batten_core::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            &format!("refs/tags/{name}"),
+        )
+        .unwrap()
+        .expect("the fixture tags it")
     }
 
     /// A recorded passing run at head-1 makes the next run judge only the one
@@ -181,7 +194,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chosen, ran);
-        let diff = batten_core::git::paths_changed_between(&dir, &chosen, &head).unwrap();
+        let diff = batten_core::git::paths_changed_between(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &chosen,
+            &head,
+        )
+        .unwrap();
         assert_eq!(
             diff.into_iter().collect::<Vec<_>>(),
             ["d"],

@@ -707,7 +707,11 @@ pub fn whole_number(flag: &str, raw: Option<&str>, default: u64) -> Result<u64> 
 pub fn plan(request: &Backfill, root: &Path) -> Result<Vec<String>> {
     let mut tags = request.tags.clone();
     if tags.is_empty() {
-        let listed = crate::git::tag_facts(root, std::slice::from_ref(&request.pattern))?;
+        let listed = crate::git::tag_facts(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            std::slice::from_ref(&request.pattern),
+        )?;
         tags = listed
             .get(&request.pattern)
             .map_or_default(|facts| facts.iter().map(|fact| fact.tag.clone()).collect());
@@ -1082,7 +1086,12 @@ pub fn run_previous(
         )?;
         return Ok(ExitCode::Violation);
     }
-    match crate::git::previous_tag(root, tag, pattern) {
+    match crate::git::previous_tag(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        tag,
+        pattern,
+    ) {
         Ok(previous) => {
             writeln!(out, "{}", previous.unwrap_or_default())?;
             Ok(ExitCode::Success)

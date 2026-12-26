@@ -313,7 +313,13 @@ pub fn entry_dir(cache_root: &Path, entry: &Provision) -> PathBuf {
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failures.
 pub fn cache_root(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
-    crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))
+    crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo_root,
+        ),
+    )
 }
 
 /// Judge every entry against the cache under `cache_root`.
@@ -1527,7 +1533,8 @@ fn credential_declaration_in(
 /// checkout and a linked worktree reads what the main one wrote.
 fn credential_receipt_path(value: &Secret) -> Option<std::path::PathBuf> {
     let cwd = std::env::current_dir().ok()?;
-    let common = crate::git::common_dir(&cwd).ok()?;
+    let common =
+        crate::git::common_dir(&batten_ambient::host::current().unwrap_or_default(), &cwd).ok()?;
     let dir = std::path::Path::new(&common).join("batten-receipts");
     Some(dir.join(format!("credential.{}", digest(value.expose().as_bytes()))))
 }

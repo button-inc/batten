@@ -206,7 +206,12 @@ pub fn load(
     fallback: OfflineFallback,
     parse: ParseBase<'_>,
 ) -> Result<Load> {
-    match git::read_at(dir, reference, crate::config_model::CONFIG_FILE)? {
+    match git::read_at(
+        &cache.env(),
+        dir,
+        reference,
+        crate::config_model::CONFIG_FILE,
+    )? {
         git::BaseBlob::Found { text, commit } => {
             // `parse_base`, never `parse`: a ref carries the config the engine
             // of its day accepted, and a key THIS build has retired must not
@@ -303,9 +308,12 @@ impl Pin {
         dir: &Path,
     ) -> Option<std::path::PathBuf> {
         let absolute = files.canonicalize(dir).ok()?;
-        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&absolute))
-            .ok()
-            .map(|state| state.join(PIN_FILE))
+        crate::state::repo_state_dir_in(
+            &cache.env(),
+            &crate::git::state_checkout(&cache.env(), &absolute),
+        )
+        .ok()
+        .map(|state| state.join(PIN_FILE))
     }
 
     /// The pin recorded for `reference`, if there is one.

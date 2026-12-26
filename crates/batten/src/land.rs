@@ -279,7 +279,8 @@ pub fn record_landed_trunk(
     reference: &str,
     branch: &str,
 ) -> Result<bool> {
-    let Some(head) = crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))? else {
+    let Some(head) = crate::git::resolve_ref(&cache.env(), root, &format!("refs/heads/{branch}"))?
+    else {
         return Ok(false);
     };
     gitwrite::set_ref(
@@ -308,7 +309,7 @@ pub fn record_landed_trunk(
 /// list or would not delete must not replace that with an error. The next lap
 /// takes another advertisement and tries again.
 fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) {
-    let Ok(local) = crate::git::refs(root) else {
+    let Ok(local) = crate::git::refs(&cache.env(), root) else {
         return;
     };
     for reference in stale_tracking(
@@ -586,9 +587,10 @@ pub fn replay_onto_proposing(
     branch: &str,
     resolutions: &[String],
 ) -> Result<(Replay, Vec<gitwrite::Candidate>)> {
-    let into = crate::git::store_git_dir(root)
-        .context("land: the git dir holding proposals will not resolve")?
-        .join("batten-propose");
+    let into =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .context("land: the git dir holding proposals will not resolve")?
+            .join("batten-propose");
     let from = pre_replay_head(root, branch);
     let (outcome, candidates) = gitwrite::rebase_proposing(
         root,
@@ -850,12 +852,17 @@ fn append(
 /// could-not-look spelling — when the ref will not resolve.
 fn pre_replay_head(root: &Path, branch: &str) -> String {
     if crate::lap_tree::is_lap_tree(root) {
-        return crate::git::head_commit(root).unwrap_or_else(|_| String::from("-"));
+        return crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)
+            .unwrap_or_else(|_| String::from("-"));
     }
-    crate::git::resolve_ref(root, &format!("refs/heads/{branch}"))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| String::from("-"))
+    crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &format!("refs/heads/{branch}"),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| String::from("-"))
 }
 
 /// Every partition of this branch's lap record, oldest file first, as one list.
@@ -874,7 +881,9 @@ pub(crate) fn branch_lap_lines(
     root: &Path,
     branch: &str,
 ) -> Vec<String> {
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return Vec::new();
     };
     let unpartitioned = crate::recorder::record_path(&git_dir, LAP_RECORD, branch, None);
@@ -918,7 +927,13 @@ pub(crate) fn branch_lap_lines(
 /// already in `tip`'s history.
 fn contains(root: &Path, tip: &str, ancestor: &str) -> bool {
     ancestor == tip
-        || crate::git::commits_in_range(root, tip, ancestor).is_ok_and(|outside| outside.is_empty())
+        || crate::git::commits_in_range(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            tip,
+            ancestor,
+        )
+        .is_ok_and(|outside| outside.is_empty())
 }
 
 /// Whether a push of `head` may replace `remote` on this branch (CLOUD-2056).
@@ -972,7 +987,12 @@ pub fn admitted(
     // sibling's work and every lap's push was refused while the gate passed.
     // Every commit on it being a change `head` already carries is the same
     // admission by patch identity rather than by record.
-    if crate::git::patches_contained(root, head, remote) {
+    if crate::git::patches_contained(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        head,
+        remote,
+    ) {
         return true;
     }
     // THE REPLAYS CHAIN, newest first. A branch replayed twice before it pushes
@@ -1803,7 +1823,9 @@ fn red_head_file(store: &Path, branch: &str) -> std::path::PathBuf {
 
 /// Where a branch's red-head record lives, or `None` with no git dir.
 fn red_head_path(root: &Path, branch: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     Some(red_head_file(&crate::minted::store_path(&git_dir), branch))
 }
 
@@ -1978,7 +2000,9 @@ pub fn red_head_fact(
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> crate::facts::Look<batten_facts::json::Value> {
-    let Ok(branch) = crate::git::current_branch(root) else {
+    let Ok(branch) =
+        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return crate::facts::Look::CouldNotLook;
     };
     let Some(branch) = branch else {
@@ -2109,7 +2133,8 @@ pub fn push(
     remote: &str,
     branch: &str,
 ) -> Result<Pushed> {
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)
+        .context("land: read this clone's HEAD")?;
     push_commit(stores, files, fixture, root, remote, branch, head)
 }
 
@@ -2268,7 +2293,13 @@ fn trunk_replay(
     branch: &str,
 ) -> Option<(String, String, String)> {
     let head = pre_replay_head(root, branch);
-    let tip = crate::git::resolve_ref(root, tracking).ok().flatten()?;
+    let tip = crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        tracking,
+    )
+    .ok()
+    .flatten()?;
     if head == "-" || contains(root, &head, &tip) {
         return None;
     }
@@ -2421,7 +2452,11 @@ pub fn in_this_lap() -> bool {
     }) {
         return answer;
     }
-    let here = crate::git::store_git_dir(Path::new(".")).ok();
+    let here = crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        Path::new("."),
+    )
+    .ok();
     let answer = in_lap_for(
         pid.is_some(),
         store
@@ -2767,21 +2802,40 @@ pub fn scenario_of(
     let Some(base) = last_verified else {
         return Ok(classify(None, pulled_valid, &[]));
     };
-    let text = |rev: &str, path: &str| crate::git::show(root, rev, path).ok();
+    let text = |rev: &str, path: &str| {
+        crate::git::show(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            rev,
+            path,
+        )
+        .ok()
+    };
     // A LAST VERIFIED HEAD THAT NO LONGER RESOLVES IS NO LAST HEAD (CLOUD-3044
     // D4): a rebase gives the branch new ids, and a gc then prunes the one
     // last verified. The scenario widens to the unbased one; refusing the lap
     // over a commit nobody can read decided nothing about the work.
-    if crate::git::tree_of(root, base).is_err() {
+    if crate::git::tree_of(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+    )
+    .is_err()
+    {
         return Ok(classify(None, pulled_valid, &[]));
     }
-    let changed: Vec<ChangedText> = crate::git::paths_changed_between(root, base, head)?
-        .into_iter()
-        .map(|path| {
-            let (before, after) = (text(base, &path), text(head, &path));
-            (path, before, after)
-        })
-        .collect();
+    let changed: Vec<ChangedText> = crate::git::paths_changed_between(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+        head,
+    )?
+    .into_iter()
+    .map(|path| {
+        let (before, after) = (text(base, &path), text(head, &path));
+        (path, before, after)
+    })
+    .collect();
     Ok(classify(Some(base), pulled_valid, &changed))
 }
 
@@ -2922,7 +2976,7 @@ pub fn verified_by_receipt(
     if receipt.is_empty() || !crate::receipt::head_receipt_valid(cache, receipt) {
         return Ok(None);
     }
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = clone_head(cache, root)?;
     let verified = Verified::Clean(head);
     append(
         cache.stores(),
@@ -2966,7 +3020,7 @@ pub fn verify(
             "land: no verify command is configured, and this engine does not know what verifying means here",
         )));
     }
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = clone_head(cache, root)?;
     // THE RESOLVED ROOT, NEVER THE ANCHOR — and this is the only call
     // `exec::run_in` has, so getting it wrong made the verb unreachable rather
     // than merely awkward. `exec`'s capture store is keyed by the repository's
@@ -3380,13 +3434,17 @@ fn record_watch(
             "{LAP_RECORD} watch {} {} {}",
             owner.display(),
             started_tip.unwrap_or("none"),
-            crate::git::resolve_ref(owner, tracking)
-                .ok()
-                .flatten()
-                .map_or_else(
-                    || format!("{tracking}=none"),
-                    |tip| format!("{tracking}={tip}")
-                ),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                owner,
+                tracking
+            )
+            .ok()
+            .flatten()
+            .map_or_else(
+                || format!("{tracking}=none"),
+                |tip| format!("{tracking}={tip}")
+            ),
         ),
     ));
 }
@@ -3403,7 +3461,13 @@ fn branch_moved_since(
     tracking: &str,
     started_tip: Option<&String>,
 ) -> Option<String> {
-    let tip = crate::git::resolve_ref(owner, tracking).ok().flatten()?;
+    let tip = crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        owner,
+        tracking,
+    )
+    .ok()
+    .flatten()?;
     // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a lap
     // verifying an unpushed head sees the tracking ref behind it, and read as
     // "moved" it restarted 1,068 times without reaching `phase lease`
@@ -3413,7 +3477,15 @@ fn branch_moved_since(
             moved_past(
                 was,
                 &tip,
-                crate::git::is_ancestor(owner, &tip, was).ok().flatten() == Some(true),
+                crate::git::is_ancestor(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    owner,
+                    &tip,
+                    was,
+                )
+                .ok()
+                .flatten()
+                    == Some(true),
             )
         })
         .then_some(tip);
@@ -3440,13 +3512,26 @@ fn trunk_watched<'a>(
     trunk: Option<(&'a crate::main_watch::Config, &str)>,
 ) -> Option<(&'a crate::main_watch::Config, String)> {
     trunk.map(|(trunk, reference)| {
-        let replayed_onto =
-            crate::git::resolve_ref(root, &crate::lease::tracking_ref(&cache.env(), reference))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| trunk.base.clone());
+        let replayed_onto = crate::git::resolve_ref(
+            &cache.env(),
+            root,
+            &crate::lease::tracking_ref(&cache.env(), reference),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| trunk.base.clone());
         (trunk, replayed_onto)
     })
+}
+
+/// This clone's `HEAD`, discovered under the run's environment (CLOUD-2904
+/// AU30), so a ceiling the run states fences the walk.
+///
+/// # Errors
+///
+/// When the clone's `HEAD` cannot be read.
+pub(crate) fn clone_head(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+    crate::git::head_commit(&cache.env(), root).context("land: read this clone's HEAD")
 }
 
 /// The gate, raced against the base it was asked about (CLOUD-423's other half).
@@ -3513,7 +3598,7 @@ pub fn verify_raced(
     (stall, ceiling): (Option<&Stall>, Option<&Ceiling>),
     boundary: &crate::exec::Boundary,
 ) -> Result<Verified> {
-    let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
+    let head = clone_head(cache, root)?;
     let watched = trunk_watched(cache, root, trunk);
     let started = std::time::Instant::now();
     // THE ROOT THE GATE'S GROUP NOTE IS WRITTEN UNDER, resolved once for both
@@ -4194,10 +4279,22 @@ fn moved_past(start: &str, tip: &str, contained: bool) -> bool {
 }
 
 fn lap_start_tip(lap: &Path, owner: &Path, tracking: &str) -> Option<String> {
-    crate::git::resolve_ref(lap, "HEAD")
+    crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        lap,
+        "HEAD",
+    )
+    .ok()
+    .flatten()
+    .or_else(|| {
+        crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            owner,
+            tracking,
+        )
         .ok()
         .flatten()
-        .or_else(|| crate::git::resolve_ref(owner, tracking).ok().flatten())
+    })
 }
 
 /// The watcher arm of [`verify_raced`]: the trunk, on the server's interval.
@@ -4514,7 +4611,7 @@ pub fn stale(
     // The base this lap actually replayed onto, read from the ref `advance` set
     // rather than passed down through five signatures. Local, so it costs nothing
     // and cannot itself fail to reach anybody.
-    let replayed_onto = crate::git::resolve_ref(root, &tracking).ok()??;
+    let replayed_onto = crate::git::resolve_ref(&cache.env(), root, &tracking).ok()??;
     let answer = crate::main_watch::read(fixture, trunk, poll.etag());
     let _pace = poll.absorb(answer.as_ref(), trunk.interval);
     poll.moved(&replayed_onto).map(ToOwned::to_owned)
@@ -5254,7 +5351,8 @@ pub fn retire_branch(
     // not need to know which claim was live when each record was written, and
     // asking would be a second authority over a name `record_path` already owns.
     let slug = branch.replace('/', "-");
-    let store = crate::git::store_git_dir(root).map(|dir| dir.join("batten-receipts"));
+    let store =
+        crate::git::store_git_dir(&cache.env(), root).map(|dir| dir.join("batten-receipts"));
     let receipts = store.map_or(0, |dir| {
         let Ok(listing) = files.list(&dir) else {
             return 0;
@@ -6833,9 +6931,13 @@ mod forge_tests {
         ] {
             let dir =
                 gix_testtools::scripted_fixture_read_only(script).expect("the fixture builds");
-            let lapped = batten_core::git::resolve_ref(&dir, "refs/tags/lapped")
-                .unwrap()
-                .expect("the fixture tags it");
+            let lapped = batten_core::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                "refs/tags/lapped",
+            )
+            .unwrap()
+            .expect("the fixture tags it");
             assert_eq!(
                 lap_start_tip(&dir, &dir, tracking).as_deref(),
                 Some(lapped.as_str()),
@@ -6954,9 +7056,27 @@ mod forge_tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         std::fs::write(dir.join("a"), "1").unwrap();
         crate::gitwrite::commit_paths(&dir, &[String::from("a")], "one").unwrap();
-        let head = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
-        crate::git::set_config_local(&dir, "user.name", "t").unwrap();
-        crate::git::set_config_local(&dir, "user.email", "t@example.com").unwrap();
+        let head = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "HEAD",
+        )
+        .unwrap()
+        .unwrap();
+        crate::git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "user.name",
+            "t",
+        )
+        .unwrap();
+        crate::git::set_config_local(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "user.email",
+            "t@example.com",
+        )
+        .unwrap();
         for name in tracking {
             crate::gitwrite::set_ref(&dir, &format!("refs/remotes/origin/{name}"), &head).unwrap();
         }
@@ -6971,7 +7091,8 @@ mod forge_tests {
             &dir,
             &[String::from("refs/heads/main")],
         );
-        let refs = crate::git::refs(&dir).unwrap();
+        let refs =
+            crate::git::refs(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         assert!(
             refs.iter().any(|name| name == "refs/remotes/origin/main"),
             "{refs:?}"
@@ -8137,7 +8258,15 @@ mod tests {
     fn a_range_with_no_merge_is_linear_and_an_older_head_is_behind() {
         let root = crate::scratch::scratch("land-linear");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let head = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let head = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         crate::gitwrite::commit_paths(&root, &[], "one").unwrap();
         let tip = head();
         crate::gitwrite::commit_paths(&root, &[], "two").unwrap();
@@ -8193,7 +8322,9 @@ mod tests {
             "engine used x",
         )
         .unwrap();
-        let git_dir = crate::git::store_git_dir(&root).unwrap();
+        let git_dir =
+            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
         let record =
             crate::recorder::record_path(&git_dir, crate::config_model::LAP_RECORD, "work", None);
         assert_eq!(
@@ -8279,7 +8410,9 @@ mod tests {
             "engine used x",
         )
         .unwrap();
-        let git_dir = crate::git::git_dir(&root).unwrap();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
         let claim = crate::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
             &crate::fsio::files::Disk,
@@ -8368,7 +8501,15 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-mid-gate");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let tip = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         std::fs::write(root.join("a.txt"), "verified\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "verified").unwrap();
         let verified = tip();
@@ -8416,7 +8557,15 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-rewind");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let tip = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let frozen = tip();
         std::fs::write(root.join("sibling.txt"), "theirs\n").unwrap();
@@ -8459,7 +8608,15 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-admit");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let tip = || crate::git::resolve_ref(&root, "HEAD").unwrap().unwrap();
+        let tip = || {
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &root,
+                "HEAD",
+            )
+            .unwrap()
+            .unwrap()
+        };
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let base = tip();
         std::fs::write(root.join("sibling.txt"), "theirs\n").unwrap();
@@ -8624,7 +8781,9 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-lap-lines");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let git_dir = crate::git::store_git_dir(&root).unwrap();
+        let git_dir =
+            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap();
         let path = |branch: &str, claim: Option<&str>| {
             crate::recorder::record_path(&git_dir, super::LAP_RECORD, branch, claim)
         };
@@ -8809,9 +8968,10 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let root = crate::scratch::scratch("land-retire");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let store = crate::git::store_git_dir(&root)
-            .unwrap()
-            .join("batten-receipts");
+        let store =
+            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
+                .unwrap()
+                .join("batten-receipts");
         files.create_dir_all(&store).unwrap();
         for name in [
             "board-writes.work-gone",

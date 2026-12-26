@@ -449,7 +449,7 @@ pub fn baseline_rustdoc(
     // THE BASELINE, never `HEAD`. A tree at the branch's own tip would compare
     // the change to itself and pass unconditionally, which is the vacuous shape
     // this whole gate exists against.
-    crate::git::materialize_rev(root, baseline, &worktree)
+    crate::git::materialize_rev(&cache.env(), root, baseline, &worktree)
         .map_err(|err| format!("the baseline tree could not be materialized: {err}"))?;
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494). Resolved
     // against `root` rather than the scratch worktree: the pin is the PROJECT's,

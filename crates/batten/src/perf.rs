@@ -407,7 +407,7 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
         .canonicalize()
         .with_context(|| format!("perf-pair: could not resolve {}", repo.display()))?;
 
-    let head_sha = crate::git::head_commit(repo)?;
+    let head_sha = crate::git::head_commit(&cache.env(), repo)?;
     // `$BATTEN_LAP_BASE`, else the declared trunk — never `origin/main` by name
     // (CLOUD-2188). SET BUT EMPTY IS UNSET (CLOUD-2973): the task runner's
     // environment leaves it empty where no engine could compute the lap's base.
@@ -467,7 +467,11 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
 /// Selecting which commit to build is range selection, which `git::merge_base`
 /// documents and which the library call keeps structural.
 fn base_commit(repo: &Path, base_ref: &str) -> Result<String> {
-    let found = crate::git::merge_base(repo, base_ref)?;
+    let found = crate::git::merge_base(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+        base_ref,
+    )?;
     found.ok_or_else(|| {
         anyhow::anyhow!(
             "perf-pair: no common history between HEAD and {base_ref} — fetch it first (`git fetch origin main`). No measurement."
@@ -483,7 +487,7 @@ fn base_commit(repo: &Path, base_ref: &str) -> Result<String> {
 /// `base..HEAD`, so an uncommitted change could move the measured cost while the
 /// skip looked only at what was committed.
 fn changed_between(repo: &Path, base: &str) -> Result<BTreeSet<String>> {
-    let delta = crate::git::base_delta(repo, base, &[String::from("**")], false)?.ok_or_else(|| {
+    let delta = crate::git::base_delta(&batten_ambient::host::current().unwrap_or_default(), repo, base, &[String::from("**")], false)?.ok_or_else(|| {
         anyhow::anyhow!(
             "perf-pair: could not diff the base against this tree, so the skip could not be decided. No measurement."
         )
@@ -760,7 +764,12 @@ pub fn crate_key(crates: &str, manifest: &str, lock: &str) -> String {
 /// A repository that cannot be opened.
 pub fn base_key(repo: &Path, base_sha: &str) -> Result<String> {
     let id = |path: &str| -> Result<String> {
-        Ok(crate::git::resolve_ref(repo, &format!("{base_sha}:{path}"))?.unwrap_or_default())
+        Ok(crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &format!("{base_sha}:{path}"),
+        )?
+        .unwrap_or_default())
     };
     Ok(crate_key(
         &id("crates")?,
@@ -790,7 +799,12 @@ pub fn base_key(repo: &Path, base_sha: &str) -> Result<String> {
 /// A repository that cannot be opened, or a manifest at `rev` that is not TOML.
 pub fn binary_source_key(repo: &Path, rev: &str) -> Result<String> {
     let id = |path: &str| -> Result<String> {
-        Ok(crate::git::resolve_ref(repo, &format!("{rev}:{path}"))?.unwrap_or_default())
+        Ok(crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &format!("{rev}:{path}"),
+        )?
+        .unwrap_or_default())
     };
     let mut sources = Vec::new();
     let mut manifests = Vec::new();
@@ -831,7 +845,12 @@ fn binary_crates(repo: &Path, rev: &str) -> Result<BTreeSet<String>> {
             continue;
         }
         let path = format!("crates/{name}/Cargo.toml");
-        let manifest = match crate::git::read_at(repo, rev, &path)? {
+        let manifest = match crate::git::read_at(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            rev,
+            &path,
+        )? {
             crate::git::BaseBlob::Found { text, .. } => text,
             crate::git::BaseBlob::RefUnreachable { .. } => bail!("{rev} does not resolve"),
             crate::git::BaseBlob::AbsentAtRef { .. } => bail!("{path} is absent at {rev}"),
@@ -1671,7 +1690,12 @@ fn measure(
         // no admin entry to leak, so a killed run leaves a stale directory this
         // function's own `remove_dir_all` clears on the next run.
         let base_tree = out.join("base-tree");
-        crate::git::materialize_rev(repo, base_sha, &base_tree)?;
+        crate::git::materialize_rev(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            base_sha,
+            &base_tree,
+        )?;
         // Its own target dir: sharing the main one would make the two builds
         // evict each other's artifacts on every lap, and would race the
         // target-dir lock against whatever else `verify` is running.
@@ -1845,7 +1869,9 @@ const COMMIT_WORST: &str = "crates/batten/src/lib.rs";
 /// A checkout whose index cannot be read, or that tracks no such file.
 fn commit_toml(repo: &Path) -> Result<String> {
     let mut best: Option<(u64, String)> = None;
-    for path in crate::git::tracked_paths(repo)? {
+    for path in
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), repo)?
+    {
         let own = path.starts_with("batten.") || path == "Cargo.toml";
         let toml = Path::new(&path)
             .extension()
@@ -1900,7 +1926,13 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
     // without it the step denies "diff read absent", exits 2 on the first warmup,
     // and hyperfine aborts the whole run naming the arm, not the missing ref.
     // Measured: a session that had not fetched `main` lost a 30-run baseline so.
-    if crate::git::resolve_ref(repo, TRUNK_REF)?.is_none() {
+    if crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+        TRUNK_REF,
+    )?
+    .is_none()
+    {
         anyhow::bail!(
             "perf: the commit fixture needs `{TRUNK_REF}` in {}, and it does not resolve; \
              run `git fetch origin main` first",
@@ -2267,7 +2299,7 @@ pub fn on_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<Option
         Some(named) => named,
         None => trunk(cache, repo, "perf record")?.short,
     };
-    let branch = crate::git::current_branch(repo)?;
+    let branch = crate::git::current_branch(&cache.env(), repo)?;
     Ok(match branch {
         Some(ref name) if *name == trunk => None,
         Some(name) => Some(name),
@@ -2314,7 +2346,7 @@ pub fn record_series(
         );
     }
 
-    let commit = crate::git::head_commit(repo)?;
+    let commit = crate::git::head_commit(&cache.env(), repo)?;
     let metric = env_or(cache, METRIC_VAR, "wall-clock");
     let runner = cache
         .env()
@@ -2322,7 +2354,7 @@ pub fn record_series(
         .unwrap_or_else(|| String::from("unknown-runner"));
     let note = format!("metric={metric} runner={runner}\n{}", body.join("\n"));
 
-    crate::git::append_note(repo, NOTES_REF, &commit, &note)?;
+    crate::git::append_note(&cache.env(), repo, NOTES_REF, &commit, &note)?;
 
     // A POINTER, NEVER THE PAYLOAD (rule 4): the ref and the commit, so a reader
     // knows where to look. The numbers are in the note.
@@ -5006,7 +5038,8 @@ mod tests {
         let commit = |paths: &[&str], message: &str| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&repo, &paths, message).expect("commit");
-            crate::git::head_commit(&repo).expect("head")
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("head")
         };
         crate::gitwrite::init_on_main(&repo).expect("init");
         std::fs::create_dir_all(repo.join("crates")).expect("mkdir");
@@ -5046,7 +5079,8 @@ mod tests {
         let commit = |paths: &[&str], message: &str| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&repo, &paths, message).expect("commit");
-            crate::git::head_commit(&repo).expect("head")
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("head")
         };
         crate::gitwrite::init_on_main(&repo).expect("init");
         std::fs::create_dir_all(repo.join("crates/batten/src")).expect("mkdir");
@@ -5096,7 +5130,8 @@ mod tests {
         let commit = |paths: &[&str], message: &str| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&repo, &paths, message).expect("commit");
-            crate::git::head_commit(&repo).expect("head")
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
+                .expect("head")
         };
         crate::gitwrite::init_on_main(&repo).expect("init");
         for dir in [
@@ -5884,7 +5919,12 @@ mod tests {
         let config = crate::fsio::stream::source_text(commit.join(".git/config"))?;
         assert!(config.contains(COMMIT_EMAIL), "{config}");
         assert!(
-            crate::git::resolve_ref(&commit, TRUNK_REF)?.is_some(),
+            crate::git::resolve_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &commit,
+                TRUNK_REF
+            )?
+            .is_some(),
             "the clone carries the trunk ref the branch-relative steps read"
         );
         Ok(())
@@ -5923,8 +5963,12 @@ mod tests {
 
     /// Point `origin/main` at `repo`'s `HEAD`, as a fetched checkout has it.
     fn pin_trunk(repo: &Path) -> Result<()> {
-        let head = crate::git::resolve_ref(repo, "HEAD")?
-            .ok_or_else(|| anyhow::anyhow!("the fixture has a HEAD"))?;
+        let head = crate::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            "HEAD",
+        )?
+        .ok_or_else(|| anyhow::anyhow!("the fixture has a HEAD"))?;
         let at = repo.join(".git").join(TRUNK_REF);
         std::fs::create_dir_all(at.parent().unwrap_or(repo))?;
         std::fs::write(at, format!("{head}\n"))?;
@@ -5994,7 +6038,8 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "one")?;
         assert_eq!(on_trunk(&crate::config::ParseCache::off(), &repo)?, None);
 
-        let head = crate::git::head_commit(&repo)?;
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)?;
         let said = record_series(&cache, &repo, "path=noop p50=1\n  \npath=check p50=2\n")?;
         assert_eq!(
             said,
@@ -6379,7 +6424,10 @@ mod tests {
         let trunk = repo.join(".git/refs/remotes/origin/main");
         std::fs::create_dir_all(trunk.parent().unwrap_or(&repo))?;
         let point_trunk_at_head = || -> Result<String> {
-            let head = crate::git::head_commit(&repo)?;
+            let head = crate::git::head_commit(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+            )?;
             std::fs::write(&trunk, format!("{head}\n"))?;
             Ok(head)
         };

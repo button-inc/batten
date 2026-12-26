@@ -211,13 +211,13 @@ impl Problem {
 /// no history to preserve and every row is genuinely an append.
 fn bases(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<String>> {
     let mut bases = Vec::new();
-    if crate::git::resolve_ref(repo, "HEAD")?.is_some() {
+    if crate::git::resolve_ref(&cache.env(), repo, "HEAD")?.is_some() {
         bases.push("HEAD".to_owned());
     }
     // The declared trunk, through the one resolver (CLOUD-2188) — and dropped
     // when it does not resolve, as the doc above promises.
     if let Some(trunk) = crate::worktree::declared_trunk(cache, repo)?
-        && crate::git::resolve_ref(repo, &trunk.tracking)?.is_some()
+        && crate::git::resolve_ref(&cache.env(), repo, &trunk.tracking)?.is_some()
     {
         bases.push(trunk.tracking);
     }
@@ -356,7 +356,13 @@ pub fn first_divergence(base: &str, working: &str) -> Option<usize> {
 ///
 /// Infallible today; the signature matches its caller's so both read the same.
 pub fn at_rev(repo: &Path, rev: &str, path: &str) -> Result<Option<String>> {
-    Ok(crate::git::show(repo, rev, path).ok())
+    Ok(crate::git::show(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+        rev,
+        path,
+    )
+    .ok())
 }
 
 /// Which ids `filter` selects, given the whole ledger.

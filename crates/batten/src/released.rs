@@ -178,22 +178,22 @@ pub fn reading(
     }
     let hold = held_by(patterns, inputs)?;
     let tip = format!("refs/tags/{tag}");
-    if crate::git::resolve_ref(root, &tip)?.is_none() {
+    if crate::git::resolve_ref(&cache.env(), root, &tip)?.is_none() {
         return Err(refuse(&format!(
             "no such tag: {tag}. A tag that does not exist is a caller error, not an empty release"
         )));
     }
     let grammar = Grammar::resolve(patterns)?;
-    let previous = crate::git::previous_tag(root, tag, glob)?;
+    let previous = crate::git::previous_tag(&cache.env(), root, tag, glob)?;
     let range = previous
         .as_deref()
         .map_or_else(|| tag.to_owned(), |prev| format!("{prev}..{tag}"));
     let hidden: Vec<String> = previous.iter().cloned().collect();
     let tips = [tip];
-    let messages = crate::git::messages_reachable(root, &tips, &hidden)?;
-    let commits = crate::git::commits_reachable(root, &tips, &hidden)?;
+    let messages = crate::git::messages_reachable(&cache.env(), root, &tips, &hidden)?;
+    let commits = crate::git::commits_reachable(&cache.env(), root, &tips, &hidden)?;
     let resolve = |sha: &str| {
-        crate::git::resolve_ref(root, &format!("{sha}^{{commit}}"))
+        crate::git::resolve_ref(&cache.env(), root, &format!("{sha}^{{commit}}"))
             .ok()
             .flatten()
     };

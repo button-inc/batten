@@ -274,7 +274,9 @@ pub fn resolve(
     if declared.is_empty() {
         return Look::IsNot;
     }
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return Look::CouldNotLook;
     };
     let mut found = BTreeMap::new();
@@ -513,7 +515,7 @@ pub fn for_body(
     let Some((_, prompt_digest)) = prompt(&row.prompt) else {
         return Look::CouldNotLook;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Look::CouldNotLook;
     };
     let subject = digest(body.as_bytes());

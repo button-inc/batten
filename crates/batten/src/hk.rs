@@ -920,7 +920,7 @@ fn reason_kinds(entry: &batten_facts::json::Value) -> Vec<String> {
 /// to any reader (rule 4). The paths are inputs to a hash, never output.
 #[must_use]
 pub fn fingerprint(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<String> {
-    let Ok(head) = crate::git::head_fact(root) else {
+    let Ok(head) = crate::git::head_fact(env, root) else {
         return Look::CouldNotLook;
     };
     let Ok(status) = crate::git::status_fact(env, root) else {

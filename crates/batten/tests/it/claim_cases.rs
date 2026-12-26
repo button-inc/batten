@@ -1159,9 +1159,13 @@ mod claim {
         )
         .expect("the sibling mints a receipt in the checkout's store");
         assert!(!receipt.contains("takeover"), "{receipt}");
-        let base = batten::git::resolve_ref(&sibling, "refs/remotes/origin/main")
-            .unwrap()
-            .unwrap();
+        let base = batten::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &sibling,
+            "refs/remotes/origin/main",
+        )
+        .unwrap()
+        .unwrap();
         assert!(receipt.contains(&format!("base {base}")), "{receipt}");
         std::fs::remove_dir_all(&sibling).unwrap();
     }
@@ -1186,7 +1190,13 @@ mod claim {
     #[test]
     fn the_checkout_adopts_no_receipt_whose_branch_still_exists() {
         let dir = checkout_repo("checkout-adopt-live", "feat: work (CLOUD-1)");
-        let head = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        let head = batten::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "HEAD",
+        )
+        .unwrap()
+        .unwrap();
         batten::gitwrite::set_ref(&dir, "refs/heads/feature/live", &head).unwrap();
         std::fs::write(
             dir.join(".git/batten-receipts/claim.feature-live"),
@@ -1224,7 +1234,13 @@ mod claim {
         );
         batten::gitwrite::commit_paths(&dir, &["batten.toml".to_owned()], "chore: the trunk")
             .unwrap();
-        let head = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        let head = batten::git::resolve_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "HEAD",
+        )
+        .unwrap()
+        .unwrap();
         batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
         let base = batten::claim_base(&cache, &dir, &dir, "claim check", &overrides).unwrap();
         assert_eq!(base, head);

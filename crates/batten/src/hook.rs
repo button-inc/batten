@@ -7046,7 +7046,8 @@ fn modifier_admits(rule: &Rule, envelope: &Envelope) -> bool {
 /// [`marker_present`]'s unreadable arms give: an answer nobody could read must
 /// not switch a refusal off on exactly the checkouts least able to notice.
 fn head_unpushed(root: &Path) -> bool {
-    crate::git::head_on_a_remote(root) != Some(true)
+    crate::git::head_on_a_remote(&batten_ambient::host::current().unwrap_or_default(), root)
+        != Some(true)
 }
 
 /// Whether this branch carries `marker` in the receipt store.
@@ -7060,10 +7061,14 @@ fn head_unpushed(root: &Path) -> bool {
 /// spelling, three readers — a second derivation here is the drift
 /// `BRANCH_KEYED_RECEIPTS`' own header records having already been caught once.
 fn marker_present(root: &Path, marker: &str) -> bool {
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return true;
     };
-    let Ok(Some(branch)) = crate::git::current_branch(root) else {
+    let Ok(Some(branch)) =
+        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return true;
     };
     marker_path(&git_dir, marker, &branch).exists()
@@ -10327,7 +10332,7 @@ fn call_document_wanting(
             crate::facts::Fact::SessionReads => {
                 let home = crate::hook_session_home();
                 Some(
-                    match (envelope.context(), crate::git::store_git_dir(home)) {
+                    match (envelope.context(), crate::git::store_git_dir(&cache.env(), home)) {
                         (Some(context), Ok(git_dir)) => {
                             crate::session_reads::accounts(facts.files, &git_dir, &context).map_or(
                                 batten_facts::json::Value::Null,
@@ -12283,12 +12288,16 @@ fn tracked_clean(path: &Path) -> bool {
         return false;
     };
     let spec = relative.to_string_lossy().replace('\\', "/");
-    crate::git::index_facts(&root, std::slice::from_ref(&spec))
-        .ok()
-        .and_then(|facts| facts.get(&spec).cloned())
-        .is_some_and(|fact| {
-            !fact.entries.is_empty() && fact.diverged.is_empty() && fact.untracked.is_empty()
-        })
+    crate::git::index_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &root,
+        std::slice::from_ref(&spec),
+    )
+    .ok()
+    .and_then(|facts| facts.get(&spec).cloned())
+    .is_some_and(|fact| {
+        !fact.entries.is_empty() && fact.diverged.is_empty() && fact.untracked.is_empty()
+    })
 }
 
 /// One argument of a spawn call, as written.

@@ -898,7 +898,7 @@ fn land_facts(
         Read::Published { tag_commit } => tag_commit.clone(),
     };
     let ancestry = |ancestor: &str, descendant: &str| {
-        crate::git::is_ancestor(here, ancestor, descendant)
+        crate::git::is_ancestor(&cache.env(), here, ancestor, descendant)
             .map(|answer| answer == Some(true))
             .map_err(|why| why.to_string())
     };
@@ -909,7 +909,7 @@ fn land_facts(
     let at = |path: &str| {
         commit
             .as_deref()
-            .and_then(|commit| crate::git::show(here, commit, path).ok())
+            .and_then(|commit| crate::git::show(&cache.env(), here, commit, path).ok())
     };
     let (head, draft_sums) = match &read {
         Read::Draft { target } if target != sha => (
@@ -1061,7 +1061,7 @@ fn judge_unusable(
         Found::Published => {
             let (tracking, _) = trunk(cache, here)?;
             crate::release_verify::tag_commit(slug, tag, get).is_some_and(|commit| {
-                crate::git::is_ancestor(here, &commit, &tracking)
+                crate::git::is_ancestor(&cache.env(), here, &commit, &tracking)
                     .ok()
                     .flatten()
                     == Some(true)
@@ -1183,7 +1183,9 @@ pub fn run_bump_unusable(
             .ok_or_else(|| format!("{ref_path} names no commit"))?;
         let texts = paths
             .iter()
-            .map(|path| crate::git::show(here, &head, path).map_err(|why| why.to_string()))
+            .map(|path| {
+                crate::git::show(&cache.env(), here, &head, path).map_err(|why| why.to_string())
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((head, texts))
     })();
@@ -1375,7 +1377,8 @@ fn run_cut_in(
             }
             Discarded::Undeleted(path, None) => return Err(format!("{path} did not answer")),
         }
-        let text = crate::git::show(here, sha, changelog).map_err(|why| why.to_string())?;
+        let text =
+            crate::git::show(&cache.env(), here, sha, changelog).map_err(|why| why.to_string())?;
         let version =
             crate::version::Tag::parse(tag).map_or_else(String::new, |tag| tag.version.to_string());
         let Some(notes) = section(&text, &version) else {
@@ -1475,19 +1478,34 @@ fn release_sums(
 
 /// `sha` as a release head, read from the local clone.
 fn read_head(here: &std::path::Path, sha: &str) -> Result<Head, String> {
-    let parent =
-        crate::git::resolve_ref(here, &format!("{sha}^")).map_err(|why| why.to_string())?;
+    let parent = crate::git::resolve_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        here,
+        &format!("{sha}^"),
+    )
+    .map_err(|why| why.to_string())?;
     let changed = match &parent {
-        Some(parent) => crate::git::paths_changed_between(here, parent, sha)
-            .map_err(|why| why.to_string())?
-            .into_iter()
-            .collect(),
+        Some(parent) => crate::git::paths_changed_between(
+            &batten_ambient::host::current().unwrap_or_default(),
+            here,
+            parent,
+            sha,
+        )
+        .map_err(|why| why.to_string())?
+        .into_iter()
+        .collect(),
         None => std::collections::BTreeSet::new(),
     };
     Ok(Head {
         parent,
         changed,
-        lock: crate::git::show(here, sha, crate::install::LOCK_FILE).ok(),
+        lock: crate::git::show(
+            &batten_ambient::host::current().unwrap_or_default(),
+            here,
+            sha,
+            crate::install::LOCK_FILE,
+        )
+        .ok(),
     })
 }
 
@@ -1641,7 +1659,13 @@ pub fn run_pin(
     // bare `batten.toml`, so a run at another root printed whatever pin the
     // process's directory held.
     let text = match at {
-        Some(rev) => crate::git::show(root, rev, "batten.toml").map_err(|why| why.to_string()),
+        Some(rev) => crate::git::show(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            rev,
+            "batten.toml",
+        )
+        .map_err(|why| why.to_string()),
         None => files
             .source_text(&root.join("batten.toml"))
             .map_err(|why| why.to_string()),
@@ -1746,7 +1770,15 @@ mod tests {
                 }
             }
             crate::gitwrite::commit_paths(&dir, &tracked, &format!("commit {n}")).unwrap();
-            shas.push(crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap());
+            shas.push(
+                crate::git::resolve_ref(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &dir,
+                    "HEAD",
+                )
+                .unwrap()
+                .unwrap(),
+            );
         }
         for (key, value) in [
             ("remote.origin.url", "https://github.com/o/r.git"),
@@ -1754,7 +1786,13 @@ mod tests {
             ("user.name", "t"),
             ("user.email", "t@example.com"),
         ] {
-            crate::git::set_config_local(&dir, key, value).unwrap();
+            crate::git::set_config_local(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                key,
+                value,
+            )
+            .unwrap();
         }
         crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &shas[main_at]).unwrap();
         std::fs::write(

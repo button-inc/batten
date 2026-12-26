@@ -81,11 +81,14 @@ fn sealed_under(
         scope = scope.set(name, value.display().to_string());
     }
     batten_ambient::host::with_env(scope, || {
-        let base = batten::state::repo_state_dir(&batten::git::state_checkout(dir))
-            .expect("the checkout's state directory")
-            .join("mutate")
-            .join("schema")
-            .join("reach");
+        let base = batten::state::repo_state_dir(&batten::git::state_checkout(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+        ))
+        .expect("the checkout's state directory")
+        .join("mutate")
+        .join("schema")
+        .join("reach");
         let sealed = batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base);
         let probed = sealed
             .iter()

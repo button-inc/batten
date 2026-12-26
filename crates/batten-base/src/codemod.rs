@@ -2004,7 +2004,39 @@ pub fn respell_leading_argument(
     function: &str,
     (from, to, within): (&[&str], &str, &[&str]),
 ) -> Result<String, CouldNotLook> {
+    respell_leading_arguments(source, edition, &[function], (from, to, within))
+}
+
+/// [`respell_leading_argument`] for every one of `functions`, over ONE parse
+/// of `source` (CLOUD-2904): the per-function form re-parsed the whole file
+/// once per name, so a step naming 300 functions over a 40,000-line file never
+/// finished. A call is respelled where its callee names any of `functions`.
+///
+/// # Errors
+///
+/// When `source` does not parse.
+pub fn respell_leading_arguments(
+    source: &str,
+    edition: Edition,
+    functions: &[&str],
+    (from, to, within): (&[&str], &str, &[&str]),
+) -> Result<String, CouldNotLook> {
     let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let functions: Vec<&str> = functions
+        .iter()
+        .copied()
+        .filter(|function| {
+            let last = function.rsplit("::").next().unwrap_or(function);
+            source.contains(last.trim())
+        })
+        .collect();
+    if functions.is_empty() {
+        return Ok(source.to_owned());
+    }
+    let names: Vec<String> = functions
+        .iter()
+        .map(|function| squeezed(function))
+        .collect();
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -2026,7 +2058,7 @@ pub fn respell_leading_argument(
         // qualified name can respell the calls it threaded (20 Dec).
         if !callee
             .path()
-            .is_some_and(|path| names_function(&path, &squeezed(function)))
+            .is_some_and(|path| names.iter().any(|function| names_function(&path, function)))
         {
             continue;
         }
@@ -2067,7 +2099,11 @@ pub fn respell_leading_argument(
     // `assert_eq!(adjudicate(&live(), ..), ..)`, and 17 of 23 sites sat in an
     // assertion. A call there is tokens, not a `CallExpr`, so the first
     // argument is read up to the first comma at its depth.
-    for (span, tree) in first_arguments_in_macros(&parse.syntax_node(), function) {
+    let root = parse.syntax_node();
+    let in_macros = functions
+        .iter()
+        .flat_map(|function| first_arguments_in_macros(&root, function));
+    for (span, tree) in in_macros {
         let inside = tree.ancestors().filter_map(ast::Fn::cast).any(|item| {
             item.name()
                 .is_some_and(|name| within.iter().any(|named| name.text() == *named))

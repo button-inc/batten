@@ -56,7 +56,10 @@ const MOVED: [&str; 3] = ["Cargo.toml", "Cargo.lock", "batten.toml"];
 fn copy_tracked(root: &Path, scratch: &Path, keep: &dyn Fn(&str) -> bool) {
     // From the index, unquoted: plain `ls-files` C-quotes a path with unusual
     // bytes, which would read as missing below and drop out unseen.
-    for path in batten::git::tracked_paths(root).expect("the tracked set") {
+    for path in
+        batten::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .expect("the tracked set")
+    {
         let to = scratch.join(&path);
         fs::create_dir_all(to.parent().expect("a tracked file has a parent")).expect("scratch dir");
         if !keep(&path) {

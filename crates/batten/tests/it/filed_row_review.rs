@@ -33,7 +33,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn branch(dir: &Path) -> String {
-    batten::git::current_branch(dir)
+    batten::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), dir)
         .expect("read branch")
         .expect("the fixture is on a branch")
 }

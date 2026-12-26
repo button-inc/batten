@@ -136,11 +136,12 @@ const KEY_BYTES: usize = 32;
 /// Propagates [`crate::state::repo_state_dir`]'s failure to resolve the
 /// out-of-tree state directory.
 pub fn key_path(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
-    Ok(
-        crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(repo_root))?
-            .join(KEY_DIR)
-            .join(KEY_FILE),
-    )
+    Ok(crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), repo_root),
+    )?
+    .join(KEY_DIR)
+    .join(KEY_FILE))
 }
 
 /// The repository's secret-identity key, minting one on first need.

@@ -253,7 +253,14 @@ fn state_dir(
     dir: &Path,
 ) -> Option<PathBuf> {
     let absolute = files.canonicalize(dir).ok()?;
-    crate::state::repo_state_dir_in(&cache.env(), &crate::git::state_checkout(&absolute)).ok()
+    crate::state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &absolute,
+        ),
+    )
+    .ok()
 }
 
 /// The entry under the repository's state directory `state`.
@@ -1018,7 +1025,13 @@ fn read_tracked(
     base_ref: Option<&str>,
 ) -> Result<Vec<u8>> {
     match base_ref {
-        Some(reference) => git::show(dir, reference, path).map(String::into_bytes),
+        Some(reference) => git::show(
+            &batten_ambient::host::current().unwrap_or_default(),
+            dir,
+            reference,
+            path,
+        )
+        .map(String::into_bytes),
         None => files
             .open(&dir.join(path))
             .and_then(crate::fsio::stream::whole_bytes_of)

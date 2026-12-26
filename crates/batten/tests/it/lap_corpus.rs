@@ -532,7 +532,11 @@ fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
     // IN PROCESS (CLOUD-3129): the store is all `from_vars` reads, so the
     // repository is written by gix rather than a spawned `git init`.
     common::GixRepo::init(&root);
-    let git_dir = batten::git::found_store_git_dir(&root).expect("the fixture's store");
+    let git_dir = batten::git::found_store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &root,
+    )
+    .expect("the fixture's store");
     // THE WRITER'S LAYOUT, NO FSYNC (CLOUD-3129): `lap_counts::layout` is the
     // path and body `write` stores, so the records `from_vars` reads are the
     // production shape; `durable`'s own cases cover the fsync this skips.

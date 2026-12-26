@@ -308,7 +308,8 @@ pub fn record(
     result: &batten_facts::json::Value,
     at: u64,
 ) -> Result<usize> {
-    let head = crate::git::head_commit(root).ok();
+    let head =
+        crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok();
     let found = entries(result, at, head.as_deref());
     if found.is_empty() {
         return Ok(0);
@@ -381,13 +382,24 @@ pub fn added_since(
     root: &Path,
     base: &str,
 ) -> Result<Ledger> {
-    let fork = crate::git::merge_base(root, base)?.unwrap_or_else(|| base.to_owned());
+    let fork = crate::git::merge_base(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        base,
+    )?
+    .unwrap_or_else(|| base.to_owned());
     let mut base_text = String::new();
-    crate::git::for_each_blob_at_rev(root, &fork, LEDGER, |path, text| {
-        if path == LEDGER {
-            text.clone_into(&mut base_text);
-        }
-    })?;
+    crate::git::for_each_blob_at_rev(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &fork,
+        LEDGER,
+        |path, text| {
+            if path == LEDGER {
+                text.clone_into(&mut base_text);
+            }
+        },
+    )?;
     let head_text = files.source_text(&root.join(LEDGER)).unwrap_or_default();
     Ok(compare(&base_text, &head_text))
 }

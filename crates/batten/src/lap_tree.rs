@@ -66,7 +66,10 @@ pub fn of(owner: &Path) -> Result<LapTree> {
     let key = crate::git::canonical(&state);
     let digest = blake3::hash(key.as_os_str().as_encoded_bytes()).to_hex();
     let id = format!("batten-lap-{}", &digest.as_str()[..12]);
-    let common = PathBuf::from(crate::git::common_dir(&owner)?);
+    let common = PathBuf::from(crate::git::common_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &owner,
+    )?);
     let common = if common.is_absolute() {
         common
     } else {
@@ -172,7 +175,7 @@ pub fn provision(
     owner: &Path,
     commit: &str,
 ) -> Result<(LapTree, Provisioned)> {
-    let branch = crate::git::current_branch(owner).ok().flatten();
+    let branch = crate::git::current_branch(env, owner).ok().flatten();
     let provisioned = provision_detached(env, owner, commit)?;
     if let Some(branch) = branch {
         crate::durable::replace_as(
@@ -194,7 +197,8 @@ pub fn provision(
 /// (CLOUD-3013).
 #[must_use]
 pub fn lap_branch(root: &Path) -> Option<String> {
-    let own = crate::git::git_dir(root).ok()?;
+    let own =
+        crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()?;
     crate::git::marker_in(&own)?;
     crate::fsio::stream::source_text(own.join(BRANCH_FILE))
         .ok()
@@ -209,7 +213,10 @@ pub fn lap_branch(root: &Path) -> Option<String> {
 ///
 /// As [`crate::git::current_branch`].
 pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
-    Ok(crate::git::current_branch(root)?.or_else(|| lap_branch(root)))
+    Ok(
+        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)?
+            .or_else(|| lap_branch(root)),
+    )
 }
 
 /// The key a branch-scoped record under `root` is filed under: the branch, a
@@ -228,7 +235,7 @@ pub fn keyed_branch(root: &Path) -> Result<Option<String>> {
 pub fn record_key(root: &Path) -> Result<String> {
     match keyed_branch(root)? {
         Some(branch) => Ok(branch),
-        None => crate::git::record_key(root),
+        None => crate::git::record_key(&batten_ambient::host::current().unwrap_or_default(), root),
     }
 }
 
@@ -270,7 +277,7 @@ fn provision_detached(
         }
         Provisioned::Linked
     };
-    let at = crate::git::head_commit(&tree.dir)?;
+    let at = crate::git::head_commit(env, &tree.dir)?;
     tree.mark(RUNNING, &at)?;
     Ok((tree, provisioned))
 }
@@ -305,7 +312,7 @@ fn kept_target(tree: &Path) -> std::path::PathBuf {
 /// Whether `root` is a lap worktree, by its marker.
 #[must_use]
 pub fn is_lap_tree(root: &Path) -> bool {
-    crate::git::git_dir(root)
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
         .is_some()
@@ -338,7 +345,7 @@ pub fn stage_env(
     root: &Path,
     branch: &str,
 ) -> Vec<(String, String)> {
-    let Some(marker) = crate::git::git_dir(root)
+    let Some(marker) = crate::git::git_dir(&cache.env(), root)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
     else {
@@ -381,7 +388,7 @@ pub fn lap_target(owner: &Path) -> PathBuf {
 /// the owner checkout's from a lap, nor the lap's from the checkout.
 #[must_use]
 pub fn cache_root(repo: &Path) -> PathBuf {
-    crate::git::git_dir(repo)
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), repo)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
         .map_or_else(|| repo.join("target"), |marker| lap_target(&marker.owner))
@@ -421,7 +428,7 @@ pub fn build_root(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
 /// itself for anything else (CLOUD-3018).
 #[must_use]
 pub fn owner_of(repo: &Path) -> PathBuf {
-    crate::git::git_dir(repo)
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), repo)
         .ok()
         .and_then(|own| crate::git::marker_in(&own))
         .map_or_else(|| repo.to_path_buf(), |marker| marker.owner)
@@ -547,15 +554,21 @@ mod tests {
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
             .unwrap_or_else(|err| panic!("{err}"));
-        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
-        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
+        let common =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap-shallow");
         gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             (
-                crate::git::is_shallow(&top).ok(),
-                crate::git::is_shallow(&lap).ok()
+                crate::git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), &top)
+                    .ok(),
+                crate::git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), &lap)
+                    .ok()
             ),
             (Some(false), Some(false))
         );
@@ -571,11 +584,15 @@ mod tests {
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "one")
             .unwrap_or_else(|err| panic!("{err}"));
-        let first = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let first =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "two")
             .unwrap_or_else(|err| panic!("{err}"));
-        let second = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
+        let second =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         let (early, _) = provision(
             &batten_ambient::host::HostEnv::default().sealed(),
             &top,
@@ -592,7 +609,11 @@ mod tests {
         let later = Abandon::new(later);
         drop(early);
         assert_eq!(
-            crate::git::head_commit(&later.tree().dir).ok(),
+            crate::git::head_commit(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &later.tree().dir
+            )
+            .ok(),
             Some(second),
             "the later lap's tree survives the early guard"
         );
@@ -606,8 +627,12 @@ mod tests {
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
             .unwrap_or_else(|err| panic!("{err}"));
-        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
-        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
+        let common =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap");
         gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
             .unwrap_or_else(|err| panic!("{err}"));
@@ -622,7 +647,12 @@ mod tests {
             .unwrap_or_else(|err| panic!("{err}"));
         crate::durable::replace(admin.join(BRANCH_FILE), "main\n")
             .unwrap_or_else(|err| panic!("{err}"));
-        assert_eq!(crate::git::current_branch(&lap).ok().flatten(), None);
+        assert_eq!(
+            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &lap)
+                .ok()
+                .flatten(),
+            None
+        );
         assert_eq!(lap_branch(&lap).as_deref(), Some("main"));
         assert_eq!(lap_branch(&top), None);
         // Fails by: a lap tree's stages left to a mise that does not trust its
@@ -673,8 +703,12 @@ mod tests {
         }
         let paths: Vec<String> = seeded.iter().map(|(path, _)| (*path).to_owned()).collect();
         gitwrite::commit_paths(&top, &paths, "seed").unwrap_or_else(|err| panic!("{err}"));
-        let head = crate::git::head_commit(&top).unwrap_or_else(|err| panic!("{err}"));
-        let common = crate::git::git_dir(&top).unwrap_or_else(|err| panic!("{err}"));
+        let head =
+            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
+        let common =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
+                .unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap");
         gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
             .unwrap_or_else(|err| panic!("{err}"));

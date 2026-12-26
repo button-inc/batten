@@ -247,7 +247,11 @@ fn append(
 
 /// The per-worktree git directory, or `None` outside a repository.
 fn git_dir() -> Option<PathBuf> {
-    crate::git::store_git_dir(Path::new(".")).ok()
+    crate::git::store_git_dir(
+        &batten_ambient::host::current().unwrap_or_default(),
+        Path::new("."),
+    )
+    .ok()
 }
 
 /// Seconds since the epoch; `0` when the clock will not answer.

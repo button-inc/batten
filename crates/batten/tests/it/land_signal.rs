@@ -117,7 +117,9 @@ fn armed_child() {
         .expect("spawned by a case below, which names the repository");
     let undo = batten_ambient::host::var(UNDO).expect("the head to unwind to");
     let dir = Path::new(&dir);
-    let bet_head = batten::git::head_commit(dir).expect("the bet's head");
+    let bet_head =
+        batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
+            .expect("the bet's head");
     speculation::arm(dir, "work", &undo, &bet_head);
     if batten_ambient::host::var(SETTLED).is_some() {
         speculation::disarm();

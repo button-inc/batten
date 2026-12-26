@@ -601,15 +601,20 @@ pub fn read_range(
     head: &str,
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Subject>> {
-    Ok(git::subjects_in_range(dir, base, head)?
-        .into_iter()
-        // A commit holding a passing receipt is not judged (CLOUD-2962).
-        .filter(|read| !passed.contains(&read.commit))
-        .map(|read| Subject {
-            label: short(&read.commit),
-            text: read.subject,
-        })
-        .collect())
+    Ok(git::subjects_in_range(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        base,
+        head,
+    )?
+    .into_iter()
+    // A commit holding a passing receipt is not judged (CLOUD-2962).
+    .filter(|read| !passed.contains(&read.commit))
+    .map(|read| Subject {
+        label: short(&read.commit),
+        text: read.subject,
+    })
+    .collect())
 }
 
 /// Read the subject of a pending commit message.
@@ -1144,9 +1149,11 @@ mod tests {
         let dir = crate::scratch::scratch("commit-read-range");
         crate::gitwrite::init_on_main(&dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "first").unwrap();
-        let base = git::head_commit(&dir).unwrap();
+        let base =
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: second").unwrap();
-        let head = git::head_commit(&dir).unwrap();
+        let head =
+            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         let read = read_range(&dir, &base, "HEAD", &std::collections::BTreeSet::new()).unwrap();
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].text, "feat: second");

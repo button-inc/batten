@@ -419,7 +419,11 @@ pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -
         )));
     }
 
-    let tree = crate::git::tree_files_in(store, root)?;
+    let tree = crate::git::tree_files_in(
+        &batten_ambient::host::current().unwrap_or_default(),
+        store,
+        root,
+    )?;
     // A set, so two entries selecting the same file count it once — a budget is
     // over the content an agent loads, and it loads that file once.
     let mut selected = BTreeSet::new();

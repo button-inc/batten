@@ -1588,7 +1588,7 @@ fn kept_document(
     if !crate::git::changed_paths(env, root).ok()?.is_empty() {
         return None;
     }
-    let tree = crate::git::tree_of(root, "HEAD").ok()?;
+    let tree = crate::git::tree_of(env, root, "HEAD").ok()?;
     let name = derived.file_name()?;
     Some(
         crate::state::repo_state_dir_in(env, root)
@@ -1857,7 +1857,11 @@ mod tests {
         ) else {
             panic!("a clean tree keeps a document");
         };
-        let Ok(tree) = crate::git::tree_of(&repo, "HEAD") else {
+        let Ok(tree) = crate::git::tree_of(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+            "HEAD",
+        ) else {
             panic!("HEAD has a tree");
         };
         assert!(kept.ends_with(Path::new(&tree).join("subject.spdx.json")));

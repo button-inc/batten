@@ -1060,13 +1060,17 @@ fn produced_records(
     if !crate::sink::any_declared(declared_sinks(rules)) {
         return Ok(BTreeMap::new());
     }
-    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
         return Ok(BTreeMap::new());
     };
     // The branch is a second read, so it is resolved only when a sink is
     // keyed by one — the economy `receipt::verdicts` already states.
     let branch = if crate::sink::any_branch_keyed(declared_sinks(rules)) {
-        crate::git::current_branch(root).ok().flatten()
+        crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -2471,7 +2475,11 @@ fn run(
     let tree_half = half == Some(Half::Tree);
     let recorders = vocabulary.recorders;
     let (stores, fs) = (cache.stores(), cache.files());
-    let files = crate::git::tree_files_in(fs, root)?;
+    let files = crate::git::tree_files_in(
+        &batten_ambient::host::current().unwrap_or_default(),
+        fs,
+        root,
+    )?;
     // The narrowed selection, computed once beside the walk. Every acquisition
     // below still reads the FULL set: a document a rule declares, a derived fact
     // and the symbol census are all properties of the repository rather than of
@@ -4350,7 +4358,12 @@ pub(crate) fn acquire_declared(
                     continue;
                 }
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
-                let acquired = match crate::git::read_at(root, base, &path) {
+                let acquired = match crate::git::read_at(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root,
+                    base,
+                    &path,
+                ) {
                     Ok(crate::git::BaseBlob::Found { text, .. }) => {
                         unit_nodes(stores, &path, &text)
                             .map_or(Acquired::No(NotAcquired::Unparsed), Acquired::Units)
@@ -4370,7 +4383,12 @@ pub(crate) fn acquire_declared(
                     continue;
                 }
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
-                let acquired = match crate::git::read_at(root, base, &path) {
+                let acquired = match crate::git::read_at(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    root,
+                    base,
+                    &path,
+                ) {
                     Ok(crate::git::BaseBlob::Found { text, .. }) => {
                         match crate::uses::use_facts(&text) {
                             crate::facts::Look::Is(facts) => Acquired::Uses(facts),
@@ -4554,7 +4572,7 @@ fn git_facts_within(
     crate::git::GitFacts {
         head: declared_reads
             .contains(&GitRead::Head)
-            .then(|| crate::git::head_fact(root).ok())
+            .then(|| crate::git::head_fact(env, root).ok())
             .flatten(),
         status: declared_reads
             .contains(&GitRead::Status)
@@ -4562,41 +4580,41 @@ fn git_facts_within(
             .flatten(),
         remote: declared_reads
             .contains(&GitRead::Remote)
-            .then(|| crate::git::remote_fact(root).ok())
+            .then(|| crate::git::remote_fact(env, root).ok())
             .flatten(),
         // CLOUD-1424. Guarded on the declaration like the rest: a run whose rows
         // ask nothing about the registry never opens the common dir's
         // `worktrees/` directory.
         worktrees: declared_reads
             .contains(&GitRead::Worktrees)
-            .then(|| crate::git::worktree_fact(root).ok())
+            .then(|| crate::git::worktree_fact(env, root).ok())
             .flatten(),
         refs: (!refs.is_empty())
-            .then(|| crate::git::ref_facts(root, &refs).ok())
+            .then(|| crate::git::ref_facts(env, root, &refs).ok())
             .flatten(),
         ranges: (!ranges.is_empty())
-            .then(|| crate::git::range_facts(root, &ranges).ok())
+            .then(|| crate::git::range_facts(env, root, &ranges).ok())
             .flatten(),
         // CLOUD-1187, on its own declaration for the reason `Rule::commits`
         // states: this peels an object per commit where `ranges` reads a
         // subject, so a row wanting subjects must not pay for it.
         metadata: (!metadata.is_empty())
-            .then(|| crate::git::metadata_facts(root, &metadata).ok())
+            .then(|| crate::git::metadata_facts(env, root, &metadata).ok())
             .flatten(),
         // CLOUD-1203 unit A. Guarded on the declaration like the rest: a run
         // whose rows name no staged path opens no index.
         staged: (!staged.is_empty())
-            .then(|| crate::git::staged_facts(root, &staged).ok())
+            .then(|| crate::git::staged_facts(env, root, &staged).ok())
             .flatten(),
         // CLOUD-1200. `.ok().flatten()` is what turns a shallow clone into
         // `null` — `history_facts` raises for it deliberately, so the
         // could-not-look reaches the projection through the shape every other
         // git fact already uses rather than through a second channel.
         history: (!declared_history.is_empty())
-            .then(|| crate::git::history_facts(root, &declared_history).ok())
+            .then(|| crate::git::history_facts(env, root, &declared_history).ok())
             .flatten(),
         landing: (!landings.is_empty())
-            .then(|| crate::git::landing_facts(root, &landings).ok())
+            .then(|| crate::git::landing_facts(env, root, &landings).ok())
             .flatten(),
         base_delta: match (delta_bases.len(), deltas.is_empty()) {
             (1, false) => delta_bases
@@ -4621,7 +4639,7 @@ fn git_facts_within(
                 // column that says WHICH FACTS a row reads, which is a bigger
                 // change than this row and does not belong inside it.
                 .and_then(|base| {
-                    crate::git::base_delta_within(root, base, &deltas, true, within).ok()
+                    crate::git::base_delta_within(env, root, base, &deltas, true, within).ok()
                 })
                 .flatten(),
             _ => None,
@@ -4663,13 +4681,13 @@ fn repository_state_facts(
     let index: Vec<String> = index.into_iter().collect();
     crate::git::GitFacts {
         tags: (!tags.is_empty())
-            .then(|| crate::git::tag_facts(root, &tags).ok())
+            .then(|| crate::git::tag_facts(env, root, &tags).ok())
             .flatten(),
         config: (!config.is_empty())
             .then(|| crate::git::config_facts(env, root, &config).ok())
             .flatten(),
         index: (!index.is_empty())
-            .then(|| crate::git::index_facts(root, &index).ok())
+            .then(|| crate::git::index_facts(env, root, &index).ok())
             .flatten(),
         ..crate::git::GitFacts::default()
     }
@@ -5285,8 +5303,15 @@ fn forge_facts(
     // and what it reads back — while the RECORD is looked up under the resolved
     // sha. The anti-forgery property is unchanged: a record written against a
     // different commit lives under a different filename and does not answer.
-    let resolved = crate::git::ref_facts(root, &declared).unwrap_or_default();
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let resolved = crate::git::ref_facts(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &declared,
+    )
+    .unwrap_or_default();
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     let mut found = BTreeMap::new();
     for token in &declared {
         let sha = resolved.get(token).unwrap_or(token);
@@ -5379,7 +5404,9 @@ fn tool_facts(
     if declared.is_empty() {
         return None;
     }
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     Some(crate::tools::verdicts(files, &git_dir, root, &declared))
 }
 
@@ -5414,7 +5441,9 @@ fn minted_facts(
     if declared.is_empty() {
         return None;
     }
-    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let git_dir =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
     // `0` where nobody supplied an instant: every reading then looks ancient and
     // the bound refuses rather than admits, which is the fail-closed direction
     // for a fact whose job is to stop a stale answer being trusted.
@@ -7023,7 +7052,11 @@ fn changed_sets<'a>(
     let refs: Vec<&str> = std::iter::once("HEAD")
         .chain(moving.iter().map(|(_, _, base, ..)| *base))
         .collect();
-    let ids = crate::git::rev_ids(root, &refs)?;
+    let ids = crate::git::rev_ids(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &refs,
+    )?;
     let head = ids.first().cloned().flatten().unwrap_or_default();
     let mut sets: BTreeMap<(&str, &str), Changed> = BTreeMap::new();
     for (index, (_, _, base, glob, ..)) in moving.iter().enumerate() {
@@ -7077,16 +7110,21 @@ fn count_base(
     if unread.is_empty() {
         return Ok(());
     }
-    let _ = crate::git::prefetch_packs(root);
+    let _ = crate::git::prefetch_packs(&batten_ambient::host::current().unwrap_or_default(), root);
     let tallies: Vec<&(dyn Fn(&str) -> usize + Sync)> =
         counters.values().map(|state| &*state.tally).collect();
     let unread: Vec<&str> = unread.into_iter().collect();
-    let counted = crate::git::map_blobs(root, &unread, &|text: &str| {
-        tallies
-            .iter()
-            .map(|tally| tally(text))
-            .collect::<Vec<usize>>()
-    })?;
+    let counted = crate::git::map_blobs(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &unread,
+        &|text: &str| {
+            tallies
+                .iter()
+                .map(|tally| tally(text))
+                .collect::<Vec<usize>>()
+        },
+    )?;
     for (index, state) in counters.values_mut().enumerate() {
         for id in &unread {
             let count = counted.get(*id).map_or(0, |counts| counts[index]);
@@ -7233,15 +7271,25 @@ fn changed_set(
     } else {
         // As `ratchet_rule` reads it (CLOUD-405), falling back to the
         // declared ref exactly where it does.
-        let merge_base = crate::git::merge_base(root, base)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| base.to_owned());
+        let merge_base = crate::git::merge_base(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            base,
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| base.to_owned());
         let set = Changed {
-            paths: crate::git::blobs_changed_between(root, &merge_base, head, glob)?
-                .into_iter()
-                .map(|(path, at_base, _)| (path, at_base))
-                .collect(),
+            paths: crate::git::blobs_changed_between(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                &merge_base,
+                head,
+                glob,
+            )?
+            .into_iter()
+            .map(|(path, at_base, _)| (path, at_base))
+            .collect(),
         };
         if let Some((at, key)) = &entry
             && let Ok(body) = batten_facts::json::to_vec(&(&merge_base, &set))
@@ -7252,7 +7300,13 @@ fn changed_set(
     };
     // The target is always judged, committed or not.
     if !set.paths.iter().any(|(path, _)| path == target) {
-        let at_base = crate::git::blob_ids_at(root, &merge_base, &[target])?.remove(target);
+        let at_base = crate::git::blob_ids_at(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            &merge_base,
+            &[target],
+        )?
+        .remove(target);
         set.paths.push((target.to_owned(), at_base));
     }
     Ok(set)
@@ -7279,6 +7333,7 @@ fn ratchet_rule(
     matched: &[&String],
     (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
+    let env = batten_ambient::host::current().unwrap_or_default();
     // An `allow` row is configured off. Checked here rather than inherited from
     // the caller's guard, because the ratchet path returns before it.
     if rule.severity() == RuleSeverity::Allow {
@@ -7320,7 +7375,7 @@ fn ratchet_rule(
     // intact — `for_each_blob_at_rev` still raises a `UsageError` for a rev git
     // cannot resolve, so a ratchet that cannot see its baseline still refuses
     // rather than passing.
-    let resolved = crate::git::merge_base(root, base)
+    let resolved = crate::git::merge_base(&env, root, base)
         .ok()
         .flatten()
         .unwrap_or_else(|| base.to_owned());
@@ -7334,7 +7389,7 @@ fn ratchet_rule(
     let mut base_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut base_text: BTreeMap<String, String> = BTreeMap::new();
     let retires_with = rule.retires_with.as_deref();
-    crate::git::for_each_blob_at_rev(root, base, glob, |path, text| {
+    crate::git::for_each_blob_at_rev(&env, root, base, glob, |path, text| {
         // Counted here rather than inside the walker: a blob decompressed out of
         // the object store is a read this rule caused, and the census must not
         // report a ratchet as cheaper than a forbid merely because its bytes came
@@ -7573,7 +7628,12 @@ fn subject_facts(
     // above the aggregate guard, so a ratchet moving in the permitted direction
     // must not start paying for a git read it never used to make.
     if !declared.is_empty() {
-        facts.alive_at_base = crate::git::paths_present_at_rev(root, base, &declared)?;
+        facts.alive_at_base = crate::git::paths_present_at_rev(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            base,
+            &declared,
+        )?;
         facts.still_present = files
             .iter()
             .filter(|path| declared.contains(path.as_str()))
@@ -14363,7 +14423,7 @@ mod tests {
         // The premise, asserted rather than assumed: this match set really does
         // split. Without it a fixture that stopped splitting would report one
         // finding for the trivial reason and still pass.
-        let files = tree_files(&dir).unwrap();
+        let files = tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         let matched: Vec<&String> = files.iter().collect();
         assert!(
             batches(&matched).len() > 1,
@@ -16842,7 +16902,10 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             &dir,
         );
         assert!(facts.head.is_some(), "{facts:?}");
-        assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
+        assert_eq!(
+            facts.head,
+            crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir).ok()
+        );
     }
 
     /// History queries are deduplicated by id, and only by id.
@@ -16874,7 +16937,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             &rows,
             &dir,
         );
-        let expected = crate::git::history_facts(&dir, &distinct).ok();
+        let expected = crate::git::history_facts(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &distinct,
+        )
+        .ok();
         assert!(expected.is_some());
         assert_eq!(facts.history, expected);
     }
@@ -16885,6 +16953,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// any member's declaration test.
     #[test]
     fn every_declared_git_member_is_read() {
+        let env = batten_ambient::host::HostEnv::default().sealed();
         let dir = seeded("rules-git-every-member");
         let refs = vec![String::from("HEAD")];
         let row = Rule {
@@ -16912,47 +16981,50 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             index: vec![String::from("a.txt")],
             ..blank("p", RuleKind::Policy)
         };
-        let facts = git_facts(
-            &batten_ambient::host::HostEnv::default().sealed(),
-            std::slice::from_ref(&row),
-            &dir,
-        );
-        assert_eq!(facts.head, crate::git::head_fact(&dir).ok());
+        let facts = git_facts(&env, std::slice::from_ref(&row), &dir);
+        assert_eq!(facts.head, crate::git::head_fact(&env, &dir).ok());
+        assert_eq!(facts.status, crate::git::status_fact(&env, &dir).ok());
+        assert_eq!(facts.remote, crate::git::remote_fact(&env, &dir).ok());
+        assert_eq!(facts.worktrees, crate::git::worktree_fact(&env, &dir).ok());
+        assert_eq!(facts.refs, crate::git::ref_facts(&env, &dir, &refs).ok());
         assert_eq!(
-            facts.status,
-            crate::git::status_fact(&batten_ambient::host::HostEnv::default().sealed(), &dir).ok()
+            facts.ranges,
+            crate::git::range_facts(&env, &dir, &refs).ok()
         );
-        assert_eq!(facts.remote, crate::git::remote_fact(&dir).ok());
-        assert_eq!(facts.worktrees, crate::git::worktree_fact(&dir).ok());
-        assert_eq!(facts.refs, crate::git::ref_facts(&dir, &refs).ok());
-        assert_eq!(facts.ranges, crate::git::range_facts(&dir, &refs).ok());
-        assert_eq!(facts.metadata, crate::git::metadata_facts(&dir, &refs).ok());
+        assert_eq!(
+            facts.metadata,
+            crate::git::metadata_facts(&env, &dir, &refs).ok()
+        );
         assert_eq!(
             facts.staged,
-            crate::git::staged_facts(&dir, &row.staged).ok()
+            crate::git::staged_facts(&env, &dir, &row.staged).ok()
         );
         assert_eq!(
             facts.history,
-            crate::git::history_facts(&dir, &row.history).ok()
+            crate::git::history_facts(&env, &dir, &row.history).ok()
         );
-        assert_eq!(facts.landing, crate::git::landing_facts(&dir, &refs).ok());
+        assert_eq!(
+            facts.landing,
+            crate::git::landing_facts(&env, &dir, &refs).ok()
+        );
         assert_eq!(
             facts.base_delta,
-            crate::git::base_delta(&dir, "HEAD", &row.delta_sources, true)
+            crate::git::base_delta(&env, &dir, "HEAD", &row.delta_sources, true)
                 .ok()
                 .flatten()
         );
-        assert_eq!(facts.tags, crate::git::tag_facts(&dir, &row.tags).ok());
+        assert_eq!(
+            facts.tags,
+            crate::git::tag_facts(&env, &dir, &row.tags).ok()
+        );
         assert_eq!(
             facts.config,
-            crate::git::config_facts(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &dir,
-                &row.git_config
-            )
-            .ok()
+            crate::git::config_facts(&env, &dir, &row.git_config).ok()
         );
-        assert_eq!(facts.index, crate::git::index_facts(&dir, &row.index).ok());
+        assert_eq!(
+            facts.index,
+            crate::git::index_facts(&env, &dir, &row.index).ok()
+        );
         let missing: Vec<&str> = [
             ("head", facts.head.is_some()),
             ("status", facts.status.is_some()),
@@ -16975,11 +17047,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         .collect();
         assert_eq!(missing, Vec::<&str>::new(), "declared and readable here");
         assert_eq!(
-            git_facts(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &[blank("p", RuleKind::Policy)],
-                &dir
-            ),
+            git_facts(&env, &[blank("p", RuleKind::Policy)], &dir),
             crate::git::GitFacts::default()
         );
     }
@@ -16999,10 +17067,16 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_forge_verdict_is_read_for_its_declared_ref() {
         let dir = seeded("rules-forge-facts");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
-        let head =
-            crate::git::ref_facts(&dir, &[String::from("HEAD")]).expect("HEAD resolves")["HEAD"]
-                .clone();
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
+        let head = crate::git::ref_facts(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &[String::from("HEAD")],
+        )
+        .expect("HEAD resolves")["HEAD"]
+            .clone();
         let files = crate::fsio::files::Memory::new();
         let record = crate::forge::record_path(&git_dir, &head);
         files
@@ -17036,7 +17110,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_tool_verdict_is_read_for_its_declared_row() {
         let dir = seeded("rules-tool-facts");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
         let query = tool_query("probe", "validator", "1.0", "a.txt");
         let key = crate::tools::record_key(&query, &crate::tools::digest(b"a\n"));
         let files = crate::fsio::files::Memory::new();
@@ -17075,7 +17151,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_minted_field_is_read_for_its_declared_row() {
         let dir = seeded("rules-minted-facts");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
         let files = crate::fsio::files::Memory::new();
         let store = crate::minted::store_path(&git_dir);
         files.create_dir_all_at(&store).expect("mkdir");
@@ -18108,8 +18186,12 @@ violation contains {
     #[test]
     fn a_policy_row_sees_this_branchs_records_and_blocked_lines() {
         let dir = seeded("rules-run-records");
-        let git_dir = crate::git::git_dir(&dir).expect("a git dir");
-        let branch = crate::git::record_key(&dir).expect("a record key");
+        let git_dir =
+            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a git dir");
+        let branch =
+            crate::git::record_key(&batten_ambient::host::current().unwrap_or_default(), &dir)
+                .expect("a record key");
         let record = crate::recorder::record_path(&git_dir, "plan", &branch, None);
         fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
         fs::write(&record, "planned\n").expect("record");
@@ -18246,7 +18328,12 @@ violation contains {
     fn a_moved_base_is_a_new_changed_set_with_head_unmoved() {
         let dir = ratchet_repo("rules-changed-base-moved", &[("a.bats", ONE_CASE)], &[]);
         let head = || {
-            crate::git::rev_ids(&dir, &["HEAD"]).expect("ids")[0]
+            crate::git::rev_ids(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                &["HEAD"],
+            )
+            .expect("ids")[0]
                 .clone()
                 .expect("HEAD resolves")
         };
@@ -19411,7 +19498,10 @@ violation contains {
         write(&dir, "a.txt", "a\n");
         write(&dir, "sub/.git/HEAD", "ref\n");
         write(&dir, "sub/b.txt", "b\n");
-        assert_eq!(tree_files(&dir).expect("walks"), ["a.txt"]);
+        assert_eq!(
+            tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir).expect("walks"),
+            ["a.txt"]
+        );
     }
 
     /// The empty set is empty, and two selectors are equal only over one
