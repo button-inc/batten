@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "2cdd048710ad98a6439f402566d58375d1b6bc0a67f7cdb89008d9b321a09e68" }
+engine = { source = "4e0cac7d0002d6e16b2e372b52b88dff68b3db918f2345242543f489c063710f" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23743,6 +23743,22 @@ file = "crates/batten-codemods/recipes/range-and-surface-readers-take-the-runs-e
 [[codemod]]
 name = "range-and-surface-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/range-and-surface-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "land-lap-record-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/land-lap-record-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "land-lap-record-callers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/land-lap-record-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "land-verbs-bind-the-runs-environment-once"
+file = "crates/batten-codemods/recipes/land-verbs-bind-the-runs-environment-once.toml"
+
+[[codemod]]
+name = "land-cases-bind-the-default-environment-once"
+file = "crates/batten-codemods/recipes/land-cases-bind-the-default-environment-once.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

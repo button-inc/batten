@@ -1,0 +1,101 @@
+requires = "^1.22"
+summary = "Callers of a branch's lap record and red head in other modules hand the run's environment: `&cache.env()` where they hold the run, `&fixture.env()` where they hold the forge; the hook's red-head fact takes it from `call_facts` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "land::record",
+    "land::record_disk",
+    "land::record_line",
+    "land::record_lines",
+    "land::record_wait",
+    "land::record_red_head",
+    "land::clear_red_head",
+    "land::red_head_fact",
+    "land::last_verified",
+    "land::verify_log",
+    "land::carries",
+    "land::branch_lap_lines",
+    "land::head_admitted",
+    "red_head_for",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "land::record",
+    "land::record_disk",
+    "land::record_line",
+    "land::record_lines",
+    "land::record_wait",
+    "land::record_red_head",
+    "land::clear_red_head",
+    "land::last_verified",
+    "land::verify_log",
+    "land::carries",
+    "land::branch_lap_lines",
+    "red_head_for",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_land_lap",
+    "stop_held",
+    "retire_the_lap",
+    "run_on_stop",
+    "carry_the_stop",
+    "spend_the_carries",
+    "run_land_verify_seen",
+    "lap_published",
+    "run_land_verify_gate",
+    "spend_the_matrix",
+    "run_land_wait",
+    "call_facts",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "land::record_line",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&fixture.env()", within = [
+    "run_the_step",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "land::red_head_fact",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "red_head_for",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let note = "land::clear_red_head(cache.files(), root, branch)";
+    land::clear_red_head(cache.files(), root, "main")
+}
+fn red_head_for(files: &dyn Files, root: &Path) -> Look {
+    land::red_head_fact(files, root)
+}
+fn call_facts(cache: &crate::config::ParseCache, root: &Path) -> Look {
+    red_head_for(cache.files(), root)
+}
+fn elsewhere(files: &dyn Files, root: &Path) -> Result<()> {
+    land::clear_red_head(files, root, "main")
+}
+"""
+after = """
+fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+    let note = "land::clear_red_head(cache.files(), root, branch)";
+    land::clear_red_head(&cache.env(), cache.files(), root, "main")
+}
+fn red_head_for(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) -> Look {
+    land::red_head_fact(env, files, root)
+}
+fn call_facts(cache: &crate::config::ParseCache, root: &Path) -> Look {
+    red_head_for(&cache.env(), cache.files(), root)
+}
+fn elsewhere(files: &dyn Files, root: &Path) -> Result<()> {
+    land::clear_red_head(&batten_ambient::host::current().unwrap_or_default(), files, root, "main")
+}
+"""

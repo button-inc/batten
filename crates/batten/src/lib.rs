@@ -16653,6 +16653,7 @@ fn run_land_lap(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let env = cache.env();
     // THE LANDING'S FIRST INSTANT, so a held lap can say what its entry cost
     // before the first step (CLOUD-2783).
     let hold = land::Hold::new(hold);
@@ -16734,7 +16735,7 @@ fn run_land_lap(
     // it held a dead lap's commit for a new land's first minute, and `lap run
     // stale` ordered a restart of a land already on the tip. The first lap
     // takes this tree ([`takes_early_tree`]) rather than provisioning again.
-    let provisioned = match git::head_commit(&cache.env(), root) {
+    let provisioned = match git::head_commit(&env, root) {
         Ok(head) => Some(provision_the_lap(cache, root, Some(&head), out)?),
         Err(_) => None,
     };
@@ -16777,8 +16778,8 @@ fn run_land_lap(
     // singleton, because the census store is this worktree's and the singleton is
     // what makes this the one landing in it: a second land refused above wrote
     // nothing, so it cannot mask a live one.
-    let beat_note = lap_env::var(&cache.env(), lap_env::BEAT_NOTE).unwrap_or_default();
-    let stop_note = lap_env::var(&cache.env(), lap_env::STOP_NOTE).unwrap_or_default();
+    let beat_note = lap_env::var(&env, lap_env::BEAT_NOTE).unwrap_or_default();
+    let stop_note = lap_env::var(&env, lap_env::STOP_NOTE).unwrap_or_default();
     let mut run = Laps {
         root,
         url,
@@ -16821,7 +16822,8 @@ fn run_land_lap(
         let watch = disk_watcher(cache, root, prune_rules.as_ref()).map(|mut watch| {
             let (root, branch) = (root.to_path_buf(), branch.to_owned());
             watch.record = Some(Box::new(move |lines: &[String]| {
-                let _ = land::record_disk(cache.stores(), cache.files(), &root, &branch, lines);
+                let _ =
+                    land::record_disk(&env, cache.stores(), cache.files(), &root, &branch, lines);
             }));
             watch
         });
@@ -17231,7 +17233,13 @@ fn stop_held(
     let head = git::head_commit(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
     let line = hold.line(&head);
     writeln!(err, "land: held after verify ({head}): {line}")?;
-    land::record_line((cache.stores(), cache.files()), root, branch, &line)?;
+    land::record_line(
+        &cache.env(),
+        (cache.stores(), cache.files()),
+        root,
+        branch,
+        &line,
+    )?;
     Ok(code)
 }
 
@@ -17714,7 +17722,7 @@ fn retire_the_lap(
         cache,
         root,
         branch,
-        &land::carries(cache.files(), root, branch),
+        &land::carries(&cache.env(), cache.files(), root, branch),
     )?;
     abandon.green(&git::head_commit(&cache.env(), root)?)?;
     writeln!(
@@ -17800,7 +17808,7 @@ fn run_on_stop(
     // TAKEN HERE RATHER THAN AT EACH CALL SITE: clearing where the stop runs is
     // what keeps "this was run" and "this is still owed" from drifting apart.
     let own = pipeline.on_stop(last.take());
-    let open = land::carries(cache.files(), root, branch);
+    let open = land::carries(&cache.env(), cache.files(), root, branch);
     let repo = repo_or_placeholder(cache, root);
     let carried = carries_to_run(cache, fixture, root, branch, &repo, open, out)?;
     if own.is_empty() && carried.is_empty() {
@@ -17920,7 +17928,13 @@ fn carry_the_stop(
         verdict: seen,
         steps,
     };
-    land::record_line((cache.stores(), cache.files()), root, branch, &carry.line())?;
+    land::record_line(
+        &cache.env(),
+        (cache.stores(), cache.files()),
+        root,
+        branch,
+        &carry.line(),
+    )?;
     writeln!(
         out,
         "land: the stop this lap owes is carried in the lap record for the next stop"
@@ -17937,6 +17951,7 @@ fn spend_the_carries(
 ) -> Result<()> {
     for carry in carries {
         land::record_line(
+            &cache.env(),
             (cache.stores(), cache.files()),
             root,
             branch,
@@ -18183,6 +18198,7 @@ fn run_the_step(
     if let Some(phase) = land::phase_name(step) {
         let head = git::head_commit(&cache.env(), root).unwrap_or_default();
         let _ = land::record_line(
+            &fixture.env(),
             (stores, cache.files()),
             root,
             branch,
@@ -18534,7 +18550,7 @@ fn unwind_the_bet(
         // replace it. It is reported, and the next lap's own push re-attempts it
         // from a tree that no longer carries the range.
         if bet.pushed {
-            match land::push(cache.stores(), cache.files(), fixture, root, url, branch) {
+            match land::push_head(cache.stores(), cache.files(), fixture, root, url, branch) {
                 Ok(land::Pushed::Landed(head)) => writeln!(
                     out,
                     "land: the speculative range was pushed, so {branch} on the remote now reads {head} rather than another branch's commits"
@@ -19315,7 +19331,7 @@ fn run_land_push(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     report_push(
-        land::push(cache.stores(), cache.files(), fixture, root, url, branch)?,
+        land::push_head(cache.stores(), cache.files(), fixture, root, url, branch)?,
         branch,
         out,
     )
@@ -20185,7 +20201,7 @@ fn run_land_verify_seen(
 ) -> Result<(ExitCode, bool)> {
     let VerifyGate { root, branch, .. } = *gate;
     // THE TWO FACTS, read before this lap records its own verdict.
-    let last = land::last_verified(cache.files(), root, branch);
+    let last = land::last_verified(&cache.env(), cache.files(), root, branch);
     let receipt = land_verify_receipt(cache, root);
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(cache, &receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
@@ -20210,7 +20226,7 @@ fn run_land_verify_seen(
         let ledger = lap_counts::read_ledger(git_dir, *pid);
         // TARGETS FROM EVERY EARLIER ROW (plan G1), read before this lap's
         // rows are appended: 15 % under the fastest reuse and run ever seen.
-        let prior = land::branch_lap_lines(cache.files(), root, branch);
+        let prior = land::branch_lap_lines(&cache.env(), cache.files(), root, branch);
         let best = lap_counts::Best::of(prior.iter().map(String::as_str));
         let mut rows: Vec<String> = ledger
             .iter()
@@ -20239,7 +20255,13 @@ fn run_land_verify_seen(
         for row in &rows {
             let _ = writeln!(out, "{row}");
         }
-        let _ = land::record_lines((cache.stores(), cache.files()), root, branch, &rows);
+        let _ = land::record_lines(
+            &cache.env(),
+            (cache.stores(), cache.files()),
+            root,
+            branch,
+            &rows,
+        );
     }
     result
 }
@@ -20256,7 +20278,7 @@ fn lap_published(
     scenario: land::Scenario,
 ) -> Vec<(String, String)> {
     let files = cache.files();
-    let prior = land::branch_lap_lines(files, root, branch);
+    let prior = land::branch_lap_lines(&cache.env(), files, root, branch);
     let rates = lap_counts::Best::of(prior.iter().map(String::as_str)).rates();
     let mut published = vec![
         (
@@ -20437,6 +20459,7 @@ fn run_land_verify_gate(
     if let Some((engine, used)) = lap_engine(cache, root) {
         let digest = engine::digest(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
         land::record_line(
+            &cache.env(),
             (cache.stores(), cache.files()),
             root,
             branch,
@@ -20504,7 +20527,7 @@ fn run_land_verify_gate(
     )?;
     // THE GATE'S LOG AS A POINTER (CLOUD-2223): its bytes are stored, never
     // streamed, and this is the one line that names where.
-    let log = land::verify_log(cache.files(), root, branch, verified.sha());
+    let log = land::verify_log(&cache.env(), cache.files(), root, branch, verified.sha());
     let gate_streams: Option<Vec<capture::Capture>> = log
         .iter()
         .map(|text| {
@@ -21363,7 +21386,7 @@ fn spend_the_matrix(
     // a head no gate passed would spend a matrix on unverified work and let it
     // land on CI alone. A different head laps, and the next lap verifies it.
     if !gate_passed(
-        land::last_verified(cache.files(), root, branch).as_deref(),
+        land::last_verified(&cache.env(), cache.files(), root, branch).as_deref(),
         &head,
     ) {
         writeln!(
@@ -21795,12 +21818,13 @@ fn run_land_wait(
     fresh_ready: bool,
     (out, err): (&mut dyn Write, &mut dyn Write),
 ) -> Result<(ExitCode, Option<land::TapVerdict>, Option<String>)> {
-    let Ok(sha) = git::head_commit(&cache.env(), root) else {
+    let env = cache.env();
+    let Ok(sha) = git::head_commit(&env, root) else {
         writeln!(err, "::error:: land: cannot read this clone's HEAD")?;
         return Ok((ExitCode::Internal, None, None));
     };
     crate::recorder::record_wait_entry(
-        &cache.env(),
+        &env,
         cache.stores(),
         cache.files(),
         root,
@@ -21823,7 +21847,7 @@ fn run_land_wait(
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
     // settled a bet against an unrelated branch's tracking ref.
-    let tracking = crate::lease::tracking_ref(&cache.env(), reference);
+    let tracking = crate::lease::tracking_ref(&env, reference);
     // NO BASE IS A REFUSAL, NOT A SILENT BLOCK, and this is `main-watch.bats`'s
     // last case conserved. `Poll::moved` reads an empty base as *nothing to
     // compare against* and answers `None` for every reading — correct there, and
@@ -21831,10 +21855,7 @@ fn run_land_wait(
     // out its whole ask count on a base that moved under it on the first second.
     // Could-not-look about this CLONE, so `Internal`, and `land::progress` laps
     // on it — the next lap re-fetches, which is the one thing that fixes it.
-    let Some(base) = git::resolve_ref(&cache.env(), root, &tracking)
-        .ok()
-        .flatten()
-    else {
+    let Some(base) = git::resolve_ref(&env, root, &tracking).ok().flatten() else {
         writeln!(
             err,
             "::error:: land wait: {tracking} will not resolve, so this wait has no base to judge staleness against and would race with one arm"
@@ -21920,15 +21941,19 @@ fn run_land_wait(
             ExitCode::Internal,
         ),
     };
-    land::record_wait(cache.stores(), cache.files(), root, branch, &answers)?;
+    land::record_wait(&env, cache.stores(), cache.files(), root, branch, &answers)?;
     // THE RED HEAD'S DEBT, recorded for `red-head` to read at the next push
     // (CLOUD-2270): which failed checks a push over this head owes a read, and
     // which the stop abandoned still running. A green head owes nothing, so its
     // record goes. A write that fails is said and never changes the verdict:
     // the wait's answer is about the work, the record is about the clone.
     let kept = match &waited {
-        land::Waited::Red { .. } => land::record_red_head(cache.files(), root, branch, &sha, &red),
-        land::Waited::Green { .. } => land::clear_red_head(cache.files(), root, branch).map(|_| ()),
+        land::Waited::Red { .. } => {
+            land::record_red_head(&env, cache.files(), root, branch, &sha, &red)
+        }
+        land::Waited::Green { .. } => {
+            land::clear_red_head(&env, cache.files(), root, branch).map(|_| ())
+        }
         _ => Ok(()),
     };
     if let Err(problem) = kept {
@@ -26660,6 +26685,7 @@ fn pinned_for(
 /// narrowing and asked only before a call: a repository with no mediated
 /// module opens nothing, and a completed call has no push left to gate.
 fn red_head_for(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -26670,7 +26696,7 @@ fn red_head_for(
         && policy.reads_pinned(envelope)
         && hook::pushes_git(files, envelope)
     {
-        land::red_head_fact(files, hook_authority_root())
+        land::red_head_fact(env, files, hook_authority_root())
     } else {
         facts::Look::CouldNotLook
     }
@@ -27178,7 +27204,7 @@ fn call_facts(
         dispatch_archive: dispatch_archive_for(cache, cache.files(), envelope),
         row_rulings: row_rulings_for(cache, cache.files(), envelope),
         pinned: pinned_for(&cache.env(), policy, envelope),
-        red_head: red_head_for(cache.files(), policy, envelope),
+        red_head: red_head_for(&cache.env(), cache.files(), policy, envelope),
         commit_subject: commit_subject_for(files, policy, envelope),
         pathspec_status: pathspec_status_for(&cache.env(), policy, envelope),
         shell_introduced: hook::shell_introduced_for(

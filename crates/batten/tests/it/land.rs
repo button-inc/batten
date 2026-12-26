@@ -197,6 +197,7 @@ fn a_conflicted_lap_is_refused_and_a_clean_one_is_not() {
     let branch = branch_of(&repo);
 
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -224,6 +225,7 @@ fn a_conflicted_lap_is_refused_and_a_clean_one_is_not() {
     // of appending would pass this; so would a module reading the whole list, and
     // that one would fail it.
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -459,6 +461,7 @@ fn an_already_current_lap_is_clean() {
     let repo = repo("land-current");
     let branch = branch_of(&repo);
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -488,6 +491,7 @@ fn a_lap_that_read_both_answers_is_refused_and_one_answer_is_not() {
     let branch = branch_of(&repo);
 
     land::record_wait(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -524,6 +528,7 @@ fn a_lap_whose_loser_was_voided_is_clean() {
     let branch = branch_of(&repo);
 
     land::record_wait(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -564,6 +569,7 @@ fn a_conflict_with_no_path_still_refuses() {
     let repo = repo("land-conflicted-pathless");
     let branch = branch_of(&repo);
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -2129,11 +2135,25 @@ fn a_sibling_commit_on_the_branch_is_never_admitted() {
     reset_to(&repo, &base);
     let head = commit_on(&repo, "ours");
     assert!(
-        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &sibling, &head),
+        !land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &sibling,
+            &head
+        ),
         "a sibling's commit must not be overwritten"
     );
     assert!(
-        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &base, &head),
+        land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &base,
+            &head
+        ),
         "a remote this head descends from is a fast-forward"
     );
 }
@@ -2159,7 +2179,14 @@ fn a_hand_pushed_head_replayed_onto_trunk_is_admitted() {
     change_on(&repo, "trunk.txt", "someone else's\n", "trunk moved");
     let after = change_on(&repo, "ours.txt", "the fix\n", "ours, replayed");
     assert!(
-        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &pushed, &after),
+        land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &pushed,
+            &after
+        ),
         "every commit on the remote is a change the head already carries"
     );
 }
@@ -2177,11 +2204,19 @@ fn an_empty_sibling_commit_is_never_admitted_by_patch_identity() {
     reset_to(&repo, &base);
     let head = change_on(&repo, "ours.txt", "ours\n", "ours");
     assert!(
-        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &empty, &head),
+        !land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &empty,
+            &head
+        ),
         "an empty commit proves nothing about what it carried"
     );
     assert!(
-        !land::admitted(
+        !land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten::fsio::files::Disk,
             &repo,
             &branch,
@@ -2202,10 +2237,18 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
     reset_to(&repo, &base);
     let after = commit_on(&repo, "ours, replayed");
     assert!(
-        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &before, &after),
+        !land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &before,
+            &after
+        ),
         "with no replay on record the old head is unseen work"
     );
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -2217,7 +2260,8 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
         },
     )
     .expect("record the replay");
-    assert!(land::admitted(
+    assert!(land::head_admitted(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten::fsio::files::Disk,
         &repo,
         &branch,
@@ -2243,6 +2287,7 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
     let after = commit_on(&repo, "ours, replayed twice");
     for (head, from) in [(&middle, &pushed), (&after, &middle)] {
         land::record(
+            &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
             &repo,
@@ -2256,11 +2301,25 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
         .expect("record the replay");
     }
     assert!(
-        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &pushed, &after),
+        land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &pushed,
+            &after
+        ),
         "the first replay's pre-rebase head is this clone's own work"
     );
     assert!(
-        !land::admitted(&batten::fsio::files::Disk, &repo, &branch, &sibling, &after),
+        !land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &sibling,
+            &after
+        ),
         "following the chain admits nothing it does not reach"
     );
 }
@@ -2281,6 +2340,7 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     let claim = receipts.join(format!("claim.{}", branch.replace('/', "-")));
     std::fs::write(&claim, "CLOUD-1\n").expect("write the first claim");
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -2294,7 +2354,14 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     .expect("record the replay");
     std::fs::write(&claim, "CLOUD-1 CLOUD-2\n").expect("write the re-minted claim");
     assert!(
-        land::admitted(&batten::fsio::files::Disk, &repo, &branch, &before, &after),
+        land::head_admitted(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &batten::fsio::files::Disk,
+            &repo,
+            &branch,
+            &before,
+            &after
+        ),
         "a re-claim hides the replay from the lap, never from the lease"
     );
 }
@@ -2311,6 +2378,7 @@ fn an_unpushed_commit_on_top_still_lands() {
     reset_to(&repo, &base);
     let after = commit_on(&repo, "ours, replayed");
     land::record(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::files::Disk,
         &repo,
@@ -2322,7 +2390,8 @@ fn an_unpushed_commit_on_top_still_lands() {
         },
     )
     .expect("record the replay");
-    assert!(land::admitted(
+    assert!(land::head_admitted(
+        &batten_ambient::host::current().unwrap_or_default(),
         &batten::fsio::files::Disk,
         &repo,
         &branch,

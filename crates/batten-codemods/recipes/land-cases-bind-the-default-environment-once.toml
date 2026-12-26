@@ -1,0 +1,51 @@
+requires = "^1.22"
+summary = "Two land cases handing the default environment to many readers bind it once (CLOUD-2904 AU30): `let env = HostEnv::default();` at their entry, each call handed `&env`, under clippy's line limit"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::resolve_ref",
+    "crate::gitwrite::reset_hard",
+    "super::head_admitted",
+    "super::record_disk",
+    "super::verify_log",
+    "super::clear_red_head",
+    "super::read_red_head",
+    "super::record_red_head",
+    "super::red_head_path",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&env", within = [
+    "a_remote_is_admitted_only_by_this_clone_s_own_record_of_it",
+    "a_red_head_record_is_written_read_and_cleared_at_one_path",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_remote_is_admitted_only_by_this_clone_s_own_record_of_it",
+    "a_red_head_record_is_written_read_and_cleared_at_one_path",
+  ], statement = "let env = batten_ambient::host::HostEnv::default();" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_red_head_record_is_written_read_and_cleared_at_one_path() {
+    let note = "super::read_red_head(&batten_ambient::host::current().unwrap_or_default(), &files)";
+    assert!(super::read_red_head(&batten_ambient::host::current().unwrap_or_default(), &files).is_none());
+}
+#[test]
+fn another_case() {
+    assert!(super::read_red_head(&batten_ambient::host::current().unwrap_or_default(), &files).is_none());
+}
+"""
+after = """
+#[test]
+fn a_red_head_record_is_written_read_and_cleared_at_one_path() {
+    let env = batten_ambient::host::HostEnv::default();
+    let note = "super::read_red_head(&batten_ambient::host::current().unwrap_or_default(), &files)";
+    assert!(super::read_red_head(&env, &files).is_none());
+}
+#[test]
+fn another_case() {
+    assert!(super::read_red_head(&batten_ambient::host::current().unwrap_or_default(), &files).is_none());
+}
+"""
