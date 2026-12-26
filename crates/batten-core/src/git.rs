@@ -14216,8 +14216,14 @@ mod store_root_tests {
         let (top, head) = seeded("store-root-lap");
         let common = top.join(".git");
         let lap = top.with_extension("lap");
-        crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
-            .unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &lap,
+            &head,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         let marker = Marker {
             state: "running".to_owned(),
             commit: head,
@@ -14246,8 +14252,14 @@ mod store_root_tests {
         let (top, head) = seeded("store-root-other");
         let common = top.join(".git");
         let other = top.with_extension("other");
-        crate::gitwrite::link_detached(&common, &other, &head, "other")
-            .unwrap_or_else(|err| panic!("{err}"));
+        crate::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &other,
+            &head,
+            "other",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             store_git_dir(&batten_ambient::host::HostEnv::default(), &other)
                 .unwrap_or_else(|err| panic!("{err}")),

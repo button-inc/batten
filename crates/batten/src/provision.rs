@@ -3532,7 +3532,13 @@ mod tests {
         crate::gitwrite::commit_paths(&main, &[String::from("README.md")], "base").unwrap();
         // The main checkout's authority will not load at all: an unknown key.
         fs::write(main.join("batten.toml"), "version = 1\nnot_a_key = true\n").unwrap();
-        let linked = crate::gitwrite::link_worktree(&main.join(".git"), &main, "own").unwrap();
+        let linked = crate::gitwrite::link_worktree(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &main.join(".git"),
+            &main,
+            "own",
+        )
+        .unwrap();
         fs::write(
             linked.join("batten.toml"),
             "version = 1\n\n[credential]\nprobe_url = \"https://probe.invalid/\"\n",

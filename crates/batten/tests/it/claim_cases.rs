@@ -1197,7 +1197,13 @@ mod claim {
         )
         .unwrap()
         .unwrap();
-        batten::gitwrite::set_ref(&dir, "refs/heads/feature/live", &head).unwrap();
+        batten::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/heads/feature/live",
+            &head,
+        )
+        .unwrap();
         std::fs::write(
             dir.join(".git/batten-receipts/claim.feature-live"),
             "CLOUD-1\nready-lint pass\nclaimed-at 2026-08-01T00:00:00Z\nbase -\nbranch feature/live\n",
@@ -1241,7 +1247,13 @@ mod claim {
         )
         .unwrap()
         .unwrap();
-        batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
+        batten::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/remotes/origin/main",
+            &head,
+        )
+        .unwrap();
         let base = batten::claim_base(&cache, &dir, &dir, "claim check", &overrides).unwrap();
         assert_eq!(base, head);
         std::fs::remove_dir_all(&dir).unwrap();

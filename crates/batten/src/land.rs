@@ -178,10 +178,19 @@ pub(crate) fn advance(
     // had the commit, which is the common case on a quiet base. Writing an empty
     // slice is a no-op and the ref still has to move, so there is no early
     // return here.
-    gitwrite::write_objects(root, &fetched.objects)
-        .with_context(|| format!("land: write the objects {reference} brought"))?;
-    gitwrite::set_ref(root, tracking, &fetched.head)
-        .with_context(|| format!("land: move {tracking} to the fetched head"))?;
+    gitwrite::write_objects(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        &fetched.objects,
+    )
+    .with_context(|| format!("land: write the objects {reference} brought"))?;
+    gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        tracking,
+        &fetched.head,
+    )
+    .with_context(|| format!("land: move {tracking} to the fetched head"))?;
     prune(cache, root, &fetched.advertised);
     Ok(fetched.head)
 }
@@ -217,13 +226,23 @@ pub enum Linearity {
 // this function's mutants.
 #[must_use]
 pub fn linearity(root: &Path, tip: &str, head: &str, requires_line: bool) -> Linearity {
-    if !gitwrite::carries(root, tip, head) {
+    if !gitwrite::carries(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        tip,
+        head,
+    ) {
         return Linearity::Behind;
     }
     if !requires_line {
         return Linearity::Linear;
     }
-    match gitwrite::merges_in(root, tip, head) {
+    match gitwrite::merges_in(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        tip,
+        head,
+    ) {
         None => Linearity::Unwalkable,
         Some(merges) if !merges.is_empty() => Linearity::Woven(merges),
         Some(_) => Linearity::Linear,
@@ -284,6 +303,7 @@ pub fn record_landed_trunk(
         return Ok(false);
     };
     gitwrite::set_ref(
+        &cache.env(),
         root,
         &crate::lease::tracking_ref(&cache.env(), reference),
         &head,
@@ -317,7 +337,7 @@ fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) 
         advertised,
         &crate::lease::tracking_prefix(&cache.env()),
     ) {
-        let _ = gitwrite::delete_ref(root, &reference);
+        let _ = gitwrite::delete_ref(&cache.env(), root, &reference);
     }
 }
 
@@ -430,9 +450,21 @@ pub fn replay_onto(
         format!("refs/heads/{branch}")
     };
     let outcome = if detached {
-        gitwrite::replay_detached(root, "HEAD", tracking, tracking)
+        gitwrite::replay_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            "HEAD",
+            tracking,
+            tracking,
+        )
     } else {
-        gitwrite::rebase_resolving(root, &reference, tracking, resolutions)
+        gitwrite::rebase_resolving(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            &reference,
+            tracking,
+            resolutions,
+        )
     }
     .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
     let replayed = match outcome {
@@ -535,6 +567,7 @@ pub fn regenerate(
     }
     let paths: Vec<String> = generated.iter().map(|(path, _)| path.clone()).collect();
     gitwrite::commit_regenerated(
+        &batten_ambient::host::current().unwrap_or_default(),
         root,
         reference,
         &paths,
@@ -593,6 +626,7 @@ pub fn replay_onto_proposing(
             .join("batten-propose");
     let from = pre_replay_head(root, branch);
     let (outcome, candidates) = gitwrite::rebase_proposing(
+        &batten_ambient::host::current().unwrap_or_default(),
         root,
         &format!("refs/heads/{branch}"),
         tracking,
@@ -2263,6 +2297,7 @@ pub fn catch_up(
         return replay_onto(cache, root, tracking, branch, &[]);
     };
     let outcome = gitwrite::graft(
+        &batten_ambient::host::current().unwrap_or_default(),
         root,
         tracking,
         &format!("refs/heads/{branch}"),
@@ -5331,7 +5366,7 @@ pub fn retire_branch(
     // nothing and reported `Retired.tracking` false, or deleted a ref under
     // another remote entirely.
     let tracking = crate::lease::tracking_ref(&cache.env(), &reference);
-    let tracking_gone = crate::gitwrite::delete_ref(root, &tracking).is_ok();
+    let tracking_gone = crate::gitwrite::delete_ref(&cache.env(), root, &tracking).is_ok();
 
     // THE SLUG IS THE STORE'S OWN SPELLING, not a second one. Every writer under
     // `.git/batten-receipts` keys a branch as `branch.replace('/', "-")`, so a
@@ -7078,7 +7113,13 @@ mod forge_tests {
         )
         .unwrap();
         for name in tracking {
-            crate::gitwrite::set_ref(&dir, &format!("refs/remotes/origin/{name}"), &head).unwrap();
+            crate::gitwrite::set_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &dir,
+                &format!("refs/remotes/origin/{name}"),
+                &head,
+            )
+            .unwrap();
         }
         (dir, head)
     }
@@ -8625,11 +8666,23 @@ mod tests {
         // DIVERGED, NOT BEHIND (CLOUD-2971): a record admits a remote this
         // clone saw only when the head is not an ancestor of it; a rewind is
         // refused by every record, which the case below pins.
-        crate::gitwrite::reset_hard(&root, "refs/heads/main", &base).unwrap();
+        crate::gitwrite::reset_hard(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            "refs/heads/main",
+            &base,
+        )
+        .unwrap();
         std::fs::write(root.join("ours.txt"), "ours\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("ours.txt")], "ours").unwrap();
         let head = tip();
-        crate::gitwrite::reset_hard(&root, "refs/heads/main", &remote).unwrap();
+        crate::gitwrite::reset_hard(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            "refs/heads/main",
+            &remote,
+        )
+        .unwrap();
         let made = std::cell::Cell::new(0);
         let admitted = |lines: &[String]| {
             made.set(made.get() + 1);

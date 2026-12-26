@@ -440,7 +440,12 @@ pub fn settle(bet: &Bet, main_now: Option<&str>, base_on_main: bool, live: Live)
 /// place to get ancestry wrong; delegating buys none.
 #[must_use]
 pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
-    crate::gitwrite::carries(dir, candidate, tip)
+    crate::gitwrite::carries(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        candidate,
+        tip,
+    )
 }
 
 /// Make a terminating signal unwind the bet just placed (CLOUD-1747).
@@ -494,13 +499,31 @@ pub fn arm(root: &Path, branch: &str, undo: &str, bet_head: &str) {
         if !untouched {
             return;
         }
-        match crate::gitwrite::reset_hard(&at, &full, &unwind_to) {
+        match crate::gitwrite::reset_hard(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &at,
+            &full,
+            &unwind_to,
+        ) {
             Ok(_) => {
-                let _ = crate::gitwrite::delete_ref(&at, BASE_REF);
-                let _ = crate::gitwrite::delete_ref(&at, LIVE_REF);
+                let _ = crate::gitwrite::delete_ref(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &at,
+                    BASE_REF,
+                );
+                let _ = crate::gitwrite::delete_ref(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &at,
+                    LIVE_REF,
+                );
             }
             Err(_) => {
-                let _ = crate::gitwrite::set_ref(&at, &full, &left);
+                let _ = crate::gitwrite::set_ref(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    &at,
+                    &full,
+                    &left,
+                );
             }
         }
     });

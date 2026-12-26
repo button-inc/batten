@@ -3418,7 +3418,14 @@ mod tests {
             crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
                 .expect("git dir");
         let lap = top.with_extension("lap");
-        crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0").expect("link");
+        crate::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &lap,
+            &head,
+            "batten-lap-0",
+        )
+        .expect("link");
         let receipts = common.join("batten-receipts");
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), minted(Some(&head))).expect("mint");

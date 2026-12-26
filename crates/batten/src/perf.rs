@@ -1940,8 +1940,12 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
         );
     }
     let commit = out.join("commit-repo");
-    crate::gitwrite::clone_shared(repo, &commit)
-        .context("perf: could not clone the commit fixture")?;
+    crate::gitwrite::clone_shared(
+        &batten_ambient::host::current().unwrap_or_default(),
+        repo,
+        &commit,
+    )
+    .context("perf: could not clone the commit fixture")?;
     let line = [
         (COMMIT_SOURCE, "// perf: one staged line\n"),
         ("batten.toml", "# perf: one staged line\n"),
@@ -1960,8 +1964,12 @@ fn stage_commit(repo: &Path, out: &Path, toml: &str) -> Result<PathBuf> {
         crate::durable::replace(&at, body)
             .with_context(|| format!("perf: could not edit {path}"))?;
     }
-    crate::gitwrite::stage_paths(&commit, &line.map(|(path, _)| path.to_owned()))
-        .context("perf: could not stage the commit fixture's change")?;
+    crate::gitwrite::stage_paths(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &commit,
+        &line.map(|(path, _)| path.to_owned()),
+    )
+    .context("perf: could not stage the commit fixture's change")?;
     let config = commit.join(".git/config");
     let mut text = crate::fsio::stream::source_text(&config).unwrap_or_default();
     text.push_str("[user]\n\tname = perf\n\temail = ");

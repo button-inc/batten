@@ -69,12 +69,15 @@ use crate::lease::Object;
 /// write is an error rather than a skip**: an object that did not land is one a
 /// later read will not find, and discovering that at the read is discovering it
 /// far from the cause.
-pub fn write_objects(dir: &Path, objects: &[Object]) -> Result<usize> {
+pub fn write_objects(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    objects: &[Object],
+) -> Result<usize> {
     if objects.is_empty() {
         return Ok(0);
     }
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let repo = crate::git::open_for_write(env, dir)?;
     let mut written = 0;
     for object in objects {
         let id = gix::ObjectId::from_hex(object.id.as_bytes())
@@ -119,9 +122,13 @@ pub fn write_objects(dir: &Path, objects: &[Object]) -> Result<usize> {
 ///
 /// A repository that will not open, an id that will not parse, or a ref the
 /// backend refuses to move.
-pub fn set_ref(dir: &Path, reference: &str, id: &str) -> Result<()> {
-    let mut repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+pub fn set_ref(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    reference: &str,
+    id: &str,
+) -> Result<()> {
+    let mut repo = crate::git::open_for_write(env, dir)?;
     with_fallback_committer(&mut repo);
     let target = gix::ObjectId::from_hex(id.as_bytes())
         .map_err(|err| anyhow::anyhow!("gitwrite: {id} is not an object id: {err}"))?;
@@ -181,11 +188,16 @@ fn with_fallback_committer(repo: &mut gix::Repository) {
 ///
 /// A repository that will not open, an id or name that will not parse, or a
 /// backend that refuses an edit the comparison admitted.
-pub fn compare_and_swap_ref(dir: &Path, reference: &str, old: &str, new: &str) -> Result<bool> {
+pub fn compare_and_swap_ref(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    reference: &str,
+    old: &str,
+    new: &str,
+) -> Result<bool> {
     use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
     let zero = crate::lease::ZERO;
-    let mut repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let mut repo = crate::git::open_for_write(env, dir)?;
     with_fallback_committer(&mut repo);
     let parse = |id: &str| {
         gix::ObjectId::from_hex(id.as_bytes())
@@ -300,9 +312,8 @@ pub enum Rebase {
 ///
 /// A repository that will not open, a name that will not parse, or a backend
 /// that refuses the edit.
-pub fn delete_ref(dir: &Path, reference: &str) -> Result<()> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+pub fn delete_ref(env: &batten_ambient::host::HostEnv, dir: &Path, reference: &str) -> Result<()> {
+    let repo = crate::git::open_for_write(env, dir)?;
     let name: gix::refs::FullName = reference
         .try_into()
         .map_err(|err| anyhow::anyhow!("gitwrite: {reference} is not a ref name: {err}"))?;
@@ -343,9 +354,8 @@ pub fn delete_ref(dir: &Path, reference: &str) -> Result<()> {
 /// # Errors
 ///
 /// A repository that will not open, or a backend that refuses the edit.
-pub fn attach_detached(dir: &Path) -> Result<Option<String>> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+pub fn attach_detached(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Option<String>> {
+    let repo = crate::git::open_for_write(env, dir)?;
     let Ok(head) = repo.head() else {
         return Ok(None);
     };
@@ -468,10 +478,13 @@ pub fn attach_detached(dir: &Path) -> Result<Option<String>> {
 ///
 /// A READ, so it opens fresh without spending the hook call's memo (CLOUD-2526).
 #[must_use]
-pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
-    let Ok(repo) =
-        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), dir)
-    else {
+pub fn carries(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    candidate: &str,
+    tip: &str,
+) -> bool {
+    let Ok(repo) = crate::git::open_fresh(env, dir) else {
         return false;
     };
     let resolve = |rev: &str| repo.rev_parse_single(rev).ok().map(gix::Id::detach);
@@ -491,9 +504,13 @@ pub fn carries(dir: &Path, candidate: &str, tip: &str) -> bool {
 ///
 /// A READ, so it opens fresh without spending the hook call's memo (CLOUD-2526).
 #[must_use]
-pub fn merges_in(dir: &Path, base: &str, tip: &str) -> Option<Vec<String>> {
-    let repo =
-        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), dir).ok()?;
+pub fn merges_in(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    base: &str,
+    tip: &str,
+) -> Option<Vec<String>> {
+    let repo = crate::git::open_fresh(env, dir).ok()?;
     let resolve = |rev: &str| repo.rev_parse_single(rev).ok().map(gix::Id::detach);
     let (base, tip) = (resolve(base)?, resolve(tip)?);
     let walk = repo.rev_walk([tip]).with_hidden([base]).all().ok()?;
@@ -535,10 +552,15 @@ pub fn merges_in(dir: &Path, base: &str, tip: &str) -> Option<Vec<String>> {
 /// A repository that will not open, a ref or rev that will not resolve, a merge
 /// the engine cannot compute, or a worktree write that fails. A CONFLICT is not
 /// an error — it is [`Rebase::Conflicted`].
-pub fn rebase(dir: &Path, branch: &str, onto: &str) -> Result<Rebase> {
+pub fn rebase(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    branch: &str,
+    onto: &str,
+) -> Result<Rebase> {
     // The range and the graft point are the same rev, which is what an ordinary
     // rebase means: replay everything this branch has that `onto` does not.
-    replay_onto(dir, branch, onto, onto)
+    replay_onto(env, dir, branch, onto, onto)
 }
 
 /// [`rebase`], with the conflict at named paths taken from the WORKTREE.
@@ -624,13 +646,22 @@ pub fn rebase(dir: &Path, branch: &str, onto: &str) -> Result<Rebase> {
 /// is a usage error rather than a conflict, because the caller asserted a
 /// resolution exists there.
 pub fn rebase_resolving(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     branch: &str,
     onto: &str,
     resolutions: &[String],
 ) -> Result<Rebase> {
-    replay_range(dir, branch, branch, (onto, onto), resolutions, None, true)
-        .map(|(rebase, _)| rebase)
+    replay_range(
+        (env, dir),
+        branch,
+        branch,
+        (onto, onto),
+        resolutions,
+        None,
+        true,
+    )
+    .map(|(rebase, _)| rebase)
 }
 
 /// One conflicted path's candidate, if a shape covered every region of it
@@ -662,6 +693,7 @@ pub struct Candidate {
 ///
 /// As [`rebase_resolving`], plus a candidate that cannot be written under `into`.
 pub fn rebase_proposing(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     branch: &str,
     onto: &str,
@@ -669,7 +701,7 @@ pub fn rebase_proposing(
     into: &Path,
 ) -> Result<(Rebase, Vec<Candidate>)> {
     replay_range(
-        dir,
+        (env, dir),
         branch,
         branch,
         (onto, onto),
@@ -696,8 +728,23 @@ pub fn rebase_proposing(
 /// # Errors
 ///
 /// As [`rebase`].
-pub fn replay_onto(dir: &Path, branch: &str, upstream: &str, onto: &str) -> Result<Rebase> {
-    replay_range(dir, branch, branch, (upstream, onto), &[], None, false).map(|(rebase, _)| rebase)
+pub fn replay_onto(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    branch: &str,
+    upstream: &str,
+    onto: &str,
+) -> Result<Rebase> {
+    replay_range(
+        (env, dir),
+        branch,
+        branch,
+        (upstream, onto),
+        &[],
+        None,
+        false,
+    )
+    .map(|(rebase, _)| rebase)
 }
 
 /// Replay `upstream..tip` onto `onto` in the linked worktree `dir`, moving only
@@ -713,9 +760,15 @@ pub fn replay_onto(dir: &Path, branch: &str, upstream: &str, onto: &str) -> Resu
 /// # Errors
 ///
 /// As [`rebase`].
-pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Result<Rebase> {
+pub fn replay_detached(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    tip: &str,
+    upstream: &str,
+    onto: &str,
+) -> Result<Rebase> {
     replay_range(
-        dir,
+        (env, dir),
         tip,
         "HEAD",
         (upstream, onto),
@@ -737,8 +790,16 @@ pub fn replay_detached(dir: &Path, tip: &str, upstream: &str, onto: &str) -> Res
 /// # Errors
 ///
 /// As [`rebase`].
-pub fn graft(dir: &Path, tip: &str, target: &str, upstream: &str, onto: &str) -> Result<Rebase> {
-    replay_range(dir, tip, target, (upstream, onto), &[], None, false).map(|(rebase, _)| rebase)
+pub fn graft(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    tip: &str,
+    target: &str,
+    upstream: &str,
+    onto: &str,
+) -> Result<Rebase> {
+    replay_range((env, dir), tip, target, (upstream, onto), &[], None, false)
+        .map(|(rebase, _)| rebase)
 }
 
 /// `bound..tip`, newest first, and the merge commits among it.
@@ -778,7 +839,7 @@ fn walk_range(
 /// second replay to keep in step. `range` is `(upstream, onto)`: the bound the
 /// walk hides and the base the replay grafts onto.
 fn replay_range(
-    dir: &Path,
+    (env, dir): (&batten_ambient::host::HostEnv, &Path),
     branch: &str,
     target: &str,
     (upstream, onto): (&str, &str),
@@ -786,8 +847,7 @@ fn replay_range(
     propose_into: Option<&Path>,
     merge_ok: bool,
 ) -> Result<(Rebase, Vec<Candidate>)> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let repo = crate::git::open_for_write(env, dir)?;
     let resolve = |rev: &str| {
         repo.rev_parse_single(rev)
             .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
@@ -899,7 +959,7 @@ fn replay_range(
     // A range that will not read is an EMPTY set, never a refusal: could-not-look
     // here means replay everything, which is the behaviour that existed before
     // and can only conflict, never silently drop work.
-    let already = drop_set(dir, branch, upstream, onto, bound != base);
+    let already = drop_set(env, dir, branch, upstream, onto, bound != base);
 
     let mut cursor = base;
     let mut replayed = 0usize;
@@ -984,7 +1044,8 @@ fn replay_range(
     } else {
         resolve(target)?
     };
-    finish(dir, &repo, target, checked_out, cursor, replayed).map(|rebase| (rebase, Vec::new()))
+    finish(env, dir, &repo, target, checked_out, cursor, replayed)
+        .map(|rebase| (rebase, Vec::new()))
 }
 
 /// Move `branch` to the replayed head and make the worktree match.
@@ -993,6 +1054,7 @@ fn replay_range(
 /// contributes no commit to the new head, and reporting the range's length
 /// would claim a head carries commits it does not.
 fn finish(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     repo: &gix::Repository,
     branch: &str,
@@ -1001,7 +1063,7 @@ fn finish(
     replayed: usize,
 ) -> Result<Rebase> {
     let now = cursor.to_hex().to_string();
-    set_ref(dir, branch, &now)?;
+    set_ref(env, dir, branch, &now)?;
     update_worktree(repo, tip, cursor)?;
     Ok(Rebase::Replayed {
         head: now,
@@ -1026,9 +1088,13 @@ fn finish(
 ///
 /// A repository that will not open, a rev that will not resolve, or a worktree
 /// write that fails.
-pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+pub fn reset_hard(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    branch: &str,
+    to: &str,
+) -> Result<String> {
+    let repo = crate::git::open_for_write(env, dir)?;
     let resolve = |rev: &str| {
         repo.rev_parse_single(rev)
             .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
@@ -1037,7 +1103,7 @@ pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
     let was = resolve(branch)?;
     let now = resolve(to)?;
     let id = now.to_hex().to_string();
-    set_ref(dir, branch, &id)?;
+    set_ref(env, dir, branch, &id)?;
     update_worktree(&repo, was, now)?;
     Ok(id)
 }
@@ -1055,8 +1121,14 @@ pub fn reset_hard(dir: &Path, branch: &str, to: &str) -> Result<String> {
 ///
 /// A repository that will not open, a rev that will not resolve, or a write
 /// that fails.
-pub fn follow_branch(dir: &Path, branch: &str, was: &str, to: &str) -> Result<bool> {
-    if crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), dir)
+pub fn follow_branch(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    branch: &str,
+    was: &str,
+    to: &str,
+) -> Result<bool> {
+    if crate::git::current_branch(env, dir)
         .ok()
         .flatten()
         .as_deref()
@@ -1065,19 +1137,13 @@ pub fn follow_branch(dir: &Path, branch: &str, was: &str, to: &str) -> Result<bo
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
-    let Some(now) = crate::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-        &reference,
-    )?
-    else {
+    let Some(now) = crate::git::resolve_ref(env, dir, &reference)? else {
         return Ok(false);
     };
-    if (now != was && now != to) || !carries(dir, was, to) {
+    if (now != was && now != to) || !carries(env, dir, was, to) {
         return Ok(false);
     }
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let repo = crate::git::open_for_write(env, dir)?;
     let resolve = |rev: &str| {
         repo.rev_parse_single(rev)
             .map_err(|err| anyhow::anyhow!("gitwrite: {rev} will not resolve: {err}"))
@@ -1092,7 +1158,7 @@ pub fn follow_branch(dir: &Path, branch: &str, was: &str, to: &str) -> Result<bo
     if !unedited_since(&repo, from, into)? {
         return Ok(false);
     }
-    set_ref(dir, &reference, &into.to_hex().to_string())?;
+    set_ref(env, dir, &reference, &into.to_hex().to_string())?;
     update_worktree(&repo, from, into)?;
     Ok(true)
 }
@@ -1753,7 +1819,12 @@ fn checkout_between(
 ///
 /// A `name` that is empty, absolute or carries a `..` segment; a target that
 /// exists; or any step that will not complete, named in the message.
-pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path::PathBuf> {
+pub fn link_worktree(
+    env: &batten_ambient::host::HostEnv,
+    common: &Path,
+    top: &Path,
+    name: &str,
+) -> Result<std::path::PathBuf> {
     if name.is_empty() || name.starts_with('/') || name.split('/').any(|segment| segment == "..") {
         return Err(anyhow::anyhow!(
             "worktree name {name:?} is not a relative name"
@@ -1766,8 +1837,7 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
     if dir.exists() || admin.exists() {
         return Err(anyhow::anyhow!("worktree {name} exists"));
     }
-    let mut main =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), top)?;
+    let mut main = crate::git::open_for_write(env, top)?;
     let head = main
         .head_id()
         .map_err(|err| anyhow::anyhow!("worktree: HEAD will not resolve: {err}"))?
@@ -1805,6 +1875,7 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
         })
         .map_err(|err| anyhow::anyhow!("worktree: {branch} will not write: {err}"))?;
         write_link(
+            env,
             &admin,
             &dir,
             &format!("ref: {branch}"),
@@ -1815,7 +1886,7 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
     if let Err(why) = written {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&admin);
-        let _ = delete_ref(top, &branch);
+        let _ = delete_ref(env, top, &branch);
         return Err(why);
     }
     Ok(dir)
@@ -1866,6 +1937,7 @@ pub fn unlink_worktree(worktree: &Path) -> Result<(std::path::PathBuf, Option<St
 /// `persist` is the caller's: a branch worktree is synced, and a detached lap
 /// tree is crash-only, relinked by its next provision, so it waits for no disk.
 fn write_link(
+    env: &batten_ambient::host::HostEnv,
     admin: &Path,
     dir: &Path,
     head: &str,
@@ -1891,8 +1963,7 @@ fn write_link(
         persist,
     )
     .map_err(|err| anyhow::anyhow!("worktree: .git will not write: {err}"))?;
-    let linked =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let linked = crate::git::open_for_write(env, dir)?;
     let empty = gix::ObjectId::empty_tree(linked.object_hash());
     checkout_between(&linked, empty, tree_of(&linked, commit)?)
 }
@@ -1905,7 +1976,13 @@ fn write_link(
 ///
 /// An `id` that is not one path segment, an existing `dir` or admin entry, a
 /// commit that will not resolve, or any write that fails.
-pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Result<()> {
+pub fn link_detached(
+    env: &batten_ambient::host::HostEnv,
+    common: &Path,
+    dir: &Path,
+    commit: &str,
+    id: &str,
+) -> Result<()> {
     if id.is_empty() || id.contains('/') || id == ".." || id == "." {
         return Err(anyhow::anyhow!(
             "worktree id {id:?} is not one path segment"
@@ -1930,6 +2007,7 @@ pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Resul
     // leaves half-written is removed and relinked by its next provision, so an
     // `fsync` per admin file buys nothing and cost each provision ~6 ms.
     let written = write_link(
+        env,
         &admin,
         dir,
         &head.to_hex().to_string(),
@@ -1952,7 +2030,12 @@ pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Resul
 ///
 /// An admin entry with no readable `HEAD` or `gitdir`, a commit that will not
 /// resolve, or a write that fails.
-pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
+pub fn move_detached(
+    env: &batten_ambient::host::HostEnv,
+    common: &Path,
+    id: &str,
+    commit: &str,
+) -> Result<()> {
     let admin = common.join("worktrees").join(id);
     let gitdir = crate::fsio::stream::whole_text(admin.join("gitdir"))
         .map_err(|err| anyhow::anyhow!("worktree: {id} has no gitdir: {err}"))?;
@@ -1960,8 +2043,7 @@ pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow::anyhow!("worktree: {id}'s gitdir has no parent"))?
         .to_path_buf();
-    let linked =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), &dir)?;
+    let linked = crate::git::open_for_write(env, &dir)?;
     let was = linked
         .head_id()
         .map_err(|err| anyhow::anyhow!("worktree: {id}'s HEAD will not resolve: {err}"))?
@@ -2382,8 +2464,7 @@ pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<()> {
 /// A repository or index that will not open, an index entry whose mode is not
 /// a blob, link or gitlink, or an object that will not write.
 pub fn index_commit(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<String> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let repo = crate::git::open_for_write(env, dir)?;
     let index = crate::git::current_index(env, &repo).map_err(|err| {
         anyhow::anyhow!(
             "gitwrite: the index of {} will not read: {err}",
@@ -2533,12 +2614,11 @@ pub fn borrow_repository(source: &Path, dest: &Path) -> Result<()> {
 /// # Errors
 ///
 /// As [`borrow_repository`], or a checkout that will not complete.
-pub fn clone_shared(source: &Path, dest: &Path) -> Result<()> {
+pub fn clone_shared(env: &batten_ambient::host::HostEnv, source: &Path, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)
         .map_err(|err| anyhow::anyhow!("gitwrite: cannot create {}: {err}", dest.display()))?;
     borrow_repository(source, dest)?;
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dest)?;
+    let repo = crate::git::open_for_write(env, dest)?;
     let head = repo
         .head_id()
         .map_err(|err| anyhow::anyhow!("gitwrite: HEAD will not resolve: {err}"))?
@@ -2560,13 +2640,13 @@ pub fn clone_shared(source: &Path, dest: &Path) -> Result<()> {
 /// A repository that will not open, a reference that will not resolve, a path
 /// that will not open, or an object, ref or index that will not write.
 pub fn commit_regenerated(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     reference: &str,
     paths: &[String],
     message: &str,
 ) -> Result<Option<String>> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let repo = crate::git::open_for_write(env, dir)?;
     let head = repo
         .rev_parse_single(reference)
         .map_err(|err| anyhow::anyhow!("gitwrite: {reference} will not resolve: {err}"))?
@@ -2630,7 +2710,7 @@ pub fn commit_regenerated(
         )
         .map_err(|err| anyhow::anyhow!("gitwrite: the regenerated commit will not write: {err}"))?
         .detach();
-    stage_paths(dir, &changed)?;
+    stage_paths(env, dir, &changed)?;
     Ok(Some(minted.to_hex().to_string()))
 }
 
@@ -2641,9 +2721,12 @@ pub fn commit_regenerated(
 ///
 /// A path the index does not track, a file that will not read or stat, or an
 /// index that will not write.
-pub fn stage_paths(dir: &Path, paths: &[String]) -> Result<()> {
-    let repo =
-        crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+pub fn stage_paths(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    paths: &[String],
+) -> Result<()> {
+    let repo = crate::git::open_for_write(env, dir)?;
     let mut index = repo
         .open_index()
         .map_err(|err| anyhow::anyhow!("gitwrite: no index in {}: {err}", dir.display()))?;
@@ -2978,6 +3061,7 @@ pub fn diff3(ancestor: &[u8], ours: &[u8], theirs: &[u8]) -> Option<String> {
 /// CLOUD-2086): the base's, and on a bet's unwind the upstream's too. Split out
 /// of [`replay_range`] to keep that function a readable length.
 fn drop_set(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     branch: &str,
     upstream: &str,
@@ -2985,7 +3069,7 @@ fn drop_set(
     widen: bool,
 ) -> std::collections::BTreeSet<String> {
     let mut already = crate::git::patch_identities(
-        &batten_ambient::host::current().unwrap_or_default(),
+        env,
         dir,
         crate::git::Window::DEFAULT,
         &format!("{branch}..{onto}"),
@@ -3003,7 +3087,7 @@ fn drop_set(
     if widen {
         already.extend(
             crate::git::patch_identities(
-                &batten_ambient::host::current().unwrap_or_default(),
+                env,
                 dir,
                 crate::git::Window::DEFAULT,
                 &format!("{branch}..{upstream}"),
@@ -3050,8 +3134,18 @@ mod tests {
             &batten_ambient::host::current().unwrap_or_default(),
             &dir,
             |dir| {
-                let _ = carries(dir, "HEAD", "HEAD");
-                let _ = merges_in(dir, "HEAD", "HEAD");
+                let _ = carries(
+                    &batten_ambient::host::HostEnv::default(),
+                    dir,
+                    "HEAD",
+                    "HEAD",
+                );
+                let _ = merges_in(
+                    &batten_ambient::host::HostEnv::default(),
+                    dir,
+                    "HEAD",
+                    "HEAD",
+                );
             },
         );
         assert_eq!(left, Some(1), "a read spends nothing");
@@ -3176,9 +3270,56 @@ mod tests {
         let first = head();
         commit_paths(&dir, &[], "two").unwrap_or_else(|err| panic!("commit: {err}"));
         let second = head();
-        assert!(carries(&dir, &first, &second));
-        assert!(!carries(&dir, &second, &first));
+        assert!(carries(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &first,
+            &second
+        ));
+        assert!(!carries(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &second,
+            &first
+        ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A write's repository is found under the ceiling the RUN states
+    /// (CLOUD-2904 AU30): two runs in one process, one fenced and one not, each
+    /// get their own answer, whatever the process's environment holds.
+    ///
+    /// Fails by: a `gitwrite` function opening its repository under the
+    /// process's environment instead of the one it is handed — the fenced run
+    /// then writes past its ceiling.
+    #[test]
+    fn a_ceiling_stated_on_the_run_fences_a_write() {
+        let repo = crate::scratch::scratch("gitwrite-ceiling-run");
+        init_on_main(&repo).unwrap_or_else(|err| panic!("init: {err}"));
+        commit_paths(&repo, &[], "one").unwrap_or_else(|err| panic!("commit: {err}"));
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap_or_else(|err| panic!("nested: {err}"));
+        // The unfenced run's environment is `env`, the spelling every recipe
+        // threading an environment counts as already handed.
+        let env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        let fenced_run = env.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        );
+        let head = crate::git::resolve_ref(&env, &repo, "HEAD")
+            .unwrap_or_else(|err| panic!("resolve: {err}"))
+            .unwrap_or_else(|| panic!("a commit"));
+        assert!(
+            set_ref(&env, &nested, "refs/heads/open", &head).is_ok(),
+            "the premise: an unfenced run writes through the nested directory"
+        );
+        assert!(
+            set_ref(&fenced_run, &nested, "refs/heads/fenced", &head).is_err(),
+            "the run's own ceiling fences its write"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// A materialised copy reads as the checkout it came from: the same branch,
@@ -3271,7 +3412,8 @@ mod tests {
         .unwrap_or_else(|err| panic!("commit: {err}"));
         let copy = crate::scratch::scratch("gitwrite-clone-copy");
         let _ = std::fs::remove_dir_all(&copy);
-        clone_shared(&source, &copy).unwrap_or_else(|err| panic!("clone: {err}"));
+        clone_shared(&batten_ambient::host::HostEnv::default(), &source, &copy)
+            .unwrap_or_else(|err| panic!("clone: {err}"));
         assert_eq!(
             crate::fsio::stream::source_text(copy.join("dir/b.txt"))
                 .ok()
@@ -3292,9 +3434,21 @@ mod tests {
         };
         assert!(staged(&copy).is_empty(), "{:?}", staged(&copy));
         std::fs::write(copy.join("a.txt"), "a\none line\n").unwrap_or_else(|err| panic!("{err}"));
-        stage_paths(&copy, &["a.txt".to_owned()]).unwrap_or_else(|err| panic!("stage: {err}"));
+        stage_paths(
+            &batten_ambient::host::HostEnv::default(),
+            &copy,
+            &["a.txt".to_owned()],
+        )
+        .unwrap_or_else(|err| panic!("stage: {err}"));
         assert_eq!(staged(&copy).into_iter().collect::<Vec<_>>(), ["a.txt"]);
-        assert!(stage_paths(&copy, &["absent.txt".to_owned()]).is_err());
+        assert!(
+            stage_paths(
+                &batten_ambient::host::HostEnv::default(),
+                &copy,
+                &["absent.txt".to_owned()]
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&source);
         let _ = std::fs::remove_dir_all(&copy);
     }
@@ -3312,15 +3466,17 @@ mod tests {
         };
         let held = [hello("ce013625030ba8dba906f756967f9e9ca394464a")];
         assert_eq!(
-            write_objects(&dir, &held).unwrap_or_else(|err| panic!("{err}")),
+            write_objects(&batten_ambient::host::HostEnv::default(), &dir, &held)
+                .unwrap_or_else(|err| panic!("{err}")),
             1
         );
         assert_eq!(
-            write_objects(&dir, &held).unwrap_or_else(|err| panic!("{err}")),
+            write_objects(&batten_ambient::host::HostEnv::default(), &dir, &held)
+                .unwrap_or_else(|err| panic!("{err}")),
             0
         );
         let misnamed = [hello("1111111111111111111111111111111111111112")];
-        assert!(write_objects(&dir, &misnamed).is_err());
+        assert!(write_objects(&batten_ambient::host::HostEnv::default(), &dir, &misnamed).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3331,7 +3487,13 @@ mod tests {
         commit_tool(&dir, "a\n", "a");
         let b = commit_tool(&dir, "b\n", "b");
         let c = commit_tool(&dir, "c\n", "c");
-        set_ref(&dir, "refs/remotes/origin/main", &c).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/remotes/origin/main",
+            &c,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         for (key, value) in [
             ("remote.origin.url", "https://example.invalid/repo.git"),
             ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
@@ -3348,7 +3510,13 @@ mod tests {
         }
         std::fs::write(dir.join(".git/HEAD"), format!("{c}\n"))
             .unwrap_or_else(|err| panic!("{err}"));
-        set_ref(&dir, "refs/heads/main", &b).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/main",
+            &b,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         (dir, b, c)
     }
 
@@ -3358,7 +3526,8 @@ mod tests {
     fn a_detached_head_its_branch_fast_forwards_to_is_attached() {
         let (dir, _b, c) = cloud_checkout("gitwrite-attach-cloud");
         assert_eq!(
-            attach_detached(&dir).unwrap_or_else(|err| panic!("{err}")),
+            attach_detached(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             Some(String::from("main"))
         );
         assert_eq!(
@@ -3390,7 +3559,8 @@ mod tests {
         std::fs::write(dir.join(".git/HEAD"), format!("{c}\n"))
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            attach_detached(&dir).unwrap_or_else(|err| panic!("{err}")),
+            attach_detached(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             None
         );
         assert_eq!(
@@ -3420,12 +3590,25 @@ mod tests {
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n")
             .unwrap_or_else(|err| panic!("{err}"));
         let replaced = commit_tool(&dir, "replaced\n", "replaced");
-        set_ref(&dir, "refs/remotes/origin/main", &replaced).unwrap_or_else(|err| panic!("{err}"));
-        set_ref(&dir, "refs/remotes/origin/main", &c).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/remotes/origin/main",
+            &replaced,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/remotes/origin/main",
+            &c,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(dir.join(".git/HEAD"), format!("{c}\n"))
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            attach_detached(&dir).unwrap_or_else(|err| panic!("{err}")),
+            attach_detached(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             Some(String::from("main"))
         );
         assert_eq!(
@@ -3445,9 +3628,16 @@ mod tests {
     #[test]
     fn a_head_the_upstream_does_not_carry_stays_detached() {
         let (dir, b, _c) = cloud_checkout("gitwrite-attach-unpushed");
-        set_ref(&dir, "refs/remotes/origin/main", &b).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/remotes/origin/main",
+            &b,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            attach_detached(&dir).unwrap_or_else(|err| panic!("{err}")),
+            attach_detached(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             None
         );
         assert_eq!(
@@ -3466,7 +3656,13 @@ mod tests {
     #[test]
     fn two_branches_that_qualify_attach_neither() {
         let (dir, b, _c) = cloud_checkout("gitwrite-attach-two");
-        set_ref(&dir, "refs/heads/other", &b).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/other",
+            &b,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         for (key, value) in [
             ("branch.other.remote", "origin"),
             ("branch.other.merge", "refs/heads/main"),
@@ -3480,7 +3676,8 @@ mod tests {
             .unwrap_or_else(|err| panic!("{err}"));
         }
         assert_eq!(
-            attach_detached(&dir).unwrap_or_else(|err| panic!("{err}")),
+            attach_detached(&batten_ambient::host::HostEnv::default(), &dir)
+                .unwrap_or_else(|err| panic!("{err}")),
             None
         );
         assert_eq!(
@@ -3496,7 +3693,12 @@ mod tests {
         let dir = crate::scratch::scratch("gitwrite-delete-ref");
         init_on_main(&dir).unwrap_or_else(|err| panic!("init: {err}"));
         commit_paths(&dir, &[], "one").unwrap_or_else(|err| panic!("commit: {err}"));
-        delete_ref(&dir, "refs/heads/main").unwrap_or_else(|err| panic!("delete: {err}"));
+        delete_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/main",
+        )
+        .unwrap_or_else(|err| panic!("delete: {err}"));
         assert_eq!(
             crate::git::resolve_ref(
                 &batten_ambient::host::current().unwrap_or_default(),
@@ -3643,8 +3845,20 @@ mod tests {
         )
         .unwrap_or_else(|err| panic!("{err}"))
         .unwrap_or_else(|| panic!("a HEAD"));
-        set_ref(dir, "refs/heads/base", &moved).unwrap_or_else(|err| panic!("{err}"));
-        reset_hard(dir, "refs/heads/main", &root).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            dir,
+            "refs/heads/base",
+            &moved,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        reset_hard(
+            &batten_ambient::host::HostEnv::default(),
+            dir,
+            "refs/heads/main",
+            &root,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         commit_tool(dir, ours.unwrap_or("1\n"), "ours");
         root
     }
@@ -3672,8 +3886,13 @@ mod tests {
     fn an_empty_ordinary_commit_is_replayed_not_skipped() {
         let dir = replayable("gitwrite-replay-empty");
         diverged(&dir, "2\n", None);
-        let replayed = rebase(&dir, "refs/heads/main", "refs/heads/base")
-            .unwrap_or_else(|err| panic!("rebase: {err}"));
+        let replayed = rebase(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/base",
+        )
+        .unwrap_or_else(|err| panic!("rebase: {err}"));
         let Rebase::Replayed { commits, .. } = replayed else {
             panic!("a replay: {replayed:?}");
         };
@@ -3705,10 +3924,20 @@ mod tests {
             .write_object(&signed)
             .unwrap_or_else(|err| panic!("{err}"))
             .detach();
-        set_ref(&dir, "refs/heads/main", &signed.to_hex().to_string())
-            .unwrap_or_else(|err| panic!("{err}"));
-        let replayed = rebase(&dir, "refs/heads/main", "refs/heads/base")
-            .unwrap_or_else(|err| panic!("rebase: {err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/main",
+            &signed.to_hex().to_string(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let replayed = rebase(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/base",
+        )
+        .unwrap_or_else(|err| panic!("rebase: {err}"));
         let Rebase::Replayed { head, .. } = replayed else {
             panic!("a replay: {replayed:?}");
         };
@@ -3763,9 +3992,15 @@ mod tests {
         let dir = replayable("gitwrite-replay-conflict");
         diverged(&dir, "2\n", Some("3\n"));
         let into = crate::scratch::scratch("gitwrite-replay-candidates");
-        let (stopped, candidates) =
-            rebase_proposing(&dir, "refs/heads/main", "refs/heads/base", &[], &into)
-                .unwrap_or_else(|err| panic!("propose: {err}"));
+        let (stopped, candidates) = rebase_proposing(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/base",
+            &[],
+            &into,
+        )
+        .unwrap_or_else(|err| panic!("propose: {err}"));
         assert!(matches!(stopped, Rebase::Conflicted { .. }), "{stopped:?}");
         assert_eq!(
             candidates
@@ -3776,6 +4011,7 @@ mod tests {
         );
         std::fs::write(dir.join("tool"), "resolved\n").unwrap_or_else(|err| panic!("{err}"));
         let resolved = rebase_resolving(
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "refs/heads/main",
             "refs/heads/base",
@@ -3869,9 +4105,14 @@ mod tests {
         commit_paths(&top, &[], "seed").unwrap_or_else(|err| panic!("{err}"));
         let common = top.join(".git");
         for name in ["", "/abs", "a/../b"] {
-            let refused = link_worktree(&common, &top, name)
-                .err()
-                .unwrap_or_else(|| panic!("must be refused"));
+            let refused = link_worktree(
+                &batten_ambient::host::HostEnv::default(),
+                &common,
+                &top,
+                name,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("must be refused"));
             assert!(
                 refused.to_string().contains("not a relative name"),
                 "{name:?}: {refused}"
@@ -3882,9 +4123,14 @@ mod tests {
         std::fs::create_dir_all(common.join("worktrees").join("admin"))
             .unwrap_or_else(|err| panic!("{err}"));
         for name in ["dir", "admin"] {
-            let refused = link_worktree(&common, &top, name)
-                .err()
-                .unwrap_or_else(|| panic!("must be refused"));
+            let refused = link_worktree(
+                &batten_ambient::host::HostEnv::default(),
+                &common,
+                &top,
+                name,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("must be refused"));
             assert!(refused.to_string().contains("exists"), "{name}: {refused}");
         }
     }
@@ -3898,7 +4144,13 @@ mod tests {
         init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
         commit_paths(&top, &[], "seed").unwrap_or_else(|err| panic!("{err}"));
         let common = top.join(".git");
-        let dir = link_worktree(&common, &top, "feat").unwrap_or_else(|err| panic!("{err}"));
+        let dir = link_worktree(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &top,
+            "feat",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(dir, top.join(".claude").join("worktrees").join("feat"));
         assert!(dir.join(".git").is_file());
         let (answered, branch) = unlink_worktree(&dir).unwrap_or_else(|err| panic!("{err}"));
@@ -3915,7 +4167,14 @@ mod tests {
         let (top, first) = seeded("follow-branch");
         let common = top.join(".git");
         let lap = top.with_extension("lap");
-        link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &lap,
+            &first,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(lap.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         commit_paths(&lap, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
         let second =
@@ -3923,12 +4182,27 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{err}"));
         assert_ne!(first, second);
         // The branch moved under the checkout, as a lap's publish moves it.
-        set_ref(&top, "refs/heads/main", &second).unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &top,
+            "refs/heads/main",
+            &second,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_ne!(
             crate::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &top).ok(),
             Some(0)
         );
-        assert!(follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}")));
+        assert!(
+            follow_branch(
+                &batten_ambient::host::HostEnv::default(),
+                &top,
+                "main",
+                &first,
+                &second
+            )
+            .unwrap_or_else(|err| panic!("{err}"))
+        );
         assert_eq!(
             crate::git::uncommitted(&batten_ambient::host::HostEnv::default().sealed(), &top).ok(),
             Some(0)
@@ -3950,10 +4224,24 @@ mod tests {
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
                 .unwrap_or_else(|err| panic!("{err}"));
         assert!(
-            !follow_branch(&top, "main", &second, &first).unwrap_or_else(|err| panic!("{err}"))
+            !follow_branch(
+                &batten_ambient::host::HostEnv::default(),
+                &top,
+                "main",
+                &second,
+                &first
+            )
+            .unwrap_or_else(|err| panic!("{err}"))
         );
         assert!(
-            !follow_branch(&top, "other", &first, &second).unwrap_or_else(|err| panic!("{err}"))
+            !follow_branch(
+                &batten_ambient::host::HostEnv::default(),
+                &top,
+                "other",
+                &first,
+                &second
+            )
+            .unwrap_or_else(|err| panic!("{err}"))
         );
         assert_eq!(
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
@@ -3969,7 +4257,14 @@ mod tests {
         let (top, first) = seeded("follow-branch-dirty");
         let common = top.join(".git");
         let lap = top.with_extension("lap");
-        link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &lap,
+            &first,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(lap.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         commit_paths(&lap, &["plain".to_owned()], "two").unwrap_or_else(|err| panic!("{err}"));
         let second =
@@ -3977,7 +4272,14 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("plain"), "edited\n").unwrap_or_else(|err| panic!("{err}"));
         assert!(
-            !follow_branch(&top, "main", &first, &second).unwrap_or_else(|err| panic!("{err}"))
+            !follow_branch(
+                &batten_ambient::host::HostEnv::default(),
+                &top,
+                "main",
+                &first,
+                &second
+            )
+            .unwrap_or_else(|err| panic!("{err}"))
         );
         assert_eq!(
             crate::fsio::stream::source_text(top.join("plain"))
@@ -3998,8 +4300,21 @@ mod tests {
         let (top, first) = seeded("lap-tracking-ref");
         let common = top.join(".git");
         let lap = top.with_extension("lap");
-        link_detached(&common, &lap, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
-        set_ref(&lap, "refs/remotes/origin/main", &first).unwrap_or_else(|err| panic!("{err:#?}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &lap,
+            &first,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        set_ref(
+            &batten_ambient::host::HostEnv::default(),
+            &lap,
+            "refs/remotes/origin/main",
+            &first,
+        )
+        .unwrap_or_else(|err| panic!("{err:#?}"));
         assert_eq!(
             crate::git::resolve_ref(
                 &batten_ambient::host::current().unwrap_or_default(),
@@ -4040,7 +4355,14 @@ mod tests {
         let (top, head) = seeded("gitwrite-link-detached");
         let common = top.join(".git");
         let dir = top.with_extension("lap");
-        link_detached(&common, &dir, &head, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &dir,
+            &head,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
                 .unwrap_or_else(|err| panic!("{err}")),
@@ -4078,7 +4400,14 @@ mod tests {
         let (top, first) = seeded("gitwrite-move-detached");
         let common = top.join(".git");
         let dir = top.with_extension("lap");
-        link_detached(&common, &dir, &first, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &dir,
+            &first,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         // A FIXED PAST STAMP, NOT A PAUSE (CLOUD-2980). The assertion below can
         // only tell "kept" from "rewritten" if a rewrite could not land in the same
         // mtime tick as `before`. Dating `plain` to one second past the epoch
@@ -4100,7 +4429,13 @@ mod tests {
         let second =
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
                 .unwrap_or_else(|err| panic!("{err}"));
-        move_detached(&common, "batten-lap-0", &second).unwrap_or_else(|err| panic!("{err}"));
+        move_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            "batten-lap-0",
+            &second,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
                 .unwrap_or_else(|err| panic!("{err}")),
@@ -4123,7 +4458,14 @@ mod tests {
         let (top, head) = seeded("gitwrite-remove-worktree");
         let common = top.join(".git");
         let dir = top.with_extension("lap");
-        link_detached(&common, &dir, &head, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &dir,
+            &head,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         std::fs::remove_file(dir.join(".git")).unwrap_or_else(|err| panic!("{err}"));
         remove_worktree(&common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
         assert!(!dir.exists());
@@ -4139,8 +4481,22 @@ mod tests {
         let common = top.join(".git");
         let ours = top.with_extension("ours");
         let other = top.with_extension("other");
-        link_detached(&common, &ours, &head, "batten-lap-a").unwrap_or_else(|err| panic!("{err}"));
-        link_detached(&common, &other, &head, "batten-lap-b").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &ours,
+            &head,
+            "batten-lap-a",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &other,
+            &head,
+            "batten-lap-b",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert!(!prune_worktrees(&common, "batten-lap-a").unwrap_or_else(|err| panic!("{err}")));
         std::fs::remove_dir_all(&ours).unwrap_or_else(|err| panic!("{err}"));
         std::fs::remove_dir_all(&other).unwrap_or_else(|err| panic!("{err}"));
@@ -4169,7 +4525,14 @@ mod tests {
         let seed = ["plain", "run", "link"].map(str::to_owned);
         // The trunk moves on from the base in a side worktree.
         let trunk = top.with_extension("trunk");
-        link_detached(&common, &trunk, &base, "trunk").unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &trunk,
+            &base,
+            "trunk",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(trunk.join("other"), "o\n").unwrap_or_else(|err| panic!("{err}"));
         let mut with_other = seed.to_vec();
         with_other.push("other".to_owned());
@@ -4188,9 +4551,22 @@ mod tests {
         let branch_ref = crate::fsio::stream::source_text(common.join("refs/heads/main"))
             .unwrap_or_else(|err| panic!("{err}"));
         let dir = top.with_extension("lap");
-        link_detached(&common, &dir, &tip, "batten-lap-0").unwrap_or_else(|err| panic!("{err}"));
-        let answer =
-            replay_detached(&dir, &tip, &base, &moved).unwrap_or_else(|err| panic!("{err}"));
+        link_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &common,
+            &dir,
+            &tip,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let answer = replay_detached(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &tip,
+            &base,
+            &moved,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         let Rebase::Replayed { head, commits } = answer else {
             panic!("expected a replay, got {answer:?}");
         };

@@ -158,7 +158,13 @@ fn materialise(dir: &Path, files: Files<'_>) {
 }
 
 fn point(dir: &Path, reference: &str, id: gix::ObjectId) {
-    gitwrite::set_ref(dir, reference, &id.to_hex().to_string()).expect("set ref");
+    gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        reference,
+        &id.to_hex().to_string(),
+    )
+    .expect("set ref");
 }
 
 /// A branch replayed onto a base that moved underneath it lands every commit,
@@ -179,7 +185,13 @@ fn a_clean_replay_lands_every_commit() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Replayed { head, commits } = outcome else {
         panic!("expected a clean replay, got {outcome:?}");
     };
@@ -283,7 +295,13 @@ fn a_replayed_committer_is_stamped_in_utc() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Replayed { head, .. } = outcome else {
         panic!("expected a clean replay, got {outcome:?}");
     };
@@ -406,7 +424,13 @@ fn a_conflicting_replay_refuses() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Conflicted { commit, paths } = outcome else {
         panic!("a conflicting replay must refuse, got {outcome:?}");
     };
@@ -494,7 +518,13 @@ fn a_commit_whose_change_is_already_on_the_base_is_dropped_rather_than_conflicti
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, mine);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     let Rebase::Replayed { head, commits } = outcome else {
         panic!("an already-upstream commit must be dropped, got {outcome:?}");
     };
@@ -543,6 +573,7 @@ fn a_named_path_takes_its_resolution_from_the_worktree() {
     materialise(&dir, &[("shared.txt", "both lines, reconciled\n")]);
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -619,6 +650,7 @@ fn a_chain_of_conflicts_at_different_paths_resolves_in_one_run() {
     );
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -692,6 +724,7 @@ fn a_chain_of_conflicts_at_the_same_path_resolves_with_one_entry_each() {
     );
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -736,6 +769,7 @@ fn one_entry_does_not_resolve_a_second_conflict_at_the_same_path() {
     materialise(&dir, &[("shared.txt", "only answer\n")]);
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -778,6 +812,7 @@ fn an_unnamed_conflicting_path_still_refuses_the_whole_replay() {
     );
 
     let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -820,7 +855,13 @@ fn an_already_current_branch_is_left_alone() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert_eq!(outcome, Rebase::Current);
     let still = repo
         .rev_parse_single("refs/heads/work")
@@ -857,7 +898,13 @@ fn a_path_the_base_deleted_leaves_the_worktree() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, side);
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert!(
         matches!(outcome, Rebase::Replayed { .. }),
         "a delete on one side and an add on the other is not a conflict, got {outcome:?}"
@@ -979,7 +1026,13 @@ fn a_directory_the_base_deleted_leaves_the_worktree() {
         )
         .expect("write index");
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert!(
         matches!(outcome, Rebase::Replayed { .. }),
         "a deleted directory on one side is not a conflict, got {outcome:?}"
@@ -1033,7 +1086,13 @@ fn an_untracked_file_keeps_its_deleted_directory() {
         )
         .expect("write index");
 
-    let outcome = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main").expect("rebase");
+    let outcome = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    )
+    .expect("rebase");
     assert!(
         matches!(outcome, Rebase::Replayed { .. }),
         "got {outcome:?}"
@@ -1091,6 +1150,7 @@ fn an_adopted_bet_replays_only_this_branchs_own_commits() {
     materialise(&dir, speculative);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         &holder.to_hex().to_string(),
@@ -1196,6 +1256,7 @@ fn a_borrowed_commit_the_trunk_took_is_dropped_only_when_onto_is_fresh() {
     materialise(&fresh_dir, ours);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &fresh_dir,
         "refs/heads/work",
         &fresh_base.to_hex().to_string(),
@@ -1232,6 +1293,7 @@ fn a_borrowed_commit_the_trunk_took_is_dropped_only_when_onto_is_fresh() {
     materialise(&stale_dir, ours);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &stale_dir,
         "refs/heads/work",
         &stale_base.to_hex().to_string(),
@@ -1295,6 +1357,7 @@ fn a_borrowed_commit_the_holder_republished_is_dropped_on_unwind() {
     materialise(&dir, ours);
 
     let outcome = gitwrite::replay_onto(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/work",
         &holder_new.to_hex().to_string(),
@@ -1341,8 +1404,13 @@ fn a_placed_bet_unwinds_to_the_recorded_sha() {
     point(&dir, "refs/heads/work", tip);
     materialise(&dir, speculative);
 
-    let restored = gitwrite::reset_hard(&dir, "refs/heads/work", &undo.to_hex().to_string())
-        .expect("reset to the undo point");
+    let restored = gitwrite::reset_hard(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        &undo.to_hex().to_string(),
+    )
+    .expect("reset to the undo point");
     assert_eq!(
         restored,
         undo.to_hex().to_string(),
@@ -1451,8 +1519,14 @@ fn assert_flat(dir: &Path, trunk: gix::ObjectId, head: &str) {
 #[test]
 fn a_merge_carrying_branch_over_a_moved_trunk_is_flattened() {
     let (dir, _, _, _, trunk) = merge_carrying("rebase-merge-flattens", false);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a merge-carrying branch is caught up, not refused");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a merge-carrying branch is caught up, not refused");
     let Rebase::Replayed { head, commits } = outcome else {
         panic!("expected the branch to move, got {outcome:?}");
     };
@@ -1481,8 +1555,14 @@ fn a_branch_on_the_trunk_carrying_a_merge_is_flattened_not_current() {
         .expect("the merge's second parent is the trunk it carried")
         .detach();
     point(&dir, "refs/heads/main", trunk_one);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a merge-carrying branch is caught up, not refused");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a merge-carrying branch is caught up, not refused");
     let Rebase::Replayed { head, .. } = outcome else {
         panic!("a merge on the trunk must still be flattened, got {outcome:?}");
     };
@@ -1507,18 +1587,36 @@ fn a_merge_on_the_branch_is_counted_and_the_flattened_branch_carries_none() {
         .detach();
     point(&dir, "refs/heads/main", trunk_one);
     assert!(gitwrite::carries(
+        &batten_ambient::host::current().unwrap_or_default(),
         &dir,
         "refs/heads/main",
         "refs/heads/work"
     ));
     assert_eq!(
-        gitwrite::merges_in(&dir, "refs/heads/main", "refs/heads/work"),
+        gitwrite::merges_in(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/work"
+        ),
         Some(vec![tip.to_hex().to_string()]),
         "descends, and still carries the merge"
     );
-    gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[]).expect("flattened");
+    gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("flattened");
     assert_eq!(
-        gitwrite::merges_in(&dir, "refs/heads/main", "refs/heads/work"),
+        gitwrite::merges_in(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/heads/main",
+            "refs/heads/work"
+        ),
         Some(Vec::new())
     );
 }
@@ -1545,8 +1643,14 @@ fn a_union_path_appended_on_both_sides_replays_with_both() {
     point(&dir, "refs/heads/main", trunk);
     point(&dir, "refs/heads/work", work);
     materialise(&dir, ours);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a union path is merged, not refused");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a union path is merged, not refused");
     let Rebase::Replayed { head, .. } = outcome else {
         panic!("expected the branch to move, got {outcome:?}");
     };
@@ -1576,8 +1680,14 @@ fn a_path_without_the_union_attribute_still_stops() {
     point(&dir, "refs/heads/main", trunk);
     point(&dir, "refs/heads/work", work);
     materialise(&dir, ours);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a conflict is an answer, not an error");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a conflict is an answer, not an error");
     assert!(
         matches!(outcome, Rebase::Conflicted { .. }),
         "an undeclared append must stop, got {outcome:?}"
@@ -1589,8 +1699,14 @@ fn a_path_without_the_union_attribute_still_stops() {
 #[test]
 fn a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing() {
     let (dir, repo, tip, _, _) = merge_carrying("rebase-merge-conflicts", true);
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("a conflict is an answer, not an error");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("a conflict is an answer, not an error");
     let Rebase::Conflicted { commit, paths } = outcome else {
         panic!("a two-sided edit must stop the merge, got {outcome:?}");
     };
@@ -1614,7 +1730,12 @@ fn a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing() {
 #[test]
 fn a_plain_rebase_still_refuses_a_merge_carrying_range() {
     let (dir, repo, tip, _, _) = merge_carrying("rebase-merge-plain-refuses", false);
-    let refused = gitwrite::rebase(&dir, "refs/heads/work", "refs/heads/main");
+    let refused = gitwrite::rebase(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+    );
     assert!(refused.is_err(), "rebase() must not merge: {refused:?}");
     assert_eq!(
         repo.rev_parse_single("refs/heads/work")

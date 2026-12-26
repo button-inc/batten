@@ -3471,7 +3471,13 @@ pub(crate) fn set_ref(dir: &Path, reference: &str, rev: &str) {
         .expect("read the branch")
         .expect("the branch exists"),
     };
-    batten::gitwrite::set_ref(dir, reference, &id).expect("set the ref in process");
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        reference,
+        &id,
+    )
+    .expect("set the ref in process");
 }
 
 /// `git checkout -b <branch>` in `dir`, IN THIS PROCESS (CLOUD-3135): the

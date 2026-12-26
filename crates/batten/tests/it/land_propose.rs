@@ -61,7 +61,13 @@ fn commit(repo: &gix::Repository, parents: &[gix::ObjectId], files: Files<'_>) -
 }
 
 fn point(dir: &Path, reference: &str, id: gix::ObjectId) {
-    gitwrite::set_ref(dir, reference, &id.to_hex().to_string()).expect("set ref");
+    gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        dir,
+        reference,
+        &id.to_hex().to_string(),
+    )
+    .expect("set ref");
 }
 
 /// A trunk and a branch that each changed `config.toml` from `base`, with the
@@ -99,9 +105,15 @@ fn a_list_both_sides_grew_is_proposed_in_trunk_order_and_nothing_moves() {
     );
     let into = dir.join(".git/batten-propose");
 
-    let (outcome, candidates) =
-        gitwrite::rebase_proposing(&dir, "refs/heads/work", "refs/heads/main", &[], &into)
-            .expect("the replay runs");
+    let (outcome, candidates) = gitwrite::rebase_proposing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+        &into,
+    )
+    .expect("the replay runs");
 
     assert!(
         matches!(outcome, Rebase::Conflicted { ref paths, .. } if paths == &["config.toml".to_owned()]),
@@ -133,9 +145,15 @@ fn an_unshaped_region_gets_no_candidate() {
     );
     let into = dir.join(".git/batten-propose");
 
-    let (_, candidates) =
-        gitwrite::rebase_proposing(&dir, "refs/heads/work", "refs/heads/main", &[], &into)
-            .expect("the replay runs");
+    let (_, candidates) = gitwrite::rebase_proposing(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+        &into,
+    )
+    .expect("the replay runs");
 
     let [candidate] = candidates.as_slice() else {
         panic!("the conflicted path is still reported, got {candidates:?}");
@@ -157,8 +175,14 @@ fn a_replay_that_does_not_ask_proposes_nothing() {
         "GATES = \"a,trunk\"\n",
         "GATES = \"a,branch\"\n",
     );
-    let outcome = gitwrite::rebase_resolving(&dir, "refs/heads/work", "refs/heads/main", &[])
-        .expect("the replay runs");
+    let outcome = gitwrite::rebase_resolving(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/work",
+        "refs/heads/main",
+        &[],
+    )
+    .expect("the replay runs");
     assert!(matches!(outcome, Rebase::Conflicted { .. }));
     assert!(
         !dir.join(".git/batten-propose").exists(),

@@ -226,7 +226,13 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     common::commit_all(&dir, "base");
     let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
         .expect("the base commit");
-    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/remotes/origin/main",
+        &head,
+    )
+    .expect("the remote ref");
     let base = value(&epoch(&dir));
 
     // Change the working tree only. The ref still holds the base bytes.
@@ -622,7 +628,13 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     common::commit_all(&dir, "base");
     let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
         .expect("the base commit");
-    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/remotes/origin/main",
+        &head,
+    )
+    .expect("the remote ref");
 
     // Diverge the working tree from the ref, so a cache confusion between them
     // is observable rather than hidden behind two equal answers.

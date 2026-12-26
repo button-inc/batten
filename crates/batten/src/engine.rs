@@ -2866,7 +2866,14 @@ check = "regal lint"
             crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
                 .unwrap();
         let lap = top.with_extension("lap");
-        crate::gitwrite::link_detached(&common, &lap, &head, "batten-lap-0").unwrap();
+        crate::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &lap,
+            &head,
+            "batten-lap-0",
+        )
+        .unwrap();
         let marker = crate::git::Marker {
             state: "running".to_owned(),
             commit: head,

@@ -352,7 +352,14 @@ fn receive_pack(bare: &Path, input: &[u8]) -> Vec<u8> {
         true
     } else {
         objects_of(bare, pack)
-            .and_then(|objects| batten::gitwrite::write_objects(bare, &objects).ok())
+            .and_then(|objects| {
+                batten::gitwrite::write_objects(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    bare,
+                    &objects,
+                )
+                .ok()
+            })
             .is_some()
     };
     let mut said = Vec::new();
@@ -432,6 +439,7 @@ fn update(bare: &Path, command: &Command, said: &mut Vec<String>) -> Result<(), 
     // LOST REF LOCK IS NOT A BACKEND ERROR: another writer holds the ref, and
     // receive-pack answers that push `cannot lock ref`, so the fake does too.
     let swapped = match batten::gitwrite::compare_and_swap_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
         bare,
         &command.name,
         &command.old,
@@ -631,7 +639,12 @@ pub(crate) fn ref_id(bare: &Path, name: &str) -> Option<String> {
 
 /// Write `objects` into the repository at `bare`, returning the last one's id.
 pub(crate) fn written(bare: &Path, objects: &[Object]) -> String {
-    batten::gitwrite::write_objects(bare, objects).expect("write the objects");
+    batten::gitwrite::write_objects(
+        &batten_ambient::host::current().unwrap_or_default(),
+        bare,
+        objects,
+    )
+    .expect("write the objects");
     objects.last().expect("an object").id.clone()
 }
 
@@ -703,8 +716,19 @@ pub(crate) fn push_effect(source: &Path, target: &Path, tip: &str, name: &str) {
         body: raw.body,
     })
     .collect();
-    batten::gitwrite::write_objects(target, &objects).expect("write the pushed objects");
-    batten::gitwrite::set_ref(target, name, tip).expect("move the pushed ref");
+    batten::gitwrite::write_objects(
+        &batten_ambient::host::current().unwrap_or_default(),
+        target,
+        &objects,
+    )
+    .expect("write the pushed objects");
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        target,
+        name,
+        tip,
+    )
+    .expect("move the pushed ref");
 }
 
 /// THE ANSWERER'S OWN ROUND TRIP, in process: an advertisement of an empty

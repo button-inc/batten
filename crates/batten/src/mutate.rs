@@ -2125,8 +2125,12 @@ impl Staged {
     ///
     /// A failed stage is could-not-look (→ exit `3`).
     fn index(&self, path: &str) -> Result<()> {
-        crate::gitwrite::stage_paths(&self.dir, &[path.to_owned()])
-            .with_context(|| format!("mutate: could not stage {path} in the staged tree's index"))
+        crate::gitwrite::stage_paths(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &self.dir,
+            &[path.to_owned()],
+        )
+        .with_context(|| format!("mutate: could not stage {path} in the staged tree's index"))
     }
 
     /// The staged tree's root.

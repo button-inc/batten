@@ -55,8 +55,13 @@ fn carry_branch(name: &str, head: &str) -> PathBuf {
     )
     .expect("HEAD resolves")
     .expect("the base commit");
-    batten::gitwrite::set_ref(&dir, "refs/heads/sbom-actions/carry-probe", &base)
-        .expect("the branch");
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &dir,
+        "refs/heads/sbom-actions/carry-probe",
+        &base,
+    )
+    .expect("the branch");
     std::fs::write(
         dir.join(".git/HEAD"),
         "ref: refs/heads/sbom-actions/carry-probe\n",

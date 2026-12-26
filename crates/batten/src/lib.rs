@@ -15576,12 +15576,15 @@ fn land_branch(root: &Path, err: &mut dyn Write) -> Option<String> {
     match git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root) {
         Ok(Some(branch)) => Some(branch),
         Ok(None) if lap_tree::lap_branch(root).is_some() => lap_tree::lap_branch(root),
-        Ok(None) => crate::gitwrite::attach_detached(root)
-            .ok()
-            .flatten()
-            .inspect(|branch| {
-                let _ = writeln!(err, "land: attached HEAD to {branch} (fast-forward)");
-            }),
+        Ok(None) => crate::gitwrite::attach_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+        )
+        .ok()
+        .flatten()
+        .inspect(|branch| {
+            let _ = writeln!(err, "land: attached HEAD to {branch} (fast-forward)");
+        }),
         Err(_) => None,
     }
 }
@@ -17618,7 +17621,14 @@ fn follow_the_push(
         .ok()
         .or(start);
     if let Some(pushed) = start.as_deref()
-        && gitwrite::follow_branch(owner, branch, from, pushed).unwrap_or(false)
+        && gitwrite::follow_branch(
+            &batten_ambient::host::current().unwrap_or_default(),
+            owner,
+            branch,
+            from,
+            pushed,
+        )
+        .unwrap_or(false)
     {
         writeln!(
             out,
@@ -18437,14 +18447,26 @@ fn unwind_the_bet(
             "land: the speculation did not land; unwinding to {} rather than carrying another branch's commits",
             short(undo)
         )?;
-        gitwrite::reset_hard(root, &full, undo).map(|_| true)
+        gitwrite::reset_hard(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            &full,
+            undo,
+        )
+        .map(|_| true)
     } else {
         writeln!(
             out,
             "land: an earlier run bet on a base that is no longer landing; replaying this branch's own commits onto {tracking} rather than carrying another branch's"
         )?;
-        gitwrite::replay_onto(root, &full, &base, &tracking)
-            .map(|replayed| !matches!(replayed, gitwrite::Rebase::Conflicted { .. }))
+        gitwrite::replay_onto(
+            &batten_ambient::host::current().unwrap_or_default(),
+            root,
+            &full,
+            &base,
+            &tracking,
+        )
+        .map(|replayed| !matches!(replayed, gitwrite::Rebase::Conflicted { .. }))
     };
     if let Ok(true) = outcome {
         // **THE REMOTE OWES A CORRECTION TOO, and nothing paid it** (review of
@@ -18591,7 +18613,7 @@ fn place_the_bet(
 
     // RECORDED FIRST. See the header: a tree carrying a borrowed range with
     // nothing on disk saying so is the state a killed process leaves behind.
-    if gitwrite::set_ref(root, speculation::BASE_REF, &candidate).is_err() {
+    if gitwrite::set_ref(&cache.env(), root, speculation::BASE_REF, &candidate).is_err() {
         return Ok(());
     }
     // THE BET IS PLACED IN THE LAP'S WORKTREE, ON ITS DETACHED `HEAD`, and
@@ -18603,11 +18625,11 @@ fn place_the_bet(
     } else {
         format!("refs/heads/{branch}")
     };
-    let replayed = gitwrite::rebase(root, &target, &candidate);
+    let replayed = gitwrite::rebase(&cache.env(), root, &target, &candidate);
     match replayed {
         Ok(gitwrite::Rebase::Conflicted { .. }) => {
             bet.conflicts = Some(candidate.clone());
-            let _ = gitwrite::delete_ref(root, speculation::BASE_REF);
+            let _ = gitwrite::delete_ref(&cache.env(), root, speculation::BASE_REF);
             writeln!(
                 out,
                 "land: the branch holding the lease conflicts with this one, so this lap builds on {tracking} rather than speculating"
@@ -18638,7 +18660,7 @@ fn place_the_bet(
         // A REPLAY THAT WOULD NOT RUN AT ALL leaves no bet and no ref. The tree
         // is untouched by a refused rebase, so there is nothing to unwind.
         Err(_) => {
-            let _ = gitwrite::delete_ref(root, speculation::BASE_REF);
+            let _ = gitwrite::delete_ref(&cache.env(), root, speculation::BASE_REF);
             Ok(())
         }
     }
@@ -18698,8 +18720,16 @@ fn holder_head(
 /// only the ref leaves this lap believing it still holds one.
 fn drop_the_bet(root: &Path, bet: &mut speculation::Bet) {
     bet.forget();
-    let _ = gitwrite::delete_ref(root, speculation::BASE_REF);
-    let _ = gitwrite::delete_ref(root, speculation::LIVE_REF);
+    let _ = gitwrite::delete_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        speculation::BASE_REF,
+    );
+    let _ = gitwrite::delete_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        root,
+        speculation::LIVE_REF,
+    );
     // Nothing left for a signal to unwind (CLOUD-1747).
     speculation::disarm();
 }
@@ -32091,7 +32121,12 @@ fn create_worktree(cwd: &str, name: &str) -> Result<std::path::PathBuf> {
         &batten_ambient::host::current().unwrap_or_default(),
         cwd,
     )?);
-    gitwrite::link_worktree(&common, &top, name)
+    gitwrite::link_worktree(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &common,
+        &top,
+        name,
+    )
 }
 
 /// [`worktree_answer`]'s remove: [`gitwrite::unlink_worktree`], then the branch
@@ -32107,9 +32142,18 @@ fn remove_worktree(cache: &crate::config::ParseCache, worktree_path: &str) -> Re
     let Ok(Some(trunk)) = worktree::declared_trunk(cache, top) else {
         return Ok(());
     };
-    let carried = gitwrite::carries(&common, &branch, &trunk.tracking);
+    let carried = gitwrite::carries(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &common,
+        &branch,
+        &trunk.tracking,
+    );
     if carried {
-        gitwrite::delete_ref(&common, &branch)?;
+        gitwrite::delete_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &branch,
+        )?;
     }
     Ok(())
 }
@@ -44795,7 +44839,13 @@ mod tests {
         let head =
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap();
-        crate::gitwrite::set_ref(&root, crate::speculation::BASE_REF, &head).unwrap();
+        crate::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &root,
+            crate::speculation::BASE_REF,
+            &head,
+        )
+        .unwrap();
         let row = crate::pipeline::Pipeline::shipped(crate::preset_catalog::LANDING_COMPOSITION)
             .steps
             .into_iter()

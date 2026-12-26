@@ -1,0 +1,212 @@
+requires = "^1.22"
+summary = "A repository write is fenced by the ceilings the run states, never the process's (CLOUD-2904 AU30): every `gitwrite` function that opens a repository takes the run's environment and hands it to `git`"
+edition = "2024"
+roots = ["crates/batten-core/src/gitwrite.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "attach_detached",
+    "carries",
+    "clone_shared",
+    "commit_regenerated",
+    "compare_and_swap_ref",
+    "delete_ref",
+    "drop_set",
+    "finish",
+    "follow_branch",
+    "graft",
+    "link_detached",
+    "link_worktree",
+    "merges_in",
+    "move_detached",
+    "rebase",
+    "rebase_proposing",
+    "rebase_resolving",
+    "replay_detached",
+    "replay_onto",
+    "replay_range",
+    "reset_hard",
+    "set_ref",
+    "stage_paths",
+    "write_link",
+    "write_objects",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::append_note",
+    "crate::git::base_delta",
+    "crate::git::base_delta_within",
+    "crate::git::blob_ids_at",
+    "crate::git::blobs_changed_between",
+    "crate::git::branch_once_held",
+    "crate::git::branch_patch_id",
+    "crate::git::ceiling_dirs",
+    "crate::git::commit_count",
+    "crate::git::commit_identities",
+    "crate::git::commit_record",
+    "crate::git::commits_in_range",
+    "crate::git::commits_reachable",
+    "crate::git::common_dir",
+    "crate::git::count_at_rev",
+    "crate::git::cumulative_patch_id",
+    "crate::git::current_branch",
+    "crate::git::first_parents",
+    "crate::git::for_each_blob_at_rev",
+    "crate::git::found_git_dir",
+    "crate::git::found_store_git_dir",
+    "crate::git::git_dir",
+    "crate::git::has_object",
+    "crate::git::head_blob_ids",
+    "crate::git::head_commit",
+    "crate::git::head_fact",
+    "crate::git::head_moved_onto",
+    "crate::git::head_on_a_remote",
+    "crate::git::history_facts",
+    "crate::git::index_facts",
+    "crate::git::index_files",
+    "crate::git::is_ancestor",
+    "crate::git::is_shallow",
+    "crate::git::landing",
+    "crate::git::landing_facts",
+    "crate::git::lap_owner",
+    "crate::git::linked_worktree_dirs",
+    "crate::git::list_tree",
+    "crate::git::log_identities",
+    "crate::git::log_messages",
+    "crate::git::map_blobs",
+    "crate::git::materialize_rev",
+    "crate::git::memo_after",
+    "crate::git::merge_base",
+    "crate::git::merge_base_of",
+    "crate::git::message_of",
+    "crate::git::messages_hiding",
+    "crate::git::messages_reachable",
+    "crate::git::messages_reachable_from",
+    "crate::git::metadata_facts",
+    "crate::git::moves_since",
+    "crate::git::newest_version_tag",
+    "crate::git::objects_missing",
+    "crate::git::objects_to_send",
+    "crate::git::open",
+    "crate::git::open_for_write",
+    "crate::git::open_fresh",
+    "crate::git::patch_id_index",
+    "crate::git::patch_identities",
+    "crate::git::patches_contained",
+    "crate::git::path_changes",
+    "crate::git::path_was_deleted",
+    "crate::git::paths_changed_between",
+    "crate::git::paths_changed_in",
+    "crate::git::paths_present_at_rev",
+    "crate::git::placement",
+    "crate::git::prefetch_packs",
+    "crate::git::previous_tag",
+    "crate::git::range_facts",
+    "crate::git::read_at",
+    "crate::git::rebased_in_from_tips",
+    "crate::git::receipt_facts_in_range",
+    "crate::git::recent_commits",
+    "crate::git::record_key",
+    "crate::git::ref_facts",
+    "crate::git::refs",
+    "crate::git::remote_default_branch",
+    "crate::git::remote_fact",
+    "crate::git::remote_tips_before",
+    "crate::git::remotes",
+    "crate::git::resolve_commit",
+    "crate::git::resolve_ref",
+    "crate::git::rev_ids",
+    "crate::git::rev_list",
+    "crate::git::revision_presence",
+    "crate::git::root_commits",
+    "crate::git::set_config_local",
+    "crate::git::shallow",
+    "crate::git::show",
+    "crate::git::staged_facts",
+    "crate::git::state_checkout",
+    "crate::git::store_git_dir",
+    "crate::git::subjects_in_range",
+    "crate::git::tag_facts",
+    "crate::git::tagger_of",
+    "crate::git::tracked_paths",
+    "crate::git::tree_files",
+    "crate::git::tree_files_in",
+    "crate::git::tree_files_on",
+    "crate::git::tree_of",
+    "crate::git::unpushed_in_range",
+    "crate::git::upstream_of_head",
+    "crate::git::workdir_prefix",
+    "crate::git::worktree_fact",
+    "crate::git::writes_in_range",
+    "crate::git::writes_in_range_except",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "attach_detached",
+    "carries",
+    "clone_shared",
+    "commit_regenerated",
+    "compare_and_swap_ref",
+    "delete_ref",
+    "drop_set",
+    "finish",
+    "follow_branch",
+    "graft",
+    "index_commit",
+    "link_detached",
+    "link_worktree",
+    "merges_in",
+    "move_detached",
+    "rebase",
+    "rebase_proposing",
+    "rebase_resolving",
+    "replay_detached",
+    "replay_onto",
+    "replay_range",
+    "reset_hard",
+    "set_ref",
+    "stage_paths",
+    "write_link",
+    "write_objects",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn set_ref(dir: &Path, name: &str) -> Result<()> {
+    let repo = crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    let note = "crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)";
+    Ok(())
+}
+pub fn delete_ref(dir: &Path, name: &str) -> Result<()> {
+    set_ref(dir, name)
+}
+fn unrelated(dir: &Path) {
+    let _ = crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_ref_is_set() {
+        assert!(set_ref(std::path::Path::new("."), "x").is_ok());
+    }
+}
+"""
+after = """
+pub fn set_ref(env: &batten_ambient::host::HostEnv, dir: &Path, name: &str) -> Result<()> {
+    let repo = crate::git::open_for_write(env, dir)?;
+    let note = "crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir)";
+    Ok(())
+}
+pub fn delete_ref(env: &batten_ambient::host::HostEnv, dir: &Path, name: &str) -> Result<()> {
+    set_ref(env, dir, name)
+}
+fn unrelated(dir: &Path) {
+    let _ = crate::git::open_for_write(&batten_ambient::host::current().unwrap_or_default(), dir);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_ref_is_set() {
+        assert!(set_ref(&batten_ambient::host::HostEnv::default(), std::path::Path::new("."), "x").is_ok());
+    }
+}
+"""

@@ -278,9 +278,11 @@ fn local_remote(remote: &str) -> Option<&std::path::Path> {
 #[derive(Clone, Copy, Debug)]
 pub struct LocalWrites {
     /// Write the objects into the repository at the path, returning how many.
-    pub write_objects: fn(&std::path::Path, &[Object]) -> Result<usize>,
+    pub write_objects:
+        fn(&batten_ambient::host::HostEnv, &std::path::Path, &[Object]) -> Result<usize>,
     /// Move `reference` from `old` to `new` only if it still names `old`.
-    pub compare_and_swap_ref: fn(&std::path::Path, &str, &str, &str) -> Result<bool>,
+    pub compare_and_swap_ref:
+        fn(&batten_ambient::host::HostEnv, &std::path::Path, &str, &str, &str) -> Result<bool>,
 }
 
 // PROCESS-WIDE: a function table the caller supplies once, the same two writes for every run
@@ -361,8 +363,9 @@ mod local {
         let writes = super::LOCAL_WRITES.get().ok_or_else(|| {
             anyhow::anyhow!("lease: no local writer was supplied for a file:// remote")
         })?;
-        (writes.write_objects)(path, &objects)?;
-        if (writes.compare_and_swap_ref)(path, &update.name, &update.old, &update.new)? {
+        let env = batten_ambient::host::current().unwrap_or_default();
+        (writes.write_objects)(&env, path, &objects)?;
+        if (writes.compare_and_swap_ref)(&env, path, &update.name, &update.old, &update.new)? {
             Ok(Outcome::Applied)
         } else {
             // THE REFUSAL `parse_report` yields for receive-pack's `ng` line.
@@ -7144,8 +7147,12 @@ mod tests {
         let repo = std::path::Path::new(".");
         let fetched =
             fetch(&crate::rest::Fixture::live(), &remote, repo, &reference).expect("fetch");
-        let written =
-            crate::gitwrite::write_objects(repo, &fetched.objects).expect("write the objects");
+        let written = crate::gitwrite::write_objects(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &fetched.objects,
+        )
+        .expect("write the objects");
         // Every object must be findable afterwards, by the id the reader derived.
         // A write that "succeeded" and left nothing readable is the failure this
         // case exists for.
@@ -7163,7 +7170,13 @@ mod tests {
         // The ref goes somewhere this repository does not otherwise use, so the
         // case never moves a ref a lap depends on.
         let landed = "refs/batten-fetch-probe/head";
-        crate::gitwrite::set_ref(repo, landed, &fetched.head).expect("move the ref");
+        crate::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            landed,
+            &fetched.head,
+        )
+        .expect("move the ref");
         assert_eq!(
             crate::git::resolve_ref(
                 &batten_ambient::host::current().unwrap_or_default(),
@@ -8025,8 +8038,19 @@ mod file_remote {
                 .iter()
                 .any(|carried| carried.id == object.id)
         );
-        crate::gitwrite::write_objects(&local, &fetched.objects).expect("written");
-        crate::gitwrite::set_ref(&local, "refs/remotes/origin/main", &fetched.head).expect("moved");
+        crate::gitwrite::write_objects(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &local,
+            &fetched.objects,
+        )
+        .expect("written");
+        crate::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &local,
+            "refs/remotes/origin/main",
+            &fetched.head,
+        )
+        .expect("moved");
         assert_eq!(
             crate::git::resolve_ref(
                 &batten_ambient::host::current().unwrap_or_default(),

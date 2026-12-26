@@ -796,6 +796,8 @@ steps = [
   ], from = [
     "&batten_ambient::host::current().unwrap_or_default()",
   ], to = "&cache.env()", within = [
+    "a_lap_answers_from_its_commit_whatever_the_owner_holds",
+    "a_lap_worktree_names_the_branch_it_laps_for",
     "admit",
     "admit_mediated",
     "adopt_engine_key",

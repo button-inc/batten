@@ -843,9 +843,20 @@ fn held_slot(
     let fetched = lease::fetch(fixture, remote, repo, name)?;
     // KEPT, so the next exchange is a delta (see [`cache_ref`]). Best effort:
     // a clone that will not take the objects still reads them from the answer.
-    if !fetched.objects.is_empty() && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
+    if !fetched.objects.is_empty()
+        && crate::gitwrite::write_objects(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &fetched.objects,
+        )
+        .is_ok()
     {
-        let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
+        let _ = crate::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &cache_ref(name),
+            &fetched.head,
+        );
     }
     let objects: BTreeMap<String, Object> = fetched
         .objects
@@ -1158,8 +1169,19 @@ fn attempt(
             Outcome::Applied => {
                 // The pushed set is this clone's newest reading: kept, so the
                 // next fetch is answered from the odb.
-                if crate::gitwrite::write_objects(repo, &objects).is_ok() {
-                    let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
+                if crate::gitwrite::write_objects(
+                    &batten_ambient::host::current().unwrap_or_default(),
+                    repo,
+                    &objects,
+                )
+                .is_ok()
+                {
+                    let _ = crate::gitwrite::set_ref(
+                        &batten_ambient::host::current().unwrap_or_default(),
+                        repo,
+                        &cache_ref(name),
+                        &new,
+                    );
                 }
                 Ok(Ok(Moved {
                     reference: name.to_owned(),
@@ -1274,9 +1296,9 @@ fn publish_over(
     } else {
         let fetched = lease::fetch(fixture, remote, repo, name)?;
         if !fetched.objects.is_empty()
-            && crate::gitwrite::write_objects(repo, &fetched.objects).is_ok()
+            && crate::gitwrite::write_objects(&cache.env(), repo, &fetched.objects).is_ok()
         {
-            let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &fetched.head);
+            let _ = crate::gitwrite::set_ref(&cache.env(), repo, &cache_ref(name), &fetched.head);
         }
         let objects: BTreeMap<String, Object> = fetched
             .objects
@@ -1328,8 +1350,8 @@ fn publish_over(
     batten_ambient::stop::fail("K15")?;
     match lease::swap(fixture, remote, &update, &pack)? {
         Outcome::Applied => {
-            if crate::gitwrite::write_objects(repo, &objects).is_ok() {
-                let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
+            if crate::gitwrite::write_objects(&cache.env(), repo, &objects).is_ok() {
+                let _ = crate::gitwrite::set_ref(&cache.env(), repo, &cache_ref(name), &new);
                 // A SWAP OVER WHAT THIS CLONE LAST PULLED LEAVES NOTHING UNSEEN
                 // (conformance A1, A3b): the new tip is that pull plus this
                 // clone's own rows, so the next lap's pull skips the slot.
@@ -1343,7 +1365,12 @@ fn publish_over(
                     None => update.old == ZERO,
                 };
                 if caught_up {
-                    let _ = crate::gitwrite::set_ref(repo, &pulled_ref(store, name), &new);
+                    let _ = crate::gitwrite::set_ref(
+                        &cache.env(),
+                        repo,
+                        &pulled_ref(store, name),
+                        &new,
+                    );
                 }
             }
             Ok(Ok(Moved {
@@ -2564,7 +2591,12 @@ pub fn pull_rows(
         // not read or import leaves the ref where it was, so the next pull
         // lists the slot again rather than skipping a row it never took.
         if unread == 0 && imported == missing {
-            let _ = crate::gitwrite::set_ref(repo, &pulled_ref(&units.store_id(), name), tip);
+            let _ = crate::gitwrite::set_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo,
+                &pulled_ref(&units.store_id(), name),
+                tip,
+            );
         }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
@@ -2688,9 +2720,21 @@ fn slot_listings(
     }
     let wants: Vec<String> = slots.iter().map(|(_, tip)| tip.clone()).collect();
     let fetched = lease::fetch_heads(fixture, remote, repo, advertised, &wants, true, !complete)?;
-    if fetched.is_empty() || crate::gitwrite::write_objects(repo, &fetched).is_ok() {
+    if fetched.is_empty()
+        || crate::gitwrite::write_objects(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &fetched,
+        )
+        .is_ok()
+    {
         for (name, tip) in slots {
-            let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), tip);
+            let _ = crate::gitwrite::set_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                repo,
+                &cache_ref(name),
+                tip,
+            );
         }
     }
     let objects: BTreeMap<String, Object> = fetched
@@ -2859,8 +2903,20 @@ fn replace_slot(
         lease::swap(fixture, remote, &update, &pack)?,
         Outcome::Applied
     );
-    if applied && crate::gitwrite::write_objects(repo, &objects).is_ok() {
-        let _ = crate::gitwrite::set_ref(repo, &cache_ref(name), &new);
+    if applied
+        && crate::gitwrite::write_objects(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &objects,
+        )
+        .is_ok()
+    {
+        let _ = crate::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            repo,
+            &cache_ref(name),
+            &new,
+        );
     }
     Ok(applied)
 }
@@ -4328,7 +4384,12 @@ mod tests {
         };
         let (in_answer, in_odb, nowhere, held) =
             (blob(b"ans"), blob(b"odb"), blob(b"gone"), blob(b"held"));
-        crate::gitwrite::write_objects(&repo, std::slice::from_ref(&in_odb)).unwrap();
+        crate::gitwrite::write_objects(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+            std::slice::from_ref(&in_odb),
+        )
+        .unwrap();
         units.import(STEP, &body(b"held")).unwrap();
         let answer: BTreeMap<String, Object> = [(in_answer.id.clone(), in_answer.clone())].into();
         let listing = |rows: &[(&str, &[u8], &Object)]| -> BTreeMap<String, String> {

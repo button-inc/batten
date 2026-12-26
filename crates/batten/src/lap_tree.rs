@@ -151,11 +151,25 @@ pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let kept = tree.dir.join(".git").is_file()
         && crate::git::uncommitted(env, &tree.dir).is_ok_and(|dirty| dirty == 0);
-    if kept && gitwrite::move_detached(&tree.common, &tree.id, commit).is_ok() {
+    if kept
+        && gitwrite::move_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &tree.common,
+            &tree.id,
+            commit,
+        )
+        .is_ok()
+    {
         return Ok(tree);
     }
     tree.remove()?;
-    gitwrite::link_detached(&tree.common, &tree.dir, commit, &tree.id)?;
+    gitwrite::link_detached(
+        &batten_ambient::host::current().unwrap_or_default(),
+        &tree.common,
+        &tree.dir,
+        commit,
+        &tree.id,
+    )?;
     Ok(tree)
 }
 
@@ -253,7 +267,7 @@ fn provision_detached(
         .then(|| crate::git::uncommitted(env, &tree.dir).ok())
         .flatten();
     let provisioned = if reusable(marker.as_ref(), linked, dirty) {
-        gitwrite::move_detached(&tree.common, &tree.id, commit)?;
+        gitwrite::move_detached(env, &tree.common, &tree.id, commit)?;
         Provisioned::Reused
     } else {
         // The build outputs outlive the relink (CLOUD-3047): a red lap's tree is
@@ -271,7 +285,7 @@ fn provision_detached(
                 )
             })?;
         }
-        gitwrite::link_detached(&tree.common, &tree.dir, commit, &tree.id)?;
+        gitwrite::link_detached(env, &tree.common, &tree.dir, commit, &tree.id)?;
         if held {
             let _ = std::fs::rename(&kept, tree.dir.join("target"));
         }
@@ -561,8 +575,14 @@ mod tests {
             crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
                 .unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap-shallow");
-        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
-            .unwrap_or_else(|err| panic!("{err}"));
+        gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            &lap,
+            &head,
+            "batten-lap-0",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             (
                 crate::git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), &top)
@@ -628,13 +648,10 @@ mod tests {
         gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
             .unwrap_or_else(|err| panic!("{err}"));
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
-        let common =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
+            crate::git::head_commit(&cache.env(), &top).unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&cache.env(), &top).unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap");
-        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
+        gitwrite::link_detached(&cache.env(), &common, &lap, &head, "batten-lap-0")
             .unwrap_or_else(|err| panic!("{err}"));
         let admin = common.join("worktrees").join("batten-lap-0");
         assert_eq!(lap_branch(&lap), None);
@@ -648,7 +665,7 @@ mod tests {
         crate::durable::replace(admin.join(BRANCH_FILE), "main\n")
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            crate::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &lap)
+            crate::git::current_branch(&cache.env(), &lap)
                 .ok()
                 .flatten(),
             None
@@ -704,13 +721,10 @@ mod tests {
         let paths: Vec<String> = seeded.iter().map(|(path, _)| (*path).to_owned()).collect();
         gitwrite::commit_paths(&top, &paths, "seed").unwrap_or_else(|err| panic!("{err}"));
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
-        let common =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
+            crate::git::head_commit(&cache.env(), &top).unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&cache.env(), &top).unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap");
-        gitwrite::link_detached(&common, &lap, &head, "batten-lap-0")
+        gitwrite::link_detached(&cache.env(), &common, &lap, &head, "batten-lap-0")
             .unwrap_or_else(|err| panic!("{err}"));
         let marker = Marker {
             state: RUNNING.to_owned(),

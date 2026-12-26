@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "d4bc1a51dafa4f33053631ab68c5283bed0e956e86c45dde056e00abdbb53ef1" }
+engine = { source = "2f5cf09b26894355ec345fef25c9e2c0d70ac65954a22b6884089e8e6d623619" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23615,3 +23615,15 @@ file = "crates/batten-codemods/recipes/git-cases-bind-the-default-environment-on
 [[codemod]]
 name = "rules-git-case-binds-one-environment"
 file = "crates/batten-codemods/recipes/rules-git-case-binds-one-environment.toml"
+
+[[codemod]]
+name = "gitwrite-takes-the-runs-environment"
+file = "crates/batten-codemods/recipes/gitwrite-takes-the-runs-environment.toml"
+
+[[codemod]]
+name = "gitwrite-callers-hand-an-environment"
+file = "crates/batten-codemods/recipes/gitwrite-callers-hand-an-environment.toml"
+
+[[codemod]]
+name = "gitwrite-replay-pairs-the-runs-environment"
+file = "crates/batten-codemods/recipes/gitwrite-replay-pairs-the-runs-environment.toml"

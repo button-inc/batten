@@ -1723,7 +1723,14 @@ fn a_link_refuses_a_bad_id_or_a_tree_already_there() {
     let common = root.join("common");
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let link = |dir: &std::path::Path, id: &str| {
-        batten::gitwrite::link_detached(&common, dir, commit, id).is_err()
+        batten::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &common,
+            dir,
+            commit,
+            id,
+        )
+        .is_err()
     };
     for id in ["", "a/b", ".", ".."] {
         assert!(link(&root.join("tree"), id), "the id {id:?} is refused");

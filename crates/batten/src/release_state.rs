@@ -1794,7 +1794,13 @@ mod tests {
             )
             .unwrap();
         }
-        crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &shas[main_at]).unwrap();
+        crate::gitwrite::set_ref(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            "refs/remotes/origin/main",
+            &shas[main_at],
+        )
+        .unwrap();
         std::fs::write(
             dir.join(".git/refs/remotes/origin/HEAD"),
             "ref: refs/remotes/origin/main\n",

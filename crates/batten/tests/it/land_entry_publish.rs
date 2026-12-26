@@ -112,7 +112,13 @@ fn sibling_push(bare: &Path, n: u32) {
         ("sibling", "sibling@localhost"),
         &format!("sibling {n}"),
     );
-    batten::gitwrite::set_ref(bare, "refs/heads/feat", &commit).unwrap();
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        bare,
+        "refs/heads/feat",
+        &commit,
+    )
+    .unwrap();
 }
 
 /// **A SIBLING'S PUSH BEFORE ENTRY IS REPLAYED ONTO, AND THE COMMIT REACHES THE

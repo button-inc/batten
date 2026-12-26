@@ -402,7 +402,13 @@ fn a_lost_swap_retries_and_keeps_the_rivals_receipts() {
             let producers = tree(&[("compat.step.rival.x", producer, false)]);
             let root = tree(&[("compat", kind, true), ("producer", producers, true)]);
             let commit = commit(bare, &root, &[], ("rival", "rival@localhost"), "rival");
-            batten::gitwrite::set_ref(bare, &name_for_rival, &commit).unwrap();
+            batten::gitwrite::set_ref(
+                &batten_ambient::host::current().unwrap_or_default(),
+                bare,
+                &name_for_rival,
+                &commit,
+            )
+            .unwrap();
         }
     });
     let one = first_clone(case);
@@ -1047,7 +1053,13 @@ fn a_deleted_claim_stays_deleted() {
     let producers = tree(&[("compat.claim.other", producer, false)]);
     let root = tree(&[("compat", compat, true), ("producer", producers, true)]);
     let commit = commit(bare, &root, &[], ("old", "old@localhost"), "older engine");
-    batten::gitwrite::set_ref(bare, &name, &commit).unwrap();
+    batten::gitwrite::set_ref(
+        &batten_ambient::host::current().unwrap_or_default(),
+        bare,
+        &name,
+        &commit,
+    )
+    .unwrap();
 
     let compat_two = two.join(".git").join("batten-receipts");
     let pulled = verb(&two, &state_two, &host, STATE_PATH, "pull");

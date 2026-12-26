@@ -2924,7 +2924,14 @@ impl Git<'_> {
         {
             return Err(format!("fatal: a branch named '{b}' already exists"));
         }
-        batten::gitwrite::link_detached(common, &target, &commit.to_string(), &id).map_err(s)?;
+        batten::gitwrite::link_detached(
+            &batten_ambient::host::current().unwrap_or_default(),
+            common,
+            &target,
+            &commit.to_string(),
+            &id,
+        )
+        .map_err(s)?;
         if let Some(b) = branch {
             let full = format!("refs/heads/{b}");
             if existing.is_none() {
