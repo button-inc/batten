@@ -23730,6 +23730,7 @@ fn narrow_to_change(
         match resolved {
             Some(baseline) => {
                 let chosen = since::chosen(
+                    &cache.env(),
                     cache.files(),
                     root,
                     &mutate_store(cache, root)?,
@@ -24435,6 +24436,7 @@ fn run_test_replay(
         .and_then(|ids| ids.into_iter().flatten().next());
     let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {
         since::chosen(
+            &cache.env(),
             cache.files(),
             root,
             &store,
@@ -24486,6 +24488,7 @@ fn mutate_incremental(
         return Ok(Some(baseline));
     }
     let chosen = since::chosen(
+        &cache.env(),
         files,
         root,
         store,
@@ -26083,7 +26086,7 @@ fn run_commit_check(
                 )?);
             }
             let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
-            commit::read_range(root, base, head, &passed)?
+            commit::read_range(&cache.env(), root, base, head, &passed)?
         }
         (None, Some(message)) => vec![commit::read_message(cache.files(), Path::new(message))?],
     };
@@ -26261,7 +26264,7 @@ fn run_attribution_check(
                 )?);
             }
             let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
-            attribution::read_range(root, base, head, &passed)?
+            attribution::read_range(&cache.env(), root, base, head, &passed)?
         }
         (None, Some(message)) => {
             vec![attribution::read_message(
@@ -32233,7 +32236,8 @@ fn report_contract_drift(
     let Some(declared) = resolved.contract else {
         return;
     };
-    let Ok(facts::Look::Is(current)) = contract::surface(cache.files(), &repo, &declared.tracked)
+    let Ok(facts::Look::Is(current)) =
+        contract::surface(&cache.env(), cache.files(), &repo, &declared.tracked)
     else {
         return;
     };

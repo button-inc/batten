@@ -162,6 +162,7 @@ pub type Manifest = BTreeMap<String, String>;
 ///
 /// Propagates an I/O failure from the tree walk or a file read.
 pub fn surface(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     tracked: &[String],
@@ -169,11 +170,7 @@ pub fn surface(
     if tracked.is_empty() {
         return Ok(Look::CouldNotLook);
     }
-    let tree = crate::git::tree_files_in(
-        &batten_ambient::host::current().unwrap_or_default(),
-        files,
-        root,
-    )?;
+    let tree = crate::git::tree_files_in(env, files, root)?;
     let mut manifest = Manifest::new();
     for entry in tracked {
         for path in tree.iter().filter(|path| glob_match(entry, path)) {
@@ -473,6 +470,7 @@ mod tests {
     #[test]
     fn an_undeclared_surface_is_could_not_look_rather_than_empty() {
         let looked = surface(
+            &batten_ambient::host::current().unwrap_or_default(),
             &crate::fsio::files::Memory::new(),
             Path::new("/undeclared"),
             &[],
@@ -494,13 +492,25 @@ mod tests {
         let dir = gix_testtools::scripted_fixture_read_only("since_history.sh")
             .expect("the fixture builds");
         let tracked = [String::from("a")];
-        let Look::Is(on_disk) = surface(&crate::fsio::files::Disk, &dir, &tracked).unwrap() else {
+        let Look::Is(on_disk) = surface(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            &tracked,
+        )
+        .unwrap() else {
             panic!("the disk is looked at");
         };
         let memory = crate::fsio::files::Memory::new();
         memory.create_dir_all(&dir).unwrap();
         memory.replace(&dir.join("a"), b"not a\n").unwrap();
-        let Look::Is(in_memory) = surface(&memory, &dir, &tracked).unwrap() else {
+        let Look::Is(in_memory) = surface(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &memory,
+            &dir,
+            &tracked,
+        )
+        .unwrap() else {
             panic!("the run's filesystem is looked at");
         };
         assert_eq!(on_disk.keys().collect::<Vec<_>>(), vec!["a"]);

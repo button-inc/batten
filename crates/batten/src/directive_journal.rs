@@ -45,18 +45,15 @@ pub(crate) fn directives_owed_path(
 /// this checkout — owes nothing. A record naming no session cannot say who
 /// was compacted, so it charges no one.
 pub(crate) fn directives_owed(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     home: &Path,
     context: Option<&str>,
 ) -> Option<(u64, PathBuf)> {
-    let branch = git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-        .ok()
-        .flatten()?;
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+    let branch = git::current_branch(env, root).ok().flatten()?;
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     let text = files
         .source_text(&directives_owed_path(stores, files, &git_dir, &branch))
         .ok()?;
@@ -72,10 +69,7 @@ pub(crate) fn directives_owed(
     let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
     let key = crate::session_reads::key(home, &journal);
     let spans = context
-        .zip(
-            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), home)
-                .ok(),
-        )
+        .zip(crate::git::store_git_dir(env, home).ok())
         .and_then(|(context, reads)| crate::session_reads::accounts(files, &reads, context).ok())
         .and_then(|accounts| accounts.into_iter().find(|account| account.path == key))
         .map_or_else(Vec::new, |account| account.spans);

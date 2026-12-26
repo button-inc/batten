@@ -10854,7 +10854,7 @@ fn call_document_wanting(
             let home = crate::hook_session_home();
             call.insert(
                 "directives-owed".to_owned(),
-                crate::directive_journal::directives_owed(facts.stores,
+                crate::directive_journal::directives_owed(&cache.env(), facts.stores,
                     facts.files,
                     root,
                     home,

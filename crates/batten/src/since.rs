@@ -100,6 +100,7 @@ pub fn record(
 ///
 /// The history cannot be walked.
 pub fn chosen(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     store: &Path,
@@ -111,12 +112,7 @@ pub fn chosen(
     if ci || candidates.is_empty() {
         return Ok(base.to_owned());
     }
-    let range = crate::git::commits_reachable(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-        &[head.to_owned()],
-        &[base.to_owned()],
-    )?;
+    let range = crate::git::commits_reachable(env, dir, &[head.to_owned()], &[base.to_owned()])?;
     let mut best: Option<(usize, String)> = None;
     // HEAD ITSELF NARROWS NOTHING: a run already passed at this commit is
     // answered by its own pass record over the baseline's range.
@@ -125,7 +121,7 @@ pub fn chosen(
         .filter(|commit| commit != head && range.contains(commit))
     {
         let between = crate::git::commits_reachable(
-            &batten_ambient::host::current().unwrap_or_default(),
+            env,
             dir,
             &[head.to_owned()],
             std::slice::from_ref(&commit),
@@ -185,6 +181,7 @@ mod tests {
         record(&files, &store, "mutant-changed", &ran, 1).unwrap();
         let head = commit(&dir, "d");
         let chosen = chosen(
+            &batten_ambient::host::current().unwrap_or_default(),
             &files,
             &dir,
             &store,
@@ -217,6 +214,7 @@ mod tests {
         let head = commit(&dir, "b");
         assert_eq!(
             chosen(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &files,
                 &dir,
                 &store,
@@ -241,6 +239,7 @@ mod tests {
         record(&files, &store, "mutant-changed", &stray, 1).unwrap();
         assert_eq!(
             chosen(
+                &batten_ambient::host::current().unwrap_or_default(),
                 &files,
                 &dir,
                 &store,
@@ -264,11 +263,29 @@ mod tests {
         record(&files, &store, "mutant-changed", &ran, 1).unwrap();
         let head = commit(&dir, "c");
         assert_eq!(
-            chosen(&files, &dir, &store, "mutant-changed", (&base, &head), true).unwrap(),
+            chosen(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &dir,
+                &store,
+                "mutant-changed",
+                (&base, &head),
+                true
+            )
+            .unwrap(),
             base
         );
         assert_eq!(
-            chosen(&files, &dir, &store, "test-replay", (&base, &head), false).unwrap(),
+            chosen(
+                &batten_ambient::host::current().unwrap_or_default(),
+                &files,
+                &dir,
+                &store,
+                "test-replay",
+                (&base, &head),
+                false
+            )
+            .unwrap(),
             base
         );
     }

@@ -596,25 +596,21 @@ pub fn judge_arm_sequencing(sequences: &[ArmSequence]) -> Vec<Finding> {
 /// Returns an error when the range does not resolve or git cannot be run. That is
 /// exit `1` — "could not look" — never a clean pass over commits nobody read.
 pub fn read_range(
+    env: &batten_ambient::host::HostEnv,
     dir: &Path,
     base: &str,
     head: &str,
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Subject>> {
-    Ok(git::subjects_in_range(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-        base,
-        head,
-    )?
-    .into_iter()
-    // A commit holding a passing receipt is not judged (CLOUD-2962).
-    .filter(|read| !passed.contains(&read.commit))
-    .map(|read| Subject {
-        label: short(&read.commit),
-        text: read.subject,
-    })
-    .collect())
+    Ok(git::subjects_in_range(env, dir, base, head)?
+        .into_iter()
+        // A commit holding a passing receipt is not judged (CLOUD-2962).
+        .filter(|read| !passed.contains(&read.commit))
+        .map(|read| Subject {
+            label: short(&read.commit),
+            text: read.subject,
+        })
+        .collect())
 }
 
 /// Read the subject of a pending commit message.
@@ -1142,6 +1138,41 @@ mod tests {
         assert!(!report(&found).contains("SECRETLEAK"));
     }
 
+    /// A RANGE IS READ UNDER THE RUN'S CEILING (26 Dec, CLOUD-2904): the
+    /// commits judged are the ones in the repository the run's own
+    /// environment finds.
+    ///
+    /// Fails by: `read_range` handing git the process slot instead of the
+    /// environment it is handed — the fenced read then judges another
+    /// repository's commits as this run's.
+    #[test]
+    fn a_range_is_read_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("commit-read-range-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &[], "first").unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let base = git::head_commit(&open, &dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &[], "feat: second").unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let passed = std::collections::BTreeSet::new();
+        assert_eq!(
+            read_range(&open, &nested, &base, "HEAD", &passed)
+                .unwrap()
+                .len(),
+            1,
+            "the premise: an unfenced run reads the range"
+        );
+        assert!(
+            read_range(&fenced, &nested, &base, "HEAD", &passed).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// Fails by: the range read as empty, which every judge downstream would
     /// pass as a range of conforming commits.
     #[test]
@@ -1154,7 +1185,14 @@ mod tests {
         crate::gitwrite::commit_paths(&dir, &[], "feat: second").unwrap();
         let head =
             git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
-        let read = read_range(&dir, &base, "HEAD", &std::collections::BTreeSet::new()).unwrap();
+        let read = read_range(
+            &batten_ambient::host::current().unwrap_or_default(),
+            &dir,
+            &base,
+            "HEAD",
+            &std::collections::BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].text, "feat: second");
         assert_eq!(read[0].label, short(&head));

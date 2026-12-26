@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "0e9f42350047a09320974aed3097529270aebd3fb376634f70d6fef5190ad316" }
+engine = { source = "4f912a5ff41b0afc0a9ba43e9244c37415a2e351794de5e6a80fc15ec0c59e90" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23775,6 +23775,14 @@ file = "crates/batten-codemods/recipes/land-trunk-takes-the-runs-environment.tom
 [[codemod]]
 name = "land-trunk-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/land-trunk-callers-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "range-and-surface-readers-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/range-and-surface-readers-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "range-and-surface-callers-hand-the-runs-environment"
+file = "crates/batten-codemods/recipes/range-and-surface-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
