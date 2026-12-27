@@ -15078,7 +15078,7 @@ fn run_perf_latency(
     };
     let mut samples = Vec::new();
     for _ in 0..latency.runs {
-        let started = std::time::Instant::now();
+        let started = cache.clock().mark();
         if exec::piped_argv(
             cache,
             root,
@@ -20237,7 +20237,7 @@ fn run_land_verify_seen(
     let receipt = land_verify_receipt(cache, root);
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(cache, &receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
-    let wall = std::time::Instant::now();
+    let wall = cache.clock().mark();
     let result = run_land_verify_gate(
         (cache, fixture),
         run_suite,

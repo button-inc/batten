@@ -2884,7 +2884,7 @@ fn check(
         return answer;
     }
     let git_dir = crate::git::store_git_dir(&cache.env(), root).ok();
-    let keying = std::time::Instant::now();
+    let keying = cache.clock().mark();
     let material = row
         .as_ref()
         .and_then(|row| material_with(cache, root, row, args, command, artifacts));
@@ -3543,7 +3543,7 @@ async fn run_step_once(
         Ok(answer) => answer,
         Err(done) => return done,
     };
-    let started = std::time::Instant::now();
+    let started = cache.clock().mark();
     // A MISS KEEPS WHAT IT FINISHES, CASE BY CASE, when the command is a
     // nextest run (CLOUD-2772): a stopped run resumes rather than re-running
     // every case it passed. Keyed by the command's own argv, never a config key,
@@ -4435,7 +4435,7 @@ async fn archive_timed(
     ),
     err: &mut dyn Write,
 ) -> Result<Option<Archived>, Result<ExitCode>> {
-    let building = std::time::Instant::now();
+    let building = cache.clock().mark();
     let archived = archive_suite(cache, run_suite, Path::new("."), command, exec, err).await?;
     if archived.is_some() {
         let _ = writeln!(

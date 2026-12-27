@@ -96,7 +96,7 @@ use regex::Regex;
 
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(test)]
 use crate::config_check::handler::declarable_tokens;
@@ -595,7 +595,7 @@ pub fn dispatch_writing(
         if !handler.selects_path(writes) {
             continue;
         }
-        let started = Instant::now();
+        let started = cache.clock().mark();
         let outcome = run_one(cache, root, handler, payload);
         // THE ROW'S DECLARATION APPLIED EXACTLY ONCE, here, where the row and the
         // outcome are both in hand. Reading `preapproves` anywhere downstream

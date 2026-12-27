@@ -3641,7 +3641,7 @@ pub fn config_load(cache: &crate::config::ParseCache, path: &Path) -> Result<Swe
     let time = |mut body: Box<dyn FnMut() -> Result<()>>| -> Result<Vec<f64>> {
         let mut times = Vec::with_capacity(samples);
         for _ in 0..samples {
-            let started = std::time::Instant::now();
+            let started = cache.clock().mark();
             body()?;
             times.push(started.elapsed().as_secs_f64());
         }

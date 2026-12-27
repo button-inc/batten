@@ -2375,7 +2375,7 @@ pub(crate) fn collect_toward_max_in(
         );
         return None;
     }
-    let started = Instant::now();
+    let started = settings.clock.mark();
     let trees = trees(&settings.env, repo, prune);
     // OTHER WORKTREES' TREES ARE FOREIGN TO THIS PASS (#1276, 11 Dec): run for a
     // lap, the checkout's `target` is one, and its warm graph yields below the
@@ -4255,6 +4255,51 @@ mod tests {
         assert_eq!(done.free_after_mb, 5);
         assert!(!older.exists());
         assert!(!newer.exists());
+    }
+
+    /// A PASS'S WALL TIME IS MEASURED ON THE RUN'S CLOCK (CLOUD-2904 AU30): the
+    /// free-space read inside the pass moves a fake clock seven seconds, and
+    /// the report says so.
+    ///
+    /// Fails by: the pass measured on the host's monotonic clock, which no case
+    /// moves (it reports a few milliseconds).
+    #[test]
+    fn a_passs_wall_time_is_measured_on_the_runs_clock() {
+        let repo = scratch("wall-on-clock");
+        unit(
+            &repo.join("target/debug"),
+            "older",
+            "7777777777777777",
+            before_builds(7200),
+            "libolder-7777777777777777.rlib",
+            4096,
+        );
+        let clock = batten_ambient::clock::Clock::fake_at(
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000),
+        );
+        let settings = Settings {
+            clock: clock.clone(),
+            ..Settings::default()
+        };
+        let temp = scratch("wall-on-clock-temp");
+        let done = super::collect_toward_max_in(
+            &settings,
+            &repo,
+            &band(Some((0, 1))),
+            &[],
+            (0, &mut || {
+                assert!(clock.advance(Duration::from_secs(7)), "a fake moves");
+                Ok(5)
+            }),
+            (None, false, None),
+            &temp,
+        )
+        .expect("a declared band collects");
+        assert!(
+            done.wall_ms >= 7_000,
+            "the pass's wall time is the run clock's: {} ms",
+            done.wall_ms
+        );
     }
 
     /// One cache entry of `bytes` bytes at `path`, last used `age` seconds ago.

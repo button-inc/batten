@@ -3579,7 +3579,7 @@ pub fn verify_raced(
 ) -> Result<Verified> {
     let head = clone_head(cache, root)?;
     let watched = trunk_watched(cache, root, trunk);
-    let started = std::time::Instant::now();
+    let started = cache.clock().mark();
     // THE ROOT THE GATE'S GROUP NOTE IS WRITTEN UNDER, resolved once for both
     // arms' cancel: `verify` hands `exec` the resolved repository root, and the
     // state directory is keyed by a digest of the path, so a `root` spelled `.`

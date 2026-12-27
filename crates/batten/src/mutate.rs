@@ -6272,7 +6272,7 @@ pub fn sweep_shard(
             findings.extend(recorded_finding(name, gate, row, verdict));
             continue;
         }
-        let started = std::time::Instant::now();
+        let started = cache.clock().mark();
         let verdict = judge_row(
             run_suite,
             cache,
