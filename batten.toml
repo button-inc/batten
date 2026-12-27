@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "37308c9d9767942c0af7e3fa767366ba15210e242466ed8737b29d02673bf370" }
+engine = { source = "b76f946a4ecce400e18ff0126f666d8f5ee32301effd96a1b0856ff25bdedde3" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23983,6 +23983,10 @@ file = "crates/batten-codemods/recipes/hk-children-run-under-the-runs-environmen
 [[codemod]]
 name = "symbols-and-status-children-run-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/symbols-and-status-children-run-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "perf-mediation-probe-runs-under-the-runs-environment"
+file = "crates/batten-codemods/recipes/perf-mediation-probe-runs-under-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

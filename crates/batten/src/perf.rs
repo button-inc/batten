@@ -1253,10 +1253,11 @@ fn surface_row<'a>(
 /// [`crate::surface::MEDIATION_ID`] is that id, and it is read from the surface
 /// rather than restated — the fourth unlinked literal for this spelling is what
 /// CLOUD-1191 removed three of.
-fn mediation_verb(bin: &Path) -> Result<String> {
-    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
-        std::path::PathBuf::from(bin),
-    ));
+fn mediation_verb(env: &batten_ambient::host::HostEnv, bin: &Path) -> Result<String> {
+    let mut command = batten_ambient::process::command_in(
+        env,
+        &batten_ambient::process::Program::Engine(std::path::PathBuf::from(bin)),
+    );
     let output = command
         .args(["spec", "--format", "json"])
         .streamed_output()
@@ -2161,7 +2162,7 @@ pub fn invocation(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<
     let state_text = state.to_string_lossy().into_owned();
 
     let head = head_bin.to_string_lossy().into_owned();
-    let verb = mediation_verb(&head_bin)?;
+    let verb = mediation_verb(&cache.env(), &head_bin)?;
     let hook_argv = || {
         vec![
             head.clone(),
@@ -2387,8 +2388,8 @@ fn arms(
     // ONE VERB PER BINARY, asked of that binary. `--harness` is deliberately
     // still a literal: CLOUD-1192's §2 puts the flag out of scope, and it is the
     // verb position alone that the imperative grammar moves.
-    let base_verb = mediation_verb(base_bin)?;
-    let head_verb = mediation_verb(head_bin)?;
+    let base_verb = mediation_verb(&cache.env(), base_bin)?;
+    let head_verb = mediation_verb(&cache.env(), head_bin)?;
     let hook_argv = |bin: &str, verb: &str| {
         vec![
             bin.to_owned(),
@@ -5715,7 +5716,10 @@ mod tests {
     fn the_mediation_verb_is_the_binarys_own() -> Result<()> {
         let dir = perf_scratch("mediation-verb");
         // On every target: a binary that cannot be run has no surface to read.
-        let Err(absent) = mediation_verb(&dir.join("absent")) else {
+        let Err(absent) = mediation_verb(
+            &batten_ambient::host::HostEnv::default(),
+            &dir.join("absent"),
+        ) else {
             bail!("a binary that does not exist has no surface to read");
         };
         assert!(absent.to_string().contains("could not ask"), "{absent}");
@@ -5736,11 +5740,15 @@ mod tests {
                 ),
             )?;
             make_executable(&answers)?;
-            assert_eq!(mediation_verb(&answers)?, "adjudicate");
+            assert_eq!(
+                mediation_verb(&batten_ambient::host::HostEnv::default(), &answers)?,
+                "adjudicate"
+            );
             let fails = dir.join("fails");
             std::fs::write(&fails, "#!/bin/sh\nexit 3\n")?;
             make_executable(&fails)?;
-            let Err(refused) = mediation_verb(&fails) else {
+            let Err(refused) = mediation_verb(&batten_ambient::host::HostEnv::default(), &fails)
+            else {
                 bail!("a binary that exits non-zero has no surface to read");
             };
             assert!(
@@ -5748,6 +5756,38 @@ mod tests {
                 "{refused}"
             );
         }
+        Ok(())
+    }
+
+    /// THE PROBE RUNS UNDER THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904 AU30):
+    /// the stand-in answers its surface only when it reads the run's value,
+    /// whatever the process's scope states.
+    ///
+    /// Fails by: `mediation_verb` building its child from the process's scope.
+    #[test]
+    fn the_mediation_probe_runs_under_the_runs_environment() -> Result<()> {
+        use crate::engine::make_executable;
+        const PROBE: &str = "BATTEN_MEDIATION_PROBE";
+        // A shell stand-in, which only unix runs; off unix there is no binary
+        // to probe and the run's environment is carried by the same builder.
+        if !cfg!(unix) {
+            return Ok(());
+        }
+        let dir = perf_scratch("mediation-env");
+        let document = batten_facts::json::json!({
+            "id": "root",
+            "subcommands": [{"id": crate::surface::MEDIATION_ID, "path": "adjudicate"}],
+        });
+        let answers = dir.join("answers");
+        std::fs::write(
+            &answers,
+            format!("#!/bin/sh\n[ \"${PROBE}\" = run ] || exit 9\nprintf '%s' '{document}'\n"),
+        )?;
+        make_executable(&answers)?;
+        let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
+        let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
+        let verb = batten_ambient::host::with_env(process, || mediation_verb(&run, &answers))?;
+        assert_eq!(verb, "adjudicate");
         Ok(())
     }
 
