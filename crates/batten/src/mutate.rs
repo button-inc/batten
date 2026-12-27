@@ -4951,12 +4951,9 @@ const CAUGHT_RECORD: &str = "rows.tsv";
 /// then deleted by the next lap's collection, and the sweep judged all of them
 /// again. The state directory is what the schema's own verdict journal already
 /// uses. Falls back to the build root only where no state directory resolves.
-fn record_dir(root: &Path) -> PathBuf {
-    crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-    ))
-    .map_or_else(|_| target_dir(root), |state| state.join("mutate"))
+fn record_dir(env: &batten_ambient::host::HostEnv, root: &Path) -> PathBuf {
+    crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))
+        .map_or_else(|_| target_dir(root), |state| state.join("mutate"))
 }
 
 /// A row's key: its script, the bytes it mutates, and its suite's CODE, the
@@ -4992,7 +4989,7 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
     // changed, `mutant-sweep` stayed red, and `mutant-changed` (the reach run)
     // never ran behind it. The tree's source digest until a case's own reach
     // record can narrow it; a digest that cannot be taken keys nothing reused.
-    material.update(engine_source(cache.sweep_memo(), root).as_bytes());
+    material.update(engine_source(&cache.env(), cache.sweep_memo(), root).as_bytes());
     material.update([0]);
     if let Some(suite) = gate
         .suite_for(row)
@@ -5017,14 +5014,14 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
 /// The source digest of the code at `root` ([`crate::engine::digest`]), taken
 /// once per root a run keys rows over. A tree that tracks no engine source
 /// has no code a verdict could depend on, so it keys as `-`.
-fn engine_source(memo: &SweepMemo, root: &Path) -> String {
+fn engine_source(env: &batten_ambient::host::HostEnv, memo: &SweepMemo, root: &Path) -> String {
     let taken = &memo.sources;
     // KEYED BY THE ABSOLUTE ROOT, as `registered_modules` is.
     let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     if let Some(held) = taken.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return held;
     }
-    match crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root) {
+    match crate::engine::digest(env, root) {
         Ok(digest) => {
             if let Ok(mut held) = taken.lock() {
                 held.insert(key, digest.clone());
@@ -5336,6 +5333,8 @@ pub struct ChangePass {
 /// again once the sweep ends.
 #[derive(Debug)]
 struct ChangeInputs {
+    /// The run's environment, which places the pass record.
+    env: batten_ambient::host::HostEnv,
     root: PathBuf,
     base: String,
     /// The changed paths, sorted and unique, as the change's set holds them.
@@ -5367,6 +5366,7 @@ impl ChangePass {
         }
         let (base, changed) = change?;
         let inputs = ChangeInputs {
+            env: cache.env().into_owned(),
             root: root.to_path_buf(),
             base: base.clone(),
             paths: changed.iter().cloned().collect(),
@@ -5399,7 +5399,7 @@ impl ChangeInputs {
     /// Where the pass record lives: [`PASSED_RECORD`] in [`record_dir`], the
     /// state directory, so a target cleanup does not take it (#1276).
     fn record_path(&self) -> PathBuf {
-        record_dir(&self.root).join(PASSED_RECORD)
+        record_dir(&self.env, &self.root).join(PASSED_RECORD)
     }
 
     /// The key of the tree as it stands now.
@@ -5424,7 +5424,9 @@ impl ChangeInputs {
     /// So a base that moved a suite's code under an unchanged patch is a key
     /// that moved.
     fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
+        // `env` only places the record; the key reads the run it is handed.
         let Self {
+            env: _,
             root,
             base,
             paths,
@@ -5533,8 +5535,11 @@ impl CargoPass {
     /// Whether a run under the same key already passed whole.
     #[must_use]
     pub fn passed(&self, stores: &dyn batten_facts::unit_store::Stores) -> bool {
-        recorded_caught(stores, &record_dir(&self.root).join(CARGO_PASSED_RECORD))
-            .contains(&self.key)
+        recorded_caught(
+            stores,
+            &record_dir(&self.env, &self.root).join(CARGO_PASSED_RECORD),
+        )
+        .contains(&self.key)
     }
 
     /// Record this run as passing whole, ONLY WHERE THE TREE STILL KEYS AS IT
@@ -5546,7 +5551,7 @@ impl CargoPass {
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(
                 stores,
-                &record_dir(&self.root).join(CARGO_PASSED_RECORD),
+                &record_dir(&self.env, &self.root).join(CARGO_PASSED_RECORD),
                 &self.key,
             );
         }
@@ -5949,9 +5954,7 @@ fn build_if_owed(
     // And since CLOUD-2907 that is the runners' own build directory, which
     // `suite_env` names `CARGO_BUILD_BUILD_DIR`: reading `root/target` again
     // found no `.d`, and an embedded subject's mutation survived (#1276).
-    let build_dir =
-        crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)
-            .join(MUTANT_BUILD_DIR);
+    let build_dir = crate::lap_tree::cache_root(&cache.env(), root).join(MUTANT_BUILD_DIR);
     Some(with_embedded(prebuilt, &build_dir, staged.dir()))
 }
 
@@ -6241,7 +6244,7 @@ pub fn sweep_shard(
     // its workspace would otherwise answer a confirmation from a record. Nothing
     // is replayed and nothing is recorded, so the run judges every row itself.
     let bypassed = crate::step::bypassed(cache);
-    let record = record_dir(root).join(CAUGHT_RECORD);
+    let record = record_dir(&cache.env(), root).join(CAUGHT_RECORD);
     let (recorded, caught) = recorded_and_caught(stores, &record, &work, bypassed);
     let mut staged = Staged::new(&cache.env(), root, work)?;
     let prebuilt = build_if_owed(
@@ -6463,7 +6466,7 @@ pub fn subjects(
         }
     }
     if let Some(table) = table {
-        declaring_files(root, table, &mut found);
+        declaring_files(&cache.env(), root, table, &mut found);
     }
     found
 }
@@ -6480,16 +6483,14 @@ pub fn subjects(
 /// file no gate entry covers reads `uncovered`. Off without a table, so a
 /// census that declares none is unchanged.
 fn declaring_files(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     table: &crate::config_model::Mutate,
     found: &mut BTreeMap<String, String>,
 ) {
     let scope = crate::path_set::PathSet::scope(&table.scope).ok();
     let claimed: Vec<String> = found.values().cloned().collect();
-    for path in
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
-            .unwrap_or_default()
-    {
+    for path in crate::git::tracked_paths(env, root).unwrap_or_default() {
         if !table.scope.is_empty() && !scope.as_ref().is_some_and(|set| set.contains(&path)) {
             continue;
         }
@@ -6896,14 +6897,7 @@ pub fn write_change(
     base: &str,
     diff: &Path,
 ) -> Result<Option<usize>> {
-    let Some(delta) = crate::git::base_delta(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-        &[String::from("**")],
-        false,
-    )?
-    else {
+    let Some(delta) = crate::git::base_delta(env, root, base, &[String::from("**")], false)? else {
         bail!("mutate cargo: no {base} to compare against");
     };
     let changed: std::collections::BTreeSet<String> =
@@ -6931,15 +6925,13 @@ pub fn write_change(
 /// # Errors
 ///
 /// `base` does not resolve.
-pub fn changed_tests(root: &Path, registry: &Registry, base: &str) -> Result<bool> {
-    let Some(delta) = crate::git::base_delta(
-        &batten_ambient::host::current().unwrap_or_default(),
-        root,
-        base,
-        &[String::from("**")],
-        false,
-    )?
-    else {
+pub fn changed_tests(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    registry: &Registry,
+    base: &str,
+) -> Result<bool> {
+    let Some(delta) = crate::git::base_delta(env, root, base, &[String::from("**")], false)? else {
         bail!("mutate cargo: no {base} to compare against");
     };
     let changed: std::collections::BTreeSet<String> =
@@ -10055,10 +10047,20 @@ mod tests {
     fn a_row_verdict_the_key_decides_survives_in_the_state_dir() {
         let root = fixture("row-record");
         crate::gitwrite::init_on_main(&root).expect("a repository");
-        let dir = record_dir(&root);
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let dir = batten_ambient::host::with_env(process, || record_dir(&run, &root));
         assert!(
             !dir.starts_with(target_dir(&root)),
             "{} is under the build root",
+            dir.display()
+        );
+        assert!(
+            dir.starts_with("/run/data"),
+            "the record is under the run's state root: {}",
             dir.display()
         );
         let record = fixture("row-record-file").join(CAUGHT_RECORD);
@@ -10208,8 +10210,9 @@ mod tests {
             scope: scope.iter().map(|glob| (*glob).to_owned()).collect(),
             ..crate::config_model::Mutate::default()
         };
+        let env = batten_ambient::host::HostEnv::default();
         let mut scoped = BTreeMap::new();
-        declaring_files(&root, &table(&["in/**"]), &mut scoped);
+        declaring_files(&env, &root, &table(&["in/**"]), &mut scoped);
         assert_eq!(
             scoped.keys().map(String::as_str).collect::<Vec<_>>(),
             ["in/decl.txt"]
@@ -10218,7 +10221,7 @@ mod tests {
             (String::from("dir-gate"), String::from("claimed")),
             (String::from("file-gate"), String::from("exact.txt")),
         ]);
-        declaring_files(&root, &table(&[]), &mut claimed);
+        declaring_files(&env, &root, &table(&[]), &mut claimed);
         assert_eq!(
             claimed.keys().map(String::as_str).collect::<Vec<_>>(),
             ["dir-gate", "file-gate", "in/decl.txt", "out/decl.txt"]
@@ -11377,10 +11380,12 @@ mod tests {
             root
         };
         let one = engine_source(
+            &batten_ambient::host::HostEnv::default(),
             &super::SweepMemo::new(),
             &tree("engine-source-one", "fn a() {}\n"),
         );
         let other = engine_source(
+            &batten_ambient::host::HostEnv::default(),
             &super::SweepMemo::new(),
             &tree("engine-source-other", "fn a() { b() }\n"),
         );
@@ -11388,6 +11393,7 @@ mod tests {
         assert_eq!(
             one,
             engine_source(
+                &batten_ambient::host::HostEnv::default(),
                 &super::SweepMemo::new(),
                 &tree("engine-source-again", "fn a() {}\n")
             ),
@@ -11396,7 +11402,11 @@ mod tests {
         let bare = fixture("engine-source-none");
         crate::gitwrite::init_on_main(&bare).expect("a repository");
         assert_eq!(
-            engine_source(&super::SweepMemo::new(), &bare),
+            engine_source(
+                &batten_ambient::host::HostEnv::default(),
+                &super::SweepMemo::new(),
+                &bare
+            ),
             "-",
             "a tree with no engine source"
         );

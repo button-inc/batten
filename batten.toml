@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "eee7c4727c19bef6dac48f4121fe765c438505431d8cf182a82cdba1126225b4" }
+engine = { source = "0d36c9960091f320284e03d734a52d69004628619641f608b75510eb309ff444" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23927,6 +23927,10 @@ file = "crates/batten-codemods/recipes/checkout-claim-and-history-read-the-runs-
 [[codemod]]
 name = "engine-freshness-record-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/engine-freshness-record-reads-the-runs-environment.toml"
+
+[[codemod]]
+name = "sweep-engine-source-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/sweep-engine-source-reads-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

@@ -24582,7 +24582,7 @@ fn mutate_scope<'d>(
         )?;
         return Ok(None);
     };
-    Ok(Some(if mutate::changed_tests(root, registry, base)? {
+    Ok(Some(if mutate::changed_tests(env, root, registry, base)? {
         (
             format!("{sources} changed source(s), a test among them"),
             None,
