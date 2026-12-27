@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e236ce5840ada6d6f0c81233f11b7b6ce5a76f6adeb31369e31bc9ed9814ee58" }
+engine = { source = "8f46f406c85808cf0960eff628bb8efa64717bb4d7abbf49dcf38e2a5a5f32ae" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24003,6 +24003,10 @@ file = "crates/batten-codemods/recipes/call-log-lock-waits-on-the-runs-clock.tom
 [[codemod]]
 name = "wall-reads-the-runs-clock"
 file = "crates/batten-codemods/recipes/wall-reads-the-runs-clock.toml"
+
+[[codemod]]
+name = "hook-stamps-the-runs-clock"
+file = "crates/batten-codemods/recipes/hook-stamps-the-runs-clock.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

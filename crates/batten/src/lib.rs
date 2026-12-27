@@ -22469,13 +22469,7 @@ fn asks_before_the_step(
             let local = git::head_commit(&cache.env(), root).ok();
             let repo = repo_or_placeholder(cache, root);
             let read = push_read(fixture, &repo, branch);
-            let gate = land_push_gate(
-                cache,
-                root,
-                std::time::SystemTime::now(),
-                local.as_deref(),
-                read,
-            );
+            let gate = land_push_gate(cache, root, cache.clock().wall(), local.as_deref(), read);
             push_gate_answer(fixture, &repo, gate, out, err)
         }
         _ => Ok(Answered::Go),
@@ -32821,8 +32815,9 @@ fn shown_id(previous: Option<&session::Watermark>, drained: &drain::Drained) -> 
 }
 
 /// Milliseconds since the Unix epoch, saturating; `0` before it.
-fn unix_millis() -> u64 {
-    std::time::SystemTime::now()
+fn unix_millis(clock: &batten_ambient::clock::Clock) -> u64 {
+    clock
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
@@ -32922,7 +32917,7 @@ fn drain_advisories(
     let registry = resolved.verdicts.as_slice();
     let access = journal::open(cache, &dir)?;
     let seqno = access.format().seqno;
-    let now_ms = unix_millis();
+    let now_ms = unix_millis(&cache.clock());
     let Some(mut state) = drain_woken(cache, &dir, session, &config, (now_ms, seqno))? else {
         return Ok(());
     };
@@ -33619,7 +33614,13 @@ fn record_post_tool(
     // CLOUD-1078's: the host's question tool, and nothing configured. What it
     // records is the only thing `config lint` accepts as admitting a weakening,
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
-    record_asked(&cache.env(), cache.files(), envelope, harness);
+    record_asked(
+        &cache.clock(),
+        &cache.env(),
+        cache.files(),
+        envelope,
+        harness,
+    );
     record_history_reads(cache, cache.files(), envelope);
     record_dispatch_goal(cache, cache.files(), envelope);
     // CLOUD-1051's, on the same selector and after it. A mint renders a closed
@@ -37428,12 +37429,14 @@ fn clear_minted(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::
 /// the input, which the agent wrote. Silent on every failure, as every recorder
 /// on this boundary is: the admission that reads the ledger refuses again.
 fn record_asked(
+    clock: &batten_ambient::clock::Clock,
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
 ) {
-    let now = std::time::SystemTime::now()
+    let now = clock
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since_epoch| since_epoch.as_secs());
     record_asked_at(
@@ -37778,6 +37781,7 @@ fn capture_response(
         return;
     };
     let row = stored_row(
+        &cache.clock(),
         envelope,
         harness,
         capture::POST_TOOL_MEMBER,
@@ -37814,6 +37818,7 @@ fn capture_response(
 /// The call row naming a capture the hook stored, so eviction can order it
 /// (CLOUD-2397): a capture no row names cannot be selected, and goes first.
 fn stored_row(
+    clock: &batten_ambient::clock::Clock,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
     source: &str,
@@ -37838,7 +37843,8 @@ fn stored_row(
         // for the same reason. It is a fact about the CALL, which is why it may
         // live on this row while the content-addressed blob still refuses one.
         seen_at: Some(crate::clock::rfc3339_utc(
-            std::time::SystemTime::now()
+            clock
+                .wall()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since_epoch| since_epoch.as_secs()),
         )),
@@ -37870,7 +37876,14 @@ fn record_stored(
         captured: stored.bytes,
         declared: None,
     };
-    let row = stored_row(envelope, harness, source, part, stored.digest.clone());
+    let row = stored_row(
+        &cache.clock(),
+        envelope,
+        harness,
+        source,
+        part,
+        stored.digest.clone(),
+    );
     let _ = capture::record_call_as(cache, files, root, &row, durable::Persist::Atomic);
 }
 
@@ -44584,6 +44597,53 @@ pub mod build_identity;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// A STORED CALL'S ROW IS STAMPED ON THE RUN'S CLOCK (27 Dec, CLOUD-2904
+    /// AU30): the run hands a fake clock at one billion seconds, and the row
+    /// the call log keeps names that instant.
+    ///
+    /// Fails by: the stamp read from the host's clock, so the row names today.
+    #[test]
+    fn a_stored_calls_row_is_stamped_on_the_runs_clock() {
+        use crate::config_model::Event;
+        use crate::hook::EventExt as _;
+        let envelope = crate::hook::Envelope {
+            event: Event::PostTool,
+            raw_event: Event::PostTool.as_str().to_owned(),
+            raw_tool: "Read".to_owned(),
+            operation: crate::hook::Operation::Other("read".to_owned()),
+            input: batten_facts::json::Value::Null,
+            result: batten_facts::json::Value::Null,
+            command: String::new(),
+            writes: None,
+            reads: None,
+            cwd: None,
+            session: Some("s".to_owned()),
+            agent: None,
+            start_source: None,
+            call_id: None,
+            background_ceiling: None,
+            stop_active: None,
+            last_message: None,
+            transcript: None,
+            mode: None,
+            forge: None,
+            mediated: None,
+            reach: crate::hook::ReachMemo::default(),
+        };
+        let clock = batten_ambient::clock::Clock::fake_at(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+        );
+        let row = super::stored_row(
+            &clock,
+            &envelope,
+            crate::config_model::Harness::ClaudeCode,
+            "response",
+            crate::capture::Fidelity::LexicalBytes,
+            "digest".to_owned(),
+        );
+        assert_eq!(row.seen_at.as_deref(), Some("2001-09-09T01:46:40Z"));
+    }
 
     /// THE LAP AS DATA (CLOUD-3129): `[land] groups` become one graph run, and
     /// the receipt is recorded only behind it, in the same bundle, so a red
