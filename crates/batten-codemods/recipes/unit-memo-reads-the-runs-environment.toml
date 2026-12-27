@@ -1,0 +1,105 @@
+requires = "^1.22"
+summary = "A unit list's memo is under the run's state root (CLOUD-2904 AU30): the acquisition path down to `unit_nodes` takes the run's environment, a holder of the run's inputs or cache hands its cache's"
+edition = "2024"
+roots = [
+  "crates/batten/src/rules.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "units_cache",
+    "unit_nodes",
+    "acquire_reading",
+    "acquire_counted",
+    "acquire",
+    "derive_one",
+    "resolve_derived",
+    "walk_traversals",
+    "document_in_file_counted",
+    "document_in_file",
+    "build_register",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "acquire_counted",
+    "acquire",
+    "resolve_derived",
+    "build_register",
+    "document_in_file_counted",
+  ], from = [
+    "env",
+  ], to = "&inputs.cache.env()", within = [
+    "gather_citations",
+    "run_rule_counted",
+    "reference_rule_counted",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "acquire",
+    "walk_traversals",
+    "resolve_derived",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "run",
+    "external_facts",
+    "new",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn units_cache() -> Option<PathBuf> {
+    None
+}
+fn unit_nodes(stores: &dyn Stores, rel_path: &str, text: &str) -> Option<Vec<Value>> {
+    let entry = units_cache().map(|dir| dir);
+    None
+}
+fn acquire(census: &RuleCensus, stores: &dyn Stores, root: &Path) -> Acquired {
+    let lock = batten_ambient::lock_wait::acquire(path);
+    let note = "acquire(census, stores, root)";
+    unit_nodes(stores, rel, text);
+    Acquired::No
+}
+fn run_rule_counted(inputs: &RunInputs<'_>, root: &Path) {
+    acquire_counted(inputs.stores, inputs.fs, root);
+    crate::hk::acquire(env, root, query);
+}
+fn external_facts(cache: &ParseCache, census: &RuleCensus) {
+    acquire(census, stores, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn acquires() {
+        super::acquire(&census, &stores, &dir);
+    }
+}
+"""
+after = """
+fn units_cache(env: &batten_ambient::host::HostEnv) -> Option<PathBuf> {
+    None
+}
+fn unit_nodes(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, rel_path: &str, text: &str) -> Option<Vec<Value>> {
+    let entry = units_cache(env).map(|dir| dir);
+    None
+}
+fn acquire(env: &batten_ambient::host::HostEnv, census: &RuleCensus, stores: &dyn Stores, root: &Path) -> Acquired {
+    let lock = batten_ambient::lock_wait::acquire(path);
+    let note = "acquire(census, stores, root)";
+    unit_nodes(env, stores, rel, text);
+    Acquired::No
+}
+fn run_rule_counted(inputs: &RunInputs<'_>, root: &Path) {
+    acquire_counted(&inputs.cache.env(), inputs.stores, inputs.fs, root);
+    crate::hk::acquire(env, root, query);
+}
+fn external_facts(cache: &ParseCache, census: &RuleCensus) {
+    acquire(&cache.env(), census, stores, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn acquires() {
+        super::acquire(&batten_ambient::host::HostEnv::default(), &census, &stores, &dir);
+    }
+}
+"""

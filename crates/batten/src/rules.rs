@@ -2485,7 +2485,7 @@ fn run(
     // a producer's value cannot cross the boundary, so it pays the extraction
     // per consumer. Here the producer pays once and every reader reads.
     let census = cache.rule_census();
-    let derived = resolve_derived(census, stores, fs, rules, root, &files);
+    let derived = resolve_derived(&cache.env(), census, stores, fs, rules, root, &files);
     // Resolved ONCE for the whole run, beside the two above and for the same
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
     // than inline only because it put `run` over `too_many_lines`; the reasoning
@@ -3240,7 +3240,7 @@ impl<'a> RunTables<'a> {
         let (stores, fs) = (cache.stores(), cache.files());
         let patterns = crate::pattern::compiled(vocabulary.patterns);
         let traversals = walk_traversals(
-            cache.rule_census(),
+            (&cache.env(), cache.rule_census()),
             stores,
             fs,
             vocabulary,
@@ -3374,7 +3374,7 @@ fn run_rule_counted(
         RuleKind::Document => {
             for path in matched {
                 document_in_file_counted(
-                    stores,
+                    (&inputs.cache.env(), stores),
                     inputs.fs,
                     rule,
                     root,
@@ -3709,6 +3709,7 @@ impl<'run> Reads<'run> {
 /// [`NotAcquired::UnknownFormat`] and costs no I/O. The document counts in
 /// `census`, the run's.
 pub(crate) fn acquire(
+    env: &batten_ambient::host::HostEnv,
     census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
@@ -3718,12 +3719,13 @@ pub(crate) fn acquire(
 ) -> Acquired {
     let mut read = None;
     let reads = Reads::counting(census);
-    acquire_reading(stores, fs, root, rel_path, want, (&mut read, &reads))
+    acquire_reading(env, stores, fs, root, rel_path, want, (&mut read, &reads))
 }
 
 /// [`acquire`], counted in `reads` where a rule is judged: a read a rule
 /// makes, in its own census.
 fn acquire_counted(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -3732,7 +3734,7 @@ fn acquire_counted(
     reads: &Reads,
 ) -> Acquired {
     let mut read = None;
-    acquire_reading(stores, fs, root, rel_path, want, (&mut read, reads))
+    acquire_reading(env, stores, fs, root, rel_path, want, (&mut read, reads))
 }
 
 /// [`acquire`], reading the file into `read` only where it holds nothing yet,
@@ -3740,6 +3742,7 @@ fn acquire_counted(
 /// still count each form: each is an acquisition, and the census's numbers do
 /// not move with the read's reuse.
 fn acquire_reading(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -3857,7 +3860,7 @@ fn acquire_reading(
         // The backend seam (CLOUD-1578): the extension routes to the one parser
         // that answers for that language, and a refusal from any of them is
         // `Unparsed`, never an empty node list.
-        Want::Units => match unit_nodes(stores, rel_path, &text) {
+        Want::Units => match unit_nodes(env, stores, rel_path, &text) {
             Some(nodes) => Acquired::Units(nodes),
             None => Acquired::No(NotAcquired::Unparsed),
         },
@@ -4049,6 +4052,7 @@ pub(crate) fn declared_units(rule: &Rule, files: &[String]) -> anyhow::Result<Ve
 /// the capture-view reader would serve, so a fact about a unit agrees with what
 /// a reader of that unit is handed. Comments and strings are not tokenized.
 fn unit_nodes(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     rel_path: &str,
     text: &str,
@@ -4060,7 +4064,7 @@ fn unit_nodes(
     // (`cache::key`), so an edit or a new engine is a miss, never a stale answer;
     // a refusal (`None`) is not cached, so a file is never wrongly settled as
     // could-not-look.
-    let entry = units_cache().map(|dir| {
+    let entry = units_cache(env).map(|dir| {
         let at = dir.join(
             blake3::hash(&[extension.as_bytes(), b"\0", text.as_bytes()].concat())
                 .to_hex()
@@ -4087,16 +4091,14 @@ fn unit_nodes(
 /// entry written by an older shape is a miss.
 const UNITS_FORMAT: &str = "units-v1";
 
-/// The directory the `units` memo writes under, resolved once per process.
-fn units_cache() -> Option<&'static Path> {
-    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let state = crate::state::state_root().ok()?;
-        let dir = crate::cache::root_under(&state)?.join("units");
-        std::fs::create_dir_all(&dir).ok()?;
-        Some(dir)
-    })
-    .as_deref()
+/// The directory the `units` memo writes under: the run's state root's (27
+/// Dec, CLOUD-2904 AU30), never one resolved once per process and shared by
+/// every run in it.
+fn units_cache(env: &batten_ambient::host::HostEnv) -> Option<std::path::PathBuf> {
+    let state = crate::state::state_root_in(env).ok()?;
+    let dir = crate::cache::root_under(&state)?.join("units");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// One parser behind the unit seam (CLOUD-1578): text in, unit nodes out.
@@ -4367,7 +4369,7 @@ pub(crate) fn acquire_declared(
                 refuse_over_budget(cache.len(), READ_BUDGET)?;
                 let acquired = match crate::git::read_at(env, root, base, &path) {
                     Ok(crate::git::BaseBlob::Found { text, .. }) => {
-                        unit_nodes(stores, &path, &text)
+                        unit_nodes(env, stores, &path, &text)
                             .map_or(Acquired::No(NotAcquired::Unparsed), Acquired::Units)
                     }
                     Ok(_) => Acquired::No(NotAcquired::Absent),
@@ -4428,6 +4430,7 @@ pub(crate) fn acquire_declared(
         // private tree into an error message.
         refuse_over_budget(cache.len(), READ_BUDGET)?;
         let acquired = acquire_reading(
+            env,
             stores,
             fs,
             root,
@@ -4960,7 +4963,15 @@ fn external_facts(
             let want = want_for(&row.path, Wanted::Document);
             acquired.insert(
                 row.id.clone(),
-                acquire(census, stores, fs, Path::new(&dir), &row.path, want),
+                acquire(
+                    &cache.env(),
+                    census,
+                    stores,
+                    fs,
+                    Path::new(&dir),
+                    &row.path,
+                    want,
+                ),
             );
         }
     }
@@ -5363,7 +5374,7 @@ fn plan_facts(
 fn plan_facts_from(
     rules: &[Rule],
     root: &Path,
-    acquire: impl Fn(&Path, &crate::config_model::PlanQuery) -> crate::facts::Look<crate::hk::Planned>,
+    take_plan: impl Fn(&Path, &crate::config_model::PlanQuery) -> crate::facts::Look<crate::hk::Planned>,
 ) -> Option<BTreeMap<String, Option<crate::hk::Planned>>> {
     let declared: Vec<crate::config_model::PlanQuery> = rules
         .iter()
@@ -5374,7 +5385,7 @@ fn plan_facts_from(
     }
     let mut acquired = BTreeMap::new();
     for query in &declared {
-        let taken = match acquire(root, query) {
+        let taken = match take_plan(root, query) {
             crate::facts::Look::Is(planned) => Some(planned),
             _ => None,
         };
@@ -9799,7 +9810,10 @@ fn forbid_in_files_counted(
 /// the consumer's own config text and is what a reader needs to find the row
 /// again; the value at it is the thing that must not travel.
 fn document_in_file_counted(
-    stores: &dyn batten_facts::unit_store::Stores,
+    (env, stores): (
+        &batten_ambient::host::HostEnv,
+        &dyn batten_facts::unit_store::Stores,
+    ),
     fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
@@ -9838,6 +9852,7 @@ fn document_in_file_counted(
     // `Err` → exit 3. A gate that cannot look reports; it does not abort the
     // run it was one row of.
     let outcome = acquire_counted(
+        env,
         stores,
         fs,
         root,
@@ -9987,7 +10002,13 @@ fn reference_rule_counted(
                     rule.id
                 ))
             })?;
-        build_register(stores, declared, root, &register_inputs)
+        build_register(
+            &inputs.cache.env(),
+            stores,
+            declared,
+            root,
+            &register_inputs,
+        )
     };
     let target = build(&cites.register)?;
     let within = cites.within.as_deref().map(build).transpose()?;
@@ -10098,6 +10119,7 @@ fn gather_citations(
         let column = cites.column.unwrap_or(1).saturating_sub(1);
         for path in register_paths(declared, register_inputs)? {
             let Acquired::Lines(lines) = acquire_counted(
+                &inputs.cache.env(),
                 stores,
                 inputs.fs,
                 root,
@@ -10128,6 +10150,7 @@ fn gather_citations(
             let re = regex::Regex::new(pattern)?;
             for path in matched {
                 let Acquired::Lines(lines) = acquire_counted(
+                    &inputs.cache.env(),
                     stores,
                     inputs.fs,
                     root,
@@ -10149,6 +10172,7 @@ fn gather_citations(
         } else if let (Some(format), Some(node)) = (rule.format, rule.node.as_deref()) {
             for path in matched {
                 match acquire_counted(
+                    &inputs.cache.env(),
                     stores,
                     inputs.fs,
                     root,
@@ -10236,6 +10260,7 @@ fn register_paths(
 
 /// Build one declared register from the tracked tree.
 fn build_register(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     declared: &crate::register::DeclaredRegister,
     root: &Path,
@@ -10249,6 +10274,7 @@ fn build_register(
         match &declared.source {
             Source::Table { .. } => {
                 match acquire_counted(
+                    env,
                     stores,
                     inputs.fs,
                     root,
@@ -10264,6 +10290,7 @@ fn build_register(
             }
             Source::Documents { .. } => {
                 let parsed = match acquire_counted(
+                    env,
                     stores,
                     inputs.fs,
                     root,
@@ -10307,7 +10334,7 @@ fn build_register(
 /// document for one. Each walk reads frontmatter through [`acquire`], the one
 /// acquisition, and only for the nodes it visits.
 fn walk_traversals(
-    census: &RuleCensus,
+    (env, census): (&batten_ambient::host::HostEnv, &RuleCensus),
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -10352,11 +10379,12 @@ fn walk_traversals(
             })?;
         registers.insert(
             id.to_owned(),
-            build_register(stores, declared, root, &inputs_for_registers)?,
+            build_register(env, stores, declared, root, &inputs_for_registers)?,
         );
     }
     let read = |path: &str, field: &str| -> crate::traversal::Read {
         match acquire(
+            env,
             census,
             stores,
             fs,
@@ -10446,6 +10474,7 @@ fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::
 /// node is absent, or whose own input could not be resolved yields
 /// [`crate::facts::Look::CouldNotLook`] — never a value that reads as agreement.
 fn resolve_derived(
+    env: &batten_ambient::host::HostEnv,
     census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
@@ -10473,7 +10502,7 @@ fn resolve_derived(
             }
             resolved.insert(
                 name.to_owned(),
-                derive_one(census, stores, fs, rule, root, files),
+                derive_one(env, census, stores, fs, rule, root, files),
             );
             advanced = true;
         }
@@ -10486,6 +10515,7 @@ fn resolve_derived(
 
 /// The value one deriving row publishes: the scalar at its node, three-valued.
 fn derive_one(
+    env: &batten_ambient::host::HostEnv,
     census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
@@ -10522,7 +10552,15 @@ fn derive_one(
     // fail to acquire was already `CouldNotLook` here, and still is. What moves
     // is that the four causes are now *stated* in one place rather than three
     // `let ... else` arms that happened to agree.
-    match acquire(census, stores, fs, root, path, Some(Want::Parsed(format))) {
+    match acquire(
+        env,
+        census,
+        stores,
+        fs,
+        root,
+        path,
+        Some(Want::Parsed(format)),
+    ) {
         // Unreachable: this site always asks for `Want::Parsed`. An arm rather
         // than a wildcard, so a caller that ever asks for lines here has to
         // decide what a node path means over them.
@@ -10657,6 +10695,7 @@ fn forbid_in_files(
 
 #[cfg(test)]
 fn document_in_file(
+    env: &batten_ambient::host::HostEnv,
     fs: &dyn crate::fsio::files::Files,
     rule: &Rule,
     root: &Path,
@@ -10665,7 +10704,7 @@ fn document_in_file(
     findings: &mut Vec<Finding>,
 ) -> anyhow::Result<()> {
     document_in_file_counted(
-        &batten_facts::unit_store::OnDisk,
+        (env, &batten_facts::unit_store::OnDisk),
         fs,
         rule,
         root,
@@ -10759,39 +10798,54 @@ mod tests {
         }
     }
 
-    /// The `units` memo round-trips: after one acquisition the entry exists at
-    /// its content address and reads back as the same node list, and a second
-    /// acquisition returns it. Fails by: the memo never written, written under a
-    /// key the read does not use, or the read returning another shape.
+    /// The `units` memo round-trips UNDER THE RUN'S STATE ROOT: after one
+    /// acquisition the entry exists at its content address beneath the root
+    /// the run states (27 Dec, CLOUD-2904 AU30), whatever the process's says,
+    /// reads back as the same node list, and a second acquisition returns it.
+    /// Fails by: the memo never written, written under a key the read does
+    /// not use, the read returning another shape, or the directory resolved
+    /// from the process's state root (or once per process).
     #[test]
     fn a_unit_list_is_read_back_from_its_memo() {
         // ITS OWN STATE ROOT (CLOUD-2936): against the developer's store, the
         // entry one recording wrote was the one the next read, and ran nothing
         // that writes it.
-        crate::testing::contain_state(&crate::scratch::scratch("rules-units-memo").join("state"));
+        let scratch = crate::scratch::scratch("rules-units-memo");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", scratch.join("run").display().to_string());
+        let process = batten_ambient::host::HostEnv::default().set(
+            "XDG_DATA_HOME",
+            scratch.join("process").display().to_string(),
+        );
+        let stores = batten_facts::unit_store::OnDisk;
         let text = "pub fn memo_probe(x: u8) -> u8 { x.saturating_add(1) }\n";
-        let first = super::unit_nodes(&batten_facts::unit_store::OnDisk, "memo_probe.rs", text)
-            .expect("a parsed file");
-        // FAILS rather than skips without a state root: a suite host always has
-        // one, and a case that could pass without asserting proves nothing
-        // (`silent_skip.rs`).
-        let dir = super::units_cache().expect("the suite resolves a state root");
-        let at = dir.join(
-            blake3::hash(&[b"rs".as_slice(), b"\0", text.as_bytes()].concat())
-                .to_hex()
-                .as_str(),
-        );
-        let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
-        let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
-            &crate::cache::read(&batten_facts::unit_store::OnDisk, &at, &key)
-                .expect("the entry was written"),
-        )
-        .expect("the entry is the node list");
-        assert_eq!(held, first);
-        assert_eq!(
-            super::unit_nodes(&batten_facts::unit_store::OnDisk, "memo_probe.rs", text),
-            Some(first)
-        );
+        batten_ambient::host::with_env(process, || {
+            let first =
+                super::unit_nodes(&run, &stores, "memo_probe.rs", text).expect("a parsed file");
+            // FAILS rather than skips without a state root: a stated
+            // `XDG_DATA_HOME` always yields one, and a case that could pass
+            // without asserting proves nothing (`silent_skip.rs`).
+            let dir = super::units_cache(&run).expect("the run states a state root");
+            assert!(
+                dir.starts_with(scratch.join("run")),
+                "the memo is under the run's state root: {}",
+                dir.display()
+            );
+            let at = dir.join(
+                blake3::hash(&[b"rs".as_slice(), b"\0", text.as_bytes()].concat())
+                    .to_hex()
+                    .as_str(),
+            );
+            let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
+            let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
+                &crate::cache::read(&stores, &at, &key).expect("the entry was written"),
+            )
+            .expect("the entry is the node list");
+            assert_eq!(held, first);
+            let again = super::unit_nodes(&run, &stores, "memo_probe.rs", text);
+            assert_eq!(again, Some(first));
+        });
     }
 
     /// CLOUD-2075 §7 case 21: a `check` finding labels its rule.
@@ -11252,6 +11306,7 @@ mod tests {
 
         let acquire = |name: &str| {
             super::acquire(
+                &batten_ambient::host::HostEnv::default(),
                 &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
@@ -16767,11 +16822,27 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let stores = batten_facts::unit_store::InMemory::default();
         let census = super::RuleCensus::default();
         assert!(matches!(
-            acquire(&census, &stores, &memory, &dir, "dir.json", want),
+            acquire(
+                &batten_ambient::host::HostEnv::default(),
+                &census,
+                &stores,
+                &memory,
+                &dir,
+                "dir.json",
+                want
+            ),
             Acquired::No(NotAcquired::Unreadable)
         ));
         assert!(matches!(
-            acquire(&census, &stores, &memory, &dir, "absent.json", want),
+            acquire(
+                &batten_ambient::host::HostEnv::default(),
+                &census,
+                &stores,
+                &memory,
+                &dir,
+                "absent.json",
+                want
+            ),
             Acquired::No(NotAcquired::Absent)
         ));
         assert_eq!(census.documents_acquired(), 2);
@@ -17553,6 +17624,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let stores = batten_facts::unit_store::InMemory::default();
         assert!(matches!(
             acquire(
+                &batten_ambient::host::HostEnv::default(),
                 &super::RuleCensus::default(),
                 &stores,
                 &files,
@@ -17563,6 +17635,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             Acquired::Parsed(_)
         ));
         match acquire(
+            &batten_ambient::host::HostEnv::default(),
             &super::RuleCensus::default(),
             &stores,
             &files,
@@ -17575,6 +17648,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         }
         assert!(matches!(
             acquire(
+                &batten_ambient::host::HostEnv::default(),
                 &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,
@@ -17673,6 +17747,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let stores = batten_facts::unit_store::InMemory::default();
         let parsed = || {
             acquire(
+                &batten_ambient::host::HostEnv::default(),
                 &super::RuleCensus::default(),
                 &stores,
                 &memory,
@@ -17801,6 +17876,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             (
                 String::from("p"),
                 acquire(
+                    &batten_ambient::host::HostEnv::default(),
                     &super::RuleCensus::default(),
                     &stores,
                     &memory,
@@ -19251,8 +19327,16 @@ violation contains {
         };
         let found = |path: &str| {
             let mut findings = Vec::new();
-            document_in_file(&memory, &rule, &dir, path, &BTreeMap::new(), &mut findings)
-                .expect("reads");
+            document_in_file(
+                &batten_ambient::host::HostEnv::default(),
+                &memory,
+                &rule,
+                &dir,
+                path,
+                &BTreeMap::new(),
+                &mut findings,
+            )
+            .expect("reads");
             findings.len()
         };
         assert_eq!(found("same.json"), 0);
@@ -19499,8 +19583,14 @@ violation contains {
             ["a.md", "reg.md"]
         );
         let table = table_register("keys", "reg.md", 2);
-        let built = build_register(&batten_facts::unit_store::OnDisk, &table, &dir, &inputs)
-            .expect("builds");
+        let built = build_register(
+            &batten_ambient::host::HostEnv::default(),
+            &batten_facts::unit_store::OnDisk,
+            &table,
+            &dir,
+            &inputs,
+        )
+        .expect("builds");
         assert_eq!(built.contains("alpha"), Some(true));
         let doc_files = vec![String::from("d.md")];
         let documents = crate::register::DeclaredRegister {
@@ -19512,6 +19602,7 @@ violation contains {
             },
         };
         let built = build_register(
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &documents,
             &dir,
@@ -19554,6 +19645,7 @@ violation contains {
             producer("a", "a", None, "a.json"),
         ];
         let resolved: Vec<(String, Option<String>)> = resolve_derived(
+            &batten_ambient::host::HostEnv::default(),
             &super::RuleCensus::default(),
             &batten_facts::unit_store::InMemory::default(),
             &memory,
@@ -19674,7 +19766,10 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let walked = walk_traversals(
-            &super::RuleCensus::default(),
+            (
+                &batten_ambient::host::HostEnv::default(),
+                &super::RuleCensus::default(),
+            ),
             &batten_facts::unit_store::OnDisk,
             &memory,
             vocabulary,
@@ -19725,7 +19820,10 @@ violation contains {
             ..crate::policy::Vocabulary::EMPTY
         };
         let refused = walk_traversals(
-            &super::RuleCensus::default(),
+            (
+                &batten_ambient::host::HostEnv::default(),
+                &super::RuleCensus::default(),
+            ),
             &batten_facts::unit_store::OnDisk,
             &files,
             vocabulary,
