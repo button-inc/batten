@@ -2837,6 +2837,7 @@ fn notice_stamp(
 /// is more releases or more days behind than it allows. Days count from the
 /// date of the first release newer than the pin.
 fn record_freshness(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     record: &Record,
@@ -2855,7 +2856,7 @@ fn record_freshness(
         u64::try_from(behind).unwrap_or(u64::MAX) > record.max_releases || days > record.max_days;
     let verdict = if stale { "stale" } else { "fresh" };
     record::store_named(
-        &batten_ambient::host::current().unwrap_or_default(),
+        env,
         stores,
         files,
         "engine outdated",
@@ -2870,18 +2871,13 @@ fn record_freshness(
 /// Remove the record `--record` names, where one was asked for: a run that
 /// could not look leaves no reading standing in for a fresh one.
 fn clear_outdated(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     ask: &Outdated,
 ) -> Result<()> {
     match &ask.record {
-        Some(record) => record::clear_named(
-            &batten_ambient::host::current().unwrap_or_default(),
-            stores,
-            files,
-            "engine outdated",
-            &record.family,
-        ),
+        Some(record) => record::clear_named(env, stores, files, "engine outdated", &record.family),
         None => Ok(()),
     }
 }
@@ -2914,7 +2910,7 @@ fn notice_once(
 ) -> Result<()> {
     let (root, text, pin) = declared_release(files, Path::new("."))?;
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
-        return clear_outdated(stores, files, ask);
+        return clear_outdated(&cache.env(), stores, files, ask);
     };
     let now = now_unix();
     let branch = git::current_branch(&cache.env(), &root)?;
@@ -2932,10 +2928,10 @@ fn notice_once(
     match &found {
         Some(found) => {
             if let Some(record) = &ask.record {
-                record_freshness(stores, files, record, &tag, found, now)?;
+                record_freshness(&cache.env(), stores, files, record, &tag, found, now)?;
             }
         }
-        None => clear_outdated(stores, files, ask)?,
+        None => clear_outdated(&cache.env(), stores, files, ask)?,
     }
     let outcome = if found.is_some() { "ok" } else { "failed" };
     if let Some(parent) = stamp.parent() {
@@ -2996,12 +2992,12 @@ fn engine_outdated(
         // A SOURCE PIN names a build, not a release: no release distance to
         // measure, and nothing wrong with the config.
         Some(engine::PinKind::Source(_)) => {
-            return clear_outdated(stores, files, ask).map(|()| ExitCode::Success);
+            return clear_outdated(&cache.env(), stores, files, ask).map(|()| ExitCode::Success);
         }
         // No release pin is nothing to be fresh against, and a finding about
         // the config: absent, or naming both or neither.
         unpinned @ (Some(engine::PinKind::Malformed) | None) => {
-            clear_outdated(stores, files, ask)?;
+            clear_outdated(&cache.env(), stores, files, ask)?;
             let path = root.join(crate::config_model::CONFIG_FILE);
             let what = if unpinned.is_some() {
                 engine::MALFORMED_PIN
@@ -3018,11 +3014,19 @@ fn engine_outdated(
         Err(why) => {
             let blind =
                 anyhow::anyhow!("engine outdated: could not look up the latest release ({why:#})");
-            return clear_outdated(stores, files, ask).and(Err(blind));
+            return clear_outdated(&cache.env(), stores, files, ask).and(Err(blind));
         }
     };
     if let Some(record) = &ask.record {
-        record_freshness(stores, files, record, &tag, &found, now_unix())?;
+        record_freshness(
+            &cache.env(),
+            stores,
+            files,
+            record,
+            &tag,
+            &found,
+            now_unix(),
+        )?;
     }
     if found.newer.is_empty() {
         return Ok(ExitCode::Success);
@@ -16449,9 +16453,8 @@ fn rebuilt_at(used: EngineUse, now: &str) -> Option<&str> {
 /// (8 Dec): a second, one letter apart, built with no target named, so a moved
 /// digest compiled every dependency into `<lap tree>/target` again (lap 2:
 /// `syn`, `gix_*` rebuilt).
-fn engine_target(root: &Path) -> [(String, Option<String>); 1] {
-    let target =
-        crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root);
+fn engine_target(cache: &crate::config::ParseCache, root: &Path) -> [(String, Option<String>); 1] {
+    let target = crate::lap_tree::cache_root(&cache.env(), root);
     [(
         String::from("CARGO_TARGET_DIR"),
         Some(target.display().to_string()),
@@ -16479,7 +16482,7 @@ fn built_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBu
     // is deleted with every reprovisioned lap tree, so lap 3 recompiled all 353
     // dependency rlibs (04:46-04:51) that lap 1 had already built. The stages
     // build into `lap_tree::lap_target`; the engine now shares it.
-    let published = engine_target(root);
+    let published = engine_target(cache, root);
     let (0, stdout) =
         exec::piped_argv(cache, root, &argv, "", exec::Diagnostics::Drop, &published)?
     else {
@@ -46148,21 +46151,55 @@ mod tests {
     /// Fails by: a builder left to cargo's default `<lap tree>/target`, deleted
     /// with each reprovisioned lap tree, so every lap recompiles every
     /// dependency (8 Dec, lap 2).
+    /// THE FRESHNESS RECORD IS CLEARED UNDER THE RUN'S ENVIRONMENT (27 Dec,
+    /// CLOUD-2904 AU30): a ceiling the run states, above the crate the case
+    /// runs in, fences the repository its record keys on.
+    ///
+    /// Fails by: `clear_outdated` handing the named store the process slot —
+    /// the fenced run still finds the repository and clears.
+    #[test]
+    fn the_freshness_record_is_cleared_under_the_runs_ceiling() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .display()
+            .to_string();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set("GIT_CEILING_DIRECTORIES", crates);
+        let ask = super::Outdated {
+            notice: false,
+            record: Some(super::Record {
+                family: String::from("fresh-case"),
+                max_releases: 0,
+                max_days: 0,
+            }),
+        };
+        let stores = batten_facts::unit_store::InMemory::default();
+        let files = crate::fsio::files::Memory::default();
+        assert!(
+            super::clear_outdated(&open, &stores, &files, &ask).is_ok(),
+            "the premise: an unfenced run finds the repository it keys on"
+        );
+        assert!(
+            super::clear_outdated(&fenced, &stores, &files, &ask).is_err(),
+            "a run fenced above its crate finds no repository"
+        );
+    }
+
     #[test]
     fn every_engine_build_names_the_laps_target() {
         let root = std::path::Path::new("/nowhere/checkout");
-        let [(name, value)] = super::engine_target(root);
+        let env = batten_ambient::host::HostEnv::default();
+        let cache = crate::config::ParseCache::off().with_host_env(env.clone());
+        let [(name, value)] = super::engine_target(&cache, root);
         assert_eq!(name, "CARGO_TARGET_DIR");
         assert_eq!(
             value.as_deref(),
             Some(
-                crate::lap_tree::cache_root(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root
-                )
-                .display()
-                .to_string()
-                .as_str()
+                crate::lap_tree::cache_root(&env, root)
+                    .display()
+                    .to_string()
+                    .as_str()
             )
         );
     }

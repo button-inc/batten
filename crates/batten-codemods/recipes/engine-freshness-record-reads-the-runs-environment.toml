@@ -1,0 +1,53 @@
+requires = "^1.22"
+summary = "The engine-outdated record is written and cleared under the run's environment (CLOUD-2904 AU30): `record_freshness` and `clear_outdated` take `env`, handed `&cache.env()` by the holders of the run's cache, and hand it to the named store"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_freshness",
+    "clear_outdated",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "record::store_named",
+    "record::clear_named",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "record_freshness",
+    "clear_outdated",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn record_freshness(stores: &dyn Stores, files: &dyn Files, tag: &str) -> Result<()> {
+    record::store_named(&batten_ambient::host::current().unwrap_or_default(), stores, files, "engine outdated", tag)
+}
+fn clear_outdated(stores: &dyn Stores, files: &dyn Files, ask: &Outdated) -> Result<()> {
+    record::clear_named(&batten_ambient::host::current().unwrap_or_default(), stores, files, "engine outdated", ask)
+}
+fn notice_once(cache: &ParseCache, stores: &dyn Stores, files: &dyn Files, ask: &Outdated) -> Result<()> {
+    let note = "clear_outdated(stores, files, ask)";
+    record_freshness(stores, files, "v1")?;
+    clear_outdated(stores, files, ask)
+}
+fn elsewhere(stores: &dyn Stores, files: &dyn Files) {
+    record::store_named(&batten_ambient::host::current().unwrap_or_default(), stores, files, "other", "x");
+}
+"""
+after = """
+fn record_freshness(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, files: &dyn Files, tag: &str) -> Result<()> {
+    record::store_named(env, stores, files, "engine outdated", tag)
+}
+fn clear_outdated(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, files: &dyn Files, ask: &Outdated) -> Result<()> {
+    record::clear_named(env, stores, files, "engine outdated", ask)
+}
+fn notice_once(cache: &ParseCache, stores: &dyn Stores, files: &dyn Files, ask: &Outdated) -> Result<()> {
+    let note = "clear_outdated(stores, files, ask)";
+    record_freshness(&cache.env(), stores, files, "v1")?;
+    clear_outdated(&cache.env(), stores, files, ask)
+}
+fn elsewhere(stores: &dyn Stores, files: &dyn Files) {
+    record::store_named(&batten_ambient::host::current().unwrap_or_default(), stores, files, "other", "x");
+}
+"""
