@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 22, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 23, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -446,6 +446,19 @@ pub enum Step {
         #[serde(default)]
         within: Vec<String>,
     },
+    /// The argument at position `at` of each bare call of `functions` becomes
+    /// a borrow, `&` written before it unless it already is one: a parameter
+    /// that stopped consuming its value takes it by reference (schema 1.23).
+    BorrowArgument {
+        /// The functions, by name.
+        functions: Vec<String>,
+        /// The argument's position, counted from 0.
+        at: usize,
+        /// Only the calls inside functions of these names. Empty: the whole
+        /// file.
+        #[serde(default)]
+        within: Vec<String>,
+    },
     /// Every call `from(ARG, || BODY)` becomes `{ let <bind> = <ctor>(ARG);
     /// BODY }`: a scope a case installed becomes a value it holds (schema
     /// 1.10).
@@ -702,6 +715,16 @@ pub fn parse(path: &str, text: &str) -> Result<Recipe, NotARecipe> {
 
 /// The `respell-leading-argument` step over `text`: each of `functions` in
 /// turn, inside `within`'s functions where it names any.
+/// [`Step::BorrowArgument`]: one parse for every name.
+fn borrow_each(
+    text: &str,
+    edition: crate::codemod::Edition,
+    functions: &[String],
+    (at, within): (usize, &[String]),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    crate::codemod::borrow_arguments(text, edition, &strs(functions), (at, &strs(within)))
+}
+
 fn respell_leading(
     text: &str,
     edition: crate::codemod::Edition,
@@ -823,6 +846,11 @@ fn door_step(
             to,
             within,
         } => respell_leading(text, edition, functions, (from, to, within)),
+        Step::BorrowArgument {
+            functions,
+            at,
+            within,
+        } => borrow_each(text, edition, functions, (*at, within)),
         Step::RemoveConstItems { names } => {
             crate::codemod::remove_const_items(text, edition, &strs(names))
         }
@@ -1029,6 +1057,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::InlineScopeCalls { .. }
             | Step::DropLeadingArgument { .. }
             | Step::RespellLeadingArgument { .. }
+            | Step::BorrowArgument { .. }
             | Step::RemoveConstItems { .. }
             | Step::BindCalls { .. }
             | Step::DropCallStatements { .. }
@@ -1165,6 +1194,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::DropLeadingArgument { functions, .. }
             | Step::JoinTupleArgument { functions, .. }
             | Step::RespellLeadingArgument { functions, .. }
+            | Step::BorrowArgument { functions, .. }
             | Step::BindCalls { functions, .. }
             | Step::DropConstFn { functions }
             | Step::BindAtEntry {
@@ -1326,6 +1356,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::InlineScopeCalls { .. }
         | Step::DropLeadingArgument { .. }
         | Step::RespellLeadingArgument { .. }
+        | Step::BorrowArgument { .. }
         | Step::RenameMethodCalls { .. }
         | Step::MethodToCall { .. }
         | Step::AddMethodArgument { .. }

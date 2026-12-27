@@ -3382,7 +3382,7 @@ pub fn run_step(
     // reports the run a hit stands for (CLOUD-2776), so what a hit itself cost,
     // its key and any build ahead of the check, was never measured. Every exit
     // path of the one call is timed here, hit, ran or red.
-    let wall = std::time::Instant::now();
+    let wall = cache.clock().mark();
     // THE ONE BLOCKING EDGE OF A STEP (CLOUD-3135): its body is one future, so
     // the in-process node awaits it once this edge moves into the graph.
     let code = batten_ambient::runtime::shared()
@@ -3398,7 +3398,7 @@ pub fn run_step(
                 err,
             ))
         });
-    settled(cache, cache.step_memo(), step, wall, code, err)
+    settled(cache, cache.step_memo(), step, &wall, code, err)
 }
 
 /// A step's run timed into the ledger and its code folded to the one table.
@@ -3406,7 +3406,7 @@ fn settled(
     cache: &crate::config::ParseCache,
     memo: &StepMemo,
     step: &str,
-    wall: std::time::Instant,
+    wall: &batten_ambient::clock::Mark,
     code: Result<ExitCode>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -7540,7 +7540,7 @@ pub async fn run_step_on(
     watched: Option<&Path>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let wall = std::time::Instant::now();
+    let wall = cache.clock().mark();
     let code = run_step_once(
         (cache, run_suite),
         Path::new("."),
@@ -7551,7 +7551,7 @@ pub async fn run_step_on(
         err,
     )
     .await;
-    settled(cache, cache.step_memo(), step, wall, code, err)
+    settled(cache, cache.step_memo(), step, &wall, code, err)
 }
 
 // PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
@@ -7701,7 +7701,8 @@ fn schedule<'a>(
         };
     };
     runtime.block_on(async {
-        let mut running: Vec<(usize, &'a Step, std::time::Instant, RowRun<'a>)> = Vec::new();
+        let mut running: Vec<(usize, &'a Step, batten_ambient::clock::Mark, RowRun<'a>)> =
+            Vec::new();
         loop {
             // A ROW WHOSE DEPENDENCY FAILED NEVER STARTS, and neither does any
             // row waiting on it: repeat until no skip uncovers another.
@@ -7748,7 +7749,7 @@ fn schedule<'a>(
                     break;
                 };
                 let (position, row) = waiting.remove(at);
-                running.push((position, row, std::time::Instant::now(), run(row)));
+                running.push((position, row, cache.clock().mark(), run(row)));
                 peak = peak.max(running.len());
             }
             if running.is_empty() {

@@ -1462,6 +1462,33 @@ fn a_leading_argument_is_respelled_by_its_binding() {
     );
 }
 
+/// An argument at a position becomes a borrow at every bare call of the
+/// function: a parameter that stopped consuming its value (clippy's
+/// `needless_pass_by_value`) takes it by reference, and each call lends it.
+///
+/// Fails by: a method or another path's function of the same name rewritten,
+/// an argument already borrowed borrowed twice, a call too short to reach the
+/// position touched, the name inside a string rewritten, or a second run
+/// rewriting anything.
+#[test]
+fn an_argument_at_a_position_becomes_a_borrow() {
+    const SOURCE: &str = "fn took(c: &C, out: &mut W, stage: &str, since: Mark) -> Mark { since }\n\
+                          fn a() { let at = took(c, o, \"took(c, o, s, at)\", at); took(c, o, s, &at); took(c, o, s, f(at, b)); took(c, o); }\n\
+                          fn b(x: &X) { x.took(c, o, s, at); other::took(c, o, s, at); }\n";
+    let once =
+        codemod::borrow_arguments(SOURCE, Edition::E2024, &["took"], (3, &[])).expect("parses");
+    assert_eq!(
+        once,
+        "fn took(c: &C, out: &mut W, stage: &str, since: Mark) -> Mark { since }\n\
+         fn a() { let at = took(c, o, \"took(c, o, s, at)\", &at); took(c, o, s, &at); took(c, o, s, &f(at, b)); took(c, o); }\n\
+         fn b(x: &X) { x.took(c, o, s, at); other::took(c, o, s, at); }\n"
+    );
+    assert_eq!(
+        codemod::borrow_arguments(&once, Edition::E2024, &["took"], (3, &[])).expect("parses"),
+        once
+    );
+}
+
 /// A run of leading arguments one value now carries is respelled as that
 /// value: a `from` text naming two arguments matches a call whose first two
 /// arguments are those texts, and both become `to`; a call whose first two

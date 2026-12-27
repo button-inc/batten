@@ -1,0 +1,61 @@
+requires = "^1.23"
+summary = "A mark handed on to a function typed for it is the run clock's too (CLOUD-2904 AU30): inside the holders of the run's cache, `Instant::now()` becomes `cache.clock().mark()`, and every `std::time::Instant` the mutation sweep's stages and a step's settle take becomes `batten_ambient::clock::Mark`"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::time::Instant::now",
+    "Instant::now",
+  ], to = "cache.clock().mark", within = [
+    "record_reach",
+    "judge_all",
+    "sweep",
+    "judge_todo",
+    "stage_took",
+    "reached",
+    "run_step",
+    "run_step_on",
+    "schedule",
+  ] },
+  { primitive = "rewrite-paths", from = "std::time::Instant", to = "batten_ambient::clock::Mark" },
+  { primitive = "borrow-argument", functions = ["stage_took", "settled"], at = 3 },
+]
+
+[[fixtures]]
+before = """
+fn stage_took(
+    cache: &ParseCache,
+    stage: &str,
+    since: std::time::Instant,
+) -> std::io::Result<std::time::Instant> {
+    let note = "std::time::Instant";
+    Ok(std::time::Instant::now())
+}
+fn run_step(cache: &ParseCache, step: &str) {
+    let wall = std::time::Instant::now();
+    settled(cache, memo, step, wall);
+}
+fn unrelated() {
+    let elsewhere = Instant::now();
+}
+"""
+after = """
+fn stage_took(
+    cache: &ParseCache,
+    stage: &str,
+    since: batten_ambient::clock::Mark,
+) -> std::io::Result<batten_ambient::clock::Mark> {
+    let note = "std::time::Instant";
+    Ok(cache.clock().mark())
+}
+fn run_step(cache: &ParseCache, step: &str) {
+    let wall = cache.clock().mark();
+    settled(cache, memo, step, &wall);
+}
+fn unrelated() {
+    let elsewhere = Instant::now();
+}
+"""

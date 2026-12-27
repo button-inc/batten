@@ -851,6 +851,43 @@
           ]
         },
         {
+          "description": "The argument at position `at` of each bare call of `functions` becomes\na borrow, `&` written before it unless it already is one: a parameter\nthat stopped consuming its value takes it by reference (schema 1.23).",
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "The argument's position, counted from 0.",
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "functions": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "borrow-argument"
+            },
+            "within": {
+              "description": "Only the calls inside functions of these names. Empty: the whole\nfile.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "at"
+          ]
+        },
+        {
           "description": "Every call `from(ARG, || BODY)` becomes `{ let <bind> = <ctor>(ARG);\nBODY }`: a scope a case installed becomes a value it holds (schema\n1.10).",
           "type": "object",
           "properties": {

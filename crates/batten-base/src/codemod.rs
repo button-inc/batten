@@ -2180,6 +2180,85 @@ pub fn respell_leading_arguments(
     Ok(out)
 }
 
+/// The argument at position `at` of every bare call of `functions` (the same
+/// callee match as [`respell_leading_arguments`]) becomes a borrow: `&` written
+/// before it, unless it already is one. A parameter that stopped consuming its
+/// value takes it by reference, and each call lends it (CLOUD-2904, schema
+/// 1.23). A call with fewer arguments, a method of the same name and another
+/// path's function are left; `within`, when not empty, limits it to calls
+/// inside functions of those names.
+///
+/// # Errors
+///
+/// When `source` does not parse.
+pub fn borrow_arguments(
+    source: &str,
+    edition: Edition,
+    functions: &[&str],
+    (at, within): (usize, &[&str]),
+) -> Result<String, CouldNotLook> {
+    let functions: Vec<&str> = functions
+        .iter()
+        .copied()
+        .filter(|function| source.contains(function.rsplit("::").next().unwrap_or(function).trim()))
+        .collect();
+    if functions.is_empty() {
+        return Ok(source.to_owned());
+    }
+    let names: Vec<String> = functions
+        .iter()
+        .map(|function| function.split_whitespace().collect())
+        .collect();
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut starts: Vec<usize> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        if !callee
+            .path()
+            .is_some_and(|path| names.iter().any(|function| names_function(&path, function)))
+        {
+            continue;
+        }
+        let inside = call
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Fn::cast)
+            .any(|item| {
+                item.name()
+                    .is_some_and(|name| within.iter().any(|named| name.text() == *named))
+            });
+        if !within.is_empty() && !inside {
+            continue;
+        }
+        let Some(argument) = call.arg_list().and_then(|list| list.args().nth(at)) else {
+            continue;
+        };
+        if matches!(argument, ast::Expr::RefExpr(_)) {
+            continue;
+        }
+        starts.push(usize::from(argument.syntax().text_range().start()));
+    }
+    starts.sort_unstable_by_key(|start| std::cmp::Reverse(*start));
+    starts.dedup();
+    let mut out = source.to_owned();
+    for start in starts {
+        out.insert(start, '&');
+    }
+    Ok(out)
+}
+
 /// How many arguments `text` spells: one more than its commas outside any
 /// bracket or string. `(a, b)` is one argument; `a, b` is two.
 fn top_level_arguments(text: &str) -> usize {

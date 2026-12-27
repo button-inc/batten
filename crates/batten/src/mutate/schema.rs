@@ -9230,7 +9230,7 @@ pub fn record_reach(
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<(Reach, bool, bool)> {
     let base = state.join("reach");
-    let at = std::time::Instant::now();
+    let at = cache.clock().mark();
     // A RESTART OVER THE SAME TREE resumes from the record a finished run
     // sealed instead of re-running the suite (640 s on #1276). A red run is
     // sealed too (CLOUD-2959), so whether it passed is read from its records,
@@ -9266,7 +9266,7 @@ pub fn record_reach(
     advance!(cache, out, "{}", opened_line(opened.get(), held))?;
     // EACH PHASE TIMED (CLOUD-2959): a stage that took 1,655 s to run 30 cases
     // said nothing of where the time went.
-    let at = stage_took(cache, out, "reach carry", at)?;
+    let at = stage_took(cache, out, "reach carry", &at)?;
     let config = state.join("nextest.toml");
     // A PRIVATE COPY of this binary is the recorder: the suite runs for minutes,
     // and the checkout's own `target/debug/batten` is relinked by any build in
@@ -9285,7 +9285,7 @@ pub fn record_reach(
     let dirs = (work, state, base.as_path());
     let lists = (binaries.as_path(), metadata.as_path());
     let text = filtered_config(cache, stores, run_suite, text, dirs, lists, out)?;
-    let at = stage_took(cache, out, "reach listing", at)?;
+    let at = stage_took(cache, out, "reach listing", &at)?;
     crate::durable::replace(&config, text)?;
     let args = reach_args(&config, lists);
     let mut env: Vec<(String, String)> = Vec::new();
@@ -9342,7 +9342,7 @@ pub fn record_reach(
         }
         passed = suite()?;
     }
-    let at = stage_took(cache, out, "reach suite", at)?;
+    let at = stage_took(cache, out, "reach suite", &at)?;
     // THE FINISHED SUITE'S FIXTURES GO: nothing reads them once it has exited,
     // and on #1276 they held 3.7 GB of the tree's target while the judging ran.
     let _ = std::fs::remove_dir_all(target.join("tmp"));
@@ -9355,14 +9355,14 @@ pub fn record_reach(
     store_failures(stores, &base, &reported)?;
     let mut reach = collect_reach(stores, &base, identity)?;
     let red = failed_records(stores, &base);
-    let at = stage_took(cache, out, "reach collect", at)?;
+    let at = stage_took(cache, out, "reach collect", &at)?;
     // EVERY CASE RECORDED TWICE OVER IDENTICAL INPUTS RAN THE SAME FUNCTIONS,
     // or the sweep refuses ([`super::stable`]). A red case has its own verdict.
     let after = super::stable::passing(&reach.executed, identity.probes, &red);
     if let Some(line) = stable_line(super::stable::judge(stores, &base, &after)?) {
         advance!(cache, out, "{line}")?;
     }
-    stage_took(cache, out, "reach compare", at)?;
+    stage_took(cache, out, "reach compare", &at)?;
     reach.tree = inputs;
     let whole = ran_whole(passed, &reported, &red);
     Ok((reach, passed && red.is_empty(), whole))
@@ -13461,7 +13461,7 @@ fn judge_all(
     jobs: usize,
     out: &mut dyn std::io::Write,
 ) -> Vec<(u32, Verdict)> {
-    let started = std::time::Instant::now();
+    let started = cache.clock().mark();
     let nobody = BTreeSet::new();
     let hints = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let journal = std::sync::Mutex::new(Journal {
@@ -13531,7 +13531,7 @@ fn judge_all(
         if verdicts.len() % PROGRESS_EVERY == 0 || verdicts.len() == todo.len() {
             let judged = format!("mutate schema: judged {}/{}", verdicts.len(), todo.len());
             let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
-            say_judged(cache, &judged, started, (verdicts.len(), reused), out);
+            say_judged(cache, &judged, &started, (verdicts.len(), reused), out);
         }
         true
     });
@@ -13585,7 +13585,7 @@ fn say_stored(
 fn say_judged(
     cache: &crate::config::ParseCache,
     judged: &str,
-    started: std::time::Instant,
+    started: &batten_ambient::clock::Mark,
     (done, reused): (usize, usize),
     out: &mut dyn std::io::Write,
 ) {
@@ -15038,12 +15038,12 @@ pub fn sweep(
     // of its own passed only inside a checkout, so a target beside the tree
     // failed the unmutated baseline.
     let target = mirror_target(&cache.env(), root)?;
-    let started = std::time::Instant::now();
+    let started = cache.clock().mark();
     // WHAT A STOPPED RUN FINISHED IS KEPT, BEFORE ANYTHING MOVES IT: its
     // records are sealed against the snapshot it ran over, which the copy
     // below replaces.
     keep_leftovers(cache, stores, &state, out)?;
-    let at = stage_took(cache, out, "leftovers", started)?;
+    let at = stage_took(cache, out, "leftovers", &started)?;
     // THE CONTENT IDS ARE OF THE TREE THE SYNC COPIED (CLOUD-2927 item 3):
     // taken before it and checked after, so a non-Rust edit landing between
     // the two refuses the sweep rather than keying new bytes to old verdicts.
@@ -15054,7 +15054,7 @@ pub fn sweep(
     let sources = Sources::new(&cache.env(), &root);
     let root = &sources;
     clear_run_state(&state);
-    let at = stage_took(cache, out, "copy", at)?;
+    let at = stage_took(cache, out, "copy", &at)?;
     let cache_path = state.join("verdicts");
     // NOT UNDER CI (CLOUD-2850), for `step`'s "Local only" reason: CI's job is
     // to confirm independently, so a journal a runner came by answers nothing.
@@ -15075,11 +15075,11 @@ pub fn sweep(
         (&site_keys, &mut kept, &cache_path),
         out,
     )?;
-    let at = stage_took(cache, out, "render and build", at)?;
+    let at = stage_took(cache, out, "render and build", &at)?;
     // WHAT EACH BUILD SCRIPT PRODUCED, BY CONTENT (CLOUD-2927 item 5).
     let outputs = build_outputs((stores, &work, &target, &state), mutants, &schema)?;
     resource_ids.extend(outputs);
-    stage_took(cache, out, "build outputs", at)?;
+    stage_took(cache, out, "build outputs", &at)?;
     // PACKED FOR A SHARD THAT READS NO JOURNAL (CLOUD-2882).
     let rendered_with = Known::of(&unviable, &handed, &unprobed);
     let classic = schema.classic(handed);
@@ -15150,12 +15150,12 @@ fn judge_todo(
     (todo, workers): (&[u32], usize),
     (classic, unviable, schema, reach): (&BTreeSet<u32>, usize, &Schema, &Reach),
     handback: Option<(&Handback<'_>, &std::path::Path, &str, &std::path::Path)>,
-    (state, started): (&std::path::Path, std::time::Instant),
+    (state, started): (&std::path::Path, batten_ambient::clock::Mark),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Swept> {
-    let at = std::time::Instant::now();
+    let at = cache.clock().mark();
     let shown = shown_over(&judging, todo, schema)?;
-    let at = stage_took(cache, out, "originals shown", at)?;
+    let at = stage_took(cache, out, "originals shown", &at)?;
     let handed = (handback.is_some(), classic, schema, reach);
     let (red, control) = control_red(
         cache,
@@ -15164,11 +15164,11 @@ fn judge_todo(
         &control_scope(&judging, todo, handed),
         out,
     )?;
-    let at = stage_took(cache, out, "control", at)?;
+    let at = stage_took(cache, out, "control", &at)?;
     let judging = judging.with_red(&red).with_control(&control);
     let mut verdicts = judge_all(cache, &judging, todo, workers, out);
     drop(shown);
-    let at = stage_took(cache, out, "judging", at)?;
+    let at = stage_took(cache, out, "judging", &at)?;
     let (names, handed_unviable) = settle_handed(
         cache,
         &judging,
@@ -15177,7 +15177,7 @@ fn judge_todo(
         &mut verdicts,
         out,
     )?;
-    stage_took(cache, out, "hand-backs", at)?;
+    stage_took(cache, out, "hand-backs", &at)?;
     let code = report(
         (cache, out),
         judging.mutants,
@@ -15263,8 +15263,8 @@ fn stage_took(
     cache: &crate::config::ParseCache,
     out: &mut dyn std::io::Write,
     stage: &str,
-    since: std::time::Instant,
-) -> std::io::Result<std::time::Instant> {
+    since: &batten_ambient::clock::Mark,
+) -> std::io::Result<batten_ambient::clock::Mark> {
     advance!(
         cache,
         out,
@@ -15272,7 +15272,7 @@ fn stage_took(
         since.elapsed().as_secs_f64()
     )?;
     batten_ambient::stop::at(&format!("stage {stage}"));
-    Ok(std::time::Instant::now())
+    Ok(cache.clock().mark())
 }
 
 /// The build's line: how many mutants, how many it found unviable and how
@@ -16143,7 +16143,7 @@ fn reached(
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Reached> {
     let dirs = package_dirs(mutants);
-    let started = std::time::Instant::now();
+    let started = cache.clock().mark();
     let in_file = file_fns(mutants, schema);
     let out_of_fns = unplaced_files(mutants, schema, &in_file);
     let identity = &Identity {
@@ -16194,7 +16194,7 @@ fn reached(
     let base = state.join("reach");
     std::fs::create_dir_all(&base)?;
     crate::durable::replace(base.join(CONTEXT), &context)?;
-    stage_took(cache, out, "reach context", started)?;
+    stage_took(cache, out, "reach context", &started)?;
     let before = (root.case_derivations(), root.case_unheld());
     let (reach, passed, whole) = record_reach(
         (cache, stores, run_suite, work),
@@ -16215,17 +16215,17 @@ fn reached(
     )?;
     // ITS PHASES SAID THEIR OWN SECONDS (CLOUD-2904): timed from here, so no
     // line repeats the recording's total.
-    let at = std::time::Instant::now();
+    let at = cache.clock().mark();
     let mut recorded = reach.executed.clone();
     for case in reach.sites.values().flatten() {
         recorded.entry(case.clone()).or_default();
     }
-    let at = stage_took(cache, out, "reach recorded", at)?;
+    let at = stage_took(cache, out, "reach recorded", &at)?;
     derived_said(cache, root, before, out)?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
     let _ = memo.save(&memo_file);
-    let at = stage_took(cache, out, "reach digests", at)?;
+    let at = stage_took(cache, out, "reach digests", &at)?;
     let seconds = sweep_seconds(state, &reach)?;
     seal_reach(
         stores,
@@ -16236,9 +16236,9 @@ fn reached(
         &seconds,
         whole,
     )?;
-    let at = stage_took(cache, out, "reach seal", at)?;
+    let at = stage_took(cache, out, "reach seal", &at)?;
     take_selection_digest(cache, stores, (&base, root), (ids.0, format), out)?;
-    stage_took(cache, out, "selection digest", at)?;
+    stage_took(cache, out, "selection digest", &at)?;
     // ONE RED CASE NO LONGER REFUSES THE SWEEP (#1276: four of ~10,500 left
     // 12,452 mutants with no verdict). Each is a finding, and poisons only the
     // mutants it reaches; a run that could not say which case failed still
@@ -16266,7 +16266,7 @@ fn reached(
 fn reached_said(
     cache: &crate::config::ParseCache,
     reach: &Reach,
-    (probes, started): (usize, std::time::Instant),
+    (probes, started): (usize, batten_ambient::clock::Mark),
     derived: Option<&Derived>,
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<()> {
@@ -27326,7 +27326,7 @@ mod tests {
         reached_said(
             &cache,
             &Reach::default(),
-            (3, std::time::Instant::now()),
+            (3, cache.clock().mark()),
             Some(&derived),
             &mut said,
         )
@@ -27450,26 +27450,33 @@ mod tests {
     /// A stage's line names it and the seconds since its start, and the
     /// instant it answers starts the next stage.
     ///
-    /// Fails by: a stage's line unsaid or unnamed, or the next stage timed
+    /// Fails by: a stage's line unsaid or unnamed, the next stage timed
     /// from the sweep's start, so every line after the first carried the
-    /// stages before it.
+    /// stages before it, or a stage timed on the host's monotonic clock
+    /// instead of the run's (the fake's 90 s unseen).
     #[test]
     fn a_stage_says_its_own_seconds_and_starts_the_next() {
-        let cache = crate::config::ParseCache::off();
+        let clock = batten_ambient::clock::Clock::fake_at(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+        );
+        let cache = crate::config::ParseCache::off().with_clock(clock.clone());
         let mut out = Vec::new();
-        let long_ago = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(90))
-            .unwrap();
-        let next = stage_took(&cache, &mut out, "copy", long_ago).unwrap();
-        stage_took(&cache, &mut out, "render and build", next).unwrap();
+        let long_ago = cache.clock().mark();
+        assert!(
+            clock.advance(std::time::Duration::from_secs(90)),
+            "a fake moves"
+        );
+        let next = stage_took(&cache, &mut out, "copy", &long_ago).unwrap();
+        assert!(
+            clock.advance(std::time::Duration::from_secs(30)),
+            "a fake moves"
+        );
+        stage_took(&cache, &mut out, "render and build", &next).unwrap();
         let said = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = said.lines().collect();
-        assert!(
-            lines[0].starts_with("mutate schema: stage copy took 90."),
-            "{said}"
-        );
+        assert_eq!(lines[0], "mutate schema: stage copy took 90.0s", "{said}");
         assert_eq!(
-            lines[1], "mutate schema: stage render and build took 0.0s",
+            lines[1], "mutate schema: stage render and build took 30.0s",
             "{said}"
         );
     }
