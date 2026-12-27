@@ -27,8 +27,8 @@ platforms = [
 # Write out exact versions rather than a semver range. (Defaults to false.)
 # exact-versions = true
 
-# THE SHIPPED GRAPH HAS NO RUNTIME (`deny-shipped`): a test-only dependency
-# turns tokio's runtime features on, and unifying them here turned them on in
-# the binary too.
-[final-excludes]
-third-party = [{ name = "tokio" }]
+# THE SHIPPED GRAPH HAS NO RUNTIME (`deny-shipped`): httpmock is a test-only
+# dependency that turns tokio's runtime features on, and unifying them here
+# turned them on in the binary too.
+[traversal-excludes]
+third-party = [{ name = "httpmock" }]

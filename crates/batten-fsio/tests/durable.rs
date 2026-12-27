@@ -13,7 +13,7 @@
 
 use batten_fsio::durable::{
     Persist, append, append_whole_lines, append_with_mode, append_with_mode_as, create_empty,
-    create_exclusive, create_exclusive_as, replace, synced, unsynced_in_this_process,
+    create_exclusive, create_exclusive_as, replace,
 };
 use batten_fsio::stream::source_text;
 use std::path::PathBuf;
@@ -25,26 +25,6 @@ fn scratch(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).expect("scratch");
     assert!(dir.is_dir(), "scratch");
     dir
-}
-
-/// CLOUD-2904: once a process is unsynced, a `Synced` replace asks the disk
-/// nothing, and still publishes whole. Fails by: the switch ignored (a
-/// scratch fixture paying its fsyncs), or a write lost under it. Its own
-/// process under nextest, since the switch cannot be undone.
-#[test]
-fn an_unsynced_process_publishes_without_asking_the_disk() {
-    let dir = scratch("unsynced");
-    unsynced_in_this_process();
-    let before = synced::under(&dir);
-    replace(dir.join("record"), "whole").expect("the record publishes");
-    assert_eq!(
-        (
-            synced::under(&dir),
-            source_text(dir.join("record")).expect("it reads")
-        ),
-        (before, String::from("whole")),
-        "published, no sync asked"
-    );
 }
 
 /// THE GLUE CASE (CLOUD-843, round-2 review): a fragment a killed writer left

@@ -11,6 +11,8 @@
 //! A point missing from [`POINTS`] panics a debug build, so the table stays the
 //! one list of where the engine can stop.
 
+use crate::host::HostEnv;
+
 /// The point to hold at, one of [`POINTS`].
 pub const STOP: &str = "BATTEN_CONFORMANCE_STOP";
 
@@ -94,37 +96,53 @@ pub const COUNT: &str = "BATTEN_CONFORMANCE_COUNT";
 /// The call [`nth`] holds at, counted from 1 (conformance X14's `n`).
 pub const NTH: &str = "BATTEN_CONFORMANCE_N";
 
-/// Count one call of `point` and hold, as [`at`] does, at the [`NTH`] one.
+/// Stop or hold here when `env`'s run is armed at `point`, or its environment
+/// names it in [`STOP`]; return at once otherwise.
 ///
-/// THE COUNT SPANS THE RUN'S PROCESSES: each call appends a byte to the
+/// A fifo that does not open releases the hold rather than hanging a process
+/// no case is watching: the seam is an instrument, never a gate.
+///
+/// # Panics
+///
+/// In a debug build, on a `point` missing from [`POINTS`], or with
+/// [`crate::stops::Stopped`] at the armed point.
+#[inline]
+pub fn at(env: &HostEnv, point: &str) {
+    #[cfg(debug_assertions)]
+    {
+        assert!(
+            POINTS.iter().any(|(id, _)| *id == point) || point.starts_with("stage "),
+            "stop point {point} is not in crate::stop::POINTS"
+        );
+        env.stops().reached(point);
+        // A COUNTED STOP OWNS ITS POINT (17 Dec, the lap contract at the
+        // second K18): with [`NTH`] set, only [`nth`]'s count holds, so a site
+        // calling both never holds at the first visit too.
+        if env.var_os(NTH).is_none() {
+            held_by_env(env, point);
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (env, point);
+}
+
+/// Count one call of `point` and stop, as [`at`] does, at the chosen one.
+///
+/// THE COUNT SPANS A SPAWNED RUN'S PROCESSES: each call appends a byte to the
 /// [`COUNT`] file with `O_APPEND`, so the file's length after the append is
 /// this call's number, whatever process made it. Debug builds only.
 ///
 /// # Panics
 ///
-/// In a debug build, on a `point` missing from [`POINTS`].
+/// In a debug build, with [`crate::stops::Stopped`] at the armed call.
 #[inline]
-pub fn nth(point: &str) {
+pub fn nth(env: &HostEnv, point: &str) {
     #[cfg(debug_assertions)]
     {
-        let stop = ARMED_NTH.lock().ok().and_then(|mut armed| {
-            let (named, target, seen) = armed.as_mut()?;
-            (named == point).then(|| {
-                *seen += 1;
-                *seen == *target
-            })
-        });
-        if let Some(stop) = stop {
-            if stop {
-                std::panic::panic_any(Stopped(point.to_owned()));
-            }
+        if env.stops().counted(point) || env.var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
-        if crate::host::var_os(STOP).is_none_or(|named| named != point) {
-            return;
-        }
-        let (Some(count), Some(target)) = (crate::host::var_os(COUNT), crate::host::var(NTH))
-        else {
+        let (Some(count), Some(target)) = (env.var_os(COUNT), env.var(NTH)) else {
             return;
         };
         let Ok(target) = target.parse::<u64>() else {
@@ -142,272 +160,32 @@ pub fn nth(point: &str) {
                 std::io::Write::write_all(&mut file, b"\n")?;
                 file.sync_all()
             });
-        if appended.is_err() {
-            return;
-        }
-        if std::fs::metadata(count).is_ok_and(|meta| meta.len() == target) {
-            held_by_env(point);
+        if appended.is_ok() && std::fs::metadata(count).is_ok_and(|meta| meta.len() == target) {
+            held_by_env(env, point);
         }
     }
     #[cfg(not(debug_assertions))]
-    {
-        let _ = point;
-    }
-}
-
-/// The counted point a library caller armed in this process ([`arm_nth`]):
-/// the point, the call to stop at, and the calls seen so far.
-#[cfg(debug_assertions)]
-static ARMED_NTH: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mutex::new(None);
-
-/// Arm [`nth`]`(point)` in this process to unwind with [`Stopped`] at its
-/// `target`th call (conformance X14, in process): the counted twin of [`arm`].
-/// A `target` no run reaches counts without stopping, and [`seen`] answers
-/// how many calls were made. `None` disarms.
-#[cfg(debug_assertions)]
-pub fn arm_nth(armed: Option<(&str, u64)>) {
-    watch();
-    clear();
-    if let Ok(mut held) = ARMED_NTH.lock() {
-        *held = armed.map(|(point, target)| (point.to_owned(), target, 0));
-    }
-}
-
-/// How many calls the point [`arm_nth`] armed has seen; 0 when none is armed.
-#[cfg(debug_assertions)]
-#[must_use]
-pub fn seen() -> u64 {
-    ARMED_NTH
-        .lock()
-        .ok()
-        .and_then(|held| held.as_ref().map(|(_, _, seen)| *seen))
-        .unwrap_or(0)
-}
-
-/// The point a library caller armed in this process ([`arm`]), if any.
-#[cfg(debug_assertions)]
-static ARMED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// What [`at`] unwinds with at the point a library caller [`arm`]ed: the
-/// in-process stop, caught where the caller ran the engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stopped(pub String);
-
-/// Arm `point` in this process: the next [`at`] there unwinds with
-/// [`Stopped`], leaving exactly what a kill there would (CLOUD-2904, the
-/// testing trophy). A case reaches its point by a library call and catches
-/// the unwind, where a spawned lap was killed by signal. The process's, never
-/// a thread's (CLOUD-3135); nextest runs one case to a process. `None`
-/// disarms.
-#[cfg(debug_assertions)]
-pub fn arm(point: Option<&str>) {
-    watch();
-    clear();
-    if let Ok(mut armed) = ARMED.lock() {
-        *armed = point.map(str::to_owned);
-    }
-}
-
-// PROCESS-WIDE: filled by the panic hook, which `std::panic::set_hook` makes the process's
-/// A stop raised on ANY thread of this process that its caller has not
-/// re-raised yet (CLOUD-2904, the trophy): a kill ends every thread at once,
-/// so an in-process stop on a worker the caller never joins (a publish drain,
-/// a reactor task) must still end the caller. Filled by the panic hook
-/// [`watch`] installs, read by [`pending`], taken by [`reraise`].
-#[cfg(debug_assertions)]
-static RAISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// Install, once, a panic hook that records every [`Stopped`] unwind in
-/// [`RAISED`] before the previous hook runs. Every arming calls it, so a
-/// process that arms nothing keeps its own hook untouched.
-#[cfg(debug_assertions)]
-fn watch() {
-    // PROCESS-WIDE: installs the panic hook once, and the panic hook is the process's
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if let Some(Stopped(point)) = info.payload().downcast_ref::<Stopped>() {
-                if let Ok(mut raised) = RAISED.lock() {
-                    *raised = Some(point.clone());
-                }
-                return;
-            }
-            previous(info);
-        }));
-    });
-}
-
-/// Stop the calling run here as a kill would (a fake's own stop, such as an
-/// in-memory host's held reply): recorded for [`reraise`], then unwound.
-///
-/// # Panics
-///
-/// Always: the unwind is the stop.
-#[cfg(debug_assertions)]
-pub fn raise(point: &str) -> ! {
-    watch();
-    std::panic::panic_any(Stopped(point.to_owned()))
-}
-
-/// Whether a stop was raised on some thread and not yet re-raised.
-#[cfg(debug_assertions)]
-#[must_use]
-pub fn pending() -> bool {
-    RAISED.lock().is_ok_and(|raised| raised.is_some())
-}
-
-/// Forget a raised stop: its unwind already reached the caller directly, so
-/// it must not be raised a second time on the next run.
-#[cfg(debug_assertions)]
-pub fn clear() {
-    if let Ok(mut raised) = RAISED.lock() {
-        *raised = None;
-    }
-}
-
-/// Unwind with the stop some thread raised, if one is pending: the caller
-/// that ran the work ends as the killed process did.
-#[cfg(debug_assertions)]
-pub fn reraise() {
-    let point = RAISED.lock().ok().and_then(|mut raised| raised.take());
-    if let Some(point) = point {
-        std::panic::panic_any(Stopped(point));
-    }
-}
-
-/// A point a library caller armed to HOLD at ([`arm_hold`]): the point, whether
-/// a run reached it, and whether the caller released it.
-#[cfg(debug_assertions)]
-static HOLD: std::sync::Mutex<Option<(String, bool, bool)>> = std::sync::Mutex::new(None);
-
-/// Wakes [`await_held`] when the run reaches the point, and the run when the
-/// caller [`release`]s it.
-#[cfg(debug_assertions)]
-static HOLD_MOVED: std::sync::Condvar = std::sync::Condvar::new();
-
-/// Arm `point` in this process to HOLD the first run that reaches it until
-/// [`release`] (CLOUD-2904, the testing trophy): the in-process twin of the
-/// fifo hold a spawned run took under [`STOP`], for a case whose subject is
-/// what happens WHILE a run waits there (X6's drain publishing beside a held
-/// unit), not what a kill there leaves. `None` disarms.
-#[cfg(debug_assertions)]
-pub fn arm_hold(point: Option<&str>) {
-    watch();
-    if let Ok(mut held) = HOLD.lock() {
-        *held = point.map(|point| (point.to_owned(), false, false));
-    }
-    HOLD_MOVED.notify_all();
-}
-
-/// Block until the run reaches the point [`arm_hold`] armed.
-#[cfg(debug_assertions)]
-pub fn await_held() {
-    let Ok(mut held) = HOLD.lock() else {
-        return;
-    };
-    while held.as_ref().is_some_and(|(_, reached, _)| !reached) {
-        let Ok(next) = HOLD_MOVED.wait(held) else {
-            return;
-        };
-        held = next;
-    }
-}
-
-/// Let the run held at the armed point go on, and disarm it.
-#[cfg(debug_assertions)]
-pub fn release() {
-    if let Ok(mut held) = HOLD.lock()
-        && let Some((_, _, released)) = held.as_mut()
-    {
-        *released = true;
-    }
-    HOLD_MOVED.notify_all();
-}
-
-/// Hold the calling run at `point` while [`arm_hold`] names it, until
-/// [`release`]; a point armed elsewhere, or none, returns at once.
-#[cfg(debug_assertions)]
-fn hold_if_armed(point: &str) {
-    let Ok(mut held) = HOLD.lock() else {
-        return;
-    };
-    match held.as_mut() {
-        Some((named, reached, _)) if named == point && !*reached => *reached = true,
-        _ => return,
-    }
-    HOLD_MOVED.notify_all();
-    while held.as_ref().is_some_and(|(_, _, released)| !released) {
-        let Ok(next) = HOLD_MOVED.wait(held) else {
-            return;
-        };
-        held = next;
-    }
-    *held = None;
-}
-
-/// Hold here when [`STOP`] names `point` in a debug build; return at once
-/// otherwise. Where a library caller [`arm`]ed `point`, unwind with
-/// [`Stopped`] instead.
-///
-/// A fifo that does not open releases the hold rather than hanging a process
-/// no case is watching: the seam is an instrument, never a gate.
-///
-/// # Panics
-///
-/// In a debug build, on a `point` missing from [`POINTS`], or with
-/// [`Stopped`] at the point [`arm`] named.
-#[inline]
-pub fn at(point: &str) {
-    #[cfg(debug_assertions)]
-    {
-        assert!(
-            POINTS.iter().any(|(id, _)| *id == point) || point.starts_with("stage "),
-            "stop point {point} is not in crate::stop::POINTS"
-        );
-        let armed = ARMED
-            .lock()
-            .is_ok_and(|armed| armed.as_deref() == Some(point));
-        if armed {
-            arm(None);
-            std::panic::panic_any(Stopped(point.to_owned()));
-        }
-        hold_if_armed(point);
-        // A COUNTED STOP OWNS ITS POINT (17 Dec, the lap contract at the
-        // second K18): with [`NTH`] set, only [`nth`]'s count holds, so a site
-        // calling both never holds at the first visit too.
-        if crate::host::var_os(NTH).is_some() {
-            return;
-        }
-        held_by_env(point);
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = point;
-    }
+    let _ = (env, point);
 }
 
 /// Hold at `point` when [`STOP`] names it: report this pid on [`REPORT`],
 /// then wait for a byte on [`GO`].
 #[cfg(debug_assertions)]
-fn held_by_env(point: &str) {
-    {
-        if crate::host::var_os(STOP).is_none_or(|named| named != point) {
-            return;
-        }
-        let (Some(report), Some(go)) = (crate::host::var_os(REPORT), crate::host::var_os(GO))
-        else {
-            return;
-        };
-        if let Ok(mut fifo) = std::fs::OpenOptions::new().write(true).open(&report) {
-            use std::io::Write as _;
-            let _ = writeln!(fifo, "{}", std::process::id());
-        }
-        if let Ok(mut fifo) = std::fs::File::open(&go) {
-            use std::io::Read as _;
-            let mut released = [0_u8; 1];
-            let _ = fifo.read(&mut released);
-        }
+fn held_by_env(env: &HostEnv, point: &str) {
+    if env.var_os(STOP).is_none_or(|named| named != point) {
+        return;
+    }
+    let (Some(report), Some(go)) = (env.var_os(REPORT), env.var_os(GO)) else {
+        return;
+    };
+    if let Ok(mut fifo) = std::fs::OpenOptions::new().write(true).open(&report) {
+        use std::io::Write as _;
+        let _ = writeln!(fifo, "{}", std::process::id());
+    }
+    if let Ok(mut fifo) = std::fs::File::open(&go) {
+        use std::io::Read as _;
+        let mut released = [0_u8; 1];
+        let _ = fifo.read(&mut released);
     }
 }
 
@@ -424,29 +202,42 @@ fn held_by_env(point: &str) {
 ///
 /// In a debug build, on a `point` missing from [`POINTS`].
 #[inline]
-pub fn fail(point: &str) -> std::io::Result<()> {
+pub fn fail(env: &HostEnv, point: &str) -> std::io::Result<()> {
     #[cfg(debug_assertions)]
     {
         assert!(
             POINTS.iter().any(|(id, _)| *id == point),
             "stop point {point} is not in crate::stop::POINTS"
         );
-        if crate::host::var_os(FAIL).is_some_and(|named| named == point) {
+        if env.var_os(FAIL).is_some_and(|named| named == point) {
             return Err(std::io::Error::other(format!(
                 "conformance fail at {point}"
             )));
         }
     }
     #[cfg(not(debug_assertions))]
-    {
-        let _ = point;
-    }
+    let _ = (env, point);
     Ok(())
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::stops::{Stopped, Stops};
+
+    /// A sealed environment armed with `stops`: no variable of the host's
+    /// names a stop.
+    fn armed(stops: &Stops) -> HostEnv {
+        HostEnv::default().sealed().with_stops(stops.clone())
+    }
+
+    /// The point `body` stopped at, if it did.
+    fn stopped(body: impl FnOnce()) -> Option<String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+            .err()
+            .map(|why| why.downcast::<Stopped>().expect("a stop").0)
+    }
 
     /// Every point is named once.
     #[test]
@@ -458,40 +249,79 @@ mod tests {
         assert_eq!(ids.len(), before);
     }
 
-    /// With nothing named, a point returns at once.
+    /// Fails by: an armed stop reaching a run it was not handed to, passed at
+    /// its own point, or taken at another; or a run's recovery stopped again.
     #[test]
-    fn an_unnamed_point_returns() {
-        at("W1");
+    fn a_stop_ends_only_the_run_it_was_handed_to() {
+        let stops = Stops::at("K2");
+        let (run, beside) = (armed(&stops), armed(&Stops::default()));
+        at(&beside, "K2");
+        at(&run, "K6");
+        assert_eq!(stopped(|| at(&run.clone(), "K2")).as_deref(), Some("K2"));
+        assert!(stops.pending(), "recorded for the caller's own thread");
+        at(&run, "K2");
+        for thread in ["the gate's", "the lap's"] {
+            assert_eq!(
+                stopped(|| stops.reraise()).as_deref(),
+                Some("K2"),
+                "{thread} thread ends with it"
+            );
+        }
+        stops.clear();
+        assert!(!stops.pending(), "the caller took it");
+        stops.reraise();
+        at(&run, "K2");
     }
 
-    /// A point outside the table is refused in a debug build.
-    #[cfg(debug_assertions)]
+    /// Fails by: a counted stop taken at another call, by another point's
+    /// calls, or by an uncounted visit; or its count lost.
     #[test]
-    #[should_panic(expected = "is not in crate::stop::POINTS")]
-    fn a_point_outside_the_table_panics_a_debug_build() {
-        at("not-a-point");
+    fn a_counted_stop_is_taken_at_its_call() {
+        let stops = Stops::at_nth("N1", 2);
+        let run = armed(&stops);
+        nth(&run, "N1");
+        nth(&run, "K18");
+        at(&run, "N1");
+        assert_eq!(stops.seen(), 1);
+        assert_eq!(stopped(|| nth(&run, "N1")).as_deref(), Some("N1"));
+        assert_eq!(stops.seen(), 2);
     }
 
-    /// A RELEASE BUILD IGNORES THE SEAM: a point outside the table returns,
-    /// where a debug build would panic, because a release `at` reads nothing.
-    #[cfg(not(debug_assertions))]
+    /// Fails by: a held run going on before its release, or a second run held
+    /// at a point the first already took.
     #[test]
-    fn a_release_build_ignores_the_seam() {
-        at("not-a-point");
+    fn a_held_run_waits_for_its_release() {
+        let stops = Stops::holding("K6");
+        let run = armed(&stops);
+        let passed = std::sync::atomic::AtomicBool::new(false);
+        let ((), before) = crate::thread::both(
+            || {
+                at(&run, "K6");
+                passed.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+            || {
+                stops.await_held();
+                let before = passed.load(std::sync::atomic::Ordering::SeqCst);
+                stops.release();
+                before
+            },
+        );
+        assert!(!before, "held until released");
+        assert!(passed.load(std::sync::atomic::Ordering::SeqCst));
+        at(&run, "K6");
     }
 
-    /// With nothing named, a fail point answers `Ok`.
+    /// Fails by: the environment's failure returned at another point, or not
+    /// at its own.
     #[test]
-    fn an_unnamed_fail_point_is_ok() {
-        assert!(fail("K3").is_ok());
-    }
-
-    /// A RELEASE BUILD NEVER FAILS: a fail point outside the table answers
-    /// `Ok`, where a debug build would panic, because a release `fail` reads
-    /// nothing.
-    #[cfg(not(debug_assertions))]
-    #[test]
-    fn a_release_build_never_fails() {
-        assert!(fail("not-a-point").is_ok());
+    fn a_named_point_fails_alone() {
+        let env = HostEnv::default().sealed().set(FAIL, "K3");
+        fail(&env, "K13").expect("another point passes");
+        assert_eq!(
+            fail(&env, "K3")
+                .expect_err("the named point fails")
+                .to_string(),
+            "conformance fail at K3"
+        );
     }
 }

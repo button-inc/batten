@@ -44,6 +44,8 @@ pub struct LapTree {
     pub common: PathBuf,
     /// The checkout that started the lap.
     pub owner: PathBuf,
+    /// The environment of the run that made it, which its removal runs under.
+    env: batten_ambient::host::HostEnv,
 }
 
 /// What [`provision`] found at the lap's start, so the caller can say it.
@@ -77,6 +79,7 @@ pub fn of(env: &batten_ambient::host::HostEnv, owner: &Path) -> Result<LapTree> 
         id,
         common: crate::git::canonical(&common),
         owner,
+        env: env.clone(),
     })
 }
 
@@ -120,7 +123,7 @@ impl LapTree {
     ///
     /// A removal the filesystem refuses.
     pub fn remove(&self) -> Result<()> {
-        gitwrite::remove_worktree(&self.common, &self.id, &self.dir)
+        gitwrite::remove_worktree(&self.env, &self.common, &self.id, &self.dir)
     }
 }
 

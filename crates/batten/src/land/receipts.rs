@@ -1363,8 +1363,8 @@ fn publish_over(
         "push receipts",
     );
     // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
-    batten_ambient::stop::at("K15");
-    batten_ambient::stop::fail("K15")?;
+    batten_ambient::stop::at(&cache.env(), "K15");
+    batten_ambient::stop::fail(&cache.env(), "K15")?;
     match lease::swap(fixture, remote, &update, &pack)? {
         Outcome::Applied => {
             if crate::gitwrite::write_objects(&cache.env(), repo, &objects).is_ok() {
@@ -1592,7 +1592,7 @@ pub fn publish_rows(
 ) -> Result<Moved> {
     publish_batch(
         (cache, fixture),
-        &state(),
+        &of_run(cache),
         remote,
         repo,
         units,
@@ -1638,7 +1638,7 @@ fn mark_pushed(run: &State, units: &batten_facts::unit_store::Units, marks: &[Ma
     // before the marks, a stop left them unexported and the next run spent
     // itself re-pushing them.
     for (_, key, _) in marks {
-        pushed_receipt(key);
+        pushed_receipt(units, key);
     }
     // A ROW REWRITTEN DURING THIS PUSH STAYS UNEXPORTED, and this process's
     // next pass publishes it whole.
@@ -1735,7 +1735,7 @@ fn publish_batch(
                 for (table, key, value) in part {
                     let _ =
                         units.mark_exported_unchanged(table, &[(key.as_slice(), value.as_slice())]);
-                    pushed_receipt(key);
+                    pushed_receipt(units, key);
                 }
             }
             Err(reason) => {
@@ -1775,9 +1775,9 @@ fn publish_batch(
 /// U1 (conformance X4): one receipt the store took, counted across the run's
 /// processes, so a run can be stopped after exactly one more is pushed. A
 /// step's slot or start record is no unit's verdict and is not counted.
-fn pushed_receipt(key: &[u8]) {
+fn pushed_receipt(units: &batten_facts::unit_store::Units, key: &[u8]) {
     if key.ends_with(b"\0pass") || key.ends_with(b"\0fail") {
-        batten_ambient::stop::nth("U1");
+        batten_ambient::stop::nth(&units.env(), "U1");
     }
 }
 
@@ -1842,6 +1842,10 @@ fn publish_entries(
 /// What the drainer publishes from and to, set by [`arm`]: one clone and its
 /// state remote at a time.
 struct Drain {
+    /// The environment, stores, files and clock of the run that armed it,
+    /// remembering nothing of its own: holding the run itself would keep both
+    /// alive for good, the run holding this drain.
+    cache: crate::run_cache::ParseCache,
     /// The forge of the run that armed it: whose credential every push and
     /// pull of this drain carries, never another run's.
     fixture: crate::rest::Fixture,
@@ -1850,22 +1854,20 @@ struct Drain {
     units: std::sync::Arc<batten_facts::unit_store::Units>,
 }
 
-/// One run's publishing state (CLOUD-2904, the trophy): what a process held in
-/// statics, owned by the run that made it and dropped with it, by return or
-/// by unwind, as a killed process's was. A drainer in flight holds its own
-/// handle, so a push it started finishes against the run that started it.
+/// One run's publishing state (CLOUD-2904, the trophy), kept on the run
+/// ([`of_run`]) and dropped with it, by return or by unwind, as a killed
+/// process's was. A drainer in flight holds its own handle, so a push it
+/// started finishes against the run that started it.
+#[derive(Default)]
 pub(crate) struct State {
-    /// Whether this run publishes, or only answers ([`Run::<AnswersOnly>`]):
-    /// an answering run arms no drainer.
-    publishes: bool,
     /// The armed drain. RE-ARMED WHEN THE CLONE OR ITS REMOTE CHANGES (#1276).
     drain: std::sync::Mutex<Option<std::sync::Arc<Drain>>>,
     /// A row was written since the drainer last read the store.
     dirty: std::sync::atomic::AtomicBool,
     /// The one drainer, while it runs.
     worker: crate::exec::Coalesced,
-    /// Answering runs open in this run ([`Run::<AnswersOnly>`]): while any
-    /// is, nothing arms; an armed drain keeps pushing, as the lap's did.
+    /// Checks now answering in this run ([`answer_only`]): while any is,
+    /// nothing arms; an armed drain keeps pushing, as the lap's did.
     answering: std::sync::atomic::AtomicUsize,
     /// Set while the run pushes in its own call ([`pushing_alone`]): a wake
     /// marks the store dirty and starts no drainer, so one push is in flight.
@@ -1896,192 +1898,92 @@ pub(crate) struct State {
     listed_absent: std::sync::Mutex<Option<(String, std::collections::BTreeSet<String>)>>,
     /// The run's forge ([`serve`]), which [`arm`] hands its drain: the
     /// store's open arms it with no fixture of its own to pass.
-    forge: std::sync::Mutex<crate::rest::Fixture>,
+    forge: std::sync::Mutex<Option<crate::rest::Fixture>>,
 }
 
-impl State {
-    fn new(publishes: bool) -> Self {
-        Self {
-            publishes,
-            drain: std::sync::Mutex::new(None),
-            dirty: std::sync::atomic::AtomicBool::new(false),
-            worker: crate::exec::Coalesced::new(),
-            answering: std::sync::atomic::AtomicUsize::new(0),
-            deferred: std::sync::atomic::AtomicBool::new(false),
-            exports: std::sync::atomic::AtomicBool::new(false),
-            wrote: std::sync::atomic::AtomicBool::new(false),
-            queue: std::sync::Mutex::new(std::collections::VecDeque::new()),
-            leftovers: std::sync::atomic::AtomicBool::new(false),
-            last_failure: std::sync::Mutex::new(None),
-            pushed: std::sync::atomic::AtomicUsize::new(0),
-            dropped: std::sync::atomic::AtomicUsize::new(0),
-            listed_absent: std::sync::Mutex::new(None),
-            forge: std::sync::Mutex::new(crate::rest::Fixture::live()),
-        }
+/// [`State`] as the run's carrier keeps it: shared, so a drainer on the reactor
+/// holds the run it was woken from.
+#[derive(Default)]
+struct OfRun(std::sync::Arc<State>);
+
+/// `cache`'s run's own publishing state.
+fn of_run(cache: &crate::run_cache::ParseCache) -> std::sync::Arc<State> {
+    std::sync::Arc::clone(&cache.memo::<OfRun>().0)
+}
+
+/// A check answering in a run: the run arms no drainer until this drops.
+#[must_use = "the check answers only while this lives"]
+pub struct Answering(std::sync::Arc<State>);
+
+impl std::fmt::Debug for Answering {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Answering").finish_non_exhaustive()
     }
 }
 
-/// The run in scope. A process that opened none (the binary before its
-/// verb's scope, a library caller) answers from [`PROCESS`].
-static CURRENT: std::sync::Mutex<Option<std::sync::Arc<State>>> = std::sync::Mutex::new(None);
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0
+            .answering
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
-/// Publishing runs that ended, for [`join`] to wait on their drainers.
-static ENDED: std::sync::Mutex<Vec<std::sync::Arc<State>>> = std::sync::Mutex::new(Vec::new());
-
-/// The state a process holds outside any [`Run`]: what a spawned engine,
-/// which is one run, had in its statics.
-static PROCESS: std::sync::LazyLock<std::sync::Arc<State>> =
-    std::sync::LazyLock::new(|| std::sync::Arc::new(State::new(true)));
-
-/// The state of the run in scope.
-fn state() -> std::sync::Arc<State> {
-    CURRENT
+/// The run's armed drain, if any.
+fn armed(cache: &crate::run_cache::ParseCache) -> Option<std::sync::Arc<Drain>> {
+    of_run(cache)
+        .drain
         .lock()
         .ok()
-        .and_then(|current| current.clone())
-        .unwrap_or_else(|| std::sync::Arc::clone(&PROCESS))
+        .and_then(|held| held.clone())
 }
 
-/// A run that publishes what it writes.
-#[derive(Debug)]
-pub struct Publishes;
-
-/// A run that answers and never publishes (CLOUD-2904): an unchanged `step
-/// check` pushes nothing, the leftovers of every earlier process included.
-/// Its rows stay unexported in the local store for the next publishing run.
-#[derive(Debug)]
-pub struct AnswersOnly;
-
-/// Which kind a [`Run`] is.
-pub trait Kind {
-    /// Whether a run of this kind arms the drainer.
-    const PUBLISHES: bool;
-}
-
-impl Kind for Publishes {
-    const PUBLISHES: bool = true;
-}
-
-impl Kind for AnswersOnly {
-    const PUBLISHES: bool = false;
-}
-
-/// One run's publishing scope, by its [`Kind`]: a fresh [`State`] in scope
-/// from [`Run::begin`] until it drops, unwinding included, when the scope it
-/// replaced comes back. A run that ends leaves nothing armed behind it.
-#[must_use = "the run's state lives only while its scope does"]
-pub struct Run<K: Kind> {
-    replaced: Option<std::sync::Arc<State>>,
-    kind: std::marker::PhantomData<K>,
-}
-
-impl<K: Kind> Run<K> {
-    /// Open a run of kind `K`. A publishing run puts fresh state in scope. An
-    /// answering run keeps the run in scope and holds its arming off until it
-    /// ends (SCOPED TO THE RUN, 17 Dec): swapping in an answering state made a
-    /// lap's export on another thread arm nothing (conformance X6b's K5 never
-    /// pushed), and a thread-scoped flag is ambient state (`input bind ahead`).
-    pub fn begin() -> Self {
-        if !K::PUBLISHES {
-            let run = state();
-            run.answering
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return Self {
-                replaced: Some(run),
-                kind: std::marker::PhantomData,
-            };
-        }
-        let fresh = std::sync::Arc::new(State::new(K::PUBLISHES));
-        let replaced = CURRENT
-            .lock()
-            .ok()
-            .and_then(|mut current| current.replace(fresh));
-        Self {
-            replaced,
-            kind: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<K: Kind> std::fmt::Debug for Run<K> {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("Run")
-            .field("publishes", &K::PUBLISHES)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<K: Kind> Drop for Run<K> {
-    fn drop(&mut self) {
-        if !K::PUBLISHES {
-            if let Some(run) = self.replaced.take() {
-                run.answering
-                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            return;
-        }
-        CURRENT.clear_poison();
-        if let Ok(mut current) = CURRENT.lock() {
-            let ended = std::mem::replace(&mut *current, self.replaced.take());
-            // ITS DRAINER IS NOT DROPPED WITH IT (18 Dec): a push still in
-            // flight when the run ends goes on, as a held push must, and the
-            // next [`join`] waits for it. Before, [`join`] read only the scope
-            // in force, so a case's join after an in-process verb joined the
-            // idle scope and the verb's drainer raced the next verb's reads
-            // (the store contract's read-fails, 3 runs in 5).
-            if let (Some(ended), Ok(mut waiting)) = (ended, ENDED.lock()) {
-                waiting.push(ended);
-            }
-        }
-    }
-}
-
-/// The armed drain, if any.
-fn armed() -> Option<std::sync::Arc<Drain>> {
-    state().drain.lock().ok().and_then(|held| held.clone())
-}
-
-/// This process answers and never publishes (CLOUD-2904): [`arm`] installs no
+/// The run answers and does not publish (CLOUD-2904): [`arm`] installs no
 /// drainer, so an unchanged `step check` pushes nothing, the leftovers of
 /// every earlier process included (52M of its instructions). Its own rows stay
 /// unexported in the local store, and the next publishing process's start
 /// pushes them as leftovers, as it does a killed process's.
 ///
-/// SCOPED TO THE CHECK (#1276): the flag held for the process's life, so a
-/// lap run in process (CLOUD-2904) whose graph asked one `step check` armed
-/// no drainer for any lap after it, and their rows never left.
-///
-/// A RUN OF ITS OWN (CLOUD-2904): the check's state is fresh and arms
-/// nothing; the scope it replaced, the lap's included, comes back when it ends.
-#[must_use = "the check answers only while the run lives"]
-pub fn answer_only() -> Run<AnswersOnly> {
-    Run::begin()
+/// SCOPED TO THE CHECK (#1276): a lap whose graph asked one `step check` arms
+/// its drainer again once that check has answered. A drain the lap already
+/// armed goes on pushing meanwhile (conformance X6b's K5).
+pub fn answer_only(cache: &crate::run_cache::ParseCache) -> Answering {
+    let run = of_run(cache);
+    run.answering
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Answering(run)
 }
 
-/// Arm publish-on-write for the store at `root` (CLOUD-1544): the store's
-/// `put` wakes the drainer from now on, and rows a killed process left
-/// unexported are pushed at once. Inert, and arming nothing, where the state
-/// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
-/// network call.
-/// Hand the run in scope its forge (CLOUD-2904): the drain [`arm`] installs
-/// for it pushes and pulls with this run's credential. `run` serves the one
-/// it carries before any verb opens a store.
-pub fn serve(fixture: &crate::rest::Fixture) {
-    if let Ok(mut forge) = state().forge.lock() {
-        forge.clone_from(fixture);
+/// Hand the run its forge (CLOUD-2904): the drain [`arm`] installs for it
+/// pushes and pulls with this run's credential. `run` serves the one it
+/// carries before any verb opens a store.
+pub fn serve(cache: &crate::run_cache::ParseCache, fixture: &crate::rest::Fixture) {
+    if let Ok(mut forge) = of_run(cache).forge.lock() {
+        *forge = Some(fixture.clone());
     }
 }
 
-pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
-    let fixture = {
-        let run = state();
-        if !run.publishes || run.answering.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-            return;
-        }
-        run.forge
-            .lock()
-            .map_or_else(|_| crate::rest::Fixture::live(), |forge| forge.clone())
-    };
+/// Arm publish-on-write for `cache`'s run over the store at `root`
+/// (CLOUD-1544): the store's `put` wakes the drainer from now on, and rows a
+/// killed process left unexported are pushed at once. Inert, and arming
+/// nothing, where the state repository is unset or unusable, so an unset
+/// `BATTEN_STATE_REPO` makes no network call.
+pub fn arm(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    units: &std::sync::Arc<batten_facts::unit_store::Units>,
+) {
+    let run = of_run(cache);
+    if run.answering.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        return;
+    }
+    let env = cache.env();
+    let served = run.forge.lock().ok().and_then(|forge| forge.clone());
+    let fixture = served.unwrap_or_else(|| {
+        crate::rest::Fixture::live()
+            .with_env(env.clone().into_owned())
+            .with_clock(cache.clock())
+    });
     // A RUNNING LAP OF THIS CHECKOUT EXPORTS FOR IT (8 Dec): a hook or hand
     // call outside the lap writes the local store only, as a step inside it
     // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
@@ -2090,22 +1992,18 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // hook-never-waits case): inside a lap its graph exports after each group,
     // and under a git hook (the hook manager marks every hook step a node) its rows
     // stay local for the next lap's start, as `joins_at_exit` already says.
-    // THE RUN'S ENVIRONMENT, CARRIED BY ITS FORGE (CLOUD-2904 AU30): the
-    // store's open arms with no run to hand, so the node mark and the state
-    // repository are read from the environment `serve` gave this run.
-    let node = fixture.answering().var(crate::step::GRAPH_NODE).is_some();
-    let env = fixture.env();
+    let node = env.var(crate::step::GRAPH_NODE).is_some();
     let lapping = lapping(
-        in_lap() || node,
+        super::in_this_lap(&env) || node,
         crate::lap_tree::live_target(&env, root).is_some(),
     );
     if !arms_here(
         lapping,
-        state().exports.load(std::sync::atomic::Ordering::SeqCst),
+        run.exports.load(std::sync::atomic::Ordering::SeqCst),
     ) {
         return;
     }
-    let value = fixture.answering().var(crate::session::STATE_REPO_ENV);
+    let value = env.var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(&env, root)
         .unwrap_or_default()
         .into_iter()
@@ -2117,7 +2015,6 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         return;
     };
     {
-        let run = state();
         let Ok(mut held) = run.drain.lock() else {
             return;
         };
@@ -2127,6 +2024,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
             return;
         }
         *held = Some(std::sync::Arc::new(Drain {
+            cache: cache.for_one_run(),
             fixture,
             remote,
             repo,
@@ -2134,22 +2032,16 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         }));
     }
     // THE WAKE HOLDS THIS RUN (AU14): a put after the run ended wakes this
-    // run's drainer, never the scope in force by then.
-    let owner = state();
+    // run's drainer, never another's.
+    let owner = std::sync::Arc::clone(&run);
     units.on_put(std::sync::Arc::new(move |table, keys| {
         wake_written(&owner, table, keys);
     }));
     // WHAT A KILLED PROCESS LEFT goes first, as one push of every row the
     // store holds unexported.
-    state()
-        .leftovers
+    run.leftovers
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    wake();
-}
-
-/// Whether this process runs under a lap.
-fn in_lap() -> bool {
-    super::in_this_lap(&batten_ambient::host::current().unwrap_or_default())
+    wake_run(&run);
 }
 
 /// Whether a process arms the drainer: everywhere outside a lap, and inside
@@ -2175,9 +2067,9 @@ fn lapping(in_lap: bool, lap_running: bool) -> bool {
 
 /// Push every row the local store holds unexported, in one pass, and wait for
 /// it: the step graph's export after each group, inside a lap.
-pub fn export_now(stores: &dyn batten_facts::unit_store::Stores, root: &Path) {
-    export_soon(stores, root);
-    join();
+pub fn export_now(cache: &crate::run_cache::ParseCache, root: &Path) {
+    export_soon(cache, root);
+    join(cache);
 }
 
 /// [`export_now`] without the wait: the drainer is woken to push every
@@ -2185,20 +2077,17 @@ pub fn export_now(stores: &dyn batten_facts::unit_store::Stores, root: &Path) {
 /// passes (conformance A8), so a receipt reaches a second container laping
 /// the same head while its group still runs; wakes that land while a push is
 /// in flight coalesce into the drainer's next pass, never one push each.
-pub fn export_soon(stores: &dyn batten_facts::unit_store::Stores, root: &Path) {
-    state()
+pub fn export_soon(cache: &crate::run_cache::ParseCache, root: &Path) {
+    of_run(cache)
         .exports
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    // ARMED HERE, NOT ONLY BY THE STORE'S OPEN HOOK (conformance F6, 10 Dec):
-    // a journaled case's wrapper returns from `main` before `record::ON_OPEN`
-    // is installed, so its store open armed nothing and each case's export
-    // pushed nothing; a killed lap lost every pass it had (`published=0`,
-    // 300 re-run). Installing the hook earlier would arm every wrapper outside
-    // a lap too, one push each. `arm` is once per process.
-    if let Some(units) = crate::record::open_units(stores, root) {
-        arm(root, &units);
+    // ARMED HERE, NOT ONLY BY THE STORE'S OPEN HOOK (conformance F6): a
+    // library caller that installed no hook exports all the same. `arm` is
+    // once per run.
+    if let Some(units) = crate::record::open_units(cache.stores(), root) {
+        arm(cache, root, &units);
     }
-    wake_leftovers();
+    wake_leftovers(cache);
 }
 
 /// The store's `on_put`: queue the write's rows as one batch, [`wake`], and
@@ -2222,12 +2111,14 @@ fn wake_written(run: &std::sync::Arc<State>, table: &str, keys: &[&[u8]]) {
 /// next pass, so a fresh container held the receipt and wrote the record
 /// again (A6b measured `records=2`). A step that wrote waits for its rows; a
 /// hit, which wrote nothing, still exits at once (no exit join: `main.rs`).
-pub fn join_if_written() {
+pub fn join_if_written(cache: &crate::run_cache::ParseCache) {
     if joins_at_exit(
-        state().wrote.load(std::sync::atomic::Ordering::SeqCst),
-        in_lap(),
+        of_run(cache)
+            .wrote
+            .load(std::sync::atomic::Ordering::SeqCst),
+        super::in_this_lap(&cache.env()),
     ) {
-        join();
+        join(cache);
     }
 }
 
@@ -2242,31 +2133,31 @@ fn joins_at_exit(wrote: bool, in_lap: bool) -> bool {
     wrote && in_lap
 }
 
-/// The store's `on_put`: mark the store dirty and start the drainer if none
-/// runs. One push is in flight at a time; a wake during it is drained by the
-/// same thread's next pass.
-/// [`wake`] over every unexported row, not only queued writes: a process's
+/// [`wake`] over every unexported row, not only queued writes: a run's
 /// last pass (`land verify`'s end), which publishes a row a batch left
 /// unexported because it changed during its push ([`publish_batch`]).
-pub fn wake_leftovers() {
-    state()
-        .leftovers
+pub fn wake_leftovers(cache: &crate::run_cache::ParseCache) {
+    let run = of_run(cache);
+    run.leftovers
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    wake();
+    wake_run(&run);
 }
 
-pub fn wake() {
-    wake_run(&state());
+/// Mark the run's store dirty and start its drainer if none runs. One push is
+/// in flight at a time; a wake during it is drained by the same worker's next
+/// pass.
+pub fn wake(cache: &crate::run_cache::ParseCache) {
+    wake_run(&of_run(cache));
 }
 
-/// [`wake`] for `run`, whichever scope is in force.
+/// [`wake`] for the run whose state `run` is.
 fn wake_run(run: &std::sync::Arc<State>) {
     run.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
     if run.deferred.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     // THE DRAINER HOLDS THE RUN IT WAS WOKEN FROM (CLOUD-2904): it runs on the
-    // reactor after this returns, and the run in scope by then may be another.
+    // reactor after this returns, and the run may have ended by then.
     let held = std::sync::Arc::clone(run);
     run.worker.wake(move || drain(&held));
 }
@@ -2286,7 +2177,7 @@ fn drain(run: &State) {
         let push = |only: Option<&Batch>| {
             let seconds = i64::try_from(drain.fixture.clock().unix_seconds()).unwrap_or(i64::MAX);
             match publish_batch(
-                (crate::run_cache::ParseCache::process(), &drain.fixture),
+                (&drain.cache, &drain.fixture),
                 run,
                 &drain.remote,
                 &drain.repo,
@@ -2328,15 +2219,15 @@ fn drain(run: &State) {
 }
 
 /// Pull the shared store's rows another writer published since this
-/// process armed (conformance P9): what a unit about to run asks first, so a
+/// run armed (conformance P9): what a unit about to run asks first, so a
 /// lap beside a shard pool drops what the pool has receipted. How many rows
 /// arrived; `0` where nothing is armed or the store cannot be read, which
 /// leaves the miss a miss.
 #[must_use]
-pub fn refresh() -> usize {
-    armed().map_or(0, |drain| {
+pub fn refresh(cache: &crate::run_cache::ParseCache) -> usize {
+    armed(cache).map_or(0, |drain| {
         pull_rows(
-            crate::run_cache::ParseCache::process(),
+            cache,
             &drain.fixture,
             &drain.remote,
             &drain.repo,
@@ -2346,21 +2237,21 @@ pub fn refresh() -> usize {
     })
 }
 
-/// The run's last push failure, where a push has failed in this process.
+/// The run's last push failure, where one of its pushes has failed.
 #[must_use]
-pub fn last_push_failure() -> Option<String> {
-    state()
+pub fn last_push_failure(cache: &crate::run_cache::ParseCache) -> Option<String> {
+    of_run(cache)
         .last_failure
         .lock()
         .ok()
         .and_then(|last| last.clone())
 }
 
-/// The `pushed` counter line, where the drainer was armed: a process with no
+/// The `pushed` counter line, where the drainer was armed: a run with no
 /// state repository prints none.
 #[must_use]
-pub fn pushed_line() -> Option<String> {
-    armed().map(|_| {
+pub fn pushed_line(cache: &crate::run_cache::ParseCache) -> Option<String> {
+    armed(cache).map(|drain| {
         // `unpushed` (conformance T4, T5): rows still unexported after the
         // last drain, so a lap whose store never answered says how many of
         // its receipts wait in the local store for the next start.
@@ -2370,8 +2261,10 @@ pub fn pushed_line() -> Option<String> {
         // reads `pushed` from what the store gained.
         format!(
             "step counters unpushed={} dropped={}",
-            unexported_receipts(),
-            state().dropped.load(std::sync::atomic::Ordering::Relaxed)
+            unexported_receipts(&drain),
+            of_run(cache)
+                .dropped
+                .load(std::sync::atomic::Ordering::Relaxed)
         )
     })
 }
@@ -2406,8 +2299,6 @@ pub fn pull_at_start(
     pull_rows(cache, fixture, &remote, &repo, &units).ok()
 }
 
-/// On a normal exit: wait for the drainer, then drain once more here, so a
-/// wake that raced the thread's last check is never lost.
 /// Run `push`, the caller's own push, with no drainer beside it, then drain
 /// what it woke (#1276): ONE PUSH IN FLIGHT, IN ONE ORDER. The drainer and a
 /// verb's own push raced, so the order of the store's requests, and which
@@ -2416,48 +2307,39 @@ pub fn pull_at_start(
 /// # Errors
 ///
 /// As `push`.
-pub fn pushing_alone<T>(push: impl FnOnce() -> Result<T>) -> Result<T> {
-    join();
-    let run = state();
+pub fn pushing_alone<T>(
+    cache: &crate::run_cache::ParseCache,
+    push: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    join(cache);
+    let run = of_run(cache);
     run.deferred
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let pushed = push();
     run.deferred
         .store(false, std::sync::atomic::Ordering::SeqCst);
     if pushed.is_ok() {
-        join();
+        join(cache);
     }
     pushed
 }
 
-pub fn join() {
-    join_ended();
-    let run = state();
+/// Wait for the run's drainer, then drain once more here, so a wake that raced
+/// the worker's last check is never lost.
+pub fn join(cache: &crate::run_cache::ParseCache) {
+    let run = of_run(cache);
     run.worker.join();
     // A STOP ON THE DRAINER ENDS ITS JOINER (CLOUD-2904): a kill there took
     // every thread at once, so the caller never went on to its own push and
     // wrote no record line past the drainer's `wait push receipts` (T2).
-    // Debug builds only, as the stop seam is: `reraise` is not compiled into
-    // a release build.
-    #[cfg(debug_assertions)]
-    batten_ambient::stop::reraise();
+    cache.env().stops().reraise();
     drain(&run);
 }
 
-/// Wait for the drainers of publishing runs that already ended, and nothing
-/// else: no pass for the scope in force.
-pub fn join_ended() {
-    // THE RUNS THAT ENDED FIRST ([`Run`]'s drop): their pushes in flight are
-    // waited on, and NO NEW PASS is made, as a process that exited makes
-    // none. A pass here ran outside the run's environment and published to
-    // the host's own `BATTEN_STATE_REPO` (18 Dec, the store contract).
-    let ended = match ENDED.lock() {
-        Ok(mut waiting) => std::mem::take(&mut *waiting),
-        Err(_) => Vec::new(),
-    };
-    for run in ended {
-        run.worker.join();
-    }
+/// Wait for the run's push in flight, and make NO NEW PASS: how a caller that
+/// outlives its run, where the binary would have exited, ends it.
+pub fn settle(cache: &crate::run_cache::ParseCache) {
+    of_run(cache).worker.join();
 }
 
 /// Each slot whose advertised tip this clone has not pulled, with that tip;
@@ -2518,7 +2400,7 @@ pub fn pull_rows(
     let env = cache.env();
     let moved = moved_slots(
         &env,
-        &state(),
+        &of_run(cache),
         (remote, repo, &units.store_id()),
         &advertised,
     );
@@ -2938,30 +2820,28 @@ fn replace_slot(
 
 /// Step receipts still unexported in the armed store, the `unpushed`
 /// counter (conformance T4): one per unit a lap ran and could not push.
-fn unexported_receipts() -> usize {
-    armed().map_or(0, |drain| {
-        drain
-            .units
-            .unexported(batten_facts::unit_store::STEP)
-            .map_or(0, |rows| {
-                // A RECEIPT, NOT ANY STEP ROW (conformance T4): the step
-                // table also holds each checkout's slots and each step's
-                // start record, which are no unit's verdict. A receipt's
-                // address is `<step>\0<key>\0<pass|fail>` (A7), the reading
-                // the store's own `refuse_unread` takes. Counted by "no `@`",
-                // a lap whose store never answered reported 7 unpushed for
-                // its 2 receipts.
-                rows.iter()
-                    .filter(|row| row.key.ends_with(b"\0pass") || row.key.ends_with(b"\0fail"))
-                    .count()
-            })
-    })
+fn unexported_receipts(drain: &Drain) -> usize {
+    drain
+        .units
+        .unexported(batten_facts::unit_store::STEP)
+        .map_or(0, |rows| {
+            // A RECEIPT, NOT ANY STEP ROW (conformance T4): the step
+            // table also holds each checkout's slots and each step's
+            // start record, which are no unit's verdict. A receipt's
+            // address is `<step>\0<key>\0<pass|fail>` (A7), the reading
+            // the store's own `refuse_unread` takes. Counted by "no `@`",
+            // a lap whose store never answered reported 7 unpushed for
+            // its 2 receipts.
+            rows.iter()
+                .filter(|row| row.key.ends_with(b"\0pass") || row.key.ends_with(b"\0fail"))
+                .count()
+        })
 }
 
 /// Rows still unexported in the armed store; `0` where nothing is armed.
 #[must_use]
-pub fn unexported_count() -> usize {
-    armed().map_or(0, |drain| {
+pub fn unexported_count(cache: &crate::run_cache::ParseCache) -> usize {
+    armed(cache).map_or(0, |drain| {
         batten_facts::unit_store::TABLES
             .iter()
             .map(|table| {
@@ -4056,6 +3936,39 @@ pub fn pull_mutate(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// What a run is publishing is that run's: a clone of its carrier is the
+    /// same run, and another run in the process shares none of it.
+    ///
+    /// Fails by: the state kept anywhere two runs both read, so a check
+    /// answering in one keeps the other from arming, and one run's drain
+    /// carries the other's credential.
+    #[test]
+    fn two_runs_in_one_process_publish_apart() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let [one, two] = [(); 2].map(|()| crate::run_cache::ParseCache::off());
+        let answering =
+            |cache: &crate::run_cache::ParseCache| super::of_run(cache).answering.load(SeqCst);
+        let served = |cache: &crate::run_cache::ParseCache| {
+            super::of_run(cache).forge.lock().unwrap().is_some()
+        };
+        super::serve(&one, &crate::rest::Fixture::live());
+        let check = super::answer_only(&one);
+        assert_eq!(
+            [answering(&one), answering(&one.clone()), answering(&two)],
+            [1, 1, 0]
+        );
+        assert_eq!(
+            [served(&one), served(&one.clone()), served(&two)],
+            [true, true, false]
+        );
+        drop(check);
+        assert_eq!(
+            answering(&one),
+            0,
+            "the run arms again once it has answered"
+        );
+    }
+
     /// A SWAPPED SLOT IS CACHED UNDER THE RUN'S CEILING (26 Dec, ring LR1,
     /// CLOUD-2904): after a swap applies, the slot's objects and its cache ref
     /// are written into the repository the run's own environment finds.

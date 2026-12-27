@@ -1073,7 +1073,7 @@ fn output_stall(cache: &crate::run_cache::ParseCache, stderr: bool) {
             return;
         }
         note_wait(cache, Path::new("."), "output");
-        batten_ambient::stop::at("P1");
+        batten_ambient::stop::at(&cache.env(), "P1");
     }
     #[cfg(not(unix))]
     {
@@ -2842,6 +2842,7 @@ fn cgroup2_mount() -> Option<std::path::PathBuf> {
 /// [`Coalesced::wake`] while one runs is the running pass's to see, through the
 /// caller's own dirty flag, and starts nothing (CLOUD-3135). The receipt
 /// drainer and the pass promoter are both this; the thread is owned here.
+#[derive(Default)]
 pub(crate) struct Coalesced {
     running: std::sync::Mutex<Option<Run>>,
 }
@@ -4451,14 +4452,14 @@ fn answered_outcome(
 /// every spawn named another moment on each side. A unit's spawn carries
 /// its step (`batten_facts::lap_probe::STEP`, named at the leaf crate: named
 /// through the lap counter's re-export it closed a nine-module cycle).
-fn stopped_at_k18(published: &[(String, String)]) {
+fn stopped_at_k18(env: &batten_ambient::host::HostEnv, published: &[(String, String)]) {
     if published
         .iter()
         .any(|(name, _)| name == batten_facts::lap_probe::STEP)
     {
-        batten_ambient::stop::nth("K18");
+        batten_ambient::stop::nth(env, "K18");
     }
-    batten_ambient::stop::at("K18");
+    batten_ambient::stop::at(env, "K18");
 }
 
 async fn run_one(
@@ -4531,7 +4532,9 @@ async fn run_one(
     // lets go of the child and its reaper, never reaping it on the unwind.
     // COUNTED TOO (17 Dec): a lap's second unit is stopped here by its count
     // (`arm_nth`), where `at` alone stopped the first unit to reach it.
-    if let Err(stopped) = std::panic::catch_unwind(|| stopped_at_k18(published)) {
+    if let Err(stopped) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stopped_at_k18(&cache.env(), published);
+    })) {
         std::mem::forget((child, reaper, forwarding));
         std::panic::resume_unwind(stopped);
     }

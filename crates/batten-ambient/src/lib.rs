@@ -35,4 +35,5 @@ pub mod reactor;
 pub mod runtime;
 pub mod stdio;
 pub mod stop;
+pub mod stops;
 pub mod thread;

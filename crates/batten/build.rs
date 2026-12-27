@@ -164,6 +164,7 @@ fn stamp_identity(manifest: &Path) -> Built {
         identity::BUILD_COMMITTED,
         identity::BUILD_LINE,
         identity::BUILD_SOURCE_TRACKED,
+        identity::BUILD_SOURCE,
         "GITHUB_REF",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
@@ -230,6 +231,15 @@ fn stamp_identity(manifest: &Path) -> Built {
                 .and_then(Path::parent)
                 .and_then(digest_of_directory);
         }
+    }
+    // A REWRITTEN COPY IS BUILT FROM THE TREE ITS BUILDER NAMES, never from the
+    // mutants a sweep wove into it.
+    if facts.marker.is_none()
+        && let Some(named) = identity::named_source(
+            &batten_ambient::host::var_result(identity::BUILD_SOURCE).unwrap_or_default(),
+        )?
+    {
+        facts.digest = Some(named);
     }
     // BATTEN PINS BATTEN, BY WHAT IT WAS BUILT FROM (#1276): the whole source
     // digest is baked in, so a build of a tree answers the source pin naming

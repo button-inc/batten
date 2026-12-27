@@ -1363,15 +1363,15 @@ fn killed_and_relaunched(name: &str, point: (&str, &str)) -> (AtKill, String) {
 fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     let stage = at.strip_suffix(" took").expect("a stage line ends in took");
     batten::own_image::run_as(std::path::Path::new(common::batten_exe()));
-    batten_ambient::stop::arm(Some(stage));
+    let env = common::case_env().with_stops(batten_ambient::stops::Stops::at(stage));
     let mut said = Vec::new();
     // UNDER THE CASE'S SEALED ENVIRONMENT, as the relaunch through the door
     // runs (AU14): the journal is keyed by the environment, so a kill under
     // the host's and a relaunch under the case's shared no entry.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        batten_ambient::host::with_env(common::case_env(), || {
+        batten_ambient::host::with_env(env.clone(), || {
             batten::mutate::schema::swept_in(
-                &batten::run_cache::ParseCache::off(),
+                &batten::run_cache::ParseCache::off().with_host_env(env),
                 &batten::mutate::schema::RunSuite::default(),
                 repo,
                 (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
@@ -1379,10 +1379,9 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
             )
         })
     }));
-    batten_ambient::stop::arm(None);
     batten_facts::unit_store::forget_all_shared();
     let stopped = ended.is_err_and(|why| {
-        why.downcast_ref::<batten_ambient::stop::Stopped>()
+        why.downcast_ref::<batten_ambient::stops::Stopped>()
             .is_some()
     });
     (stopped, String::from_utf8_lossy(&said).into_owned())

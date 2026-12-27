@@ -157,7 +157,7 @@ fn held_took(
     };
     pass_store(stores, state, false)
         .and_then(|units| took(&units))
-        .or_else(|| shared_store(stores).and_then(|units| took(&units)))
+        .or_else(|| stores.published().and_then(|units| took(&units)))
 }
 
 /// A sealed duration as a journal file or store row spells it: its decimal
@@ -175,11 +175,13 @@ fn has_pass(state: &Path, key: &str) -> bool {
         )
     };
     pass_store(&batten_facts::unit_store::OnDisk, state, false).is_some_and(|units| held(&units))
-        || shared_store(&batten_facts::unit_store::OnDisk).is_some_and(|units| held(&units))
 }
 
-/// The checkout's own unit store, the one its receipts are published from
-/// and pulled into, found from the working directory every caller runs in.
+/// `stores` keeping passes in the checkout's own unit store too, the one its
+/// receipts are published from and pulled into, found from the working directory
+/// every caller runs in. Taken by the entry points a run goes through, never by
+/// the functions beneath them, so a case driving one keeps its passes to its own
+/// state and out of the checkout it runs in.
 ///
 /// A CASE'S PASS IS CONTENT, NOT A RUN'S (CLOUD-2959): its key names the case,
 /// the binary, what it tested, the build and the environment, and no branch,
@@ -187,25 +189,13 @@ fn has_pass(state: &Path, key: &str) -> bool {
 /// container published under the same key was never found, and every fresh
 /// container re-ran the whole suite. Here it is published with the receipts
 /// and read back from whatever a pull brought.
-fn shared_store(
+fn publishing(
     stores: &dyn batten_facts::unit_store::Stores,
-) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
-    if !SHARED.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
-    let root = crate::git::repo_root(Path::new(".")).ok()?;
-    crate::record::open_units(stores, &root)
-}
-
-/// Whether this process keeps passes in the repository's shared store: set
-/// by the entry points a run takes ([`enable_shared_store`]), never by a unit test
-/// driving the functions beneath them, which keeps its passes to its own state
-/// and out of the checkout it runs in.
-static SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Keep this process's passes in the repository's shared store.
-fn enable_shared_store() {
-    SHARED.store(true, std::sync::atomic::Ordering::Relaxed);
+) -> batten_facts::unit_store::Published<'_> {
+    let kept = crate::git::repo_root(Path::new("."))
+        .ok()
+        .and_then(|root| crate::record::open_units(stores, &root));
+    batten_facts::unit_store::Published { stores, kept }
 }
 
 /// Keep dependency key `key` as passed under `state`.
@@ -240,7 +230,7 @@ fn put_pass_took(
             "-",
         )
         .map_err(|error| anyhow::anyhow!("pass: {error}"))?;
-    // PUBLISHED WITH THE RECEIPTS ([`shared_store`]). An economy: a shared
+    // PUBLISHED WITH THE RECEIPTS ([`publishing`]). An economy: a shared
     // store that will not take the row costs another container a run, never
     // this run its verdict.
     // A PASS ALREADY HELD IS NOT WRITTEN AGAIN (F3): a lap re-keys every held
@@ -249,7 +239,7 @@ fn put_pass_took(
     // the suite (300 for one changed unit). Store traffic follows what changed.
     // A ROW SEALED BEFORE ITS TIMING (CLOUD-2904) is written again once a
     // run has timed it, so the next head can replay it at its real duration.
-    if let Some(shared) = shared_store(stores)
+    if let Some(shared) = stores.published()
         && !matches!(
             shared.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(row)) if took.is_empty() || row == took
@@ -268,7 +258,7 @@ fn put_pass_took(
 /// As the run-wrapper: run the case unless its pass is journaled under its key,
 /// and journal the pass. `None` when this process is not the wrapper.
 pub fn wrapped(
-    stores: &dyn batten_facts::unit_store::Stores,
+    cache: &crate::run_cache::ParseCache,
     args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Option<std::process::ExitCode> {
     let args: Vec<String> = args
@@ -278,8 +268,8 @@ pub fn wrapped(
     if args.first().map(String::as_str) != Some(CASE_ARG) {
         return None;
     }
-    enable_shared_store();
-    let code = case(stores, args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
+    let stores = publishing(cache.stores());
+    let code = case(&stores, args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
         let _ = std::io::Write::write_fmt(
             &mut crate::exec::stderr(),
             format_args!("batten: {CASE_ARG}: {why:#}\n"),
@@ -290,7 +280,7 @@ pub fn wrapped(
     // per case and ended before its drainer pushed, so every pass a killed
     // lap had earned stayed in that container's store.
     if let Some(calls) = LAP_CALLS.get() {
-        (calls.join_if_written)();
+        (calls.join_if_written)(cache);
     }
     Some(std::process::ExitCode::from(code))
 }
@@ -304,12 +294,10 @@ pub fn wrapped(
 pub struct LapCalls {
     /// Whether the run of that environment is a lap's, over its own store.
     pub in_this_lap: fn(&batten_ambient::host::HostEnv) -> bool,
-    /// Queue an export of the store at the root, pushed on the drainer.
-    pub export_soon: fn(&Path),
-    /// Export the store at the root now.
-    pub export_now: fn(&Path),
-    /// Wait for this process's queued writes, where it wrote any.
-    pub join_if_written: fn(),
+    /// Queue an export of the store at the root, pushed on that run's drainer.
+    pub export_soon: fn(&crate::run_cache::ParseCache, &Path),
+    /// Wait for that run's queued writes, where it wrote any.
+    pub join_if_written: fn(&crate::run_cache::ParseCache),
 }
 
 // PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
@@ -349,7 +337,6 @@ pub fn journaled(
     whole_tree: &[String],
 ) -> Result<Wrapped> {
     let root = tree.path();
-    enable_shared_store();
     let state = step_state(&cache.env(), root, step_id)?;
     let resources = schema::resource_ids(&cache.env(), tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
@@ -386,7 +373,14 @@ pub fn journaled(
     // AN UNFINISHED RUN IS READ BEFORE SELECTION CLEARS IT (CLOUD-3123): a
     // stage that starts over a run that never settled was killed.
     let killed = killed_before(&state);
-    let selected = select(cache, root, &state, &resources, command, whole_tree);
+    let selected = select(
+        (cache, &publishing(cache.stores())),
+        root,
+        &state,
+        &resources,
+        command,
+        whole_tree,
+    );
     probes_to_supervisor(cache, step_id, killed, selected.as_ref().ok());
     let line = census_said(selected.as_ref());
     let _ = std::io::Write::write_all(&mut cache.stderr(), line.as_bytes());
@@ -759,7 +753,7 @@ pub fn settle(
     // THE FOLD IS A RECORDED WAIT (CLOUD-1544 T9): a journal fold that never
     // returns leaves `wait fold <step>` as the lap record's last line.
     crate::exec::note_wait(cache, root, &format!("fold {step}"));
-    batten_ambient::stop::at("F1");
+    batten_ambient::stop::at(&cache.env(), "F1");
     // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
     // time replaced by its recorded time would make M6h read 1 every lap.
     if let Ok(state) = step_state(&cache.env(), root, step) {
@@ -864,7 +858,7 @@ pub fn wrap(
     Ok(Wrapped {
         argv: with_config(command, &config.to_string_lossy()),
         run: JournaledRun {
-            promoter: Promoter::new(cache.env().into_owned(), stores, config_root, state),
+            promoter: Promoter::new(cache, stores, config_root, state),
             journal,
             skip: skip.to_vec(),
             unwrapped: unwrapped.to_vec(),
@@ -1133,14 +1127,16 @@ pub fn with_config(command: &[String], config: &str) -> Vec<String> {
 ///
 /// The state cannot be written, or the tree cannot be read.
 fn select(
-    cache: &crate::run_cache::ParseCache,
+    (cache, stores): (
+        &crate::run_cache::ParseCache,
+        &dyn batten_facts::unit_store::Stores,
+    ),
     root: &Path,
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     command: &[String],
     whole_tree: &[String],
 ) -> Result<Census> {
-    let stores = cache.stores();
     let expect = state.join(EXPECT);
     let _ = std::fs::remove_dir_all(&expect);
     // A RUN KILLED BEFORE ITS CLEAN END left its passes pending (CLOUD-2970
@@ -1148,7 +1144,7 @@ fn select(
     // [`promote`]'s own test, so a pass of a moved tree still never outlives it.
     let now = schema::tree_ids_digest(resources);
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
-    promote_pending(cache.stores(), state, stood(started.as_deref(), Some(&now)))?;
+    promote_pending(stores, state, stood(started.as_deref(), Some(&now)))?;
     let _ = std::fs::remove_dir_all(state.join(RAN));
     let _ = std::fs::remove_dir_all(state.join(HIT));
     let _ = std::fs::remove_dir_all(state.join(SPAWNED));
@@ -1175,7 +1171,7 @@ fn select(
     for ((name, binary), key) in &expected {
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
-    census.skip = receipted(cache.stores(), state, &expected)?;
+    census.skip = receipted(stores, state, &expected)?;
     // A CASE WITH A KEPT RED RUNS UNDER THE WRAPPER, which replays it
     // ([`DEP_RED`]); unwrapped, it would run and fail again.
     census.expected = expected
@@ -2416,7 +2412,7 @@ pub fn promote(
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
     let root = tree.path();
-    enable_shared_store();
+    let stores = &publishing(stores);
     let now = schema::resource_ids(&cache.env(), tree)
         .map(|ids| schema::tree_ids_digest(&ids))
         .ok();
@@ -2513,7 +2509,7 @@ pub fn promote_passed(
     tree: &crate::git::WorktreeRoot,
     state: &Path,
 ) -> Result<usize> {
-    enable_shared_store();
+    let stores = &publishing(stores);
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
     let now = stood_digest(env, tree);
     if !stood(started.as_deref(), now.as_deref()) {
@@ -2657,8 +2653,9 @@ pub struct Promoter {
     /// Where the run keeps its unit stores, which its passes are promoted
     /// into (AU31): the run's own, held for the worker's life.
     stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
-    /// The run's environment, under which its tree is keyed (AU30).
-    env: batten_ambient::host::HostEnv,
+    /// The run: its environment keys the tree, and its drainer pushes what is
+    /// promoted (AU30).
+    cache: crate::run_cache::ParseCache,
 }
 
 impl std::fmt::Debug for Promoter {
@@ -2675,7 +2672,7 @@ impl Promoter {
     /// The promoter of the run under `state` in the checkout at `tree`.
     #[must_use]
     pub fn new(
-        env: batten_ambient::host::HostEnv,
+        cache: &crate::run_cache::ParseCache,
         stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
         tree: &Path,
         state: &Path,
@@ -2687,7 +2684,7 @@ impl Promoter {
             worker: crate::exec::Coalesced::new(),
             tail: std::sync::Mutex::new(Vec::new()),
             stores,
-            env,
+            cache: cache.clone(),
         })
     }
 
@@ -2722,12 +2719,13 @@ impl Promoter {
                 // end, which a killed long node never reaches. This driver
                 // arms one drainer for the step; its wakes coalesce, so the
                 // pushes follow the push round trip, never one per case.
-                if promote_passed(&self.env, &*self.stores, &tree, &self.state)
+                let env = self.cache.env();
+                if promote_passed(&env, &*self.stores, &tree, &self.state)
                     .is_ok_and(|promoted| promoted > 0)
-                    && in_this_lap(&self.env)
+                    && in_this_lap(&env)
                     && let Some(calls) = LAP_CALLS.get()
                 {
-                    (calls.export_soon)(tree.path());
+                    (calls.export_soon)(&self.cache, tree.path());
                 }
             }
         }
@@ -4043,7 +4041,10 @@ fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
     // census: what it clears is the whole of what is under test.
     let command = ["cargo", "nextest", "run", "--features", "x"].map(String::from);
     let census = select(
-        &crate::run_cache::ParseCache::off(),
+        (
+            &crate::run_cache::ParseCache::off(),
+            &batten_facts::unit_store::OnDisk,
+        ),
         &runs,
         &other,
         &std::collections::BTreeMap::new(),
@@ -4119,6 +4120,31 @@ fn a_seal_with_no_time_is_unknown_never_fast() {
     );
 }
 
+/// Fails by: a published run's pass kept only in its own state, so another
+/// container re-runs the case; its row marked unexported again by a put of what
+/// it already holds; or a run that publishes nothing reaching the shared store.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[test]
+fn a_pass_reaches_another_run_only_through_the_store_it_is_published_to() {
+    use batten_facts::unit_store::{InMemory, Published, Stores as _};
+    let stores = InMemory::default();
+    let shared = stores.open(Path::new("/clone/units.redb")).unwrap();
+    let published = Published {
+        stores: &stores,
+        kept: Some(std::sync::Arc::clone(&shared)),
+    };
+    let (first, second) = (Path::new("/first"), Path::new("/second"));
+
+    put_pass_took(&stores, first, "own", b"12").unwrap();
+    put_pass_took(&published, first, "shared", b"34").unwrap();
+
+    assert_eq!(held_took(&published, second, "shared"), Some(34));
+    assert_eq!(held_took(&published, second, "own"), None);
+    assert_eq!(held_took(&stores, second, "shared"), None);
+    assert_eq!(held_took(&stores, first, "own"), Some(12));
+}
+
 #[cfg(test)]
 #[test]
 fn a_reds_marker_sits_beside_its_pass_under_the_same_key() {
@@ -4175,7 +4201,7 @@ pub fn seed_passes(
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
     let root = tree.path();
-    enable_shared_store();
+    let stores = &publishing(stores);
     let resources = schema::resource_ids(&cache.env(), tree)?;
     seed_passes_in(
         stores,
@@ -4595,7 +4621,6 @@ mod tests {
     fn a_bare_pass_is_left_pending_as_its_line_prints() {
         let dir = std::env::temp_dir().join(format!("bare-pass-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        crate::durable::unsynced_in_this_process();
         std::fs::create_dir_all(dir.join(super::EXPECT)).unwrap();
         std::fs::write(
             dir.join(super::EXPECT)
@@ -4644,7 +4669,6 @@ mod tests {
     fn two_journaled_runs_each_promote_into_their_own_state() {
         let dir = std::env::temp_dir().join(format!("two-runs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        crate::durable::unsynced_in_this_process();
         let runs = ["a", "b"].map(|run| {
             let state = dir.join(run);
             std::fs::create_dir_all(state.join(super::EXPECT)).unwrap();
@@ -4656,7 +4680,7 @@ mod tests {
             )
             .unwrap();
             super::Promoter::new(
-                batten_ambient::host::HostEnv::default(),
+                &crate::run_cache::ParseCache::off(),
                 std::sync::Arc::new(batten_facts::unit_store::OnDisk),
                 &dir,
                 &state,
@@ -4715,7 +4739,6 @@ mod tests {
     fn a_reported_red_is_kept_under_its_dependency_key() {
         let dir = std::env::temp_dir().join(format!("report-red-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        crate::durable::unsynced_in_this_process();
         let expect = dir.join(super::EXPECT);
         std::fs::create_dir_all(&expect).unwrap();
         std::fs::write(expect.join(super::expect_name("bad", "bin")), "k-bad").unwrap();
@@ -4743,7 +4766,6 @@ mod tests {
     fn a_reported_pass_is_left_pending_under_its_key() {
         let dir = std::env::temp_dir().join(format!("report-pending-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        crate::durable::unsynced_in_this_process();
         let expect = dir.join(super::EXPECT);
         std::fs::create_dir_all(&expect).unwrap();
         for name in ["ok", "bad", "skip"] {
@@ -4888,9 +4910,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("select-unswept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::durable::unsynced_in_this_process();
         let census = super::select(
-            &crate::run_cache::ParseCache::off(),
+            (
+                &crate::run_cache::ParseCache::off(),
+                &batten_facts::unit_store::OnDisk,
+            ),
             &dir,
             &dir.join("state"),
             &std::collections::BTreeMap::default(),
@@ -5459,7 +5483,10 @@ mod tests {
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
             select(
-                &crate::run_cache::ParseCache::off(),
+                (
+                    &crate::run_cache::ParseCache::off(),
+                    &batten_facts::unit_store::OnDisk,
+                ),
                 &state,
                 &state,
                 &ids(now),

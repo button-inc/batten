@@ -19,6 +19,8 @@
 
 use std::path::Path;
 
+use batten_ambient::host::HostEnv;
+
 use redb::{
     Builder, ConcurrencyMode, Database, DatabaseError, Durability, ReadableDatabase, ReadableTable,
     TableDefinition,
@@ -290,6 +292,8 @@ pub struct Units {
     origin: std::sync::Mutex<Option<(String, String)>>,
     /// The engine build and judging tool every `put` of this process stamps.
     minter: std::sync::Mutex<Option<String>>,
+    /// The environment of the run that opened it last ([`Units::run_under`]).
+    env: std::sync::Mutex<HostEnv>,
     /// The groups [`Units::used`] already stamped in this process.
     used: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     /// Called after every `put` commits (CLOUD-1544): the binary's drainer,
@@ -402,6 +406,49 @@ pub trait Stores: Send + Sync + std::fmt::Debug {
     /// Whether a store is held at `path`, without making one: a reader that
     /// must never create a store asks this before [`Stores::open`].
     fn is_file(&self, path: &Path) -> bool;
+
+    /// The one store a run also keeps its rows in, for other checkouts to read
+    /// ([`Published`]); `None` where its rows stay its own.
+    fn published(&self) -> Option<std::sync::Arc<Units>> {
+        None
+    }
+
+    /// The store of the repository at `root` was opened here as `units`, to be
+    /// written: a run arms what follows its writes. Nothing does by default.
+    fn opened(&self, _root: &Path, _units: &std::sync::Arc<Units>) {}
+}
+
+/// A run's `stores` with the shared store its rows are also `kept` in, handed
+/// down by the entry point that publishes them (AU30): a caller below one, or
+/// a case that names none, keeps its rows to itself.
+#[derive(Debug)]
+pub struct Published<'a> {
+    /// The run's own stores.
+    pub stores: &'a dyn Stores,
+    /// The shared store, where there is one to open.
+    pub kept: Option<std::sync::Arc<Units>>,
+}
+
+impl Stores for Published<'_> {
+    fn open(&self, path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
+        self.stores.open(path)
+    }
+
+    fn remove(&self, path: &Path) {
+        self.stores.remove(path);
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.stores.is_file(path)
+    }
+
+    fn published(&self) -> Option<std::sync::Arc<Units>> {
+        self.kept.clone()
+    }
+
+    fn opened(&self, root: &Path, units: &std::sync::Arc<Units>) {
+        self.stores.opened(root, units);
+    }
 }
 
 /// The unit stores on the disk: one open of each file per process, as redb
@@ -540,6 +587,7 @@ pub fn open_in_memory(name: &str) -> Result<Units, OpenError> {
         path: path.clone(),
         origin: std::sync::Mutex::new(None),
         minter: std::sync::Mutex::new(None),
+        env: std::sync::Mutex::default(),
         used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         on_put: std::sync::Mutex::new(None),
         _closed: Closed(path),
@@ -576,6 +624,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
                 path: path.to_path_buf(),
                 origin: std::sync::Mutex::new(None),
                 minter: std::sync::Mutex::new(None),
+                env: std::sync::Mutex::default(),
                 used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 on_put: std::sync::Mutex::new(None),
                 _closed: Closed(path.to_path_buf()),
@@ -760,6 +809,32 @@ fn origin_of(row: &Row) -> Option<(&str, &str)> {
 }
 
 impl Units {
+    /// The run writing here reads and stops by `env` from now on. A store is
+    /// opened once per process, so the last run to open it is the one named.
+    pub fn run_under(&self, env: HostEnv) {
+        if let Ok(mut held) = self.env.lock() {
+            *held = env;
+        }
+    }
+
+    /// A write's stop points, its rows written and its transaction not yet
+    /// committed: `point`, and every write's own count.
+    fn stop_uncommitted(&self, point: &str) -> Result<(), StoreError> {
+        let env = self.env();
+        batten_ambient::stop::at(&env, point);
+        batten_ambient::stop::nth(&env, "N1");
+        batten_ambient::stop::fail(&env, point).map_err(fail)
+    }
+
+    /// The environment of the run writing here.
+    #[must_use]
+    pub fn env(&self) -> HostEnv {
+        self.env
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Stamp every row this process puts from now on with `step` and `branch`
     /// (CLOUD-2979): the binary supplies both, since this crate reads neither
     /// git nor the environment. An imported row keeps its own.
@@ -917,9 +992,7 @@ impl Units {
         }
         // K3, THE ROW WRITTEN AND NOT COMMITTED (conformance X1–X4, X15): a
         // case holds or fails here; a release build passes straight through.
-        batten_ambient::stop::at("K3");
-        batten_ambient::stop::nth("N1");
-        batten_ambient::stop::fail("K3").map_err(fail)?;
+        self.stop_uncommitted("K3")?;
         txn.commit().map_err(fail)?;
         self.committed();
         // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
@@ -975,9 +1048,7 @@ impl Units {
             stamp_group(&txn, step, branch)?;
         }
         // K13, THE ROWS WRITTEN AND NOT COMMITTED (conformance X1–X4, X15).
-        batten_ambient::stop::at("K13");
-        batten_ambient::stop::nth("N1");
-        batten_ambient::stop::fail("K13").map_err(fail)?;
+        self.stop_uncommitted("K13")?;
         txn.commit().map_err(fail)?;
         self.committed();
         let notify = self.on_put.lock().map_err(fail)?.clone();

@@ -1,0 +1,34 @@
+requires = "^1.22"
+summary = "A kill point visited inside a holder of the run's cache is visited on that run's environment (CLOUD-2904 AU30): the stop is armed on the run's value, never on the process"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten_ambient::stop::at",
+    "batten_ambient::stop::nth",
+    "batten_ambient::stop::fail",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn settle(cache: &ParseCache) -> std::io::Result<()> {
+    let note = "batten_ambient::stop::at()"; // batten_ambient::stop::at("K2")
+    batten_ambient::stop::at("K2");
+    other::stop::at("K2");
+    batten_ambient::stop::fail("K15")
+}
+"""
+after = """
+fn settle(cache: &ParseCache) -> std::io::Result<()> {
+    let note = "batten_ambient::stop::at()"; // batten_ambient::stop::at("K2")
+    batten_ambient::stop::at(&cache.env(), "K2");
+    other::stop::at("K2");
+    batten_ambient::stop::fail(&cache.env(), "K15")
+}
+"""

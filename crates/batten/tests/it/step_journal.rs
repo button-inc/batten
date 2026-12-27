@@ -108,7 +108,6 @@ fn selected_tree_sealed(
 ) -> std::path::PathBuf {
     // A SCRATCH TREE HAS NO MACHINE CRASH TO SURVIVE (CLOUD-2904): its
     // seals publish atomically without waiting for the disk.
-    batten::durable::unsynced_in_this_process();
     let root = common::scratch(name);
     seed_selected(
         &root,
@@ -129,7 +128,6 @@ fn selected_tree(name: &str) -> std::path::PathBuf {
 fn selected_tree_indexed(
     name: &str,
 ) -> (std::path::PathBuf, batten::mutate::schema::DependencyIndex) {
-    batten::durable::unsynced_in_this_process();
     let root = common::scratch(name);
     let index = seed_selected(
         &root,
@@ -490,7 +488,6 @@ const COMPILER: &[u8] = b"rustc 1.100.1 (fixture)\nhost: x86_64-unknown-linux-gn
 /// [`COMPILER`].
 fn judged(repo: &std::path::Path, env: &str) -> batten::mutate::resume::Judged {
     use batten::mutate::resume;
-    batten::durable::unsynced_in_this_process();
     let resources = tree_ids(repo);
     resume::held_census_in(
         &batten::run_cache::ParseCache::off(),
@@ -809,7 +806,6 @@ fn key_an_included_file_moves_the_case_including_it() {
 /// one moves it.
 #[test]
 fn key_a_listed_directory_moves_its_reader_on_a_file_added() {
-    batten::durable::unsynced_in_this_process();
     let repo = common::scratch("step-key-listing");
     seed_selected_reading(
         &repo,

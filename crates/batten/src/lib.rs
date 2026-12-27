@@ -498,12 +498,31 @@ impl Entry {
         self
     }
 
-    /// The parse cache this run was handed, if any: the in-process door reads
-    /// the run's tail ([`finish_run`]) through the same one.
+    /// The parse cache this run was handed, if any.
     #[doc(hidden)]
     #[must_use]
     pub fn parse_cache(&self) -> Option<std::sync::Arc<crate::run_cache::ParseCache>> {
         self.parse_cache.clone()
+    }
+
+    /// The parse cache the run settles on (CLOUD-2904 AU26), which its caller
+    /// reads the run's tail through ([`finish_run`]): the one handed; for a run
+    /// handed a filesystem and no cache, a fresh one of its own over that
+    /// filesystem (AU31), never the binary's, which reads the disk; for a run
+    /// handed neither, one of its own filing where the binary's does (AU30), so
+    /// its census and memos are never a previous in-process run's.
+    #[doc(hidden)]
+    pub fn settle_cache(&mut self) -> std::sync::Arc<crate::run_cache::ParseCache> {
+        let files = self.files.as_ref();
+        let cache = self.parse_cache.get_or_insert_with(|| {
+            std::sync::Arc::new(files.map_or_else(
+                || crate::run_cache::ParseCache::process().for_one_run(),
+                |files| {
+                    crate::run_cache::ParseCache::off().with_files(std::sync::Arc::clone(files))
+                },
+            ))
+        });
+        std::sync::Arc::clone(cache)
     }
 
     /// The filesystem this run reads and writes: the one handed, else the disk.
@@ -762,7 +781,7 @@ mod own_surface_tests {
 /// drainer's `step counters unpushed=…` line, so every in-process lap read
 /// `unpushed` as absent (conformance X7's K3).
 pub fn finish_run(cache: &crate::run_cache::ParseCache, err: &mut dyn Write) {
-    if let Some(line) = land::receipts::pushed_line() {
+    if let Some(line) = land::receipts::pushed_line(cache) {
         step::counters(cache, err, &line);
     }
 }
@@ -903,6 +922,8 @@ pub fn run(
         config_from,
         config_in,
     };
+    let mut entry = entry;
+    let settled = entry.settle_cache();
     // THE PROLOGUE RAN IN `enter`, BEFORE THE PARSE (CLOUD-2840): the hook's
     // parse cache and open scope, and the pin follow. `opens` is bound for the
     // run's whole life, as `_hook_opens` was here.
@@ -919,32 +940,14 @@ pub fn run(
         // rule-loader render reads and writes through it, and the recipes that
         // move each other reader onto it (task 42 step e) thread it from here.
         files,
-        parse_cache,
+        parse_cache: _,
         lap,
         published,
         streams,
     } = entry;
-    // THE RUN'S PARSE CACHE (CLOUD-2904 AU26): the one handed, else the
-    // binary's default. Only the forge read below takes it yet; the loaders a
-    // verb reaches take the default until task 58's carrier reaches them.
     // Named `cache`, as the threaded loaders name their parameter, so a
     // re-run of the recipe that threaded them reads this call as threaded.
-    // A run handed a filesystem and no cache reads its authority through that
-    // filesystem (AU31): a fresh cache of its own over it, never the binary's
-    // process-wide one, which reads the disk. A run handed neither takes one
-    // of its own filing where the binary's does (AU30): its census and memos
-    // are this run's, never a previous in-process run's.
-    let own = match (&parse_cache, &files) {
-        (None, Some(files)) => {
-            Some(crate::run_cache::ParseCache::off().with_files(std::sync::Arc::clone(files)))
-        }
-        (None, None) => Some(crate::run_cache::ParseCache::process().for_one_run()),
-        (Some(_), _) => None,
-    };
-    let cache: &crate::run_cache::ParseCache = parse_cache
-        .as_deref()
-        .or(own.as_ref())
-        .unwrap_or_else(|| crate::run_cache::ParseCache::process());
+    let cache: &crate::run_cache::ParseCache = &settled;
     // THE RUN'S LAP (CLOUD-2904 AU30), on the cache the run settled on: a
     // clone is the same run, so its counts and memos stay the run's.
     let lapped = lap.map(|lap| cache.clone().with_lap_env(lap));
@@ -984,7 +987,7 @@ pub fn run(
     let fixture = &forge;
     // The store's drain, armed when a verb opens it, pushes with this run's
     // credential.
-    land::receipts::serve(fixture);
+    land::receipts::serve(cache, fixture);
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -1511,7 +1514,7 @@ pub fn run(
                             cache, run_suite, &step, &filterset, &command, err,
                         )
                     });
-                    land::receipts::join_if_written();
+                    land::receipts::join_if_written(cache);
                     return ran;
                 }
                 let shards = match shards.as_deref().map(str::parse::<u32>) {
@@ -1566,7 +1569,7 @@ pub fn run(
                         err,
                     )
                 });
-                land::receipts::join_if_written();
+                land::receipts::join_if_written(cache);
                 ran
             }
             cli::StepCommand::Graph {
@@ -8994,7 +8997,7 @@ fn run_receipt(
             if let Ok(root) = git::repo_root(Path::new(".")) {
                 drop(record::open_units(stores, Path::new(&root)));
             }
-            land::receipts::join();
+            land::receipts::join(cache);
             moved
         }
         // THE SESSION-START ROUTE NEVER STOPS A SESSION (CLOUD-1544): a
@@ -9129,7 +9132,7 @@ fn carry(
             &land::receipts::local_set(cache.files(), &stores, &branch),
             &producer,
         )?;
-        land::receipts::pushing_alone(|| {
+        land::receipts::pushing_alone(cache, || {
             Ok(vec![
                 land::receipts::publish(
                     (cache, fixture),
@@ -9315,7 +9318,7 @@ fn retain_at_entry(
         root,
         "retention",
     );
-    batten_ambient::stop::at("R1");
+    batten_ambient::stop::at(&cache.env(), "R1");
     let pruned = retain_local(cache.stores(), root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
     retain_shared_at_entry(cache, fixture, root, budget, branch, err);
@@ -15505,13 +15508,13 @@ fn run_land_verify_verb(
     // not finished. Open the store (arming the drainer here), wake it
     // over whatever is unexported, and wait for that pass, once a lap.
     drop(record::open_units(cache.stores(), &resolved));
-    land::receipts::wake_leftovers();
-    land::receipts::join();
+    land::receipts::wake_leftovers(cache);
+    land::receipts::join(cache);
     // A VERIFY HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (conformance
     // T4), as a lap's is: counted after that last pass.
-    if let Some(line) = unexported_verdict(&verdict, land::receipts::unexported_count()) {
+    if let Some(line) = unexported_verdict(&verdict, land::receipts::unexported_count(cache)) {
         writeln!(err, "{line}")?;
-        if let Some(why) = land::receipts::last_push_failure() {
+        if let Some(why) = land::receipts::last_push_failure(cache) {
             writeln!(err, "receipts last push failed: {why}")?;
         }
         return Ok(ExitCode::Violation);
@@ -15644,7 +15647,7 @@ fn run_node_in_process<'run>(
         }
         let ran =
             run_step_watched_on(cache, run_suite, root, step, (&[], None), &command, err).await;
-        land::receipts::join_if_written();
+        land::receipts::join_if_written(cache);
         ran
     })
 }
@@ -15668,19 +15671,13 @@ pub fn install_process_hooks() {
     });
     step::install_shared_store(step::SharedStore {
         refresh: land::receipts::refresh,
-        join: land::receipts::join,
     });
-    // A PROCESS-WIDE HOOK carries no run, so its exports read the stores on
-    // the disk until the sweep is handed the run's (AU30).
     mutate::resume::install_lap_calls(mutate::resume::LapCalls {
         in_this_lap: land::in_this_lap,
-        export_soon: |root| {
-            land::receipts::export_soon(&batten_facts::unit_store::OnDisk, root);
-        },
-        export_now: |root| land::receipts::export_now(&batten_facts::unit_store::OnDisk, root),
+        export_soon: land::receipts::export_soon,
         join_if_written: land::receipts::join_if_written,
     });
-    let _armed = record::ON_OPEN.set(land::receipts::arm);
+    let _armed = run_cache::ON_OPEN.set(land::receipts::arm);
 }
 
 /// The branch every land arm keys by, or `None` for a detached `HEAD` that is
@@ -16927,8 +16924,8 @@ fn run_land_lap(
         carry_quietly(cache, fixture, true, err);
         // A LAP HOLDING ROWS THAT NEVER LEFT IS NOT GREEN (CLOUD-1544): wait
         // for the drainer's last pass, then count what the store still holds.
-        land::receipts::join();
-        let unexported = land::receipts::unexported_count();
+        land::receipts::join(cache);
+        let unexported = land::receipts::unexported_count(cache);
         if let Some(line) = unexported_verdict(&ended, unexported) {
             writeln!(err, "{line}")?;
             return Ok(ExitCode::Violation);
@@ -17766,7 +17763,7 @@ fn provision_the_lap(
         owner,
         "worktree",
     );
-    batten_ambient::stop::at("WT1");
+    batten_ambient::stop::at(&cache.env(), "WT1");
     let (tree, _) = lap_tree::provision(&cache.env(), owner, &from)?;
     writeln!(
         out,
@@ -24087,7 +24084,7 @@ fn run_mutate(
     let resolved = anchor.canonicalize().unwrap_or_else(|_| anchor.to_owned());
     let root: &Path = &resolved;
     if command == cli::MutateCommand::Cargo {
-        return run_mutate_cargo(cache, fixture, run_suite, root, out, err);
+        return run_rewritten_builds(cache, fixture, run_suite, root, out, err);
     }
     let declared = match mutate_table(cache, root, err)? {
         Ok(declared) => declared,
@@ -24139,8 +24136,25 @@ fn run_mutate(
             let command = table.map_or(&[][..], |table| table.command.as_slice());
             run_mutate_sweep(run_suite, cache, root, names, command, out, err)
         }
-        cli::MutateCommand::Cargo => run_mutate_cargo(cache, fixture, run_suite, root, out, err),
+        cli::MutateCommand::Cargo => {
+            run_rewritten_builds(cache, fixture, run_suite, root, out, err)
+        }
     }
+}
+
+/// [`run_mutate_cargo`] in a run whose builds name the tree they rewrite
+/// ([`mutate::naming_its_source`]): its cache and its suite's real tools both.
+fn run_rewritten_builds(
+    cache: &crate::run_cache::ParseCache,
+    fixture: &crate::rest::Fixture,
+    run_suite: &crate::mutate::schema::RunSuite,
+    root: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let naming = mutate::naming_its_source(cache, root)?;
+    let suite = run_suite.clone().on(naming.env().into_owned());
+    run_mutate_cargo(&naming, fixture, &suite, root, out, err)
 }
 
 /// The reach seed's hold on its singleton and registry entry, both dropped
@@ -24270,8 +24284,8 @@ fn run_reach_seed(
     // start carried it, so F3's measured lap pushed the seed's row one run in
     // three.
     drop(record::open_units(cache.stores(), root));
-    land::receipts::wake_leftovers();
-    land::receipts::join();
+    land::receipts::wake_leftovers(cache);
+    land::receipts::join(cache);
     Ok(mutate::schema::exit_of(swept.code))
 }
 

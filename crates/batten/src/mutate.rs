@@ -5029,6 +5029,35 @@ fn engine_source(env: &batten_ambient::host::HostEnv, memo: &SweepMemo, root: &P
     }
 }
 
+/// The run a sweep's builds are made in: `cache`'s, its environment naming the
+/// source the rewritten copy is made from ([`crate::build_identity::BUILD_SOURCE`])
+/// where `root`'s authority pins its engine by source. Any other pin names no
+/// tree, and its run is `cache`'s unchanged.
+///
+/// THE TREE'S OWN DIGEST, NEVER THE PIN'S: a stale pin refuses the sweep's cases
+/// as it refuses the checkout's.
+///
+/// # Errors
+///
+/// The tree's engine inputs cannot be read ([`crate::engine::digest`]).
+pub fn naming_its_source(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+) -> Result<crate::run_cache::ParseCache> {
+    use crate::engine::PinExt as _;
+    let pinned_by_source = crate::engine::pin_text(root, &crate::resolve::Overrides::default())
+        .and_then(|text| crate::engine::declared(&text))
+        .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Source(_)));
+    if !pinned_by_source {
+        return Ok(cache.clone());
+    }
+    let env = cache.env().into_owned();
+    let digest = crate::engine::digest(&env, root)?;
+    Ok(cache
+        .clone()
+        .with_host_env(env.set(crate::build_identity::BUILD_SOURCE, digest)))
+}
+
 /// The files other than `suite`'s own that define a case `want` selects
 /// (#1276), sorted.
 ///
@@ -11431,6 +11460,41 @@ mod tests {
             "-",
             "a tree with no engine source"
         );
+    }
+
+    /// A sweep's builds name the tree they rewrite, by the tree's own digest,
+    /// only where the authority pins its engine by source. Fails by: the copy's
+    /// engine refusing the repository's config in every case that loads it.
+    #[test]
+    fn a_sweeps_builds_name_the_tree_they_rewrite() {
+        let named = |name: &str, config: &str| {
+            let root = fixture(name);
+            crate::gitwrite::init_on_main(&root).expect("a repository");
+            put(&root, "crates/a/src/lib.rs", "fn a() {}\n");
+            put(&root, "batten.toml", config);
+            crate::gitwrite::commit_paths(&root, &[String::from("crates/a/src/lib.rs")], "code")
+                .expect("commit");
+            let run = naming_its_source(&crate::run_cache::ParseCache::off(), &root)
+                .expect("the tree reads");
+            let digest = crate::engine::digest(&batten_ambient::host::HostEnv::default(), &root)
+                .expect("the tree digests");
+            (run.env().var(crate::build_identity::BUILD_SOURCE), digest)
+        };
+        let stale = "0".repeat(64);
+        let (by_source, digest) = named(
+            "names-source-pinned",
+            &format!("version = 1\nengine = {{ source = \"{stale}\" }}\n"),
+        );
+        assert_eq!(by_source, Some(digest), "the tree's own digest");
+        for (name, config) in [
+            (
+                "names-release-pinned",
+                "version = 1\nengine = { release = \"v0.0.217\" }\n",
+            ),
+            ("names-unpinned", "version = 1\n"),
+        ] {
+            assert_eq!(named(name, config).0, None, "{name} names no source");
+        }
     }
 
     /// AN OWN-CASE ROW'S DECLARED SUITE IS NEVER RUN, SO IT IS NEITHER ITS KEY

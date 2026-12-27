@@ -2068,14 +2068,19 @@ pub fn move_detached(
 /// # Errors
 ///
 /// A removal the filesystem refuses.
-pub fn remove_worktree(common: &Path, id: &str, dir: &Path) -> Result<()> {
+pub fn remove_worktree(
+    env: &batten_ambient::host::HostEnv,
+    common: &Path,
+    id: &str,
+    dir: &Path,
+) -> Result<()> {
     for (at, target) in [dir.to_path_buf(), common.join("worktrees").join(id)]
         .into_iter()
         .enumerate()
     {
         // K17, BETWEEN THE CHECKOUT'S REMOVAL AND ITS ADMIN ENTRY'S (X9).
         if at == 1 {
-            batten_ambient::stop::at("K17");
+            batten_ambient::stop::at(env, "K17");
         }
         match std::fs::remove_dir_all(&target) {
             Ok(()) => {}
@@ -4467,10 +4472,11 @@ mod tests {
         )
         .unwrap_or_else(|err| panic!("{err}"));
         std::fs::remove_file(dir.join(".git")).unwrap_or_else(|err| panic!("{err}"));
-        remove_worktree(&common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
+        let env = batten_ambient::host::HostEnv::default();
+        remove_worktree(&env, &common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
         assert!(!dir.exists());
         assert!(!common.join("worktrees/batten-lap-0").exists());
-        remove_worktree(&common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
+        remove_worktree(&env, &common, "batten-lap-0", &dir).unwrap_or_else(|err| panic!("{err}"));
     }
 
     /// Fails by: a live, a locked or another checkout's entry pruned, or this

@@ -572,7 +572,14 @@ fn installed_from(slot: &std::sync::OnceLock<Spawner>) -> std::io::Result<Spawne
 
 /// As the helper: block for the lock named by the argv, exit 0 once held, and
 /// exit 3 the moment stdin closes. `None` when this process is not a helper.
-pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::ExitCode> {
+///
+/// `opening` runs just before the lock's path is opened: a reaper can unlink it
+/// between the waiter's spawn and that open (CLOUD-2334), and the caller holds
+/// the helper there to make it do so.
+pub fn helped(
+    args: impl Iterator<Item = OsString>,
+    opening: impl FnOnce(),
+) -> Option<std::process::ExitCode> {
     let args: Vec<OsString> = args.skip(1).collect();
     if args.first().and_then(|arg| arg.to_str()) != Some(HELPER_ARG) {
         return None;
@@ -582,9 +589,7 @@ pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::Exit
         Some("shared") => Mode::Shared,
         _ => return Some(std::process::ExitCode::from(2)),
     };
-    // W1 (CLOUD-2334): a reaper can unlink the lock path between the waiter's
-    // spawn and this open; a case holds the helper here to make it do so.
-    crate::stop::at("W1");
+    opening();
     let Some(Ok(file)) = args.get(2).map(File::open) else {
         return Some(std::process::ExitCode::from(2));
     };
@@ -929,9 +934,13 @@ mod tests {
     #[test]
     fn only_the_marker_makes_a_helper() {
         let argv = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
-        assert!(helped(argv(&["batten", "check"]).into_iter()).is_none());
+        let opening = || panic!("no lock is opened for either");
+        assert!(helped(argv(&["batten", "check"]).into_iter(), opening).is_none());
         assert_eq!(
-            helped(argv(&["batten", HELPER_ARG, "sideways", "/x"]).into_iter()),
+            helped(
+                argv(&["batten", HELPER_ARG, "sideways", "/x"]).into_iter(),
+                opening
+            ),
             Some(std::process::ExitCode::from(2)),
             "an unknown mode is refused, not waited on"
         );

@@ -1150,6 +1150,14 @@ pub const CENSUS: &[FieldCoverage] = &[
         ),
     },
     FieldCoverage {
+        field: "reads",
+        coverage: Coverage::NotPolicyBearing(
+            "where the run that loaded the config records the parts it reads, `#[serde(skip)]` \
+             and never deserialized: no file can state it, and a recorded read changes no \
+             verdict",
+        ),
+    },
+    FieldCoverage {
         field: "version",
         coverage: Coverage::NotPolicyBearing(
             "the schema version this build understands. A file declaring another one is \

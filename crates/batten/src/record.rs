@@ -1293,13 +1293,6 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
     Ok(common.join("batten-records").join("units.redb"))
 }
 
-// PROCESS-WIDE: a function the binary installs once at startup, the same for every run
-/// What the binary runs on each open of the unit store (CLOUD-1544): the
-/// publisher's arm, set once at start so this module takes no `land` edge.
-pub static ON_OPEN: std::sync::OnceLock<
-    fn(&Path, &std::sync::Arc<batten_facts::unit_store::Units>),
-> = std::sync::OnceLock::new();
-
 /// The unit store of the repository at `root`, or `None` where it is not a
 /// repository or the store will not open: every caller treats that as a miss
 /// and runs the work, so a missing store costs time, never a verdict.
@@ -1326,8 +1319,8 @@ pub fn try_open_units(
     batten_facts::unit_store::OpenError,
 > {
     let units = open_unarmed(stores, root)?;
-    if let (Some(units), Some(armed)) = (&units, ON_OPEN.get()) {
-        armed(root, units);
+    if let Some(units) = &units {
+        stores.opened(root, units);
     }
     Ok(units)
 }
@@ -1370,8 +1363,7 @@ fn open_unarmed(
 /// [`try_open_units`]'s open, ARMING NOTHING: the store to read. A READ NEVER
 /// ARMS THE PUBLISHER (18 Dec, AU14): the claim lookup a drainer made while
 /// publishing opened the store through [`open_units`], which armed a second
-/// drainer under whatever scope was in force. After its run ended that was
-/// the process's, so it published to the host's own `BATTEN_STATE_REPO`.
+/// drainer.
 #[must_use]
 pub fn open_units_to_read(
     stores: &dyn batten_facts::unit_store::Stores,
@@ -1431,7 +1423,7 @@ pub fn retain_recent(
         units.remove_group(step, branch, &keep)?;
         removed += 1;
         // K14, BETWEEN TWO GROUPS OF A RETENTION PASS (conformance X8).
-        batten_ambient::stop::at("K14");
+        batten_ambient::stop::at(&units.env(), "K14");
     }
     Ok(removed)
 }

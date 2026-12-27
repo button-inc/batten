@@ -38,7 +38,10 @@ fn main() -> ExitCode {
     }
     // AS A LOCK-WAIT HELPER (CLOUD-2789): a waiter off Linux re-enters this
     // binary to block on a lock it can end; the argv is the mode and the path.
-    if let Some(code) = batten_ambient::lock_wait::helped(std::env::args_os()) {
+    // W1: held here, before the lock's path is opened. The helper is a process
+    // of its own, so its environment is the process's.
+    let opening = || batten_ambient::stop::at(&batten_ambient::host::HostEnv::open(), "W1");
+    if let Some(code) = batten_ambient::lock_wait::helped(std::env::args_os(), opening) {
         return code;
     }
     // AND AS ITS WAITER: a held lock off Linux is waited on through such a
@@ -61,7 +64,7 @@ fn main() -> ExitCode {
     }
     // THE WRAPPER EACH CASE OF A JOURNALED STEP RUNS UNDER (CLOUD-2772): the
     // argv is the journal's directory, then the case's.
-    if let Some(code) = batten::mutate::resume::wrapped(cache.stores(), std::env::args_os()) {
+    if let Some(code) = batten::mutate::resume::wrapped(cache, std::env::args_os()) {
         return code;
     }
     // AS A GIT HOOK (CLOUD-2339): every git hook links to this binary, and
@@ -105,7 +108,7 @@ fn main() -> ExitCode {
     // not (a compare-and-swap; a row is marked exported only after it lands),
     // the next start pushes what is left, and the land lap joins at its end
     // and refuses green while anything is unexported.
-    let outcome = real_main(mode, &args, published, &mut err);
+    let outcome = real_main(cache, mode, &args, published, &mut err);
     batten::finish_run(cache, &mut err);
     // THE HOOK'S CONTRACT, NOT THE VERB'S: `0`, or `2` (`hook-command-failed`)
     // for a run that decided anything else, as a spawned command's exit was
@@ -154,6 +157,7 @@ fn report(failure: &anyhow::Error, mode: Mode, err: &mut dyn Write) -> ExitCode 
 }
 
 fn real_main(
+    cache: &batten::run_cache::ParseCache,
     mode: Mode,
     args: &[std::ffi::OsString],
     published: Vec<(String, String)>,
@@ -173,7 +177,11 @@ fn real_main(
     // and `run` both take the entry, so neither is reachable without it.
     let entry = match batten::enter(args, err)? {
         batten::Entered::Answered(code) => return Ok(code),
-        batten::Entered::Parse(entry) => entry.with_published(published),
+        // THE VERB IS THIS PROCESS'S ONE RUN (CLOUD-2904 AU30): a clone is the
+        // same run, so what the tail reads is what the verb left.
+        batten::Entered::Parse(entry) => entry
+            .with_parse_cache(std::sync::Arc::new(cache.clone()))
+            .with_published(published),
     };
     let cli = match batten::cli::try_parse(
         &batten_ambient::host::HostEnv::open(),

@@ -1511,7 +1511,7 @@ fn hook_command(program: &Path) -> Batten {
     // and read the real checkout's HEAD, refs and receipts — 181 cases of one
     // suite. A case that names a directory replaces this one.
     command.current_dir(case_fixture());
-    Batten(command, batten::capture::Keep::NONE, false, None)
+    Batten::spawning(command)
 }
 
 /// Place the compiled binary at `at`, by LINK where the filesystem allows one.
@@ -1624,6 +1624,8 @@ pub(crate) struct Batten(
     bool,
     /// The forge an in-process run reads ([`Batten::forge`], AU27).
     Option<batten::rest::Fixture>,
+    /// Where an in-process run stops ([`Batten::stops`]).
+    batten_ambient::stops::Stops,
 );
 
 impl std::ops::Deref for Batten {
@@ -1766,6 +1768,18 @@ pub(crate) fn refuse_in_checkout(cwd: &Path) {
 }
 
 impl Batten {
+    /// `command` as the door to a spawned engine, until a caller moves it in
+    /// process.
+    fn spawning(command: Command) -> Self {
+        Self(
+            command,
+            batten::capture::Keep::NONE,
+            false,
+            None,
+            batten_ambient::stops::Stops::none(),
+        )
+    }
+
     /// What this command hands the child for `name` — the same three answers
     /// [`Settled::scoped`] reads in process.
     pub(crate) fn env_of(&self, name: &str) -> Settled {
@@ -1904,7 +1918,20 @@ impl Batten {
         if let Some(forge) = &self.3 {
             run = run.forge(forge);
         }
-        run.streamed_output()
+        run.stops(&self.4).streamed_output()
+    }
+
+    /// The in-process run stops as `stops` says; a spawned one is stopped by
+    /// its environment (`batten_ambient::stop::STOP`) and refused here.
+    #[track_caller]
+    pub(crate) fn stops(&mut self, stops: &batten_ambient::stops::Stops) -> &mut Self {
+        assert!(
+            self.2,
+            "a spawned engine reads no value of this process: name its stop in \
+             its environment"
+        );
+        self.4 = stops.clone();
+        self
     }
 
     /// The in-process run reads `forge`, a case's stand-in with it (AU27): the
@@ -2355,7 +2382,7 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
     // so a fixture that is no repository of its own falls through to this
     // checkout here exactly as it would there. Returned as a `Batten`, the check
     // reads the final directory — a caller's later `current_dir` included.
-    Batten(command, batten::capture::Keep::NONE, false, None)
+    Batten::spawning(command)
 }
 
 /// `[tasks.<task>]` ready to run in `dir` under [`batten`]'s scrubbed
@@ -6878,6 +6905,12 @@ impl InProcess {
         self
     }
 
+    /// The run stops as `stops` says, where a spawned one was killed.
+    pub(crate) fn stops(mut self, stops: &batten_ambient::stops::Stops) -> Self {
+        self.env = self.env.with_stops(stops.clone());
+        self
+    }
+
     /// `name` answers `value` for the call.
     pub(crate) fn env(
         mut self,
@@ -7161,8 +7194,8 @@ impl Drop for Leave {
 
 /// What a killed engine leaves its next run that the run's own scope does
 /// not drop (CLOUD-2904, the trophy): the unit store's shared handles, opened
-/// by path and cached for the process. The publisher's state is the run's
-/// (`receipts::Run`) and goes with it, by return or by unwind.
+/// by path and cached for the process. The publisher's state is the run's and
+/// goes with it, by return or by unwind.
 pub(crate) fn fresh_process() {
     batten_facts::unit_store::forget_all_shared();
 }
@@ -7178,30 +7211,23 @@ fn run_entered(
     // in-process verb published its branch receipt and never the unit rows
     // a step wrote, which the spawn it replaces always did.
     batten::install_process_hooks();
-    // ONE RUN, AS ONE SPAWNED ENGINE WAS (CLOUD-2904): the verb's publishing
-    // state is fresh and ends with it, so nothing a run armed outlives it.
-    let _run = batten::land::receipts::Run::<batten::land::receipts::Publishes>::begin();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     // IN PROCESS, AND SAYING SO (#1276): with no lap of its caller's, the
     // engine took itself for the binary and spawned its gate's `batten` by
     // name, which no test PATH carries (CLOUD-1951). The lap is the run's
     // environment's own settings, so nothing it answers changes; it rides on
     // the run's cache (AU30), where a process slot let runs read each other's.
-    // On the entry, not a cache built here: the run puts it on whichever
-    // cache it settles on, its own over a handed filesystem included.
-    let entry = match entry.parse_cache() {
-        Some(cache) if cache.lap_env().is_some() => entry,
-        handed => {
-            let env = handed.map_or_else(
-                || batten::run_cache::ParseCache::process().env().into_owned(),
-                |cache| cache.env().into_owned(),
-            );
-            entry.with_lap_env(batten_base::lap_env::from_env(&env))
-        }
+    // THE RUN'S TAIL READS THE CACHE THE RUN SETTLED ON (CLOUD-2904 AU30), as
+    // the binary's `main` does.
+    let mut entry = entry;
+    let run = entry.settle_cache();
+    let entry = if run.lap_env().is_some() {
+        entry
+    } else {
+        entry.with_lap_env(batten_base::lap_env::from_env(&run.env()))
     };
-    // THE RUN'S TAIL READS THE RUN'S CACHE (CLOUD-2904 AU30): the one the case
-    // handed, as the binary's `main` hands it.
-    let tail_cache = entry.parse_cache();
+    // WHERE THIS RUN STOPS, carried by its environment.
+    let stops = run.env().stops().clone();
     // A CHILD'S STREAMS ARE THE VERB'S, as a spawned engine's children wrote
     // into the pipes it inherited (16 Dec): collected per stream and put
     // ahead of what the verb itself said, never into this process's own.
@@ -7214,18 +7240,10 @@ fn run_entered(
     // FROM THE RUN'S ENVIRONMENT (CLOUD-2904 AU30), never the process's: a
     // case states `BATTEN_LOG_LEVEL` on its run. Its streams are buffers, so
     // neither is a terminal.
-    let mode = match batten::output::resolve_with(&flags, false, false, &|key| {
-        tail_cache
-            .as_deref()
-            .unwrap_or_else(|| batten::run_cache::ParseCache::process())
-            .env()
-            .var(key)
-    }) {
+    let mode = match batten::output::resolve_with(&flags, false, false, &|key| run.env().var(key)) {
         Ok(mode) => mode,
         Err(failure) => return Ran::of(Err(failure), &[], &[]),
     };
-    // A STOP THAT UNWOUND HERE DIRECTLY IS NOT ALSO PENDING: the hook recorded
-    // it on its way past, and left recorded the next run would raise it again.
     // THE RUN'S OWN STREAMS, handed to it as a value: a run beside this one
     // collects its own.
     let streams = batten::exec::Streams::collecting();
@@ -7235,33 +7253,34 @@ fn run_entered(
         let answered = batten::run(cli, entry, mode, &mut out, &mut err);
         // MAIN'S TAIL TOO: what the binary prints after its verb.
         batten::finish_run(
-            &tail_cache
-                .as_deref()
-                .unwrap_or_else(|| batten::run_cache::ParseCache::process())
-                .clone()
-                .with_streams(streams.clone()),
+            &run.as_ref().clone().with_streams(streams.clone()),
             &mut err,
         );
         (answered, out, err)
     }));
+    // ITS PUSH IN FLIGHT ENDS WITH IT, and no new pass is made: the binary's
+    // exit would have cut it off, and here it would race the case's next verb
+    // to the store.
+    batten::land::receipts::settle(&run);
     let children = streams.collected();
+    // A STOP RAISED ON ANY OF THE VERB'S THREADS ENDS THE CALLER (CLOUD-2904,
+    // the trophy): a kill took every thread of the spawned engine at once, so
+    // a graph worker, the drainer or a reactor task that reached an armed point
+    // unwinds here as the verb's own stop.
+    let ended = ended.and_then(|collected| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stops.reraise()))
+            .map(|()| collected)
+    });
     let (answered, out_said, err_said) = match ended {
         Ok(collected) => collected,
         Err(unwound) => {
-            batten_ambient::stop::clear();
+            // TAKEN HERE, by the run's caller: left recorded, this caller's
+            // next run on the same host would raise it again.
+            stops.clear();
             fresh_process();
             std::panic::resume_unwind(unwound)
         }
     };
-    if batten_ambient::stop::pending() {
-        fresh_process();
-    }
-    // A STOP RAISED ON ANY OF THE VERB'S THREADS ENDS THE CALLER (CLOUD-2904,
-    // the trophy): a kill took every thread of the spawned engine at once, so
-    // a graph worker or reactor task that reached an armed point unwinds here
-    // as the verb's own stop. A push its drainer makes later is joined by the
-    // case that holds it (`state_host::held`).
-    batten_ambient::stop::reraise();
     out.extend(children.stdout);
     out.extend(out_said);
     err.extend(children.stderr);

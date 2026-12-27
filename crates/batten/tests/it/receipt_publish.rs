@@ -557,6 +557,7 @@ pub(crate) fn verb(
     // filter (`06` under the lap, `0e` under a filtered nextest run).
     crate::common::in_process()
         .forge(host.forge())
+        .stops(host.stops())
         .args(["receipt", verb])
         .current_dir(repo)
         .env(batten::land::receipts::SLOT_ENV, "6")
@@ -619,23 +620,11 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
         record(host.forge(), &one, &state, "verify");
-        // THE DRAINER SETTLES FIRST: the store slot it pushes in the background
-        // and the verb's own push otherwise race to the host, so the request
-        // order, and which push a fault lands on, followed timing on both
-        // hosts alike. Settled, only the verb's push is held to the fault.
-        batten::land::receipts::join();
         let before = host.requests().len();
         if let Some(fault) = fault {
             host.fault_on(service, fault);
         }
         let published = verb(&one, &state, &host, STATE_PATH, verb_name);
-        // AND SETTLES AFTER (18 Dec): a drainer the verb started kept calling
-        // the store after it returned, so the requests read below counted it
-        // or not by timing (the real side saw one read, then two, run to run).
-        // ITS OWN, NOT THE PROCESS SCOPE'S: a full `join` also made a pass for
-        // the scope outside any run, which reads the host's own
-        // `BATTEN_STATE_REPO` (set in a container, unset in CI).
-        batten::land::receipts::join_ended();
         let code = published.status.code();
         let requests = host.requests()[before..]
             .iter()
@@ -730,7 +719,6 @@ fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
         batten_ambient::host::HostEnv::default().set(batten::session::STATE_REPO_ENV, ELSEWHERE);
     batten_ambient::host::with_env(surrounding, || {
         record(host.forge(), &one, &state, "verify");
-        batten::land::receipts::join();
         // THE PULL'S READ FAILS, as the store contract's read-fails does:
         // that pull leaves its drainer publishing after it returns, which is
         // where the claim lookup armed the second drainer.
@@ -741,7 +729,6 @@ fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
             Some(3),
             "the faulted pull: {pulled:?}"
         );
-        batten::land::receipts::join_ended();
     });
     let strays: Vec<String> = host
         .requests()
@@ -867,9 +854,6 @@ fn held_call(verb_name: &str, service: &'static str, real: bool) -> Vec<String> 
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
         record(host.forge(), &one, &state, "verify");
-        // As in the contract's other scenarios: the drainer settled, so the
-        // held push is the verb's own.
-        batten::land::receipts::join();
         host.fault_on(service, Fault::NeverAnswer);
         if real {
             // PROCESS-BOUNDARY: the real kill on a held socket the fake's stop stands for.

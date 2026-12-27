@@ -127,7 +127,7 @@ impl Files for Disk {
     }
 
     fn persist(&self, path: &Path, persist: crate::durable::Persist) -> io::Result<()> {
-        persist.sync(&std::fs::File::open(path)?, path)
+        persist.sync(&std::fs::File::open(path)?)
     }
 
     fn is_host(&self) -> bool {

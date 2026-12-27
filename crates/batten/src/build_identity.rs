@@ -57,6 +57,31 @@ pub const BUILD_LINE: &str = "BATTEN_BUILD_LINE";
 /// itself rather than from git's index.
 pub const BUILD_SOURCE_TRACKED: &str = "BATTEN_BUILD_SOURCE_TRACKED";
 
+/// The whole source digest a builder of a REWRITTEN copy names: the tree the
+/// copy was made from. A mutation sweep builds the engine with its mutants
+/// woven in, so the copy's own digest names a source no config pins, and every
+/// case that loads the repository's config was refused before its subject ran:
+/// no mutant it reached was judged.
+pub const BUILD_SOURCE: &str = "BATTEN_BUILD_SOURCE";
+
+/// The digest a [`BUILD_SOURCE`] value names, or `None` for an empty one.
+///
+/// # Errors
+///
+/// A value that is not a whole SHA-256 in lowercase hex: it names no source.
+pub fn named_source(value: &str) -> Result<Option<String>, String> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let whole = value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    whole
+        .then(|| Some(value.to_owned()))
+        .ok_or_else(|| format!("{BUILD_SOURCE}={value} is not a source digest"))
+}
+
 /// How many hex digits of the source digest the identity carries.
 pub const DIGEST_HEX: usize = 12;
 
@@ -318,6 +343,22 @@ mod tests {
             line,
             committed: Some(SECOND),
             digest: Some(String::from(DIGEST)),
+        }
+    }
+
+    #[test]
+    fn a_named_source_is_a_whole_digest_or_refused() {
+        let whole = "0123456789abcdef".repeat(4);
+        assert_eq!(named_source(&whole), Ok(Some(whole.clone())));
+        assert_eq!(named_source(""), Ok(None));
+        for bad in [
+            DIGEST.to_owned(),
+            whole.to_uppercase(),
+            format!("{whole}0"),
+            whole.replace('f', "g"),
+        ] {
+            let refused = named_source(&bad).expect_err("names no source");
+            assert!(refused.contains(BUILD_SOURCE), "{refused}");
         }
     }
 

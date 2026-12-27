@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use batten_ambient::clock::Clock;
 use batten_ambient::host::HostEnv;
 use batten_ambient::stdio::{Console, Streams};
-use batten_facts::unit_store::{OnDisk, Stores};
+use batten_facts::unit_store::{OnDisk, OpenError, Stores, Units};
 use batten_fsio::disk::Disk;
 use batten_fsio::files::Files;
 
@@ -250,9 +250,16 @@ impl ParseCache {
         self
     }
 
-    /// Where this run keeps its unit stores: the set handed, else the disk.
+    /// Where this run keeps its unit stores: the set handed, else the disk,
+    /// each opened under this run's environment.
     #[must_use]
-    pub fn stores(&self) -> &dyn Stores {
+    pub const fn stores(&self) -> &dyn Stores {
+        self
+    }
+
+    /// The set handed, else the disk, before this run's environment is put on
+    /// what it opens.
+    fn kept(&self) -> &dyn Stores {
         self.stores.as_deref().unwrap_or(&OnDisk)
     }
 
@@ -260,7 +267,7 @@ impl ParseCache {
     /// of this one (a sweep's promoter, working beside the run).
     #[must_use]
     pub fn shared_stores(&self) -> Arc<dyn Stores> {
-        self.stores.clone().unwrap_or_else(|| Arc::new(OnDisk))
+        Arc::new(self.clone())
     }
 
     /// This run reading time from `clock` rather than the host's (AU30).
@@ -412,10 +419,45 @@ impl ParseCache {
     }
 }
 
+// PROCESS-WIDE: a function the binary installs once at startup, the same for every run
+/// What a run does on each open of a repository's unit store (CLOUD-1544): the
+/// publisher's arm, handed the run it arms for, and set once at start so no
+/// module below `land` names it.
+pub static ON_OPEN: OnceLock<fn(&ParseCache, &Path, &Arc<Units>)> = OnceLock::new();
+
+/// The run's own stores: each opened under the run's environment, so a write in
+/// it reads and stops as that run does.
+impl Stores for ParseCache {
+    fn open(&self, path: &Path) -> Result<Arc<Units>, OpenError> {
+        let units = self.kept().open(path)?;
+        units.run_under(self.env().into_owned());
+        Ok(units)
+    }
+
+    fn remove(&self, path: &Path) {
+        self.kept().remove(path);
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.kept().is_file(path)
+    }
+
+    fn published(&self) -> Option<Arc<Units>> {
+        self.kept().published()
+    }
+
+    fn opened(&self, root: &Path, units: &Arc<Units>) {
+        if let Some(arm) = ON_OPEN.get() {
+            arm(self, root, units);
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{ParseCache, Placed};
+    use super::{Arc, HostEnv, ParseCache, Placed};
+    use batten_facts::unit_store::InMemory;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
@@ -435,6 +477,23 @@ mod tests {
         assert_eq!(*second.memo::<Mutex<usize>>().lock().unwrap(), 0);
         assert_eq!(second.anchored(|| PathBuf::from("/b")), Path::new("/b"));
         assert!(!ParseCache::off().for_one_run().is_on());
+    }
+
+    /// Fails by: a store opened by a run writing under another environment, or
+    /// removed, found or shared anywhere but in the set the run was handed.
+    #[test]
+    fn a_store_is_opened_under_its_runs_environment() {
+        let path = Path::new("/state/units.redb");
+        let env = HostEnv::default().sealed().set("NAME", "this run");
+        let run = ParseCache::off()
+            .with_stores(Arc::new(InMemory::default()))
+            .with_host_env(env.clone());
+        assert!(!run.stores().is_file(path));
+        assert_eq!(run.stores().open(path).unwrap().env(), env);
+        assert!(run.shared_stores().is_file(path));
+        assert!(run.stores().published().is_none());
+        run.stores().remove(path);
+        assert!(!run.stores().is_file(path));
     }
 
     /// Fails by: a second call read by the first one's roots, or a call's run

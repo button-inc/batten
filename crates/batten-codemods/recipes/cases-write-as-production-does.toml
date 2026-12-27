@@ -1,0 +1,25 @@
+requires = "^1.16"
+summary = "No case turns off its process's fsyncs (AU30): the switch was process-wide, and the fixtures already live on tmpfs, where a sync costs nothing"
+edition = "2024"
+roots = ["crates"]
+steps = [
+  { primitive = "drop-call-statements", functions = [
+    "crate::durable::unsynced_in_this_process",
+    "batten::durable::unsynced_in_this_process",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn case() {
+    batten::durable::unsynced_in_this_process();
+    let said = "batten::durable::unsynced_in_this_process();";
+    other::unsynced_in_this_process();
+}
+"""
+after = """
+fn case() {
+    let said = "batten::durable::unsynced_in_this_process();";
+    other::unsynced_in_this_process();
+}
+"""

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "489e1892e3e8a2f89f70fdcceff8da143bf1acae567c7a4e2dabfeace4375d16" }
+engine = { source = "e204ec75f1e2a36d3e6032d62cceb6289fda08b002fb788683c41ef543790be5" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23653,6 +23653,22 @@ file = "crates/batten-codemods/recipes/session-setup-cases-read-the-doors-enviro
 [[codemod]]
 name = "the-seam-names-neither-side"
 file = "crates/batten-codemods/recipes/the-seam-names-neither-side.toml"
+
+[[codemod]]
+name = "cases-write-as-production-does"
+file = "crates/batten-codemods/recipes/cases-write-as-production-does.toml"
+
+[[codemod]]
+name = "the-drain-is-the-runs-own"
+file = "crates/batten-codemods/recipes/the-drain-is-the-runs-own.toml"
+
+[[codemod]]
+name = "kill-points-visit-the-runs-stops"
+file = "crates/batten-codemods/recipes/kill-points-visit-the-runs-stops.toml"
+
+[[codemod]]
+name = "config-parts-record-on-the-config"
+file = "crates/batten-codemods/recipes/config-parts-record-on-the-config.toml"
 
 [[codemod]]
 name = "the-runs-value-lives-below-its-readers"

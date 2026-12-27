@@ -73,50 +73,66 @@ impl Persist {
     /// # Errors
     ///
     /// The I/O error a sync returns.
-    pub fn sync(self, file: &std::fs::File, path: &Path) -> std::io::Result<()> {
-        match self.effective() {
-            Persist::Synced => {
-                let answer = file.sync_all();
-                synced::file(&directory_of(path));
-                answer
-            }
+    pub fn sync(self, file: &std::fs::File) -> std::io::Result<()> {
+        self.on(&Hardware).file(file)
+    }
+
+    /// This tier's waits, asked of `disk`.
+    fn on(self, disk: &dyn Disk) -> Waits<'_> {
+        Waits {
+            persist: self,
+            disk,
+        }
+    }
+}
+
+/// What a write asks of the disk before it returns. A skipped sync leaves the
+/// same bytes in the page cache as one that ran, so the request is the only
+/// thing a case can see before a power loss, and a spy here sees it.
+trait Disk {
+    /// Put `file`'s bytes on the disk.
+    fn file(&self, file: &std::fs::File) -> std::io::Result<()>;
+    /// Put the names in `directory` on the disk, best-effort.
+    fn directory(&self, directory: &Path);
+}
+
+/// The machine's own disk.
+struct Hardware;
+
+impl Disk for Hardware {
+    fn file(&self, file: &std::fs::File) -> std::io::Result<()> {
+        file.sync_all()
+    }
+
+    fn directory(&self, directory: &Path) {
+        sync_directory(directory);
+    }
+}
+
+/// One write's tier and the disk it waits on.
+#[derive(Clone, Copy)]
+struct Waits<'a> {
+    persist: Persist,
+    disk: &'a dyn Disk,
+}
+
+impl Waits<'_> {
+    /// `fsync` `file` at the `Synced` tier; nothing at `Atomic`.
+    fn file(self, file: &std::fs::File) -> std::io::Result<()> {
+        match self.persist {
+            Persist::Synced => self.disk.file(file),
             Persist::Atomic => Ok(()),
         }
     }
 
     /// `fsync` `directory` at the `Synced` tier, best-effort, as
     /// [`sync_directory`]; nothing at `Atomic`.
-    fn sync_dir(self, directory: &Path) {
-        if self.effective() == Persist::Synced {
-            sync_directory(directory);
+    fn directory(self, directory: &Path) {
+        match self.persist {
+            Persist::Synced => self.disk.directory(directory),
+            Persist::Atomic => {}
         }
     }
-}
-
-impl Persist {
-    /// This tier as this process writes it: [`Persist::Atomic`] for every
-    /// write once [`unsynced_in_this_process`] has run, else itself.
-    fn effective(self) -> Self {
-        if UNSYNCED.load(std::sync::atomic::Ordering::Relaxed) {
-            Persist::Atomic
-        } else {
-            self
-        }
-    }
-}
-
-/// Whether [`unsynced_in_this_process`] has run.
-static UNSYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Every write this process makes from now on publishes at the
-/// [`Persist::Atomic`] tier: still never torn, never waiting for the disk.
-///
-/// FOR AN IN-PROCESS TEST FIXTURE ONLY (CLOUD-2904): a scratch tree that
-/// dies with its test has no machine crash to survive, and its fsyncs were
-/// half of a 32 ms judgement the 10 ms trophy limit refused. No production
-/// path calls it, and a process cannot undo it.
-pub fn unsynced_in_this_process() {
-    UNSYNCED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Append whole lines to `path` as ONE write, then sync.
@@ -210,7 +226,7 @@ pub fn append_whole_lines_as(path: &Path, text: &str, persist: Persist) -> std::
         }
     }
     file.write_all(buffer.as_bytes())?;
-    persist.sync(&file, path)
+    persist.sync(&file)
 }
 
 /// [`append`], creating the file with `mode` on unix when it does not exist.
@@ -254,7 +270,7 @@ pub fn append_with_mode_as(
     let _ = mode;
     let mut file = options.open(path)?;
     file.write_all(buffer.as_bytes())?;
-    persist.sync(&file, path)
+    persist.sync(&file)
 }
 
 /// Replace `path`'s contents atomically: temp, sync, rename, sync the directory.
@@ -283,17 +299,9 @@ pub fn replace_as(
     contents: impl AsRef<[u8]>,
     persist: Persist,
 ) -> std::io::Result<()> {
-    let target = resolve(path.as_ref());
-    let directory = directory_of(&target);
-    let temp = temp_beside(&target);
-    let written = write_temp_as(&temp, &target, contents.as_ref(), persist)
-        .and_then(|()| std::fs::rename(&temp, &target));
-    if let Err(err) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(err);
-    }
-    persist.sync_dir(&directory);
-    Ok(())
+    replace_through(path.as_ref(), persist.on(&Hardware), |file| {
+        file.write_all(contents.as_ref())
+    })
 }
 
 /// [`replace`] whose new contents `writer` writes into the temp file, so a caller
@@ -306,16 +314,26 @@ pub fn replace_with(
     path: impl AsRef<Path>,
     writer: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let target = resolve(path.as_ref());
+    replace_through(path.as_ref(), Persist::Synced.on(&Hardware), writer)
+}
+
+/// Every replace: `writer` fills a temp beside the target, renamed over it, and
+/// the file and the name both wait as `waits` says.
+fn replace_through(
+    path: &Path,
+    waits: Waits<'_>,
+    writer: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let target = resolve(path);
     let directory = directory_of(&target);
     let temp = temp_beside(&target);
-    let written = write_temp_with(&temp, &target, Persist::Synced, writer)
+    let written = write_temp_with(&temp, &target, waits, writer)
         .and_then(|()| std::fs::rename(&temp, &target));
     if let Err(err) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
     }
-    Persist::Synced.sync_dir(&directory);
+    waits.directory(&directory);
     Ok(())
 }
 
@@ -350,14 +368,23 @@ pub fn create_exclusive_as(
     contents: impl AsRef<[u8]>,
     persist: Persist,
 ) -> std::io::Result<bool> {
+    create_exclusive_through(path, contents.as_ref(), persist.on(&Hardware))
+}
+
+/// Every exclusive creation: the file and the name both wait as `waits` says.
+fn create_exclusive_through(
+    path: &Path,
+    contents: &[u8],
+    waits: Waits<'_>,
+) -> std::io::Result<bool> {
     let directory = directory_of(path);
     let temp = temp_beside(path);
-    let linked = write_temp_as(&temp, path, contents.as_ref(), persist)
+    let linked = write_temp_with(&temp, path, waits, |file| file.write_all(contents))
         .and_then(|()| std::fs::hard_link(&temp, path));
     let _ = std::fs::remove_file(&temp);
     match linked {
         Ok(()) => {
-            persist.sync_dir(&directory);
+            waits.directory(&directory);
             Ok(true)
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -464,21 +491,12 @@ pub fn is_temp(name: &str) -> bool {
     name.starts_with('.')
 }
 
-fn write_temp_as(
-    temp: &Path,
-    target: &Path,
-    contents: &[u8],
-    persist: Persist,
-) -> std::io::Result<()> {
-    write_temp_with(temp, target, persist, |file| file.write_all(contents))
-}
-
 /// Create `temp` with `target`'s permission bits, fill it through `writer`, and
-/// sync it at `persist`.
+/// wait for it as `waits` says.
 fn write_temp_with(
     temp: &Path,
     target: &Path,
-    persist: Persist,
+    waits: Waits<'_>,
     writer: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
@@ -489,7 +507,7 @@ fn write_temp_with(
         file.set_permissions(existing.permissions())?;
     }
     writer(&mut file)?;
-    persist.sync(&file, temp)
+    waits.file(&file)
 }
 
 /// Sync the directory entry a rename created, so the rename survives a crash.
@@ -501,7 +519,6 @@ fn sync_directory(directory: &Path) {
     #[cfg(unix)]
     if let Ok(handle) = std::fs::File::open(directory) {
         let _ = handle.sync_all();
-        synced::directory(directory);
     }
     #[cfg(not(unix))]
     let _ = directory;
@@ -532,51 +549,6 @@ pub fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What was asked of the disk, per directory, for a case to read (CLOUD-2509):
-/// a skipped sync leaves the same bytes in the page cache as one that ran, so
-/// the call, counted, is the only observable before a power loss.
-///
-/// KEYED BY DIRECTORY, NEVER BY THREAD (CLOUD-2904): a case asks about its own
-/// scratch directory, which isolates concurrent cases without a thread-scoped
-/// cell (banned: an async task resumes on another thread), and a case outside
-/// the crate can ask too. A counted sync is already a disk wait, so the count
-/// costs nothing it adds to.
-#[doc(hidden)]
-pub mod synced {
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-
-    static SYNCS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u64)>> =
-        std::sync::Mutex::new(BTreeMap::new());
-
-    fn add(directory: &Path, file: u64, dir: u64) {
-        if let Ok(mut syncs) = SYNCS.lock() {
-            let entry = syncs.entry(directory.to_path_buf()).or_default();
-            entry.0 += file;
-            entry.1 += dir;
-        }
-    }
-
-    pub(super) fn file(directory: &Path) {
-        add(directory, 1, 0);
-    }
-
-    #[cfg(unix)]
-    pub(super) fn directory(directory: &Path) {
-        add(directory, 0, 1);
-    }
-
-    /// `(files, directories)` synced in `directory` so far.
-    #[must_use]
-    pub fn under(directory: &Path) -> (u64, u64) {
-        SYNCS
-            .lock()
-            .ok()
-            .and_then(|syncs| syncs.get(directory).copied())
-            .unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
@@ -594,6 +566,35 @@ mod tests {
         dir
     }
 
+    /// A disk that records what it was asked, owned by one case.
+    #[derive(Default)]
+    struct Asked {
+        files: std::cell::Cell<u64>,
+        directories: std::cell::RefCell<Vec<PathBuf>>,
+    }
+
+    impl Asked {
+        /// The files synced, and how often `directory` was.
+        fn of(&self, directory: &Path) -> (u64, usize) {
+            let asked = self.directories.borrow();
+            (
+                self.files.get(),
+                asked.iter().filter(|dir| *dir == directory).count(),
+            )
+        }
+    }
+
+    impl Disk for Asked {
+        fn file(&self, _file: &std::fs::File) -> std::io::Result<()> {
+            self.files.set(self.files.get() + 1);
+            Ok(())
+        }
+
+        fn directory(&self, directory: &Path) {
+            self.directories.borrow_mut().push(directory.to_path_buf());
+        }
+    }
+
     /// CLOUD-2509: the tier decides which syncs are ASKED FOR, which is all a
     /// case can see of a sync — its effect shows only after power loss. Fails
     /// by: `Synced` skipping the file's or the directory's sync, or `Atomic`
@@ -601,50 +602,59 @@ mod tests {
     #[test]
     fn only_the_synced_tier_asks_the_disk() {
         let dir = scratch("tiers");
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(dir.join("record"))
-            .expect("the record opens");
-        let record = dir.join("record");
-        let before = synced::under(&dir);
-        Persist::Atomic
-            .sync(&file, &record)
-            .expect("an atomic sync is nothing");
-        Persist::Atomic.sync_dir(&dir);
-        assert_eq!(synced::under(&dir), before, "Atomic waits for no disk");
-        Persist::Synced
-            .sync(&file, &record)
-            .expect("the file syncs");
-        Persist::Synced.sync_dir(&dir);
-        // A directory has a handle to sync only on unix.
-        let directories = u64::from(cfg!(unix));
+        let file = std::fs::File::create(dir.join("record")).expect("the record opens");
+        let asked = |persist: Persist| {
+            let disk = Asked::default();
+            persist.on(&disk).file(&file).expect("the file syncs");
+            persist.on(&disk).directory(&dir);
+            disk.of(&dir)
+        };
+        assert_eq!(asked(Persist::Atomic), (0, 0), "Atomic waits for no disk");
         assert_eq!(
-            synced::under(&dir),
-            (before.0 + 1, before.1 + directories),
+            asked(Persist::Synced),
+            (1, 1),
             "Synced syncs the file and its directory"
         );
     }
 
-    /// A REPLACE IS DURABLE WHEN IT RETURNS (CLOUD-2904): it syncs the file it
-    /// wrote and the directory its rename published the name in. The trophy
-    /// runs its fixtures on tmpfs, where an fsync costs nothing and proves
-    /// nothing, so this is where a replace's syncs are asserted.
-    ///
-    /// Fails by: a replace that returns before the file reaches the disk, or
-    /// whose new name can be lost to a crash.
+    /// Fails by: the public `sync` never reaching the disk, seen by the one
+    /// error a real sync gives a handle that cannot be synced: a file of
+    /// Linux's procfs, which no other platform has.
     #[test]
-    fn a_replace_syncs_its_file_and_its_directory() {
-        let dir = scratch("replace-syncs");
-        let before = synced::under(&dir);
-        replace(dir.join("record"), "whole").expect("the record publishes");
-        let directories = u64::from(cfg!(unix));
-        assert_eq!(
-            synced::under(&dir),
-            (before.0 + 1, before.1 + directories),
-            "the file and its directory synced"
-        );
+    fn the_public_sync_asks_the_machines_own_disk() {
+        if cfg!(not(target_os = "linux")) {
+            return;
+        }
+        let unsyncable = std::fs::File::open("/proc/self/stat").expect("procfs opens");
+        assert!(Persist::Synced.sync(&unsyncable).is_err());
+        Persist::Atomic
+            .sync(&unsyncable)
+            .expect("Atomic asks nothing");
+    }
+
+    /// A PUBLISHED NAME IS DURABLE WHEN ITS WRITE RETURNS (CLOUD-2904): a
+    /// replace and an exclusive create each sync the file they wrote and the
+    /// directory the name landed in.
+    ///
+    /// Fails by: either returning before the file reaches the disk, or with a
+    /// new name a crash can lose; or a creation that lost the name syncing a
+    /// directory it did not change.
+    #[test]
+    fn a_published_name_syncs_its_file_and_its_directory() {
+        let dir = scratch("publish-syncs");
+        let replaced = Asked::default();
+        replace_through(&dir.join("record"), Persist::Synced.on(&replaced), |file| {
+            file.write_all(b"whole")
+        })
+        .expect("the record publishes");
+        assert_eq!(replaced.of(&dir), (1, 1));
+        let create = |disk: &Asked| {
+            create_exclusive_through(&dir.join("mark"), b"mine", Persist::Synced.on(disk))
+                .expect("the creation answers")
+        };
+        let (won, lost) = (Asked::default(), Asked::default());
+        assert_eq!((create(&won), won.of(&dir)), (true, (1, 1)));
+        assert_eq!((create(&lost), lost.of(&dir)), (false, (1, 0)));
     }
 
     /// Fails by: a bare name synced through the empty path, which opens nothing.

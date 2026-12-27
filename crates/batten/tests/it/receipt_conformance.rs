@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use batten::capture::Streamed as _;
+use batten_ambient::stops::Stops;
 
 use crate::common::{self, stderr, stdout};
 
@@ -887,6 +888,7 @@ pub(crate) fn wired_in_process_on(
     // none and passed without running (N1: started 30, ran 0).
     batten::own_image::run_as(Path::new(common::batten_exe()));
     let mut hosted = batten_ambient::host::HostEnv::default()
+        .with_stops(host.stops().clone())
         .set(
             batten::session::STATE_REPO_ENV,
             crate::receipt_publish::STATE_PATH,
@@ -1056,7 +1058,7 @@ fn lap_wired_through(
     // AN IN-PROCESS DOOR READS THE HOST'S FORGE (AU27); a spawned one reads
     // the network, where only a TLS host answers.
     if command.runs_in_process() {
-        command.forge(host.forge());
+        command.forge(host.forge()).stops(host.stops());
     }
     command
 }
@@ -1289,7 +1291,7 @@ fn judge_run(id: &str, run: impl Fn(&Case) -> Outcome) {
                 .or_else(|| panic.downcast_ref::<&str>().map(|said| (*said).to_owned()))
                 .or_else(|| {
                     panic
-                        .downcast_ref::<batten_ambient::stop::Stopped>()
+                        .downcast_ref::<batten_ambient::stops::Stopped>()
                         .map(|stopped| format!("stopped at {}", stopped.0))
                 })
                 .unwrap_or_else(|| String::from("a panic with no message"));
@@ -1580,8 +1582,6 @@ fn case_p6(case: &Case) -> Outcome {
     // the in-memory host's held reply stops it there, so the store is what a
     // reader pulling during the hold saw (`the_in_memory_store_holds_what_the_real_one_does`
     // holds the held push to the real host's).
-    // An earlier lap's drainer would otherwise take the held fault first.
-    batten::land::receipts::join();
     host.fault_on("/git-receive-pack", Fault::NeverAnswer);
     let swapping = crate::common::state_host::held(|| {
         lap_wired(&one, &mark, (&host, &states.0), &["receipt", "publish"])
@@ -3169,17 +3169,8 @@ fn lap_stopped_by(
     setup(&dir, &mark);
     match how {
         StopBy::Armed => {
-            match nth {
-                Some(target) => batten_ambient::stop::arm_nth(Some((point, target))),
-                None => batten_ambient::stop::arm(Some(point)),
-            }
-            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                lap_command(common::batten(), &dir, &mark, None, &[]).streamed_output()
-            }))
-            .is_err();
-            batten_ambient::stop::arm(None);
-            batten_ambient::stop::arm_nth(None);
-            batten_ambient::stop::clear();
+            let stops = nth.map_or_else(|| Stops::at(point), |target| Stops::at_nth(point, target));
+            let stopped = lap_stopped(&dir, &mark, &stops);
             assert!(stopped, "{point}: the armed lap reached its point");
         }
         StopBy::Killed => {
@@ -3294,13 +3285,10 @@ fn wired_lap_stopped_by(point: &str, args: &[&str], how: StopBy) -> (Option<i32>
     let gates = ("LAND_ENTRY_GATES", "");
     match how {
         StopBy::Armed => {
-            batten_ambient::stop::arm(Some(point));
+            let host = pool.host.armed(Stops::at(point));
             let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                lap_wired_command(&dir, &tag, (&pool.host, &state), args, &[gates])
-                    .streamed_output()
+                lap_wired_command(&dir, &tag, (&host, &state), args, &[gates]).streamed_output()
             }));
-            batten_ambient::stop::arm(None);
-            batten_ambient::stop::clear();
             if let Ok(unreached) = reached {
                 let unreached = unreached.expect("run the wired lap");
                 panic!(
@@ -5236,13 +5224,11 @@ fn worktree_held(case: &Case, _: (&Path, &Path)) -> bool {
     // lap was SIGKILLed. WT1 is the lap's own point, which no step reaches,
     // so `an_armed_stop_leaves_what_a_kill_there_leaves` does not yet hold it
     // to a kill (owed on task 58).
-    batten_ambient::stop::arm(Some("WT1"));
+    let host = pool.host.armed(Stops::at("WT1"));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs).streamed_output()
+        lap_wired_command(&dir, &tag, (&host, &state), &args, &envs).streamed_output()
     }))
     .is_err();
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
     let named = stopped && lap_record_last(&dir).as_deref() == Some("wait worktree");
     let again = lap_wired_env(
         &dir,
@@ -5592,11 +5578,16 @@ fn killed_after_one_push(name: &str) -> Outcome {
     // THE LAP STOPPED AT f-b's START, IN PROCESS: the second K6 is f-b's
     // start record written and its unit not run, where the spawned lap was
     // held and killed. `f-a` ran and its receipt was pushed before it.
-    batten_ambient::stop::arm_nth(Some(("K6", 2)));
+    let stopping = host.armed(Stops::at_nth("K6", 2));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wired_in_process(&one, &case, (&host, &states.0), &["land", "verify"], &[])
+        wired_in_process(
+            &one,
+            &case,
+            (&stopping, &states.0),
+            &["land", "verify"],
+            &[],
+        )
     }));
-    batten_ambient::stop::arm_nth(None);
     batten_facts::unit_store::forget_all_shared();
     assert!(stopped.is_err(), "the lap stopped at f-b's start");
     assert_eq!(ran(&ledger, 0), ["f-a"], "f-a finished, f-b held");
@@ -5732,17 +5723,16 @@ impl Pool {
         let (dir, state) = self.container();
         let case = format!("{}-stopped-{}", self.name, std::process::id());
         let spelled = format!("{share}/{of}");
-        batten_ambient::stop::arm(Some("K6"));
+        let host = self.host.armed(Stops::at("K6"));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             wired_in_process(
                 &dir,
                 &case,
-                (&self.host, &state),
+                (&host, &state),
                 &["land", "verify"],
                 &[(batten::step::LAP_SHARE_ENV, &spelled)],
             )
         }));
-        batten_ambient::stop::arm(None);
         batten_facts::unit_store::forget_all_shared();
         assert!(
             stopped.is_err(),
@@ -6200,23 +6190,24 @@ fn killed_after_one(case: &Case) -> Outcome {
 /// `an_armed_lap_stop_leaves_what_a_lap_kill_leaves` holds a whole-lap stop
 /// to the kill.
 fn lap_stopped_at(dir: &Path, mark: &str, point: &str) -> bool {
-    batten_ambient::stop::arm(Some(point));
-    let stopped =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(dir, mark))).is_err();
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
-    stopped
+    lap_stopped(dir, mark, &Stops::at(point))
+}
+
+/// Whether the whole lap of `dir` stopped in process where `stops` says.
+fn lap_stopped(dir: &Path, mark: &str, stops: &Stops) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lap_command(common::batten(), dir, mark, None, &[])
+            .stops(stops)
+            .streamed_output()
+    }))
+    .is_err()
 }
 
 /// The whole lap stopped in process at its second unit's K18: see below.
 fn stopped_at_f_b_unit(dir: &Path, mark: &str) {
     let ledger = dir.parent().expect("the fixture's root").join("ledger");
     let held = ran(&ledger, 0).iter().filter(|unit| *unit == "f-b").count();
-    batten_ambient::stop::arm_nth(Some(("K18", 2)));
-    let stopped =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(dir, mark))).is_err();
-    batten_ambient::stop::arm_nth(None);
-    batten_ambient::stop::clear();
+    let stopped = lap_stopped(dir, mark, &Stops::at_nth("K18", 2));
     assert!(stopped, "the lap reaches f-b's K18");
     for pid in marked_pids(mark) {
         if let Ok(pid) = u32::try_from(pid) {
@@ -6312,11 +6303,16 @@ fn killed_then_fresh(case: &Case) -> Outcome {
     let mark = format!("{}-{}", case.id, std::process::id());
     // THE LAP STOPPED AT f-b's START, IN PROCESS (the trophy): the second K6,
     // where the spawned lap was held on f-b and killed.
-    batten_ambient::stop::arm_nth(Some(("K6", 2)));
+    let stopping = host.armed(Stops::at_nth("K6", 2));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wired_in_process(&one, &mark, (&host, &states.0), &["land", "verify"], &[])
+        wired_in_process(
+            &one,
+            &mark,
+            (&stopping, &states.0),
+            &["land", "verify"],
+            &[],
+        )
     }));
-    batten_ambient::stop::arm_nth(None);
     batten_facts::unit_store::forget_all_shared();
     assert!(stopped.is_err(), "the lap stopped at f-b's start");
     // "AFTER `j` OF `n` UNITS PUSHED" (A6b's given): the kill lands while the
@@ -7914,21 +7910,28 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
 
 /// The store writes one uninterrupted lap of `dir` makes, counted by `N1`.
 fn writes_of(dir: &Path) -> u64 {
-    batten_ambient::stop::arm_nth(Some(("N1", u64::MAX)));
-    in_process_lap(dir);
-    let writes = batten_ambient::stop::seen();
-    batten_ambient::stop::arm_nth(None);
-    writes
+    let counting = Stops::at_nth("N1", u64::MAX);
+    in_process_lap(dir, &counting);
+    counting.seen()
 }
 
 /// One lap over the fixture in process (CLOUD-2904, the testing trophy): each
 /// unit's step run as a library call, in turn, and the store this process
 /// opened released after, as a lap's exit releases it. `true` when every step
 /// ran to its end, `false` when an armed point stopped one.
-fn in_process_lap(dir: &Path) -> bool {
+fn in_process_lap(dir: &Path, stops: &Stops) -> bool {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for unit in &UNITS {
-            common::run_in(dir, &["step", "run", unit.step]);
+            // The host's environment, as `common::run_in` hands it, and the stop.
+            let env = batten_ambient::host::HostEnv::open().with_stops(stops.clone());
+            let cache = batten::run_cache::ParseCache::process()
+                .for_one_run()
+                .with_host_env(env);
+            common::run_in_entry(
+                dir,
+                &["step", "run", unit.step],
+                batten::Entry::in_process().with_parse_cache(std::sync::Arc::new(cache)),
+            );
         }
     }))
     .is_ok();
@@ -7941,31 +7944,22 @@ fn in_process_lap(dir: &Path) -> bool {
 /// [`in_process_lap`] with each unit run as a lap's graph runs it, a node
 /// (`BATTEN_GRAPH_NODE`), where the engine's K points sit: a bare `step run`
 /// in a checkout is a lap of its own and stops at none of them.
-fn node_lap(dir: &Path) -> bool {
-    UNITS.iter().all(|unit| node_step(dir, unit.step, ""))
+fn node_lap(dir: &Path, stops: &Stops) -> bool {
+    UNITS.iter().all(|unit| node_step(dir, unit.step, stops))
 }
 
-/// One unit's step run as a lap's graph node, under `mark` (empty for
-/// none): `true` when it ran to a green end, `false` when it failed or an
-/// armed point stopped it, its store released as a lap's exit releases it.
-fn node_step(dir: &Path, step: &str, mark: &str) -> bool {
-    node_step_env(dir, step, mark, &[])
-}
-
-/// [`node_step`] with `envs` set for the step (a unit's hold, say).
-fn node_step_env(dir: &Path, step: &str, mark: &str, envs: &[(&str, &str)]) -> bool {
+/// One unit's step run as a lap's graph node: `true` when it ran to a green
+/// end, `false` when it failed or stopped where `stops` says, its store
+/// released as a lap's exit releases it.
+fn node_step(dir: &Path, step: &str, stops: &Stops) -> bool {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut run = common::in_process()
+        common::in_process()
             .current_dir(dir)
             .args(["step", "run", step])
-            .env(batten::step::GRAPH_NODE, "1");
-        for (name, value) in envs {
-            run = run.env(*name, *value);
-        }
-        if !mark.is_empty() {
-            run = run.env(MARK, mark);
-        }
-        run.streamed_output().is_ok_and(|out| out.status.success())
+            .env(batten::step::GRAPH_NODE, "1")
+            .stops(stops)
+            .streamed_output()
+            .is_ok_and(|out| out.status.success())
     }))
     .unwrap_or(false);
     if let Ok(path) = batten::record::units_path(dir) {
@@ -7989,8 +7983,6 @@ fn case_x14(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("scenario"));
         return outcome;
     }
-    // EACH `n` IN TURN, IN PROCESS (CLOUD-2904): a run stops at its armed
-    // write in this process, so two `n` at once would stop each other.
     let counted: Vec<(u64, u64, u64)> = (start + 1..=start + 4)
         .map(|n| {
             let bound = work.div_ceil(n - start) + 1;
@@ -8017,41 +8009,29 @@ fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
         runs += 1;
         // STOPPED AT THE NEXT WRITE, uncommitted: `n` writes are durable and
         // the run stops after exactly `n` (N1 stops before its commit).
-        batten_ambient::stop::arm_nth(Some(("N1", n + 1)));
-        let stopped = !in_process_lap(&dir);
-        batten_ambient::stop::arm_nth(None);
+        let stopped = !in_process_lap(&dir, &Stops::at_nth("N1", n + 1));
         if !stopped || runs > bound {
             return runs;
         }
     }
 }
 
-/// ONE ARMED LAP AT A TIME: the armed point is the process's, so a matrix
-/// whose cells run in parallel (`every`) disarmed one another's point, or one
-/// cell's lap stopped at another's. Held around every in-process armed lap
-/// ([`x1_cell`], [`lap_armed`]); the rest of each cell stays parallel.
-static ARMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// One X1 cell at `point`: `None` when the unwired lap never reaches it, else
 /// the units the recovery lap ran.
 fn x1_cell(point: &str) -> Option<Vec<String>> {
     let (dir, ledger) = fixture(&format!("x1-{point}"));
-    let _armed = ARMING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // THE KILL IN PROCESS (CLOUD-2904, the testing trophy): the point armed
     // and the lap run as library calls, where a spawned lap was held there
     // and SIGKILLed. `an_armed_stop_leaves_what_a_kill_there_leaves` holds
     // the armed stop to a kill at every K point this cell stops at.
-    batten_ambient::stop::arm(Some(point));
-    let stopped = !node_lap(&dir);
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
-    if !stopped {
+    if node_lap(&dir, &Stops::at(point)) {
         return None;
     }
     let before = ran(&ledger, 0);
-    assert!(node_lap(&dir), "{point}: the recovery lap is green");
+    assert!(
+        node_lap(&dir, &Stops::none()),
+        "{point}: the recovery lap is green"
+    );
     let rerun = ran(&ledger, before.len());
     for unit in &rerun {
         assert!(
@@ -8095,7 +8075,7 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
         (GO, go_path.as_ref()),
     ];
     // X1's points fire on a step-graph worker: the graph drains and unwinds
-    // with the stop on the lap's thread (`step::reraise_stop`, CLOUD-2904).
+    // with the stop on the lap's thread (`Stops::reraise`, CLOUD-2904).
     let held = lap_armed(
         &one,
         &case,
@@ -8652,7 +8632,7 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         .unwrap_or_else(|| panic!("{point}: the step reached its armed point"))
 }
 
-/// How a step is stopped at its point: the in-memory fake (`stop::arm`, an
+/// How a step is stopped at its point: the in-memory fake ([`Stops::at`], an
 /// unwind in process) or the boundary it stands for (a spawned step killed by `SIGKILL`
 /// where it reports the point).
 #[cfg(unix)]
@@ -8678,7 +8658,6 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> Option<(Outcome, Outcome
             // unwinds there, leaving what a kill there leaves. K6 stops with its
             // start record written and its unit not yet run.
             StopBy::Armed => {
-                batten_ambient::stop::arm(Some(point));
                 // THE SAME ENVIRONMENT AS THE KILLED SIDE: the mark, and the
                 // step run as a lap's graph runs it (a node, never a lap of
                 // its own, which a checkout's bare `step run` now is).
@@ -8688,9 +8667,9 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> Option<(Outcome, Outcome
                         .args(["step", "run", UNITS[0].step])
                         .env(MARK, &mark)
                         .env(batten::step::GRAPH_NODE, "1")
+                        .stops(&Stops::at(point))
                         .streamed_output()
                 }));
-                batten_ambient::stop::arm(None);
                 // NOT REACHED IS AN ANSWER, never a stop: the step ran to its
                 // end, so there is no kill there to compare.
                 if stopped.is_ok() {
@@ -8996,17 +8975,16 @@ fn record_before_first_unit(case: &Case) -> Outcome {
     // case author's 5 Dec ruling): the record was handed to the drain before
     // the held unit; the drain publishes it without blocking the unit, and has
     // settled once the lap ends by itself. An event, never a clock.
-    batten_ambient::stop::arm_hold(Some("K6"));
+    let holding = host.armed(Stops::holding("K6"));
     let (finished, held_before) = batten_ambient::thread::both(
-        || wired_in_process(&one, &mark, (&host, &state), &["land", "verify"], &[]),
+        || wired_in_process(&one, &mark, (&holding, &state), &["land", "verify"], &[]),
         || {
-            batten_ambient::stop::await_held();
+            holding.stops().await_held();
             let held_before = ran(&ledger, 0).is_empty();
-            batten_ambient::stop::release();
+            holding.stops().release();
             held_before
         },
     );
-    batten_ambient::stop::arm_hold(None);
     let finished = finished.status;
     let head = crate::common::head(&one);
     let head = head.trim();
@@ -9176,7 +9154,6 @@ fn torn_store_refetched(case: &Case) -> Outcome {
     assert!(published.status.code().is_some(), "{}", stderr(&published));
     let store = one.join(".git").join("batten-records").join("units.redb");
     // In process the open store is cached; a tear is seen only on a fresh open.
-    batten::land::receipts::join();
     batten_facts::unit_store::forget_all_shared();
     let bytes = batten::fsio::stream::source_bytes(&store).expect("the local store");
     std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
@@ -9287,15 +9264,22 @@ fn lap_armed(
         .filter(|(name, _)| ![STOP, REPORT, GO].contains(name))
         .chain([(MARK, case)])
         .collect();
-    let _one = ARMING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    batten_ambient::stop::arm(Some(point));
+    let stops = Stops::at(point);
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match wired {
-        Some(wiring) => wired_in_process(dir, case, wiring, &["land", "verify"], &rest),
-        None => common::run_in_output(dir, ["land", "verify"]).expect("run the lap"),
+        Some((host, state)) => wired_in_process(
+            dir,
+            case,
+            (&host.armed(stops), state),
+            &["land", "verify"],
+            &rest,
+        ),
+        None => common::in_process()
+            .current_dir(dir)
+            .args(["land", "verify"])
+            .stops(&stops)
+            .streamed_output()
+            .expect("run the lap"),
     }));
-    batten_ambient::stop::arm(None);
     batten_facts::unit_store::forget_all_shared();
     match ran {
         Err(_) => Ok(()),
@@ -9378,11 +9362,10 @@ fn stopped_publish(case: &Case) -> Outcome {
     let ledger = one.with_file_name("ledger-x8");
     units_into(&one, &ledger);
     let state = common::scratch(&own(case, "-k15-state")).join("state");
-    batten_ambient::stop::arm(Some("K15"));
+    let stopping = host.armed(Stops::at("K15"));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wired_in_process(&one, "X8", (&host, &state), &["land", "verify"], &[])
+        wired_in_process(&one, "X8", (&stopping, &state), &["land", "verify"], &[])
     }));
-    batten_ambient::stop::arm(None);
     batten_facts::unit_store::forget_all_shared();
     assert!(stopped.is_err(), "the lap reached K15");
     for _ in 0..2 {
@@ -9533,13 +9516,11 @@ fn worktree_stop_cleared(case: &Case, kind: &str, _: (&Path, &Path)) -> Result<(
     // THE LAP STOPPED IN PROCESS AT ITS WORKTREE POINT (the testing trophy),
     // where a held lap was SIGKILLed. WT1 and K17 are the lap's own points:
     // not yet held to a kill by the lap-side contract (owed on task 58).
-    batten_ambient::stop::arm(Some(point));
+    let host = pool.host.armed(Stops::at(point));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs).streamed_output()
+        lap_wired_command(&dir, &tag, (&host, &state), &args, &envs).streamed_output()
     }))
     .is_err();
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
     if !stopped {
         return Err(format!("{kind}: the lap never reached {point}"));
     }
@@ -9788,11 +9769,10 @@ fn killed_mid_put(case: &Case) -> bool {
     let state = common::scratch(&own(case, "-k3-state")).join("state");
     // K3 IN PROCESS (the trophy): a unit-store put stopped with its row
     // written and its transaction not committed, where a lap was killed.
-    batten_ambient::stop::arm(Some("K3"));
+    let stopping = host.armed(Stops::at("K3"));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wired_in_process(&one, "X7", (&host, &state), &["land", "verify"], &[])
+        wired_in_process(&one, "X7", (&stopping, &state), &["land", "verify"], &[])
     }));
-    batten_ambient::stop::arm(None);
     batten_facts::unit_store::forget_all_shared();
     assert!(stopped.is_err(), "the lap reached K3");
     let store = one.join(".git").join("batten-records").join("units.redb");
@@ -9834,7 +9814,6 @@ fn torn_store_unreachable(case: &Case) -> Outcome {
     let first = lap_wired(&one, "X7b", (&host, &state), &["land", "verify"]);
     assert!(first.status.success(), "{}", stderr(&first));
     let store = one.join(".git").join("batten-records").join("units.redb");
-    batten::land::receipts::join();
     batten_facts::unit_store::forget_all_shared();
     let bytes = batten::fsio::stream::source_bytes(&store).expect("the local store");
     std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");

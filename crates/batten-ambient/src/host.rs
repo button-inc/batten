@@ -17,7 +17,12 @@ use std::collections::BTreeMap;
 /// Names this scope answers, each `Some(value)` or `None` for unset, and
 /// whether every other name reads the host ([`HostEnv::sealed`] says not).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HostEnv(BTreeMap<String, Option<String>>, bool);
+pub struct HostEnv(
+    BTreeMap<String, Option<String>>,
+    bool,
+    /// Where the run under this environment stops.
+    crate::stops::Stops,
+);
 
 impl HostEnv {
     /// `name` answers `value` in the scope.
@@ -55,7 +60,20 @@ impl HostEnv {
     /// process. The real side of the seam (CLOUD-2904 AU30).
     #[must_use]
     pub const fn open() -> Self {
-        Self(BTreeMap::new(), false)
+        Self(BTreeMap::new(), false, crate::stops::Stops::none())
+    }
+
+    /// The run under this environment stops as `stops` says.
+    #[must_use]
+    pub fn with_stops(mut self, stops: crate::stops::Stops) -> Self {
+        self.2 = stops;
+        self
+    }
+
+    /// Where the run under this environment stops.
+    #[must_use]
+    pub const fn stops(&self) -> &crate::stops::Stops {
+        &self.2
     }
 
     /// This scope's answer for `name`: `Some(answer)` where it states the name

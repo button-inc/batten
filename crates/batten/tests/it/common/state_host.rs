@@ -10,7 +10,8 @@ use crate::common::scratch;
 pub(crate) use crate::common::smart_http::answer;
 
 /// A loopback smart-HTTP host: its base URL, the CA bundle that trusts it, and
-/// every request path it answered.
+/// every request path it answered. A clone is the same host.
+#[derive(Clone)]
 pub(crate) struct Host {
     pub(crate) base: String,
     pub(crate) ca: PathBuf,
@@ -23,6 +24,9 @@ pub(crate) struct Host {
     /// The forge a run against this host reads (AU27): the in-memory host's
     /// answerer rides it, never a process-wide slot; a TLS host's is live.
     forge: batten::rest::Fixture,
+    /// Where a run against this host stops: at its held reply, or where
+    /// [`Host::armed`] says.
+    stops: batten_ambient::stops::Stops,
 }
 
 /// Every request a host was sent, counted: the conformance suite's `rpc`,
@@ -177,6 +181,19 @@ impl Host {
         &self.forge
     }
 
+    /// This host, for one run that stops as `stops` says.
+    pub(crate) fn armed(&self, stops: batten_ambient::stops::Stops) -> Self {
+        Self {
+            stops,
+            ..self.clone()
+        }
+    }
+
+    /// Where a run against this host stops.
+    pub(crate) const fn stops(&self) -> &batten_ambient::stops::Stops {
+        &self.stops
+    }
+
     /// Every request path this host has answered so far.
     pub(crate) fn requests(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
@@ -306,6 +323,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
         faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         forge: batten::rest::Fixture::live(),
+        stops: batten_ambient::stops::Stops::none(),
     };
     serve(listener, config, repos, &host);
     host
@@ -320,21 +338,10 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
 /// A held reply ([`Fault::NeverAnswer`], [`Fault::ApplyNeverAnswer`]) is a
 /// connection left open, which only a real socket has: a case holding one
 /// keeps [`https_host`], its transport being the subject.
-/// `run` with the in-memory host's held reply as its stop: the verb, then its
-/// receipt drainer joined (a spawned engine waited for its pushes before it
-/// exited), then any stop a thread raised re-raised here. `Err` when the run
-/// stopped, as the spawned run was killed while it waited.
+/// `run` with a host's held reply as its stop: `Err` when the run stopped, its
+/// own push or its drainer's, as the spawned run was killed while it waited.
 pub(crate) fn held<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let ran = run();
-        batten::land::receipts::join();
-        batten_ambient::stop::reraise();
-        ran
-    }));
-    if ran.is_err() {
-        crate::common::fresh_process();
-    }
-    ran
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
 }
 
 pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
@@ -351,7 +358,9 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
         traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
         faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         forge: batten::rest::Fixture::live(),
+        stops: batten_ambient::stops::Stops::raised_by_a_fake(),
     };
+    let stops = host.stops.clone();
     let (seen, done, signal, counted, queued) = (
         std::sync::Arc::clone(&host.log),
         std::sync::Arc::clone(&host.applied),
@@ -401,8 +410,8 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
                     // the request applied or not, as the fault said, and the
                     // caller gone. In process that is the armed stop's unwind,
                     // caught by the case and re-raised off a worker
-                    // (`step::STOPPED_ON_WORKER`); no socket, no kill.
-                    Reply::Hold => batten_ambient::stop::raise(&format!("held reply on {target}")),
+                    // (`Stops::reraise`); no socket, no kill.
+                    Reply::Hold => stops.raise(&format!("held reply on {target}")),
                 }
             })
             .collect()

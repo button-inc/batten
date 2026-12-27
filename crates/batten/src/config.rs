@@ -4009,9 +4009,20 @@ fn parse_cache_key_as(named: &str, digest: &[u8; 32]) -> String {
     crate::cache::key(PARSE_CACHE_FORMAT, &[named.as_bytes(), digest])
 }
 
+/// Where `cache`'s run records the config parts it reads: one recorder for
+/// every config it loads, so a part is recorded once.
+fn config_reads(cache: &ParseCache) -> batten_base::config_reads::Reads {
+    cache
+        .memo::<std::sync::OnceLock<batten_base::config_reads::Reads>>()
+        .get_or_init(|| batten_base::config_reads::Reads::declared(&cache.env()))
+        .clone()
+}
+
 /// The cached `Config` at `path`, when it was written under exactly `key`.
 fn read_cached_parse(cache: &ParseCache, path: &Path, key: &str) -> Option<Config> {
-    rmp_serde::from_slice(&read_entry(cache, path, key)?).ok()
+    rmp_serde::from_slice::<Config>(&read_entry(cache, path, key)?)
+        .ok()
+        .map(|config| config.recording(config_reads(cache)))
 }
 
 /// Store `config` under `key`. Best-effort: a cache that cannot be written is a
@@ -4094,7 +4105,9 @@ fn parse_ungated_with(
         }
     }
     validate_tables(&config, text, source, grammar)?;
-    Ok(config)
+    // AFTER THE CHECKS: what the loader looks at is no part the run consulted,
+    // and a load answered from the parse cache looks at none of it.
+    Ok(config.recording(config_reads(cache)))
 }
 
 /// The identity of the running binary (CLOUD-2903): the package version for

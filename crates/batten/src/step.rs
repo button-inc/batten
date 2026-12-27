@@ -1199,7 +1199,7 @@ fn record_at_start(
     // containers; a lap never blocks its own work on the network for it.
     // K2 (conformance X6b): a lap stopped here has found its base and written
     // no record, so the next run writes it.
-    batten_ambient::stop::at("K2");
+    batten_ambient::stop::at(&cache.env(), "K2");
     let _ = record_write(
         cache.memo::<crate::step::StepMemo>(),
         cache.stores(),
@@ -1311,7 +1311,7 @@ fn before_close(cache: &crate::run_cache::ParseCache, answer: &Answer, err: &mut
         counters(cache, err, "step counters minted=0 unreceipted=1");
     }
     if answer.recording().is_some() {
-        batten_ambient::stop::at("receipt-close");
+        batten_ambient::stop::at(&cache.env(), "receipt-close");
     }
 }
 
@@ -1779,17 +1779,16 @@ fn take_base_keyed(memo: &StepMemo, step: &str) -> bool {
         .is_ok_and(|mut held| held.remove(step))
 }
 
-/// The shared receipt store's two calls a step makes, INJECTED, NEVER
+/// The shared receipt store's call a step makes, INJECTED, NEVER
 /// IMPORTED (CLOUD-2821): naming `land::receipts` from here put `step` back in
 /// the crate's main cycle and cost `modules.lock` eight basis points of
-/// propagation. The binary installs them (`install_shared_store`); with none
-/// installed a miss asks no store again and waits on no write.
+/// propagation. The binary installs it (`install_shared_store`); with none
+/// installed a miss asks no store again.
 #[derive(Debug, Clone, Copy)]
 pub struct SharedStore {
-    /// Pull rows the store gained since the lap pulled; the count imported.
-    pub refresh: fn() -> usize,
-    /// Wait for this process's queued writes to reach the store.
-    pub join: fn(),
+    /// Pull, for that run, rows the store gained since its lap pulled; the
+    /// count imported.
+    pub refresh: fn(&crate::run_cache::ParseCache) -> usize,
 }
 
 // PROCESS-WIDE: a function table the binary installs once at startup, the same for every run
@@ -3302,7 +3301,7 @@ pub fn run_check(
 ) -> Result<ExitCode> {
     // A CHECK ANSWERS AND NEVER PUBLISHES (CLOUD-2904): draining belongs to the
     // publish path.
-    let _answering = crate::land::receipts::answer_only();
+    let _answering = crate::land::receipts::answer_only(cache);
     let command = declared_command(cache, step);
     let answer = check(
         cache,
@@ -3712,12 +3711,12 @@ fn before_the_build(
         record_at_start(cache, root, (step, args), command, at);
         // K6 (conformance X6b): a run stopped here owes its unit, its start
         // record written, so the next run runs the unit and closes it once.
-        batten_ambient::stop::at("K6");
+        batten_ambient::stop::at(&cache.env(), "K6");
         // COUNTED TOO (CLOUD-2904, the trophy): a case that stops the lap at a
         // LATER step's start (`killed_after_one_push`: f-a done, f-b held)
         // arms the `n`th K6 in process, where it held a spawned unit and
         // killed the lap.
-        batten_ambient::stop::nth("K6");
+        batten_ambient::stop::nth(&cache.env(), "K6");
     }
     None
 }
@@ -3776,7 +3775,7 @@ pub fn answer_before_running(
     // a lap, never beside a hook.
     let refreshed = || {
         if refreshes_on_miss(crate::land::in_this_lap(&cache.env())) {
-            SHARED_STORE.get().map_or(0, |store| (store.refresh)())
+            SHARED_STORE.get().map_or(0, |store| (store.refresh)(cache))
         } else {
             0
         }
@@ -4966,7 +4965,11 @@ fn names_a_pass(chunk: &[u8]) -> bool {
 /// the run is journaled leave each pass pending under ITS state and wake ITS
 /// promoter (CLOUD-2904, AU24). One push runs at a time and a wake during it is
 /// drained by its next pass, so a burst costs no extra push.
-fn step_output_hook(run: Option<&crate::mutate::resume::JournaledRun>) -> crate::exec::OnWrite {
+fn step_output_hook(
+    cache: &crate::run_cache::ParseCache,
+    run: Option<&crate::mutate::resume::JournaledRun>,
+) -> crate::exec::OnWrite {
+    let cache = cache.clone();
     let promoter = run.map(|run| std::sync::Arc::clone(&run.promoter));
     std::sync::Arc::new(move |chunk: &[u8]| {
         // NO TRAILING SPACE IN THE MATCH (F6): nextest colours its status, so the
@@ -4983,7 +4986,7 @@ fn step_output_hook(run: Option<&crate::mutate::resume::JournaledRun>) -> crate:
             if let Some(promoter) = &promoter {
                 promoter.wake();
             }
-            crate::land::receipts::wake();
+            crate::land::receipts::wake(&cache);
         }
     })
 }
@@ -5027,7 +5030,7 @@ async fn run_unwatched(
     // THIS RUN'S CHILDREN FEED THIS RUN'S READER (CLOUD-2904, AU24): the pass
     // lines leave pending under this run's own state and wake its promoter and
     // the drainer, never a reader set once for the whole process.
-    let hook = step_output_hook(journaled.map(|(wrapped, _)| &wrapped.run));
+    let hook = step_output_hook(cache, journaled.map(|(wrapped, _)| &wrapped.run));
     let published = (published, Some(&hook));
     // A JOURNALED RUN THROUGH AN INSTALLED SUITE (CLOUD-3135): the fake runs
     // the lap from what `wrap` decided, held, expected and wrapped, with each
@@ -7171,7 +7174,9 @@ fn run_graph_over(
             &mut done,
             err,
         );
-        reraise_stop();
+        // A STOP REACHED ON A WORKER ENDS THE LAP HERE, on the graph's own
+        // thread, as the kill there would have (CLOUD-2904).
+        cache.env().stops().reraise();
         because.extend(outcome.because.clone());
         for line in &outcome.lines {
             writeln!(err, "step graph: {line}")?;
@@ -7188,7 +7193,7 @@ fn run_graph_over(
         if crate::land::in_this_lap(&cache.env())
             && let Ok(root) = crate::git::repo_root(Path::new("."))
         {
-            crate::land::receipts::export_now(cache.stores(), &root);
+            crate::land::receipts::export_now(cache, &root);
         }
     }
     // THE LAP'S ONE LIST OF REDS (CLOUD-2789): every row that ran and failed, in
@@ -7449,7 +7454,7 @@ fn graph_phase<'a>(
                 if crate::land::in_this_lap(&cache.env())
                     && let Ok(root) = crate::git::repo_root(Path::new("."))
                 {
-                    crate::land::receipts::export_soon(cache.stores(), &root);
+                    crate::land::receipts::export_soon(cache, &root);
                 }
             }
             (code, logged_or_said(cache, &row.id, code, &report))
@@ -7526,14 +7531,12 @@ async fn run_node(
     // AN IN-PROCESS NODE IS AWAITED ON THE GRAPH'S RUNTIME (CLOUD-3135): the
     // step's body is one future, so the graph's other rows take their turns at
     // its awaits, never on a blocking thread around a nested `block_on`. AN
-    // UNWIND STAYS THE NODE'S: an armed stop's is recorded, as a worker's was.
+    // UNWIND STAYS THE NODE'S: an armed stop recorded itself on the run's
+    // environment, where the graph re-raises it.
     let mut lines = Vec::new();
     let ran = Unwinding(runner(cache, run_suite, root, &row.id, &mut lines))
         .await
-        .map_err(|panic| {
-            stopped_on_worker(panic.as_ref());
-            anyhow::anyhow!("step graph: the in-process node panicked")
-        })?;
+        .map_err(|_panic| anyhow::anyhow!("step graph: the in-process node panicked"))?;
     let _ = cache.stderr().write_all(&lines);
     // AN IN-PROCESS NODE'S LINES ARE STORED AS A SPAWNED NODE'S ARE (A7): its
     // graph line points at them, where the lap's reader finds the step's own
@@ -7579,55 +7582,6 @@ impl<F: std::future::Future + Unpin> std::future::Future for Unwinding<F> {
             Err(panic) => std::task::Poll::Ready(Err(panic)),
         }
     }
-}
-
-/// An armed stop point reached on a graph's worker (CLOUD-2904, the
-/// `kill_point` fake): the point, until the graph that ran the node takes it.
-/// A kill there would end the whole lap, so the graph launches nothing more,
-/// drains what is in flight (no lock outlives the stop), and unwinds with the
-/// same [`batten_ambient::stop::Stopped`] on its own thread.
-static STOPPED_ON_WORKER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// Record a worker's unwind when it is an armed stop's.
-fn stopped_on_worker(panic: &(dyn std::any::Any + Send)) {
-    #[cfg(debug_assertions)]
-    if let Some(batten_ambient::stop::Stopped(point)) =
-        panic.downcast_ref::<batten_ambient::stop::Stopped>()
-        && let Ok(mut held) = STOPPED_ON_WORKER.lock()
-    {
-        *held = Some(point.clone());
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = panic;
-}
-
-/// Whether a worker reached an armed stop that no graph has re-raised yet.
-fn stop_pending() -> bool {
-    // ANY THREAD'S STOP, not only a graph worker's: a drain or reactor task
-    // that reached an armed point ends the lap as a kill would.
-    #[cfg(debug_assertions)]
-    if batten_ambient::stop::pending() {
-        return true;
-    }
-    STOPPED_ON_WORKER.lock().is_ok_and(|held| held.is_some())
-}
-
-/// Unwind on this thread with the stop a worker reached, as the kill there
-/// would have ended the lap.
-fn reraise_stop() {
-    let point = STOPPED_ON_WORKER
-        .lock()
-        .ok()
-        .and_then(|mut held| held.take());
-    #[cfg(debug_assertions)]
-    {
-        if let Some(point) = point {
-            std::panic::panic_any(batten_ambient::stop::Stopped(point));
-        }
-        batten_ambient::stop::reraise();
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = point;
 }
 
 /// The library's `step run <id>`, for a node a graph run in process runs in
@@ -7870,10 +7824,10 @@ fn schedule<'a>(
                 because.insert(row.id.clone(), format!("({dependency} {reason})"));
                 done.insert(row.id.clone(), SKIPPED);
             }
-            // A STOP REACHED ON A WORKER ENDS THE LAP (CLOUD-2904): nothing
-            // more starts, and what is in flight drains before the graph
-            // unwinds with it.
-            if stop_pending() {
+            // A STOP REACHED ON ANY THREAD ENDS THE LAP (CLOUD-2904): nothing
+            // more starts, and what is in flight drains (no lock outlives the
+            // stop) before the graph unwinds with it.
+            if cache.env().stops().pending() {
                 waiting.clear();
             }
             while running.len() < bound {
