@@ -766,6 +766,7 @@ run = ["batten", "check"]
         assert_eq!(bodies, Look::CouldNotLook);
         assert_eq!(
             crate::hook::task_programs(
+                &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
                 &crate::fsio::files::Disk,
                 "mise run lint",

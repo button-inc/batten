@@ -1,0 +1,123 @@
+requires = "^1.22"
+summary = "A command's program reach reads a script's tracked state under the run's environment (CLOUD-2904 AU30): `call_stage`, `program_reach`, `ReachMemo::programs_reached` and every reach reader take it, a holder of the run's cache hands `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/taskset.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "call_stage",
+    "program_reach",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "add-method-argument", method = "programs_reached", param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "bind-at-entry", within = [
+    "call_document_wanting",
+  ], statement = "let env: &batten_ambient::host::HostEnv = &cache.env();" },
+  { primitive = "add-leading-argument", functions = [
+    "task_programs",
+    "step_programs",
+    "command_programs",
+    "destructive_reset_target",
+    "permission_subject",
+    "tasks_started",
+    "pushes_git",
+    "singleton_task_started",
+    "hook::command_programs",
+    "hook::destructive_reset_target",
+    "hook::permission_subject",
+    "hook::tasks_started",
+    "hook::pushes_git",
+    "hook::singleton_task_started",
+    "crate::hook::task_programs",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "task_programs",
+    "step_programs",
+    "command_programs",
+    "destructive_reset_target",
+    "permission_subject",
+    "tasks_started",
+    "pushes_git",
+    "singleton_task_started",
+    "hook::command_programs",
+    "hook::destructive_reset_target",
+    "hook::permission_subject",
+    "hook::tasks_started",
+    "hook::pushes_git",
+    "hook::singleton_task_started",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "call_document_wanting",
+    "answer_permission_event",
+    "destructive_call_facts",
+    "note_land_dispatch",
+    "install_pending_for",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn call_stage(files: &dyn Files) -> Stage<'_> {
+    Stage { files, env }
+}
+fn program_reach(files: &dyn Files, command: &str) -> Reach {
+    let stage = call_stage(files);
+    reach(stage)
+}
+impl ReachMemo {
+    fn programs_reached(&self, files: &dyn Files, command: &str) -> Reach {
+        program_reach(files, command)
+    }
+}
+fn pushes_git(files: &dyn Files, envelope: &Envelope) -> bool {
+    envelope.reach.programs_reached(files, &envelope.command).is_empty()
+}
+fn note_land_dispatch(cache: &ParseCache, files: &dyn Files, envelope: &Envelope) {
+    let note = "pushes_git(files, envelope)";
+    hook::pushes_git(files, envelope);
+}
+fn red_head_for(env: &HostEnv, files: &dyn Files, envelope: &Envelope) {
+    hook::pushes_git(files, envelope);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pushes() {
+        assert!(pushes_git(&Disk, &envelope("git push")));
+    }
+}
+"""
+after = """
+fn call_stage(env: &batten_ambient::host::HostEnv, files: &dyn Files) -> Stage<'_> {
+    Stage { files, env }
+}
+fn program_reach(env: &batten_ambient::host::HostEnv, files: &dyn Files, command: &str) -> Reach {
+    let stage = call_stage(env, files);
+    reach(stage)
+}
+impl ReachMemo {
+    fn programs_reached(&self, env: &batten_ambient::host::HostEnv, files: &dyn Files, command: &str) -> Reach {
+        program_reach(env, files, command)
+    }
+}
+fn pushes_git(env: &batten_ambient::host::HostEnv, files: &dyn Files, envelope: &Envelope) -> bool {
+    envelope.reach.programs_reached(env, files, &envelope.command).is_empty()
+}
+fn note_land_dispatch(cache: &ParseCache, files: &dyn Files, envelope: &Envelope) {
+    let note = "pushes_git(files, envelope)";
+    hook::pushes_git(&cache.env(), files, envelope);
+}
+fn red_head_for(env: &HostEnv, files: &dyn Files, envelope: &Envelope) {
+    hook::pushes_git(env, files, envelope);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pushes() {
+        assert!(pushes_git(&batten_ambient::host::HostEnv::default(), &Disk, &envelope("git push")));
+    }
+}
+"""

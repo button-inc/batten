@@ -26723,7 +26723,7 @@ fn red_head_for(
     // opens no repository for it (the common call does no I/O here at all).
     if envelope.event == crate::config_model::Event::PreTool
         && policy.reads_pinned(envelope)
-        && hook::pushes_git(files, envelope)
+        && hook::pushes_git(env, files, envelope)
     {
         land::red_head_fact(env, files, hook_authority_root())
     } else {
@@ -26960,7 +26960,7 @@ fn install_pending_for(
         Vec::new()
     } else {
         let roots = install_roots(cache);
-        hook::command_programs(&envelope.reach, files, &envelope.command)
+        hook::command_programs(&cache.env(), &envelope.reach, files, &envelope.command)
             .into_iter()
             .filter(|program| !SHELL_BUILTINS.contains(&program.as_str()))
             // `$T …` names what the shell expands at run time, not a file this
@@ -27428,7 +27428,7 @@ fn destructive_call_facts(
     // resolve, a clone with no remote, a repository this process cannot open:
     // none of those is evidence that work would be lost, and refusing on them
     // would refuse hardest exactly where the answer is least knowable.
-    let discards = hook::destructive_reset_target(files, envelope).map_or(
+    let discards = hook::destructive_reset_target(&cache.env(), files, envelope).map_or(
         facts::Look::CouldNotLook,
         |target| {
             git::unpushed_in_range(&cache.env(), hook_authority_root(), &target)
@@ -27443,7 +27443,7 @@ fn destructive_call_facts(
     // (non-negotiable rule 1).
     // EVERY task the call starts, not the first (step 14): `mise run a ::: land`
     // collides with a running `land` exactly as `mise run land` does.
-    let singleton = hook::tasks_started(files, envelope)
+    let singleton = hook::tasks_started(&cache.env(), files, envelope)
         .into_iter()
         .find_map(|task| {
             crate::git::store_git_dir(&cache.env(), hook_authority_root())
@@ -28600,7 +28600,7 @@ fn answer_permission_event(
             cache,
             hook_session_home(),
             envelope.event.as_str(),
-            &hook::permission_subject(files, envelope),
+            &hook::permission_subject(&cache.env(), files, envelope),
         );
     }
     for line in advice {
@@ -35213,7 +35213,8 @@ fn note_land_dispatch(
         .read(envelope)
         .as_deref()
         == Some("true");
-    if !backgrounded || hook::singleton_task_started(files, envelope).as_deref() != Some(LAND_TASK)
+    if !backgrounded
+        || hook::singleton_task_started(&cache.env(), files, envelope).as_deref() != Some(LAND_TASK)
     {
         return;
     }
