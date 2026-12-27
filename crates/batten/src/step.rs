@@ -6025,7 +6025,7 @@ fn step_lock_ending(
             .and_then(|body| body.trim().parse::<u32>().ok());
         let live = holder.filter(|pid| process_alive(*pid));
         if let (Some(pid), None, Some(root)) = (holder, live, root) {
-            end_orphaned_run(root, pid, open()?);
+            end_orphaned_run(&cache.env(), root, pid, open()?);
         }
         let waker = Stop::new().ok();
         // THE HOLDER'S DEATH ENDS THE WAIT (CLOUD-2692): its pidfd is polled
@@ -6058,7 +6058,7 @@ fn step_lock_ending(
                 if let Some(root) = root {
                     drop(
                         holder
-                            .and_then(|pid| crate::exec::recorded_group(root, pid))
+                            .and_then(|pid| crate::exec::recorded_group(&cache.env(), root, pid))
                             .map(|(record, _)| std::fs::remove_file(record)),
                     );
                 }
@@ -6076,10 +6076,15 @@ fn step_lock_ending(
 /// lock is still held — by the body, which inherited it — the group recorded
 /// under `holder` is sent SIGKILL. A free lock means nothing of that run lives,
 /// and its record is only removed.
-fn end_orphaned_run(root: &Path, holder: u32, probe: std::fs::File) {
+fn end_orphaned_run(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    holder: u32,
+    probe: std::fs::File,
+) {
     let held = probe.try_lock().is_err();
     drop(probe);
-    if let Some((record, pgid)) = crate::exec::recorded_group(root, holder) {
+    if let Some((record, pgid)) = crate::exec::recorded_group(env, root, holder) {
         if held {
             crate::exec::kill_group(pgid);
         }

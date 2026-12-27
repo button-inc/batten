@@ -38779,7 +38779,7 @@ fn run_exec(
     // exactly the path that matters most — the shell named the same defect and
     // used a trap: *"a failure that leaves the lock held wedges every later
     // caller for the full timeout, turning one red run into a stuck repo."*
-    let _held = match exec::hold(exec_lock(request)?.as_ref(), err)? {
+    let _held = match exec::hold(&cache.env(), exec_lock(request)?.as_ref(), err)? {
         exec::LockOutcome::Refused(code) => return Ok(code),
         taken => taken,
     };

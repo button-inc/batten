@@ -687,11 +687,9 @@ pub(crate) fn escalate_group(pgid: &str) -> bool {
 /// Returns whether anything was still there to signal, which is a pointer-only
 /// answer (non-negotiable rule 4): a boolean, never what was running.
 #[must_use]
-pub fn cancel_owned_group(repo_root: &Path) -> bool {
-    let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    )) else {
+pub fn cancel_owned_group(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> bool {
+    let Ok(dir) = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))
+    else {
         return false;
     };
     let path = dir
@@ -737,11 +735,10 @@ fn cancelled_marker(record: &Path) -> std::path::PathBuf {
 /// Clear this process's cancel tombstone for `repo_root` (CLOUD-2904): a race
 /// over before its gate spawned must not cancel the next gate this process
 /// runs. [`cancel_owned_group`] leaves it; a race's start and end clear it.
-pub(crate) fn clear_cancel(repo_root: &Path) {
-    if let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    )) {
+pub(crate) fn clear_cancel(env: &batten_ambient::host::HostEnv, repo_root: &Path) {
+    if let Ok(dir) =
+        crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))
+    {
         let record = dir
             .join("exec")
             .join(format!("group.{}", std::process::id()));
@@ -1561,15 +1558,18 @@ impl GroupRecord {
     /// Returns an error when the note cannot be written. Not a silent skip: a
     /// caller that asked Batten to own the tree has been told the leak is
     /// recoverable, and an unwritable record makes that untrue without saying so.
-    fn write(repo_root: &Path, decision: GroupDecision, pgid: u32) -> Result<Self> {
+    fn write(
+        env: &batten_ambient::host::HostEnv,
+        repo_root: &Path,
+        decision: GroupDecision,
+        pgid: u32,
+    ) -> Result<Self> {
         if !decision.groups() {
             return Ok(Self { path: None });
         }
-        let dir = crate::state::repo_state_dir(&crate::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo_root,
-        ))?
-        .join("exec");
+        let dir =
+            crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))?
+                .join("exec");
         std::fs::create_dir_all(&dir).context("create the exec group-record directory")?;
         // Keyed by Batten's OWN pid, not the group's: the reader's question is
         // "which supervisor died", and a second `exec` in the same checkout must
@@ -2656,16 +2656,14 @@ pub(crate) async fn run_owned_on(
 /// (`GroupRecord`), with the record's path: a record still present names a
 /// Batten that died holding that group, or one still running.
 pub(crate) fn recorded_group(
+    env: &batten_ambient::host::HostEnv,
     repo_root: &Path,
     supervisor: u32,
 ) -> Option<(std::path::PathBuf, u32)> {
-    let path = crate::state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    ))
-    .ok()?
-    .join("exec")
-    .join(format!("group.{supervisor}"));
+    let path = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))
+        .ok()?
+        .join("exec")
+        .join(format!("group.{supervisor}"));
     let pgid = crate::fsio::stream::whole_text(&path)
         .ok()?
         .trim()
@@ -3427,7 +3425,11 @@ pub enum LockOutcome {
 /// # Errors
 ///
 /// Propagates a write failure on the report channel.
-pub fn hold(want: Option<&Lock>, err: &mut dyn Write) -> Result<LockOutcome> {
+pub fn hold(
+    env: &batten_ambient::host::HostEnv,
+    want: Option<&Lock>,
+    err: &mut dyn Write,
+) -> Result<LockOutcome> {
     let Some(want) = want else {
         return Ok(LockOutcome::Unlocked);
     };
@@ -3460,10 +3462,7 @@ pub fn hold(want: Option<&Lock>, err: &mut dyn Write) -> Result<LockOutcome> {
                 )?;
                 return Ok(LockOutcome::Refused(ExitCode::Usage));
             }
-            let Ok(git_dir) = crate::git::store_git_dir(
-                &batten_ambient::host::current().unwrap_or_default(),
-                Path::new("."),
-            ) else {
+            let Ok(git_dir) = crate::git::store_git_dir(env, Path::new(".")) else {
                 writeln!(
                     err,
                     "::error:: exec: --lock names a lock under the git dir, and this is not a git repository — use --lock-path for a lock outside one"
@@ -4715,7 +4714,7 @@ async fn run_one(
         capture::Spool::open(cache, repo_root, capture::LiveStream::STDERR, &key)?,
     );
 
-    let group = GroupRecord::write(repo_root, decision, child.id())?;
+    let group = GroupRecord::write(&cache.env(), repo_root, decision, child.id())?;
 
     let status = child.wait().await.context("wait for the wrapped command")?;
     reaper.reaped();
@@ -5478,7 +5477,7 @@ mod tests {
         // No record at all: the common case, and not a failure. A gate run
         // without the grouping opt-in writes none.
         assert!(
-            !cancel_owned_group(&root),
+            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
             "an absent record is could-not-look, never a reclaimed group"
         );
 
@@ -5492,13 +5491,13 @@ mod tests {
         // not a false report but a suicide.
         std::fs::write(&path, "0\n").expect("seed a self-addressing record");
         assert!(
-            !cancel_owned_group(&root),
+            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
             "0 names this process's own group and must never be signalled"
         );
 
         std::fs::write(&path, "not-a-number\n").expect("seed an unparseable record");
         assert!(
-            !cancel_owned_group(&root),
+            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
             "a record that will not parse names no group"
         );
 
@@ -5506,7 +5505,7 @@ mod tests {
         // rather than merely unlikely.
         std::fs::write(&path, "4194305\n").expect("seed an empty group");
         assert!(
-            !cancel_owned_group(&root),
+            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
             "an empty group is nothing to cancel and must not be counted as one"
         );
     }
@@ -5656,9 +5655,54 @@ mod tests {
         // A path that does not exist, on purpose: an unmanaged run must not so
         // much as resolve the state directory, and this case fails loudly if it
         // starts to.
-        let record = GroupRecord::write(Path::new("/batten-no-such-repo"), decision, 4242)
-            .expect("an unmanaged run writes no record");
+        let record = GroupRecord::write(
+            &batten_ambient::host::HostEnv::default(),
+            Path::new("/batten-no-such-repo"),
+            decision,
+            4242,
+        )
+        .expect("an unmanaged run writes no record");
         assert!(record.path.is_none());
+    }
+
+    /// A RUN'S GROUP RECORD IS UNDER ITS OWN STATE ROOT (27 Dec, CLOUD-2904
+    /// AU30): written and found under the environment the run states, whatever
+    /// the process's says.
+    ///
+    /// Fails by: the write or the lookup resolving the state root from the
+    /// process slot — the write lands under `/process/data`, or the lookup
+    /// finds nothing where the run wrote.
+    #[test]
+    fn a_group_record_is_under_the_runs_state_root() {
+        let dir = crate::scratch::scratch("exec-group-record-state-root");
+        let repo = dir.join("repo");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let data = dir.join("run-data");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", data.to_str().unwrap());
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        batten_ambient::host::with_env(process, || {
+            let record =
+                GroupRecord::write(&run, &repo, GroupDecision::decide(true, false, false), 4242)
+                    .expect("the run's state root takes the record");
+            let written = record
+                .path
+                .clone()
+                .expect("a managed run writes its record");
+            assert!(
+                written.starts_with(&data),
+                "written under the run's state root: {}",
+                written.display()
+            );
+            assert_eq!(
+                recorded_group(&run, &repo, std::process::id()),
+                Some((written, 4242)),
+                "found under the run's state root"
+            );
+            record.clear();
+        });
     }
 
     /// A spool under this process's own scratch directory.
@@ -5925,7 +5969,12 @@ mod tests {
             label: "the test".to_owned(),
         };
         let mut err = Vec::new();
-        let LockOutcome::Held(guard) = hold(Some(&want), &mut err).expect("hold") else {
+        let LockOutcome::Held(guard) = hold(
+            &batten_ambient::host::HostEnv::default(),
+            Some(&want),
+            &mut err,
+        )
+        .expect("hold") else {
             panic!("a free lock is taken: {}", String::from_utf8_lossy(&err));
         };
         assert!(path.exists(), "premise: holding it put it on disk");
@@ -6449,13 +6498,16 @@ mod tests {
         let record = dir.join(format!("group.{}", std::process::id()));
         if !cfg!(unix) {
             std::fs::write(&record, "1\n").expect("seed the record");
-            assert!(!cancel_owned_group(&root), "no process groups to cancel");
+            assert!(
+                !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
+                "no process groups to cancel"
+            );
             return;
         }
         let mut pid = detached_group(&root, "trap '' TERM;");
         std::fs::write(&record, format!("{}\n", &*pid)).expect("seed the record");
         assert!(
-            cancel_owned_group(&root),
+            cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
             "a live owned group was cancelled"
         );
         reap(&mut pid);

@@ -3610,11 +3610,6 @@ pub fn verify_raced(
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
     let seed = stall.and_then(|stall| still(None, (stall.progress)(&stall.git_dir, stall.pid)));
-    // THE CALLER'S HOST SCOPE GOES WITH THE GATE (CLOUD-2904): the grouping
-    // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
-    // scope it was not handed, so an in-process caller stating its environment
-    // had the gate decide on its harness's instead.
-    let host = batten_ambient::host::current();
     // THE GATE IS THE RUNTIME POOL'S ONE BLOCKING JOB AND EACH ARM A TASK
     // (CLOUD-3135): the arms race it on this thread's runtime, woken by the
     // bell, never a scope of threads polling a flag.
@@ -3624,7 +3619,6 @@ pub fn verify_raced(
             (cache, run_suite),
             (root, branch, gate),
             (boundary, ceiling),
-            host,
             (
                 std::sync::Arc::clone(&stop),
                 std::sync::Arc::clone(&bell),
@@ -3636,6 +3630,7 @@ pub fn verify_raced(
             cancelled,
             stop: &stop,
             bell: &bell,
+            env: &cache.env(),
         };
         let owner = owner.as_path();
         let stalling = async {
@@ -3703,7 +3698,7 @@ pub fn verify_raced(
     // that beat this gate's spawn, and that no gate then honoured, must not
     // reap the next gate this process runs. A crash ends the pid it is keyed
     // by, so only a race that returns can leave one, and this clears it.
-    crate::exec::clear_cancel(&owner);
+    crate::exec::clear_cancel(&cache.env(), &owner);
     // A STOP RAISED IN THE GATE ENDS THE LAP HERE, as a kill there ended the
     // process: the gate answered the race only so this wait could end.
     #[cfg(debug_assertions)]
@@ -3730,7 +3725,6 @@ fn gate_on_pool(
     (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
     (root, branch, gate): (&Path, &str, Gate<'_>),
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
-    host: Option<batten_ambient::host::HostEnv>,
     (stop, bell, to_race): (
         std::sync::Arc<std::sync::atomic::AtomicBool>,
         std::sync::Arc<Bell>,
@@ -3775,11 +3769,10 @@ fn gate_on_pool(
             // nothing, and the race waited on its channel for ever, a real lap
             // on any panic and an in-process one on an armed stop (X6b's K5).
             // The stop itself is re-raised by the race's caller.
-            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match host {
-                Some(env) => batten_ambient::host::with_env(env, run),
-                None => run(),
-            }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("land: the gate stopped before it answered")));
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                .unwrap_or_else(|_| {
+                    Err(anyhow::anyhow!("land: the gate stopped before it answered"))
+                });
             // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that
             // finished as an arm fired answers only if it got there first.
             let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -4160,6 +4153,9 @@ struct Arms<'a> {
     /// Rung beside the flag, so an arm's pause ends the moment the race is
     /// decided rather than at its next look at the flag.
     bell: &'a Bell,
+    /// The run's environment (CLOUD-2904 AU30): the winning arm finds the
+    /// gate's group record under it, never under the process slot.
+    env: &'a batten_ambient::host::HostEnv,
 }
 
 /// The race's stop, rung once: every arm's pause ends the moment it rings
@@ -4433,7 +4429,7 @@ fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
         return;
     }
     drop(arms.raced.send(raced));
-    let reclaimed = crate::exec::cancel_owned_group(root);
+    let reclaimed = crate::exec::cancel_owned_group(arms.env, root);
     let _ = arms.cancelled.send(reclaimed);
 }
 
@@ -6758,6 +6754,7 @@ mod forge_tests {
             cancelled,
             stop: &stop,
             bell: &Bell::default(),
+            env: &batten_ambient::host::HostEnv::default(),
         };
         batten_ambient::runtime::shared()
             .expect("a runtime")
@@ -6816,6 +6813,7 @@ mod forge_tests {
             cancelled,
             stop: &stop,
             bell: &Bell::default(),
+            env: &batten_ambient::host::HostEnv::default(),
         };
         let pair = (&trunk, String::from(BASE));
         batten_ambient::runtime::shared()
@@ -6869,6 +6867,7 @@ mod forge_tests {
             cancelled,
             stop: &stop,
             bell: &Bell::default(),
+            env: &batten_ambient::host::HostEnv::default(),
         };
         batten_ambient::runtime::shared()
             .expect("a runtime")

@@ -973,8 +973,14 @@ fn land_verify_beating(
 fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
     let repo = repo("land-cancel-before-spawn");
     let branch = branch_of(&repo);
+    // THE ENVIRONMENT IS STATED ON THE RUN, NEVER INHERITED (CLOUD-2904): under
+    // a managing parent (`batten step run`, mise) the harness carries
+    // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
+    // there is no group of its own to cancel.
+    let env = batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV);
+    let cache = batten::loader::config::ParseCache::off().with_host_env(env.clone());
     assert!(
-        !batten::exec::cancel_owned_group(&repo),
+        !batten::exec::cancel_owned_group(&env, &repo),
         "the premise: no gate is registered yet, so nothing is there to signal"
     );
     let gate = vec![
@@ -982,23 +988,14 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
         String::from("-c"),
         String::from("sleep 5; exit 0"),
     ];
-    // THE ENVIRONMENT IS STATED, NEVER INHERITED (CLOUD-2904): under a
-    // managing parent (`batten step run`, mise) the harness carries
-    // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
-    // there is no group of its own to cancel.
-    let verified = batten_ambient::host::with_env(
-        batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
-        || {
-            batten::land::verify(
-                (&batten::loader::config::ParseCache::off(), &branch),
-                (&batten::mutate::schema::RunSuite::default(), &repo),
-                &gate,
-                &[],
-                &[],
-                &batten::exec::Boundary::Group,
-                None,
-            )
-        },
+    let verified = batten::land::verify(
+        (&cache, &branch),
+        (&batten::mutate::schema::RunSuite::default(), &repo),
+        &gate,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
     )
     .expect("the gate ran");
     assert!(
