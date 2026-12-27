@@ -6,11 +6,11 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "crate::ci_signal::run_divergence",
     "crate::ci_signal::run_nonverdict",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "add-leading-argument", functions = [
     "remote_branches",
   ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "&config::ParseCache::off()" },
   { primitive = "add-leading-argument", functions = [
     "forge::window",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
 ]

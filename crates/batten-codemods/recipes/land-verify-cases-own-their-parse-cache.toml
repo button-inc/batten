@@ -10,7 +10,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "batten::land::verify",
     "land::verify",
-  ], param = "cache: &crate::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "&batten::run_cache::ParseCache::off()", test_arg = "&batten::run_cache::ParseCache::off()" },
   { primitive = "pair-arguments", functions = [
     "batten::land::verify",
     "land::verify",

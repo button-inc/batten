@@ -1171,7 +1171,11 @@ fn parse_strictness(raw: &str, origin: &str) -> Result<Strictness> {
 /// Returns a [`UsageError`] (→ exit `1`) when the committed authority is
 /// missing or invalid, when the local file is invalid, or when any override
 /// would weaken a policy-bearing key.
-pub fn resolve(cache: &config::ParseCache, dir: &Path, overrides: &Overrides) -> Result<Resolved> {
+pub fn resolve(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    overrides: &Overrides,
+) -> Result<Resolved> {
     resolve_with_env(cache, dir, overrides, &|name| cache.env().var(name))
 }
 
@@ -1192,7 +1196,7 @@ pub fn resolve(cache: &config::ParseCache, dir: &Path, overrides: &Overrides) ->
 /// branch that deletes `batten.toml` pick its own policy — the exact weakening
 /// the flag exists to prevent.
 fn authority(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     config_from: Option<&str>,
     config_in: Option<&str>,
@@ -1271,7 +1275,7 @@ fn authority(
 ///
 /// As [`resolve`], for the authority layer.
 pub(crate) fn committed(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::Config> {
@@ -1295,7 +1299,7 @@ pub(crate) fn committed(
 ///
 /// As [`committed`].
 pub(crate) fn committed_here(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
 ) -> Result<std::sync::Arc<crate::config_model::Config>> {
     // The run's cache remembers the last parse, keyed by the file's stamp
@@ -1311,7 +1315,7 @@ pub(crate) fn committed_here(
 ///
 /// As [`resolve`].
 pub fn resolve_with_env(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     overrides: &Overrides,
     env: &dyn Fn(&str) -> Option<String>,
@@ -2075,13 +2079,13 @@ mod tests {
     /// passes `&dir` where a path goes and `dir.cache()` where the run's cache
     /// goes; nothing touches the disk.
     struct Tree {
-        files: std::sync::Arc<crate::fsio::files::Memory>,
-        cache: config::ParseCache,
+        files: std::sync::Arc<crate::fsio::memory::Memory>,
+        cache: crate::run_cache::ParseCache,
         dir: std::path::PathBuf,
     }
 
     impl Tree {
-        fn cache(&self) -> &config::ParseCache {
+        fn cache(&self) -> &crate::run_cache::ParseCache {
             &self.cache
         }
 
@@ -2109,7 +2113,7 @@ mod tests {
     }
 
     impl TreePath<'_> {
-        fn cache(&self) -> &config::ParseCache {
+        fn cache(&self) -> &crate::run_cache::ParseCache {
             self.tree.cache()
         }
     }
@@ -2135,7 +2139,7 @@ mod tests {
     /// A fresh tree holding a repo (and optionally a local override), read
     /// through a cache of the case's own (Meszaros, Fresh Fixture).
     fn repo(name: &str, repo_toml: &str, local_toml: Option<&str>) -> Tree {
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
         let dir = Path::new("/batten-resolve-tests").join(name);
         files.create_dir_all(&dir).unwrap();
         files
@@ -2149,7 +2153,7 @@ mod tests {
                 .replace(&dir.join(LOCAL_CONFIG_FILE), contents.as_bytes())
                 .unwrap();
         }
-        let cache = config::ParseCache::off().with_files(files.clone());
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         Tree { files, cache, dir }
     }
 
@@ -2164,7 +2168,7 @@ mod tests {
         // and the process's own environment is never consulted.
         let tree = repo("env-on-the-run", "version = 1\n", None);
         let run = |env: batten_ambient::host::HostEnv| {
-            config::ParseCache::off()
+            crate::run_cache::ParseCache::off()
                 .with_files(tree.files.clone())
                 .with_host_env(env)
         };
@@ -2219,7 +2223,7 @@ mod tests {
     #[test]
     fn the_whole_chain_resolves_from_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
         let dir = Path::new("/batten-memory-resolve");
         files.create_dir_all(dir).expect("a directory in memory");
         files
@@ -2234,7 +2238,7 @@ mod tests {
                 b"version = 1\n\n[[redirect]]\nglob = \"vendor/**\"\nmutation = \"re-run the generator\"\n",
             )
             .expect("the local file in memory");
-        let cache = config::ParseCache::off().with_files(files);
+        let cache = crate::run_cache::ParseCache::off().with_files(files);
         let resolved = resolve_with_env(&cache, dir, &Overrides::default(), &no_env).unwrap();
         let globs: Vec<&str> = resolved
             .redirects
@@ -2247,7 +2251,7 @@ mod tests {
             "both layers, from memory"
         );
         assert!(
-            committed_here(&config::ParseCache::off(), dir)
+            committed_here(&crate::run_cache::ParseCache::off(), dir)
                 .is_ok_and(|config| config.redirects().is_empty()),
             "the disk holds no such tree: defaults, never the memory's rows"
         );

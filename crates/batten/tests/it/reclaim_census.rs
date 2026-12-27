@@ -146,7 +146,7 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     // `record census` is dispatched by the crate root, as `real_main` does.
     if let batten::cli::RecordCommand::Census { command } = command {
         let answered = batten::reclaim::run(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             command,
             boot,
             &mut out,
@@ -155,7 +155,7 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
         return common::Ran::of(answered, &out, &err);
     }
     let answered = batten::record::run(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &batten::rest::Fixture::live(),
         command,
         &batten::Overrides::default(),

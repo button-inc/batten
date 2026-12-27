@@ -59,7 +59,7 @@ before = """
 fn append_lap(x: u8) -> u8 {
     x
 }
-fn say_waiting(cache: &crate::config::ParseCache, root: &Path) {
+fn say_waiting(cache: &crate::run_cache::ParseCache, root: &Path) {
     let note = "crate::recorder::append_lap(root)";
     crate::recorder::append_lap(root);
     append_lap(1);
@@ -72,7 +72,7 @@ after = """
 fn append_lap(x: u8) -> u8 {
     x
 }
-fn say_waiting(cache: &crate::config::ParseCache, root: &Path) {
+fn say_waiting(cache: &crate::run_cache::ParseCache, root: &Path) {
     let note = "crate::recorder::append_lap(root)";
     crate::recorder::append_lap(&cache.env(), root);
     append_lap(1);

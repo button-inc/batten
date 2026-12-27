@@ -877,7 +877,7 @@ pub(crate) fn at_root(name: &str) -> PathBuf {
 /// engine runs (the `line_sources` a copy pins is exactly the field that rots).
 pub(crate) fn committed_rule(id: &str) -> batten::config_model::Rule {
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &at_root("batten.toml"),
     )
     .expect("the committed config loads");
@@ -5304,7 +5304,7 @@ pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
         share_compiled_policy();
         let root = at_root(".");
         let resolved = batten::loader::resolve::resolve(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &root,
             &batten::loader::resolve::Overrides::default(),
         )
@@ -5444,7 +5444,7 @@ pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(Stri
     let dir = scratch_outside_tree("decided-under", name);
     write(&dir, "batten.toml", config);
     let resolved = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &batten::loader::resolve::Overrides::default(),
     )
@@ -5500,7 +5500,7 @@ pub(crate) fn permission_granted_with_config(config: fn() -> String, raw: &str) 
     let policy = policy_with_config(config);
     let host = policy.host_on(&batten_ambient::host::HostEnv::default());
     batten::hook::permission_grant(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         policy,
         &envelope,
         host,
@@ -5519,7 +5519,7 @@ fn policy_with_config(config: fn() -> String) -> &'static batten::hook::Policy {
         let mut overrides = batten::loader::resolve::Overrides::default();
         overrides.config_in = Some(dir.to_string_lossy().into_owned());
         let resolved = batten::loader::resolve::resolve(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &root,
             &overrides,
         )
@@ -5698,7 +5698,7 @@ pub(crate) fn record_task(
     std::env::set_current_dir(dir).expect("enter the fixture");
     let overrides = batten::loader::resolve::Overrides::default();
     let record = match batten::record::derive_reading(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         dir,
         &mut batten::input::Input::new(Some(String::new()), None, None),
         &family,
@@ -5880,7 +5880,7 @@ pub(crate) fn policy_in_session(
     use batten::hook::Policy;
     batten_ambient::host::with_env(session_env(), || {
         Policy::from_resolved(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             resolved,
             harness,
             root,
@@ -5961,7 +5961,7 @@ fn adjudicate_scoped(
     // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
-    let cache = batten::loader::config::ParseCache::off().with_host_env(env.clone());
+    let cache = batten::run_cache::ParseCache::off().with_host_env(env.clone());
     let mut decide = || {
         batten::adjudicate_payload_promoted(
             (&cache, &batten::rest::Fixture::live()),
@@ -6254,7 +6254,7 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
         let mut overrides = batten::loader::resolve::Overrides::default();
         overrides.config_in = Some(dir.to_string_lossy().into_owned());
         let resolved = batten::loader::resolve::resolve(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &root,
             &overrides,
         )
@@ -6964,7 +6964,7 @@ impl InProcess {
             let mut out = Vec::new();
             let code = batten_ambient::host::with_env(self.env, || {
                 batten::mutate::schema::swept_in(
-                    &batten::loader::config::ParseCache::off(),
+                    &batten::run_cache::ParseCache::off(),
                     &batten::mutate::schema::RunSuite::default(),
                     &dir,
                     (path, jobs, floor),
@@ -7002,7 +7002,7 @@ impl InProcess {
         // scope, so a reader the rings moved reads it there; the process slot
         // stays for the readers not yet moved.
         entry = entry.with_parse_cache(std::sync::Arc::new(
-            batten::loader::config::ParseCache::process()
+            batten::run_cache::ParseCache::process()
                 .for_one_run()
                 .with_host_env(self.env.clone()),
         ));
@@ -7105,11 +7105,7 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
     // THE RUN'S ENVIRONMENT fills the environment-backed flags (AU30): the
     // one the case handed, else the process's, as `main` hands its own.
     let parse_env = entry.parse_cache().map_or_else(
-        || {
-            batten::loader::config::ParseCache::process()
-                .env()
-                .into_owned()
-        },
+        || batten::run_cache::ParseCache::process().env().into_owned(),
         |cache| cache.env().into_owned(),
     );
     let cli = match batten::cli::try_parse(&parse_env, entry.followed(), &command_line) {
@@ -7197,11 +7193,7 @@ fn run_entered(
         Some(cache) if cache.lap_env().is_some() => entry,
         handed => {
             let env = handed.map_or_else(
-                || {
-                    batten::loader::config::ParseCache::process()
-                        .env()
-                        .into_owned()
-                },
+                || batten::run_cache::ParseCache::process().env().into_owned(),
                 |cache| cache.env().into_owned(),
             );
             entry.with_lap_env(batten_base::lap_env::from_env(&env))
@@ -7225,7 +7217,7 @@ fn run_entered(
     let mode = match batten::output::resolve_with(&flags, false, false, &|key| {
         tail_cache
             .as_deref()
-            .unwrap_or_else(|| batten::loader::config::ParseCache::process())
+            .unwrap_or_else(|| batten::run_cache::ParseCache::process())
             .env()
             .var(key)
     }) {
@@ -7245,7 +7237,7 @@ fn run_entered(
         batten::finish_run(
             &tail_cache
                 .as_deref()
-                .unwrap_or_else(|| batten::loader::config::ParseCache::process())
+                .unwrap_or_else(|| batten::run_cache::ParseCache::process())
                 .clone()
                 .with_streams(streams.clone()),
             &mut err,

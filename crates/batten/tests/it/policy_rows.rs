@@ -20,7 +20,7 @@ pub(crate) fn resolved() -> (std::path::PathBuf, Resolved) {
     crate::common::scratch_state_root();
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let resolved = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         &batten::loader::resolve::Overrides::default(),
     )

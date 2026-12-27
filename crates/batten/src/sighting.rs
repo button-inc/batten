@@ -84,7 +84,7 @@ const STORE: &str = "batten-sightings";
 /// who has never seen it, which is the whole defect.
 #[must_use]
 pub fn first_sighting(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     context: &str,
     key: &str,
@@ -122,14 +122,14 @@ const LEGEND_KEY: &str = "legend";
 
 /// Whether this context's epoch still owes the legend, marking it delivered.
 #[must_use]
-pub fn legend_due(cache: &crate::config::ParseCache, root: &Path, context: &str) -> bool {
+pub fn legend_due(cache: &crate::run_cache::ParseCache, root: &Path, context: &str) -> bool {
     first_sighting(cache, root, context, LEGEND_KEY, LEGEND)
 }
 
 /// `text` with the legend ahead of it if this context has not had it this epoch.
 #[must_use]
 pub fn with_legend(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     context: &str,
     text: &str,
@@ -153,7 +153,7 @@ fn context_dir(
 /// Which arm this firing of `refusal` gets in `context`, marking it seen.
 #[must_use]
 pub fn sight(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     context: &str,
     refusal: &Refusal,
@@ -173,7 +173,7 @@ pub fn sight(
 /// who never saw it, and its next firing would be the pointer alone.
 #[must_use]
 pub fn peek(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     context: &str,
     refusal: &Refusal,
@@ -194,7 +194,7 @@ pub fn peek(
 
 /// Forget every item this ONE context has seen (CLOUD-2075). Other contexts in
 /// the clone are never touched.
-pub fn forget_sightings(cache: &crate::config::ParseCache, root: &Path, context: &str) {
+pub fn forget_sightings(cache: &crate::run_cache::ParseCache, root: &Path, context: &str) {
     if let Some(dir) = context_dir(&cache.env(), root, context) {
         let _ = cache.files().remove_dir_all(&dir);
     }
@@ -207,9 +207,9 @@ mod sightings {
 
     /// The case's parse cache, over a fresh in-memory filesystem: the marks
     /// land there, never on disk.
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     /// A git repository to key the store against.

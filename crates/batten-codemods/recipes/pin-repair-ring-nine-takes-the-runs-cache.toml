@@ -17,7 +17,7 @@ steps = [
     "run_session_verify",
     "flaky_suspects",
     "crate::mutate::resume::flaky_suspects",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -28,7 +28,7 @@ fn follow_pin(root: &Path) -> Option<u8> {
     let _ = pins.follow_pin(root);
     run_followed(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = follow_pin(root);
     let _ = crate::mutate::resume::flaky_suspects(root);
 }
@@ -41,13 +41,13 @@ mod tests {
 }
 """
 after = """
-fn follow_pin(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn follow_pin(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "follow_pin(root)"; // a decoy in a string
     // follow_pin(root) in a comment
     let _ = pins.follow_pin(root);
     run_followed(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = follow_pin(cache, root);
     let _ = crate::mutate::resume::flaky_suspects(cache, root);
 }
@@ -55,7 +55,7 @@ fn caller(cache: &crate::config::ParseCache, root: &Path) {
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::follow_pin(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::follow_pin(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

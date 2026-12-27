@@ -207,7 +207,7 @@ mod tests {
         format!(
             "{:#}",
             crate::config::parse(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &config(rule_tail, placed),
                 "test"
             )
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn an_environment_list_parses_and_reaches_the_rule() {
         let parsed = crate::config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &config(
                 "environments = [\"agent\"]\ninstall_env = [\"MISE_LOCKED=1\"]\n",
                 true,
@@ -286,7 +286,7 @@ mod tests {
                     environments = [\"agent\"]\n";
         let err = format!(
             "{:#}",
-            crate::config::parse(&crate::config::ParseCache::off(), text, "test").unwrap_err()
+            crate::config::parse(&crate::run_cache::ParseCache::off(), text, "test").unwrap_err()
         );
         assert!(err.contains("declares none"), "{err}");
     }
@@ -297,7 +297,7 @@ mod tests {
         let text = config("environments = [\"agent\"]\n", true) + "check = [\"true\"]\n";
         let err = format!(
             "{:#}",
-            crate::config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap_err()
+            crate::config::parse(&crate::run_cache::ParseCache::off(), &text, "test").unwrap_err()
         );
         assert!(err.contains("may not also declare"), "{err}");
     }

@@ -769,7 +769,7 @@ run = ["batten", "check"]
             crate::hook::task_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 "mise run lint",
                 &bodies
             ),

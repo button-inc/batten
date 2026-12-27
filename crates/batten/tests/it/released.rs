@@ -229,7 +229,7 @@ fn an_annotated_tag_reports_what_it_shipped() {
     ]
     .into();
     let text = batten::released::reading(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &inputs,
         declared.config.board().as_ref(),
         declared.config.patterns(),
@@ -332,7 +332,7 @@ fn an_absent_tag_or_unreadable_stdin_is_could_not_look() {
             inputs.insert("tag".to_owned(), tag.to_owned());
         }
         batten::released::reading(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &inputs,
             declared.config.board().as_ref(),
             declared.config.patterns(),
@@ -538,7 +538,7 @@ fn the_tag_and_hold_call_shape_still_records() {
     ]
     .into();
     let text = batten::released::reading(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &inputs,
         declared.config.board().as_ref(),
         declared.config.patterns(),
@@ -651,7 +651,7 @@ fn declared_with(board: &str) -> Declared {
     let dir = common::scratch(&format!("released-declared-{case}"));
     common::write(&dir, "batten.toml", &authority(board));
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir.join("batten.toml"),
     )
     .expect("the authority");
@@ -693,7 +693,7 @@ fn decided_with(board: &str, tag: &str, stdin: &str) -> (Option<i32>, String) {
     let record = match batten::released::judge(
         &release,
         &hold,
-        (&batten::loader::config::ParseCache::off(), &grammar),
+        (&batten::run_cache::ParseCache::off(), &grammar),
         board,
         patterns,
         &root,

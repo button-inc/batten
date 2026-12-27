@@ -18,7 +18,7 @@ steps = [
     "session_parent_for",
     "annotate_peer_messages",
     "surface_session_setup",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -36,7 +36,7 @@ fn collect_batch_advice(cache: &ParseCache, files: &dyn Files) {
     let note = "surface_session_setup(files)";
     surface_session_setup(cache, files);
 }
-fn surface_session_setup(cache: &crate::config::ParseCache, files: &dyn Files) {
+fn surface_session_setup(cache: &crate::run_cache::ParseCache, files: &dyn Files) {
     session_setup::surface(&cache.env(), files, git_dir);
 }
 """

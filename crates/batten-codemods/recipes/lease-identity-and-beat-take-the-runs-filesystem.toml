@@ -7,7 +7,7 @@ steps = [
     "identity",
     "adjudicate",
     "beat",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn a_beat_is_quiet() {
         let note = "beat(fixture, &dir, 0)"; // a decoy in a string
-        assert_eq!(beat(&crate::fsio::files::Disk, stand.forge(), &dir, 0), Beat::Quiet);
+        assert_eq!(beat(&crate::fsio::disk::Disk, stand.forge(), &dir, 0), Beat::Quiet);
     }
 }
 """

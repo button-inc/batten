@@ -5,13 +5,13 @@ roots = ["crates/batten/src/lib.rs"]
 steps = [
   { primitive = "bind-at-entry", within = [
     "an_unattached_state_repo_holds_until_a_probe_answers_200",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
     "crate::scratch::scratch",
   ], to = "files.scratch", within = [
     "an_unattached_state_repo_holds_until_a_probe_answers_200",
   ] },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "files", within = [
     "an_unattached_state_repo_holds_until_a_probe_answers_200",
   ] },
 ]
@@ -20,23 +20,23 @@ steps = [
 before = """
 fn an_unattached_state_repo_holds_until_a_probe_answers_200() {
     let git_dir = crate::scratch::scratch("state-repo-hold");
-    let note = "crate::fsio::files::Disk"; // a decoy in a string
-    assert!(super::state_repo_hold(&crate::fsio::files::Disk, &git_dir, "a", None, 1, p).is_none());
+    let note = "crate::fsio::disk::Disk"; // a decoy in a string
+    assert!(super::state_repo_hold(&crate::fsio::disk::Disk, &git_dir, "a", None, 1, p).is_none());
 }
 fn another_case() {
     let dir = crate::scratch::scratch("kept");
-    super::state_repo_hold(&crate::fsio::files::Disk, &dir, "a", None, 1, p);
+    super::state_repo_hold(&crate::fsio::disk::Disk, &dir, "a", None, 1, p);
 }
 """
 after = """
 fn an_unattached_state_repo_holds_until_a_probe_answers_200() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let git_dir = files.scratch("state-repo-hold");
-    let note = "crate::fsio::files::Disk"; // a decoy in a string
+    let note = "crate::fsio::disk::Disk"; // a decoy in a string
     assert!(super::state_repo_hold(&files, &git_dir, "a", None, 1, p).is_none());
 }
 fn another_case() {
     let dir = crate::scratch::scratch("kept");
-    super::state_repo_hold(&crate::fsio::files::Disk, &dir, "a", None, 1, p);
+    super::state_repo_hold(&crate::fsio::disk::Disk, &dir, "a", None, 1, p);
 }
 """

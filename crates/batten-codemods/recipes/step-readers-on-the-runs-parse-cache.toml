@@ -6,7 +6,7 @@ steps = [
   { primitive = "respell-leading-argument", functions = [
     "crate::resolve::committed_here",
   ], from = [
-    "crate::config::ParseCache::process()",
+    "crate::run_cache::ParseCache::process()",
   ], to = "cache", within = [
     "base_answer",
     "declared",
@@ -26,5 +26,5 @@ steps = [
     "run_cover",
     "run_graph_over",
     "runner_config",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

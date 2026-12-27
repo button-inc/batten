@@ -21,7 +21,7 @@ steps = [
     "deferral",
     "reading",
     "crate::tracker_reading::reading",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
 ]
 
 [[fixtures]]
@@ -37,25 +37,25 @@ fn deferral(root: &Path) -> Result<String> {
     Ok(String::new())
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     let read = crate::tracker_reading::reading("done", root);
     let other = crate::land::reading(root);
     let method = self.reading(root);
 }
 """
 after = """
-pub fn reading(cache: &crate::config::ParseCache, family: &str, root: &Path) -> Result<String> {
+pub fn reading(cache: &crate::run_cache::ParseCache, family: &str, root: &Path) -> Result<String> {
     match family {
         "deferral" => deferral(cache, root),
         _ => closing_key(cache, root),
     }
 }
 
-fn deferral(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+fn deferral(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<String> {
     Ok(String::new())
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     let read = crate::tracker_reading::reading(cache, "done", root);
     let other = crate::land::reading(root);
     let method = self.reading(root);

@@ -2,7 +2,7 @@
 //! binary. Each case writes this session's parent record with
 //! `session_setup::record_parent`, from a payload naming a parent or naming
 //! none, inside the scratch repository the hook then runs in, so the reader's
-//! `git_dir_of(hook_authority_root())` resolves to that repository.
+//! `git_dir_of(roots::judging(cache))` resolves to that repository.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -50,7 +50,7 @@ fn record(dir: &Path, parent: bool) {
     };
     assert!(batten::session_setup::record_parent(
         &common::case_env(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &git_dir,
         SESSION,
         &payload

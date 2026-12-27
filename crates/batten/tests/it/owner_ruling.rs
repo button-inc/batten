@@ -74,12 +74,9 @@ fn repo_over(name: &str, whole: bool) -> PathBuf {
         .file(".claude/settings.json", "{}\n");
     // The modules READ OFF THE ROWS, never named here: a consumer's policy
     // filename in `crates/**` is non-negotiable rule 1's (`source name other`).
-    let parsed = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
-        &rows,
-        "batten.toml",
-    )
-    .expect("the rows parse");
+    let parsed =
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), &rows, "batten.toml")
+            .expect("the rows parse");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for module in parsed
         .rules()
@@ -388,7 +385,7 @@ fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &repo,
         &[row],

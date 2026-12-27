@@ -477,7 +477,7 @@ fn manifest_name(verb: &str, name: &str) -> Result<()> {
 /// be written. Could-not-look is not an error: it removes any stale record, names
 /// what could not be asked on `err`, and answers [`ExitCode::Internal`].
 pub fn run_record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
@@ -580,7 +580,7 @@ pub fn produce_sums(
 /// hash is the same code with nothing written.
 pub fn run_sums(
     (cache, files, fixture, root): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
         &Path,
@@ -909,7 +909,7 @@ pub fn sweep(
 /// that never appeared, never finished or did not succeed — is
 /// [`ExitCode::Internal`] with a pointer on `err`.
 pub fn run_backfill(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     request: &Backfill,
@@ -954,7 +954,7 @@ pub fn run_backfill(
 ///
 /// Whatever the chosen sub-verb returns.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     command: crate::cli::ReleaseCommand,

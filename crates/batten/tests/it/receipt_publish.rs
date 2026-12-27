@@ -20,7 +20,7 @@ use crate::common::smart_http::{commit, written};
 pub(crate) use crate::common::state_host::Host;
 use crate::common::state_host::answer;
 use crate::common::{Fixture, StateHome as _, batten, git_in, scratch, stdout};
-use batten::fsio::files::Disk;
+use batten::fsio::disk::Disk;
 use batten::land::receipts;
 use batten::lease;
 use batten_facts::unit_store::OnDisk;
@@ -162,10 +162,10 @@ fn publish(
     name: &str,
     seconds: i64,
 ) -> receipts::Moved {
-    let local = receipts::local_set(&batten::fsio::files::Disk, &stores(state, repo), BRANCH);
+    let local = receipts::local_set(&batten::fsio::disk::Disk, &stores(state, repo), BRANCH);
     let local = receipts::produced_by(&local, PRODUCER).expect("a producer");
     receipts::publish(
-        (&batten::loader::config::ParseCache::off(), forge),
+        (&batten::run_cache::ParseCache::off(), forge),
         REMOTE,
         &repo.join(".git"),
         name,
@@ -180,7 +180,7 @@ fn publish(
 fn pull(forge: &batten::rest::Fixture, repo: &Path, state: &Path, name: &str) -> receipts::Moved {
     let head = crate::common::head(repo).trim().to_owned();
     receipts::pull(
-        (&batten::loader::config::ParseCache::off(), forge),
+        (&batten::run_cache::ParseCache::off(), forge),
         REMOTE,
         &repo.join(".git"),
         name,
@@ -265,7 +265,7 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
         let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
             .expect("the first clone's store");
         receipts::publish_rows(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &forge,
             REMOTE,
             &one.join(".git"),
@@ -278,7 +278,7 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
         let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
             .expect("the second clone's store");
         receipts::pull_rows(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &forge,
             REMOTE,
             &two.join(".git"),
@@ -1357,7 +1357,7 @@ fn a_mutate_carry_moves_verdicts_between_the_runs_stores_alone() {
     let held_a = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
     batten::mutate::schema::journal(&*held_a, &a.join("verdicts"), "k1\tcaught\tm1\n")
         .expect("A's journal is written");
-    let cache_a = batten::loader::config::ParseCache::off().with_stores(held_a.clone());
+    let cache_a = batten::run_cache::ParseCache::off().with_stores(held_a.clone());
     let first = receipts::publish_mutate(
         (&cache_a, &forge),
         REMOTE,
@@ -1373,7 +1373,7 @@ fn a_mutate_carry_moves_verdicts_between_the_runs_stores_alone() {
     let two = second_clone(case, &one);
     let b = Path::new("/memory/carry-b/schema");
     let held_b = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
-    let cache_b = batten::loader::config::ParseCache::off().with_stores(held_b.clone());
+    let cache_b = batten::run_cache::ParseCache::off().with_stores(held_b.clone());
     let pulled =
         receipts::pull_mutate(&cache_b, &forge, REMOTE, &two.join(".git"), &name, b).expect("pull");
     assert_eq!(pulled.count, 1, "A's one line reaches B: {pulled:?}");
@@ -1406,7 +1406,7 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         Some(&sealed),
     );
     let first = receipts::publish_mutate(
-        (&batten::loader::config::ParseCache::off(), &forge),
+        (&batten::run_cache::ParseCache::off(), &forge),
         REMOTE,
         &one.join(".git"),
         &name,
@@ -1420,7 +1420,7 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "one chunk, one archive part, its stamp: {first:?}"
     );
     let again = receipts::publish_mutate(
-        (&batten::loader::config::ParseCache::off(), &forge),
+        (&batten::run_cache::ParseCache::off(), &forge),
         REMOTE,
         &one.join(".git"),
         &name,
@@ -1438,7 +1438,7 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         None,
     );
     let pulled = receipts::pull_mutate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -1470,7 +1470,7 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
 
     let c = mutate_state(&format!("{case}-c"), "", Some(&"b".repeat(64)));
     receipts::pull_mutate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -1514,7 +1514,7 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
                 move || {
                     let forge = stand_up(bare, |_| {});
                     receipts::publish_mutate(
-                        (&batten::loader::config::ParseCache::off(), &forge),
+                        (&batten::run_cache::ParseCache::off(), &forge),
                         REMOTE,
                         &two.join(".git"),
                         &name,
@@ -1529,7 +1529,7 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
         }
     });
     receipts::publish_mutate(
-        (&batten::loader::config::ParseCache::off(), &forge),
+        (&batten::run_cache::ParseCache::off(), &forge),
         REMOTE,
         &one.join(".git"),
         &name,
@@ -1541,7 +1541,7 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
 
     let fresh = mutate_state(&format!("{case}-fresh"), "", None);
     let pulled = receipts::pull_mutate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1754,7 +1754,7 @@ fn slots_in(bare: &Path) -> Vec<String> {
 
 /// The slot a writer in this process starts at.
 fn own_slot() -> u8 {
-    receipts::first_slot(&batten::loader::config::ParseCache::off())
+    receipts::first_slot(&batten::run_cache::ParseCache::off())
 }
 
 /// Fails by: a publish replacing the slot's tree with its own rows (no union),
@@ -1773,7 +1773,7 @@ fn two_writers_on_one_branch_both_survive() {
     b.put(batten_facts::unit_store::STEP, b"key-b", b"value-b", "c1")
         .unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1782,7 +1782,7 @@ fn two_writers_on_one_branch_both_survive() {
     )
     .expect("publish a");
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1792,7 +1792,7 @@ fn two_writers_on_one_branch_both_survive() {
     .expect("publish b");
     let reader = units_at(case, "reader");
     let pulled = receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -1832,7 +1832,7 @@ fn a_reader_in_the_writers_clone_pulls_what_the_writer_published() {
         .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
         .unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1842,7 +1842,7 @@ fn a_reader_in_the_writers_clone_pulls_what_the_writer_published() {
     .expect("publish");
     let reader = units_at(case, "reader");
     let pulled = receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1900,7 +1900,7 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
         .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
         .unwrap();
     let published = receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1916,7 +1916,7 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
     );
     let reader = units_at(case, "reader");
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -1956,7 +1956,7 @@ fn a_pull_of_slots_already_held_is_one_listing() {
         .put(batten_facts::unit_store::STEP, b"key-h", b"value-h", "c1")
         .unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1965,7 +1965,7 @@ fn a_pull_of_slots_already_held_is_one_listing() {
     )
     .expect("publish");
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -1974,7 +1974,7 @@ fn a_pull_of_slots_already_held_is_one_listing() {
     .expect("the first pull");
     calls.set(0);
     let pulled = receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2001,7 +2001,7 @@ fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
         .put(batten_facts::unit_store::STEP, b"key-l", b"value-l", "c1")
         .unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2012,7 +2012,7 @@ fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
     let reader = units_at(case, "reader");
     reader.set_origin("verify", "cut-after-landing");
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2092,7 +2092,7 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
     writer.set_origin("s", "newer");
     writer.put(step, b"key-new", b"value-new", "c2").unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2101,7 +2101,7 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
     )
     .expect("publish");
     let removed = receipts::retain_shared(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         (REMOTE, &one.join(".git")),
         0,
@@ -2115,7 +2115,7 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
     );
     let reader = units_at(case, "reader");
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2155,7 +2155,7 @@ fn a_claim_crosses_as_its_record_alone() {
     batten::claim::mint(
         (
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &receipts_one,
         ),
         "work",
@@ -2177,7 +2177,7 @@ fn a_claim_crosses_as_its_record_alone() {
         "mint put the claim record in A's store"
     );
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2189,7 +2189,7 @@ fn a_claim_crosses_as_its_record_alone() {
     let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
         .expect("B's store");
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2207,7 +2207,7 @@ fn a_claim_crosses_as_its_record_alone() {
     assert_eq!(
         batten::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &two.join(".git").join("batten-receipts"),
             "work"
         )
@@ -2241,7 +2241,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     batten::claim::mint(
         (
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &receipts_one,
         ),
         "work",
@@ -2256,7 +2256,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
         let writer = batten_facts::unit_store::open(&batten::record::units_path(from).unwrap())
             .expect("writer's store");
         receipts::publish_rows(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &forge,
             REMOTE,
             &from.join(".git"),
@@ -2268,7 +2268,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
         let reader = batten_facts::unit_store::open(&batten::record::units_path(to).unwrap())
             .expect("reader's store");
         receipts::pull_rows(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &forge,
             REMOTE,
             &to.join(".git"),
@@ -2280,7 +2280,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     assert_eq!(
         batten::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &receipts_two,
             "work"
         )
@@ -2291,7 +2291,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
 
     batten::claim::release(
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &receipts_one,
         "work",
     )
@@ -2299,7 +2299,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     assert_eq!(
         batten::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &receipts_one,
             "work"
         ),
@@ -2310,7 +2310,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     assert_eq!(
         batten::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &receipts_two,
             "work"
         ),
@@ -2323,7 +2323,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     assert_eq!(
         batten::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &receipts_two,
             "work"
         ),
@@ -2361,7 +2361,7 @@ pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
         .unwrap();
     writer.put(step, b"key-no", b"refused-value", "c1").unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2372,7 +2372,7 @@ pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
     let unpushed = writer.unexported(step).unwrap().len();
     let reader = units_at(case, "reader");
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2414,7 +2414,7 @@ pub(crate) fn pulled_into_clones(
     writer.put(step, b"key-a", b"value-a", "c1").unwrap();
     writer.put(step, b"key-b", b"value-b", "c1").unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &source.join(".git"),
@@ -2436,7 +2436,7 @@ pub(crate) fn pulled_into_clones(
             let before = objects_in(&clone);
             let reader = units_at(case, &format!("reader-{index}"));
             receipts::pull_rows(
-                &batten::loader::config::ParseCache::off(),
+                &batten::run_cache::ParseCache::off(),
                 &forge,
                 REMOTE,
                 &clone.join(".git"),
@@ -2502,7 +2502,7 @@ pub(crate) fn store_answers(
         .all(|key| writer.get(step, key).unwrap().is_some());
     let unexported = writer.unexported(step).unwrap().len();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2512,7 +2512,7 @@ pub(crate) fn store_answers(
     .expect("publish");
     let reader = open(&two);
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2586,7 +2586,7 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
         units.put(step, key.as_bytes(), b"pass", "c1").unwrap();
     }
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2598,7 +2598,7 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
     *tally.lock().unwrap() = Some(ChangePublished::default());
     units.put(step, b"unit-0-changed", b"pass", "c2").unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2668,7 +2668,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         writer.put(step, key.as_bytes(), b"pass", "c1").unwrap();
     }
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &one.join(".git"),
@@ -2679,7 +2679,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
     let two = second_clone(case, &one);
     let reader = open(&two);
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2694,7 +2694,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         .count();
     *read.lock().unwrap() = Some(0);
     receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2703,7 +2703,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
     .expect("the lap's pull");
     reader.put(step, b"unit-0", b"pass", "c2").unwrap();
     receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &two.join(".git"),
@@ -2738,7 +2738,7 @@ pub(crate) fn published_unanswered(case: &str, dir: &Path) {
     let path = batten::record::units_path(dir).unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
     let _ = receipts::publish_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &batten::rest::Fixture::live().with_answering(answering),
         REMOTE,
         &dir.join(".git"),
@@ -2816,7 +2816,7 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
         let first = units_at(case, "first");
         first.put(step, b"key-first", b"value-first", "c0").unwrap();
         receipts::publish_rows(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &forge,
             REMOTE,
             &git,
@@ -2835,7 +2835,7 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
         let key = format!("key-{n}");
         units.put(step, key.as_bytes(), b"value", "c1").unwrap();
         receipts::publish_rows(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &forge,
             REMOTE,
             &git,
@@ -2850,7 +2850,7 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
     let forge = serve_counted(bare, pushes.clone());
     let reader = units_at(case, "reader");
     let readable = receipts::pull_rows(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &forge,
         REMOTE,
         &git,

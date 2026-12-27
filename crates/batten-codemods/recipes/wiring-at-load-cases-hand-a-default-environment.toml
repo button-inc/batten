@@ -12,14 +12,14 @@ steps = [
 before = """
 fn expire(&self, envelope: &Envelope) {
     let note = "batten::expire_wiring_record_at(&Disk, &envelope, &self.repo)";
-    batten::expire_wiring_record_at(&batten::fsio::files::Disk, &envelope, &self.repo);
+    batten::expire_wiring_record_at(&batten::fsio::disk::Disk, &envelope, &self.repo);
     other::expire_wiring_record_at(&envelope);
 }
 """
 after = """
 fn expire(&self, envelope: &Envelope) {
     let note = "batten::expire_wiring_record_at(&Disk, &envelope, &self.repo)";
-    batten::expire_wiring_record_at(&batten_ambient::host::HostEnv::default(), &batten::fsio::files::Disk, &envelope, &self.repo);
+    batten::expire_wiring_record_at(&batten_ambient::host::HostEnv::default(), &batten::fsio::disk::Disk, &envelope, &self.repo);
     other::expire_wiring_record_at(&envelope);
 }
 """

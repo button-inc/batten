@@ -14,7 +14,7 @@ steps = [
     "provision::cache_root",
     "provision::binary_path",
     "crate::provision::binary_path",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -29,7 +29,7 @@ fn site(cache: &ParseCache, repo: &Path) -> Result<PathBuf> {
 }
 """
 after = """
-pub fn binary_path(cache: &crate::config::ParseCache, repo_root: &Path, entry: &Provision) -> Result<PathBuf> {
+pub fn binary_path(cache: &crate::run_cache::ParseCache, repo_root: &Path, entry: &Provision) -> Result<PathBuf> {
     let note = "cache_root(repo_root)";
     Ok(cached_binary(&entry_dir(&cache_root(cache, repo_root)?, entry), entry))
 }

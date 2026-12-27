@@ -65,7 +65,7 @@ steps = [
     "a_user_surface_that_is_the_committed_one_is_skipped",
     "a_foreign_merged_hook_is_removed_or_reported",
     "a_repository_beside_the_home_does_not_hide_the_user_surface",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
     "crate::scratch::scratch",
     "scratch",
@@ -115,7 +115,7 @@ steps = [
     "a_foreign_merged_hook_is_removed_or_reported",
     "a_repository_beside_the_home_does_not_hide_the_user_surface",
   ] },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "files", within = [
     "the_window_line_closes_the_divergence_record",
     "an_unanswered_landing_bot_count_is_unreadable",
     "a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line",
@@ -274,16 +274,16 @@ use std::path::Path;
 fn a_live_task_is_running() {
     use crate::x::Y as _;
     let dir = crate::scratch::scratch("live");
-    let s = "crate::fsio::files::Disk";
+    let s = "crate::fsio::disk::Disk";
     std::fs::create_dir_all(dir.join("t")).unwrap();
     std::fs::write(dir.join("t/pid"), "1").unwrap();
-    assert!(running(&crate::fsio::files::Disk, &dir));
+    assert!(running(&crate::fsio::disk::Disk, &dir));
 }
 #[test]
 fn a_task_is_reaped_by_its_pid() {
     let dir = crate::scratch::scratch("reap");
     std::fs::write(dir.join("pid"), "1").unwrap();
-    assert!(running(&crate::fsio::files::Disk, &dir));
+    assert!(running(&crate::fsio::disk::Disk, &dir));
 }
 """, after = """
 use crate::fsio::files::FilesAt as _;
@@ -292,9 +292,9 @@ use std::path::Path;
 #[test]
 fn a_live_task_is_running() {
     use crate::x::Y as _;
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let dir = files.scratch("live");
-    let s = "crate::fsio::files::Disk";
+    let s = "crate::fsio::disk::Disk";
     files.create_dir_all_at(dir.join("t")).unwrap();
     files.replace_at(dir.join("t/pid"), "1").unwrap();
     assert!(running(&files, &dir));
@@ -303,7 +303,7 @@ fn a_live_task_is_running() {
 fn a_task_is_reaped_by_its_pid() {
     let dir = crate::scratch::scratch("reap");
     std::fs::write(dir.join("pid"), "1").unwrap();
-    assert!(running(&crate::fsio::files::Disk, &dir));
+    assert!(running(&crate::fsio::disk::Disk, &dir));
 }
 """ },
 ]

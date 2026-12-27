@@ -428,6 +428,38 @@
           ]
         },
         {
+          "description": "Every expression written `from`, whitespace aside, becomes `to` (schema\n1.24): a private field's reads respelled as the method answering them.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The expression replaced, as written.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "respell-expression"
+            },
+            "to": {
+              "description": "What it becomes.",
+              "type": "string"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
           "description": "Each field access `<receiver>.<field>`, for a field in `fields`, reads\nthrough `via` (schema 1.22): a struct's fields moved into one held\nvalue, every read respelled.",
           "type": "object",
           "properties": {

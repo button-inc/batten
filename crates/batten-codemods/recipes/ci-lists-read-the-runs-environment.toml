@@ -20,7 +20,7 @@ fn listed(flags: &[String], variable: &str) -> Vec<String> {
     batten_ambient::host::var(variable).into_iter().collect()
 }
 
-pub fn run_nonverdict(cache: &crate::config::ParseCache, required: &[String]) -> Vec<String> {
+pub fn run_nonverdict(cache: &crate::run_cache::ParseCache, required: &[String]) -> Vec<String> {
     let roster = listed(required, "CI_REQUIRED_CHECKS");
     let other = shape::listed(required, "CI_REQUIRED_CHECKS");
     let kept = batten_ambient::host::var("HOME");
@@ -33,7 +33,7 @@ fn listed(env: &batten_ambient::host::HostEnv, flags: &[String], variable: &str)
     env.var(variable).into_iter().collect()
 }
 
-pub fn run_nonverdict(cache: &crate::config::ParseCache, required: &[String]) -> Vec<String> {
+pub fn run_nonverdict(cache: &crate::run_cache::ParseCache, required: &[String]) -> Vec<String> {
     let roster = listed(&cache.env(), required, "CI_REQUIRED_CHECKS");
     let other = shape::listed(required, "CI_REQUIRED_CHECKS");
     let kept = batten_ambient::host::var("HOME");

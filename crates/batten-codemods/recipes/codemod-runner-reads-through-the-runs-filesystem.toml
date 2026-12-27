@@ -5,5 +5,5 @@ roots = ["crates/batten/src/codemod_recipe.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "run",
-  ], param = "files_seam: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files_seam: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]

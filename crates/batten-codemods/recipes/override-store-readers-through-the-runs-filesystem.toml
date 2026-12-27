@@ -12,7 +12,7 @@ steps = [
     "admission::holds_any",
     "admission::admitted",
     "admission::admitted_path",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "admission::load",
     "admission::issued_at",
@@ -34,13 +34,13 @@ steps = [
 ]
 fixtures = [
   { before = """
-fn run_override_spend(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn run_override_spend(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let s = "admission::consume(root, a, e)";
     admission::consume(root, admission, &expected)?;
     Ok(())
 }
 """, after = """
-fn run_override_spend(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn run_override_spend(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let s = "admission::consume(root, a, e)";
     admission::consume(cache.files(), root, admission, &expected)?;
     Ok(())

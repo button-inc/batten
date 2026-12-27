@@ -70,7 +70,7 @@ steps = [
     "crate::capture::calls",
     "crate::capture::find",
     "crate::capture::find_any_tool",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]

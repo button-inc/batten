@@ -395,7 +395,11 @@ pub enum Outcome {
 /// a worktree that cannot be created — and each is an error rather than an empty
 /// measurement. A gate that answers "regression" because its own setup broke is
 /// worse than one that says it could not look.
-pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) -> Result<Outcome> {
+pub fn pair(
+    cache: &crate::run_cache::ParseCache,
+    repo: &Path,
+    options: Options,
+) -> Result<Outcome> {
     // ABSOLUTE FROM HERE DOWN, and it is a correctness requirement rather than
     // hygiene: every arm is invoked from the pinned fixture directory, so a
     // relative root makes each binary path resolve against the fixture and not
@@ -468,7 +472,11 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
 /// spawned argv, because that is the surface a merged-ness answer would hide in.
 /// Selecting which commit to build is range selection, which `git::merge_base`
 /// documents and which the library call keeps structural.
-fn base_commit(cache: &crate::config::ParseCache, repo: &Path, base_ref: &str) -> Result<String> {
+fn base_commit(
+    cache: &crate::run_cache::ParseCache,
+    repo: &Path,
+    base_ref: &str,
+) -> Result<String> {
     let found = crate::git::merge_base(&cache.env(), repo, base_ref)?;
     found.ok_or_else(|| {
         anyhow::anyhow!(
@@ -485,7 +493,7 @@ fn base_commit(cache: &crate::config::ParseCache, repo: &Path, base_ref: &str) -
 /// `base..HEAD`, so an uncommitted change could move the measured cost while the
 /// skip looked only at what was committed.
 fn changed_between(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     base: &str,
 ) -> Result<BTreeSet<String>> {
@@ -504,7 +512,7 @@ fn changed_between(
 
 /// The declared trunk, or the could-not-look naming why there is none.
 fn trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     verb: &str,
 ) -> Result<crate::worktree::Trunk> {
@@ -512,12 +520,12 @@ fn trunk(
         .ok_or_else(|| UsageError::raise(format!("{verb}: {}", crate::worktree::NO_TRUNK)))
 }
 
-fn env_or(cache: &crate::config::ParseCache, var: &str, fallback: &str) -> String {
+fn env_or(cache: &crate::run_cache::ParseCache, var: &str, fallback: &str) -> String {
     cache.env().var(var).unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Whether a program resolves on PATH.
-fn which(cache: &crate::config::ParseCache, program: &str) -> Option<PathBuf> {
+fn which(cache: &crate::run_cache::ParseCache, program: &str) -> Option<PathBuf> {
     let path = cache.env().var("PATH").map(std::ffi::OsString::from)?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
@@ -545,7 +553,7 @@ enum Tool {
 /// inherits. The instruction counter's own output is discarded: the measured
 /// binary's stdout would otherwise land in `perf pair`'s record stream.
 fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     tool: Tool,
     args: &[String],
@@ -585,7 +593,7 @@ fn run(
 /// deleted at the start of the next; the keyed base build below is a fact about a
 /// COMMIT and outlives every run that reads it.
 #[must_use]
-pub fn perf_dir(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+pub fn perf_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> PathBuf {
     repo.join(env_or(cache, OUT_DIR_VAR, DEFAULT_OUT_DIR))
 }
 
@@ -764,7 +772,11 @@ pub fn crate_key(crates: &str, manifest: &str, lock: &str) -> String {
 /// # Errors
 ///
 /// A repository that cannot be opened.
-pub fn base_key(cache: &crate::config::ParseCache, repo: &Path, base_sha: &str) -> Result<String> {
+pub fn base_key(
+    cache: &crate::run_cache::ParseCache,
+    repo: &Path,
+    base_sha: &str,
+) -> Result<String> {
     let id = |path: &str| -> Result<String> {
         Ok(
             crate::git::resolve_ref(&cache.env(), repo, &format!("{base_sha}:{path}"))?
@@ -798,7 +810,7 @@ pub fn base_key(cache: &crate::config::ParseCache, repo: &Path, base_sha: &str) 
 ///
 /// A repository that cannot be opened, or a manifest at `rev` that is not TOML.
 pub fn binary_source_key(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     rev: &str,
 ) -> Result<String> {
@@ -840,7 +852,7 @@ pub fn binary_source_key(
 /// does not resolve: the closure is then UNKNOWN, and the caller's `.ok()`
 /// reads unknown as "differs", which keeps the wrong-binary guard armed.
 fn binary_crates(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     rev: &str,
 ) -> Result<BTreeSet<String>> {
@@ -1083,7 +1095,7 @@ fn build_args(profile: &str, dir: &Path) -> Vec<String> {
 
 /// The out directory this run owns, emptied first so a previous run's records
 /// can never be read as this one's.
-fn out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
+fn out_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<PathBuf> {
     let dir = perf_dir(cache, repo).join("pair");
     if dir.exists() {
         std::fs::remove_dir_all(&dir)
@@ -1111,7 +1123,7 @@ fn out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
 /// Returns whether it dropped the other arm's `batten` units first, which is
 /// what lets [`arms_suspect`] tell a clean head from an inherited one.
 fn build(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     target_dir: Option<&Path>,
     what: &str,
@@ -1525,7 +1537,7 @@ struct CountedArm<'a> {
 ///
 /// The counter cannot be run, or the counted program is not the arm's binary.
 fn count(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     out: &Path,
     arm: &CountedArm<'_>,
@@ -1606,7 +1618,7 @@ fn counts_the_binary(cmd: &str, invocation: &Invocation) -> bool {
 ///
 /// HEAD's or the base's key cannot be read, or the binary cannot be filed.
 pub fn keep_head_as_base(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     base_sha: &str,
     head_bin: &Path,
@@ -1631,7 +1643,7 @@ pub fn keep_head_as_base(
 
 /// Take the measurement.
 fn measure(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     repo: &Path,
     options: Options,
@@ -1869,7 +1881,7 @@ const COMMIT_WORST: &str = "crates/batten/src/lib.rs";
 /// # Errors
 ///
 /// A checkout whose index cannot be read, or that tracks no such file.
-fn commit_toml(cache: &crate::config::ParseCache, repo: &Path) -> Result<String> {
+fn commit_toml(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<String> {
     let mut best: Option<(u64, String)> = None;
     for path in crate::git::tracked_paths(&cache.env(), repo)? {
         let own = path.starts_with("batten.") || path == "Cargo.toml";
@@ -1918,7 +1930,7 @@ const COMMIT_EMAIL: &str = "perf@example.invalid";
 /// commit nobody makes. In-process, as `git clone --shared` (objects borrowed
 /// through alternates), because this module spawns no `git`.
 fn stage_commit(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     out: &Path,
     toml: &str,
@@ -2047,7 +2059,7 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
 /// The data directory mise reads its installs from before [`bench`] relocates
 /// the data home: `MISE_DATA_DIR`, else the XDG (or Windows) data home's
 /// `mise`, else `~/.local/share/mise`.
-fn mise_data_dir(cache: &crate::config::ParseCache) -> Option<String> {
+fn mise_data_dir(cache: &crate::run_cache::ParseCache) -> Option<String> {
     if let Some(dir) = cache
         .env()
         .var("MISE_DATA_DIR")
@@ -2092,7 +2104,7 @@ fn command_line(argv: &[String]) -> String {
 }
 
 /// The release binary [`invocation`] measures, built at `repo`'s head.
-fn release_head(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
+fn release_head(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<PathBuf> {
     // WHY A RELEASE BUILD: the published figure is about the binary users
     // install. A debug build's startup is dominated by unoptimised code and is
     // not the number being defended, so measuring one would publish a claim
@@ -2148,7 +2160,7 @@ fn release_head(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBu
 /// arm that will not run. **A failed arm writes no records at all** — a number
 /// computed from a broken run is a misleading measurement rather than a missing
 /// one.
-pub fn invocation(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<Record>> {
+pub fn invocation(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Vec<Record>> {
     let repo = &repo
         .canonicalize()
         .with_context(|| format!("perf: could not resolve {}", repo.display()))?;
@@ -2296,7 +2308,7 @@ const RUNNER_VAR: &str = "BENCH_RUNNER";
 /// # Errors
 ///
 /// A checkout whose branch cannot be resolved, or with no trunk to compare it to.
-pub fn on_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<Option<String>> {
+pub fn on_trunk(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Option<String>> {
     // `$BENCH_TRUNK`, else the declared trunk's short name (CLOUD-2188).
     let trunk = match cache.env().var(TRUNK_VAR) {
         Some(named) => named,
@@ -2325,7 +2337,7 @@ pub fn on_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<Option
 ///
 /// Records that are not records, or a note that will not land.
 pub fn record_series(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     records: &str,
 ) -> Result<String> {
@@ -2368,7 +2380,7 @@ pub fn record_series(
 }
 
 fn arms(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     repo: &Path,
     out: &Path,
@@ -2593,7 +2605,7 @@ fn decode_records(bytes: &[u8]) -> Option<Vec<Record>> {
 /// nothing and would publish a binary that had started failing outright as a fast
 /// number rather than a broken one.
 fn hyperfine(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (dir, out): (&Path, &Path),
     id: &'static str,
     input: Option<&Path>,
@@ -2620,7 +2632,7 @@ fn hyperfine(
 /// the same percentile reduction. Arity is the only difference, so arity is the
 /// parameter.
 fn measure_arm(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     out: &Path,
     id: &str,
@@ -2651,7 +2663,7 @@ fn measure_arm(
 /// by its variable), argv run directly (`--shell=none`), the JSON export to
 /// `json`, no progress style, and `input` as every run's stdin when named.
 fn hyperfine_args(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     json: &Path,
     input: Option<&Path>,
 ) -> Vec<String> {
@@ -2674,7 +2686,7 @@ fn hyperfine_args(
 }
 
 fn bench(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (dir, out): (&Path, &Path),
     id: &str,
     input: Option<&Path>,
@@ -3144,7 +3156,7 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
 /// never a pass** — it means the base build failed to measure that path, and
 /// reporting green over a comparison that did not happen is the partial-coverage
 /// false green this repository keeps re-meeting.
-pub fn compare(cache: &crate::config::ParseCache, input: &str) -> Result<Comparison> {
+pub fn compare(cache: &crate::run_cache::ParseCache, input: &str) -> Result<Comparison> {
     let records = parse_pairs(input)?;
     let threshold = threshold_from(cache.env().var(REGRESSION_RATIO_VAR).as_deref());
 
@@ -3242,7 +3254,7 @@ pub enum Gate {
 /// Whatever [`pair`] or [`compare`] could not do. Every one is a property of the
 /// CHECKOUT rather than a verdict about the branch, and the caller maps it to a
 /// could-not-look rather than to a regression.
-pub fn gate(cache: &crate::config::ParseCache, repo: &Path, options: Options) -> Result<Gate> {
+pub fn gate(cache: &crate::run_cache::ParseCache, repo: &Path, options: Options) -> Result<Gate> {
     match pair(cache, repo, options)? {
         // A SKIP IS A PASS, NOT AN EMPTY MEASUREMENT. `pair` has already
         // established that the binary cannot have changed, and handing an empty
@@ -3446,7 +3458,7 @@ impl std::fmt::Display for Sweep {
 /// acquisition — a missing instrument, a binary nobody built, a fixture that
 /// would not initialise — and each is an error rather than an empty measurement,
 /// for [`pair`]'s reason.
-pub fn acquire(cache: &crate::config::ParseCache, repo: &Path) -> Result<Sweep> {
+pub fn acquire(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Sweep> {
     // ABSOLUTE FROM HERE DOWN, for `pair`'s measured reason: every arm runs
     // hyperfine with the FIXTURE tree as its working directory, so a relative
     // binary path resolves against the fixture and hyperfine dies before it times
@@ -3614,7 +3626,7 @@ const LOAD_SAMPLES_VAR: &str = "BENCH_LOAD_SAMPLES";
 /// A file that cannot be read or does not parse — properties of the checkout
 /// rather than verdicts about the cost — and a sample count that is zero or
 /// unparseable. Never an empty measurement reported as a reading.
-pub fn config_load(cache: &crate::config::ParseCache, path: &Path) -> Result<Sweep> {
+pub fn config_load(cache: &crate::run_cache::ParseCache, path: &Path) -> Result<Sweep> {
     let samples: usize = env_or(cache, LOAD_SAMPLES_VAR, DEFAULT_LOAD_SAMPLES)
         .parse()
         .with_context(|| format!("perf-config-load: {LOAD_SAMPLES_VAR} is not a count"))?;
@@ -3712,13 +3724,13 @@ fn parse_ns(declared: &str) -> Result<Vec<usize>> {
 }
 
 /// [`parse_ns`] over what the environment declares.
-fn declared_ns(cache: &crate::config::ParseCache) -> Result<Vec<usize>> {
+fn declared_ns(cache: &crate::run_cache::ParseCache) -> Result<Vec<usize>> {
     parse_ns(&env_or(cache, NS_VAR, DEFAULT_NS))
 }
 
 /// The out directory this sweep owns, emptied first so a previous run's fixtures
 /// and JSON can never be read as this one's.
-fn acquire_out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
+fn acquire_out_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<PathBuf> {
     let dir = repo
         .join(env_or(cache, OUT_DIR_VAR, DEFAULT_OUT_DIR))
         .join("acquire");
@@ -3737,7 +3749,7 @@ fn acquire_out_dir(cache: &crate::config::ParseCache, repo: &Path) -> Result<Pat
 /// THE BINARY FIRST, THE INSTRUMENT SECOND: a missing build is this checkout's
 /// own fact and answers the same on every host, where a missing hyperfine is
 /// the host's (the `windows` job installs none).
-fn release_binary(cache: &crate::config::ParseCache, repo: &Path) -> Result<PathBuf> {
+fn release_binary(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<PathBuf> {
     // THE SAME NAMER `invocation` OBEYS (CLOUD-2376), and the last place in the
     // crate that did not. `acquire` does not build — it tells the operator to
     // run `mise run build:release`, and that build honours `CARGO_TARGET_DIR`
@@ -3769,7 +3781,7 @@ fn release_binary(cache: &crate::config::ParseCache, repo: &Path) -> Result<Path
 /// names the checkout's real build, so a case asking "is a missing build
 /// refused" measured the real one and failed every `test:cargo`.
 fn release_binary_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     named: Option<&std::ffi::OsStr>,
     target: Option<&std::ffi::OsStr>,
@@ -3785,7 +3797,7 @@ fn release_binary_in(
 
 /// [`release_binary`] over the path it resolved, so a case can name its own
 /// scratch path rather than whatever `BENCH_BIN` points at.
-fn release_binary_at(cache: &crate::config::ParseCache, binary: PathBuf) -> Result<PathBuf> {
+fn release_binary_at(cache: &crate::run_cache::ParseCache, binary: PathBuf) -> Result<PathBuf> {
     if !binary.is_file() {
         bail!(
             "perf-acquire: {} is missing — run `mise run build:release`. Nothing measured.",
@@ -3878,7 +3890,7 @@ pub fn sweep_fixture(root: &Path, n: usize) -> Result<()> {
 /// path is still perfectly timeable, which is how it would otherwise be published
 /// as a fast number.
 fn measure_one(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     arm: &'static str,
     id: &str,
     tree: &Path,
@@ -4642,7 +4654,7 @@ mod tests {
     /// read as present.
     #[test]
     fn the_sweep_refuses_only_a_missing_build() -> Result<()> {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let repo = crate::scratch::scratch("perf-acquire");
         let refused = release_binary_in(&cache, &repo, None, None)
             .err()
@@ -4845,14 +4857,14 @@ mod tests {
             }
         }
         build(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &base,
             Some(&shared),
             "base",
             PAIR_PROFILE,
         )?;
         assert!(build(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &head,
             Some(&shared),
             "head",
@@ -4861,7 +4873,7 @@ mod tests {
         let binary = shared.join(PAIR_PROFILE_DIR).join("batten");
         let argv = vec![binary.to_string_lossy().into_owned()];
         let printed = crate::exec::piped_argv(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &argv,
             "",
@@ -5045,8 +5057,8 @@ mod tests {
         let nested = root.join("a").join("b");
         std::fs::create_dir_all(&nested).expect("a nested directory");
         let env = batten_ambient::host::HostEnv::default().sealed();
-        let open = crate::config::ParseCache::off().with_host_env(env.clone());
-        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+        let open = crate::run_cache::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::run_cache::ParseCache::off().with_host_env(env.set(
             "GIT_CEILING_DIRECTORIES",
             root.join("a").display().to_string(),
         ));
@@ -5090,7 +5102,8 @@ mod tests {
         let second = commit(&["crates/lib.rs", "Cargo.toml", "README"], "two");
         std::fs::write(repo.join("crates/lib.rs"), "b").expect("write");
         let third = commit(&["crates/lib.rs", "Cargo.toml", "README"], "three");
-        let key = |sha: &str| base_key(&crate::config::ParseCache::off(), &repo, sha).expect("key");
+        let key =
+            |sha: &str| base_key(&crate::run_cache::ParseCache::off(), &repo, sha).expect("key");
         assert_eq!(key(&first), key(&second));
         assert_ne!(key(&second), key(&third));
     }
@@ -5143,11 +5156,11 @@ mod tests {
         std::fs::write(repo.join("crates/batten/src/lib.rs"), "b").expect("write");
         let third = commit(&tree, "three");
         let key = |sha: &str| {
-            binary_source_key(&crate::config::ParseCache::off(), &repo, sha).expect("key")
+            binary_source_key(&crate::run_cache::ParseCache::off(), &repo, sha).expect("key")
         };
         assert_ne!(
-            base_key(&crate::config::ParseCache::off(), &repo, &first).expect("key"),
-            base_key(&crate::config::ParseCache::off(), &repo, &second).expect("key")
+            base_key(&crate::run_cache::ParseCache::off(), &repo, &first).expect("key"),
+            base_key(&crate::run_cache::ParseCache::off(), &repo, &second).expect("key")
         );
         assert_eq!(key(&first), key(&second));
         assert_ne!(key(&second), key(&third));
@@ -5226,7 +5239,7 @@ mod tests {
         write("crates/batten-codemods/src/lib.rs", "c2");
         let dependent = commit(&tree, "dependent crate");
         let key = |sha: &str| {
-            binary_source_key(&crate::config::ParseCache::off(), &repo, sha).expect("key")
+            binary_source_key(&crate::run_cache::ParseCache::off(), &repo, sha).expect("key")
         };
         assert_ne!(key(&first), key(&direct), "a direct dependency's src");
         assert_ne!(
@@ -5255,7 +5268,7 @@ mod tests {
             .collect();
         let missing = commit(&without_fsio, "a closure crate removed");
         assert!(
-            binary_source_key(&crate::config::ParseCache::off(), &repo, &missing).is_err(),
+            binary_source_key(&crate::run_cache::ParseCache::off(), &repo, &missing).is_err(),
             "a crate the closure names but the tree lacks keys as unknown"
         );
     }
@@ -5611,7 +5624,7 @@ mod tests {
     /// answering a constant.
     #[test]
     fn the_environment_and_path_are_read_as_declared() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         assert_eq!(
             env_or(&cache, "BATTEN_PERF_CASE_NEVER_SET", "fallback"),
             "fallback"
@@ -5630,7 +5643,7 @@ mod tests {
     /// path, or either out directory keeping a previous run's bytes.
     #[test]
     fn each_out_directory_is_under_the_checkout_and_starts_empty() -> Result<()> {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let repo = perf_scratch("out-dirs");
         let perf = perf_dir(&cache, &repo);
         assert!(
@@ -5655,7 +5668,7 @@ mod tests {
     /// Fails by: `declared_ns` answering a constant rather than the declaration.
     #[test]
     fn the_declared_sweep_is_the_parsed_declaration() -> Result<()> {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         assert_eq!(
             declared_ns(&cache)?,
             parse_ns(&env_or(&cache, NS_VAR, DEFAULT_NS))?
@@ -5913,7 +5926,7 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &tracked, "base\n")?;
         std::fs::write(repo.join("untracked.toml"), &biggest)?;
         assert_eq!(
-            commit_toml(&crate::config::ParseCache::off(), &repo)?,
+            commit_toml(&crate::run_cache::ParseCache::off(), &repo)?,
             "tools.toml"
         );
         Ok(())
@@ -5933,7 +5946,7 @@ mod tests {
         let tracked = ["a.toml", "b.toml"].map(str::to_owned);
         crate::gitwrite::commit_paths(&repo, &tracked, "base\n")?;
         assert_eq!(
-            commit_toml(&crate::config::ParseCache::off(), &repo)?,
+            commit_toml(&crate::run_cache::ParseCache::off(), &repo)?,
             "a.toml"
         );
         Ok(())
@@ -5949,7 +5962,7 @@ mod tests {
         crate::gitwrite::init_on_main(&repo)?;
         std::fs::write(repo.join("batten.toml"), "version = 1\n")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "base\n")?;
-        let Err(refusal) = commit_toml(&crate::config::ParseCache::off(), &repo) else {
+        let Err(refusal) = commit_toml(&crate::run_cache::ParseCache::off(), &repo) else {
             bail!("a tree with no candidate TOML chose one");
         };
         let refusal = refusal.to_string();
@@ -5984,9 +5997,14 @@ mod tests {
             ],
             "base\n",
         )?;
-        pin_trunk(&crate::config::ParseCache::off(), &repo)?;
+        pin_trunk(&crate::run_cache::ParseCache::off(), &repo)?;
         let out = perf_scratch("commit-out");
-        let commit = stage_commit(&crate::config::ParseCache::off(), &repo, &out, COMMIT_TOML)?;
+        let commit = stage_commit(
+            &crate::run_cache::ParseCache::off(),
+            &repo,
+            &out,
+            COMMIT_TOML,
+        )?;
         assert_eq!(commit, out.join("commit-repo"));
         let staged: Vec<String> =
             crate::git::staged_paths(&batten_ambient::host::HostEnv::default().sealed(), &commit)?
@@ -6038,9 +6056,14 @@ mod tests {
             ],
             "base\n",
         )?;
-        pin_trunk(&crate::config::ParseCache::off(), &repo)?;
+        pin_trunk(&crate::run_cache::ParseCache::off(), &repo)?;
         let out = perf_scratch("commit-unterminated-out");
-        let commit = stage_commit(&crate::config::ParseCache::off(), &repo, &out, COMMIT_TOML)?;
+        let commit = stage_commit(
+            &crate::run_cache::ParseCache::off(),
+            &repo,
+            &out,
+            COMMIT_TOML,
+        )?;
         assert_eq!(
             crate::fsio::stream::source_text(commit.join(COMMIT_TOML))?,
             "[tools]\n# perf: one staged line\n"
@@ -6049,7 +6072,7 @@ mod tests {
     }
 
     /// Point `origin/main` at `repo`'s `HEAD`, as a fetched checkout has it.
-    fn pin_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Result<()> {
+    fn pin_trunk(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<()> {
         let head = crate::git::resolve_ref(&cache.env(), repo, "HEAD")?
             .ok_or_else(|| anyhow::anyhow!("the fixture has a HEAD"))?;
         let at = repo.join(".git").join(TRUNK_REF);
@@ -6071,9 +6094,12 @@ mod tests {
         std::fs::write(repo.join("batten.toml"), "version = 1\n")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "base\n")?;
         let out = perf_scratch("commit-no-trunk-out");
-        let Err(refusal) =
-            stage_commit(&crate::config::ParseCache::off(), &repo, &out, "tools.toml")
-        else {
+        let Err(refusal) = stage_commit(
+            &crate::run_cache::ParseCache::off(),
+            &repo,
+            &out,
+            "tools.toml",
+        ) else {
             bail!("no origin/main, no fixture");
         };
         let refusal = refusal.to_string();
@@ -6113,7 +6139,7 @@ mod tests {
     /// inverted.
     #[test]
     fn a_series_is_recorded_from_the_declared_trunk_only() -> Result<()> {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let repo = perf_scratch("on-trunk");
         crate::gitwrite::init_on_main(&repo)?;
         std::fs::write(
@@ -6121,7 +6147,7 @@ mod tests {
             "version = 1\nmust_land_on = \"origin/main\"\n",
         )?;
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "one")?;
-        assert_eq!(on_trunk(&crate::config::ParseCache::off(), &repo)?, None);
+        assert_eq!(on_trunk(&crate::run_cache::ParseCache::off(), &repo)?, None);
 
         let head =
             crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)?;
@@ -6145,7 +6171,7 @@ mod tests {
             "version = 1\nmust_land_on = \"origin/trunk\"\n",
         )?;
         assert_eq!(
-            on_trunk(&crate::config::ParseCache::off(), &repo)?,
+            on_trunk(&crate::run_cache::ParseCache::off(), &repo)?,
             Some(String::from("main"))
         );
         Ok(())
@@ -6164,7 +6190,7 @@ mod tests {
     /// `compare` passing a head that has none.
     #[test]
     fn a_head_that_crashes_has_no_count_and_the_gate_exits_3() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         // A signal has no exit code: `ExitStatus::code` answers `None`.
         let ok = Some(0);
         let signalled = None;
@@ -6397,7 +6423,7 @@ mod tests {
     /// (CLOUD-2973): `c` at 1.5x regresses beside `b`.
     #[test]
     fn a_comparison_decides_each_path_at_its_boundary() -> Result<()> {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let input = "arm=base path=a p50=10 ir=10000\narm=base path=b p50=20 ir=20000\n\
                      arm=base path=c p50=10 ir=10000\n\
                      arm=base path=e p50=10 ir=10000\narm=base path=f p50=10 ir=10000\n\
@@ -6444,7 +6470,7 @@ mod tests {
         let dir = perf_scratch("config-load");
         let path = dir.join("batten.toml");
         std::fs::write(&path, "version = 1\n")?;
-        let sweep = config_load(&crate::config::ParseCache::off(), &path)?;
+        let sweep = config_load(&crate::run_cache::ParseCache::off(), &path)?;
         let paths: Vec<&str> = sweep.arms.iter().map(|arm| arm.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -6484,8 +6510,11 @@ mod tests {
             "quiet = true\n"
         );
         assert!(two.join(".git").is_dir());
-        let config =
-            crate::config::parse(&crate::config::ParseCache::off(), &authority, "batten.toml")?;
+        let config = crate::config::parse(
+            &crate::run_cache::ParseCache::off(),
+            &authority,
+            "batten.toml",
+        )?;
         assert_eq!(registered_paths(config.rules()), ["policy-acquisition"]);
         Ok(())
     }
@@ -6523,7 +6552,7 @@ mod tests {
 
         let base = point_trunk_at_head()?;
         let own = skipped(pair(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repo,
             Options::default(),
         )?);
@@ -6539,7 +6568,7 @@ mod tests {
         std::fs::write(repo.join("README.md"), "docs")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("README.md")], "docs")?;
         let docs = skipped(pair(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repo,
             Options::default(),
         )?)
@@ -6550,7 +6579,12 @@ mod tests {
         std::fs::write(repo.join("crates/lib.rs"), "fn main() {}")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("crates/lib.rs")], "code")?;
         assert!(
-            pair(&crate::config::ParseCache::off(), &repo, Options::default()).is_err(),
+            pair(
+                &crate::run_cache::ParseCache::off(),
+                &repo,
+                Options::default()
+            )
+            .is_err(),
             "a crate change is measured, and nothing here can be built"
         );
         Ok(())
@@ -6705,7 +6739,7 @@ mod tests {
     /// directory under a data home.
     #[test]
     fn mise_s_data_directory_is_the_one_its_environment_names() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let found = mise_data_dir(&cache);
         match batten_ambient::host::var("MISE_DATA_DIR") {
             Some(dir) => assert_eq!(found, Some(dir)),
@@ -6724,7 +6758,7 @@ mod tests {
     /// directory, and the suite always runs with at least `HOME`.
     #[test]
     fn a_named_data_home_always_yields_mise_s_directory() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let named = ["MISE_DATA_DIR", "XDG_DATA_HOME", "LOCALAPPDATA", "HOME"]
             .into_iter()
             .any(|name| batten_ambient::host::var(name).is_some());

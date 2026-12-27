@@ -14,7 +14,7 @@ steps = [
     "release_head",
     "engine::release_build",
     "crate::engine::release_build",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -32,22 +32,22 @@ pub fn release_build(root: &Path) -> PathBuf {
     release_build_in(root, batten_ambient::host::var("CARGO_TARGET_DIR").as_deref())
 }
 
-pub fn source_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+pub fn source_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     let other = batten_ambient::host::var("KEPT");
     let note = "own_build(root)";
     own_build(root).or_else(|| crate::engine::own_build_in(root, None))
 }
 """
 after = """
-pub fn own_build(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+pub fn own_build(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     existing(release_build(cache, root))
 }
 
-pub fn release_build(cache: &crate::config::ParseCache, root: &Path) -> PathBuf {
+pub fn release_build(cache: &crate::run_cache::ParseCache, root: &Path) -> PathBuf {
     release_build_in(root, cache.env().var("CARGO_TARGET_DIR").as_deref())
 }
 
-pub fn source_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+pub fn source_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     let other = batten_ambient::host::var("KEPT");
     let note = "own_build(root)";
     own_build(cache, root).or_else(|| crate::engine::own_build_in(root, None))

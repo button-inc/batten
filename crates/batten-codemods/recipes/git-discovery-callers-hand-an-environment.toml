@@ -2085,7 +2085,7 @@ fn root_of(dir: &Path) -> PathBuf {
 
 [[fixtures]]
 before = """
-fn admit(cache: &crate::config::ParseCache, dir: &Path) -> bool {
+fn admit(cache: &crate::run_cache::ParseCache, dir: &Path) -> bool {
     let note = "git::common_dir(&batten_ambient::host::current().unwrap_or_default(), dir)";
     crate::git::common_dir(&batten_ambient::host::current().unwrap_or_default(), dir).is_ok()
 }
@@ -2097,7 +2097,7 @@ fn other(dir: &Path) -> bool {
 }
 """
 after = """
-fn admit(cache: &crate::config::ParseCache, dir: &Path) -> bool {
+fn admit(cache: &crate::run_cache::ParseCache, dir: &Path) -> bool {
     let note = "git::common_dir(&batten_ambient::host::current().unwrap_or_default(), dir)";
     crate::git::common_dir(&cache.env(), dir).is_ok()
 }
@@ -2111,18 +2111,18 @@ fn other(dir: &Path) -> bool {
 
 [[fixtures]]
 before = """
-fn run_mutate_cargo(cache: &crate::config::ParseCache, dir: &Path) -> bool {
+fn run_mutate_cargo(cache: &crate::run_cache::ParseCache, dir: &Path) -> bool {
     crate::git::common_dir(&cache.env(), dir).is_ok()
 }
 fn ratchet_rule(dir: &Path) -> bool {
     crate::git::common_dir(&batten_ambient::host::current().unwrap_or_default(), dir).is_ok()
 }
-fn other(cache: &crate::config::ParseCache, dir: &Path) -> bool {
+fn other(cache: &crate::run_cache::ParseCache, dir: &Path) -> bool {
     crate::git::common_dir(&cache.env(), dir).is_ok()
 }
 """
 after = """
-fn run_mutate_cargo(cache: &crate::config::ParseCache, dir: &Path) -> bool {
+fn run_mutate_cargo(cache: &crate::run_cache::ParseCache, dir: &Path) -> bool {
     let env = cache.env();
     crate::git::common_dir(&env, dir).is_ok()
 }
@@ -2130,7 +2130,7 @@ fn ratchet_rule(dir: &Path) -> bool {
     let env = batten_ambient::host::current().unwrap_or_default();
     crate::git::common_dir(&env, dir).is_ok()
 }
-fn other(cache: &crate::config::ParseCache, dir: &Path) -> bool {
+fn other(cache: &crate::run_cache::ParseCache, dir: &Path) -> bool {
     crate::git::common_dir(&cache.env(), dir).is_ok()
 }
 """

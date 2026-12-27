@@ -334,7 +334,7 @@ mod tests {
         // CLOUD-2204: a ghost root is never handed back as the session's
         // authority, so nothing downstream writes under a dead checkout.
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (state, root) = (Path::new("/state"), Path::new("/repo"));
         files.create_dir_all(root).unwrap();
         files
@@ -621,7 +621,7 @@ mod tests {
         use crate::fsio::files::Files as _;
         let scratch = Path::new("/session-authority");
         crate::testing::contain_state(&scratch.join("data"));
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (first, second) = (scratch.join("first"), scratch.join("second"));
         for root in [&first, &second] {
             files.create_dir_all(root).unwrap();
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn a_session_authority_is_recorded_under_the_runs_own_state_root() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (first, second) = (Path::new("/runs/first"), Path::new("/runs/second"));
         for root in [first, second] {
             files.create_dir_all(root).unwrap();

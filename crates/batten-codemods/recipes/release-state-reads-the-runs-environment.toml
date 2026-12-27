@@ -9,7 +9,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "run_pin",
     "crate::release_state::run_pin",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "respell-leading-argument", functions = [
     "crate::git::paths_changed_between",
     "crate::git::resolve_ref",
@@ -43,7 +43,7 @@ fn read_head(here: &Path) -> Option<String> {
     let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), here)";
     crate::git::show(&batten_ambient::host::current().unwrap_or_default(), here).ok()
 }
-fn land_facts(cache: &crate::config::ParseCache, here: &Path) -> Option<String> {
+fn land_facts(cache: &crate::run_cache::ParseCache, here: &Path) -> Option<String> {
     read_head(here)
 }
 """
@@ -52,7 +52,7 @@ fn read_head(env: &batten_ambient::host::HostEnv, here: &Path) -> Option<String>
     let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), here)";
     crate::git::show(env, here).ok()
 }
-fn land_facts(cache: &crate::config::ParseCache, here: &Path) -> Option<String> {
+fn land_facts(cache: &crate::run_cache::ParseCache, here: &Path) -> Option<String> {
     read_head(&cache.env(), here)
 }
 """

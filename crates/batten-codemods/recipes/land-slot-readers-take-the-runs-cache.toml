@@ -36,7 +36,7 @@ steps = [
     "super::pre_replay_head",
     "land::pre_replay_head",
     "crate::land::pre_replay_head",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "respell-leading-argument", functions = [
     "git::append_note",
     "crate::git::append_note",
@@ -320,7 +320,7 @@ fn record_watch(root: &Path) -> Option<String> {
     let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root).ok().flatten()
 }
-fn run_land(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_land(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     record_watch(root)
 }
 fn elsewhere(root: &Path) {
@@ -332,11 +332,11 @@ fn a_branch_is_read() {
 }
 """
 after = """
-fn record_watch(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn record_watch(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::current_branch(&cache.env(), root).ok().flatten()
 }
-fn run_land(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_land(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     record_watch(cache, root)
 }
 fn elsewhere(root: &Path) {
@@ -344,6 +344,6 @@ fn elsewhere(root: &Path) {
 }
 #[test]
 fn a_branch_is_read() {
-    assert!(super::record_watch(&crate::config::ParseCache::off(), Path::new(".")).is_some());
+    assert!(super::record_watch(&crate::run_cache::ParseCache::off(), Path::new(".")).is_some());
 }
 """

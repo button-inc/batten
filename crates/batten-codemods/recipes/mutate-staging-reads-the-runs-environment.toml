@@ -42,7 +42,7 @@ fn suite_env(root: &Path) -> Vec<PathBuf> {
     let note = "crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)";
     vec![crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)]
 }
-fn nextest_env(cache: &crate::config::ParseCache, root: &Path) -> Vec<PathBuf> {
+fn nextest_env(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<PathBuf> {
     suite_env(root)
 }
 fn elsewhere(root: &Path) -> PathBuf {
@@ -54,7 +54,7 @@ fn suite_env(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
     let note = "crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), root)";
     vec![crate::lap_tree::cache_root(env, root)]
 }
-fn nextest_env(cache: &crate::config::ParseCache, root: &Path) -> Vec<PathBuf> {
+fn nextest_env(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<PathBuf> {
     suite_env(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> PathBuf {

@@ -1222,7 +1222,7 @@ pub fn capability(committed: Option<&Contract>, current: Option<&Contract>) -> C
 ///
 /// Propagates an I/O failure creating the directory or writing the record.
 pub fn observe(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     git_dir: &Path,
     session: Option<&str>,
@@ -1975,7 +1975,7 @@ mod tests {
     /// record of this one not answering it.
     #[test]
     fn only_a_record_of_this_predicate_answers() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/repo/.git");
         write_record(&files, git_dir, &record("someone-else/v1"));
         assert_eq!(
@@ -1995,8 +1995,8 @@ mod tests {
     /// filesystem holds.
     #[test]
     fn an_empty_session_observes_nothing_and_a_recorded_one_is_answered_from_its_record() {
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
-        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         let root = Path::new("/repo");
         let git_dir = root.join(".git");
         let mine = record(OBSERVATION_PREDICATE);

@@ -423,7 +423,7 @@ mod tests {
             repo_root: Path::new("/repo"),
             settings: Path::new("/repo/.host/settings.json"),
             wiring: None,
-            files: &crate::fsio::files::Memory::new(),
+            files: &crate::fsio::memory::Memory::new(),
             env: &batten_ambient::host::HostEnv::default(),
         };
         assert_eq!(inputs.settings_label(), ".host/settings.json");
@@ -435,7 +435,7 @@ mod tests {
     #[allow(clippy::expect_used)]
     fn an_arm_is_its_string_rules_and_an_unread_file_is_none() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = Path::new("/repo/.host");
         let settings = dir.join("settings.json");
         files

@@ -64,7 +64,7 @@ fn owner_answered(root: &Path, admission: &str) -> bool {
     let note = "crate::admission::issued_at(root, admission)";
     crate::admission::issued_at(root, admission).is_some()
 }
-fn run_override_spend(cache: &crate::config::ParseCache, root: &Path, admission: &str) -> bool {
+fn run_override_spend(cache: &crate::run_cache::ParseCache, root: &Path, admission: &str) -> bool {
     owner_answered(root, admission) && crate::admission::load(root, admission).is_some()
 }
 fn elsewhere(root: &Path, admission: &str) -> bool {
@@ -76,7 +76,7 @@ fn owner_answered(env: &batten_ambient::host::HostEnv, root: &Path, admission: &
     let note = "crate::admission::issued_at(root, admission)";
     crate::admission::issued_at(env, root, admission).is_some()
 }
-fn run_override_spend(cache: &crate::config::ParseCache, root: &Path, admission: &str) -> bool {
+fn run_override_spend(cache: &crate::run_cache::ParseCache, root: &Path, admission: &str) -> bool {
     owner_answered(&cache.env(), root, admission) && crate::admission::load(&cache.env(), root, admission).is_some()
 }
 fn elsewhere(root: &Path, admission: &str) -> bool {

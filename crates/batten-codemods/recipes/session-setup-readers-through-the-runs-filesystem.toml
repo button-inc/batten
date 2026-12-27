@@ -19,7 +19,7 @@ steps = [
     "annotate_peer_messages",
     "prepare_session_setup",
     "surface_session_setup",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "session_setup::run",
     "session_setup::parent_record",
@@ -42,8 +42,8 @@ steps = [
     "batten::session_setup::record_parent",
   ], from = [
     "files",
-    "&crate::fsio::files::Disk",
-  ], to = "&batten::fsio::files::Disk", within = [
+    "&crate::fsio::disk::Disk",
+  ], to = "&batten::fsio::disk::Disk", within = [
     "record",
   ] },
 ]

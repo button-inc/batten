@@ -9,7 +9,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "run_with",
     "exec::run_with",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -20,18 +20,18 @@ pub fn run_with(command: &str, err: &mut dyn Write) -> Result<u8> {
     let _ = runner.run_with(command);
     run_in_with(cache, command, err)
 }
-fn caller(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+fn caller(cache: &crate::run_cache::ParseCache, err: &mut dyn Write) {
     let _ = exec::run_with("ls", err);
 }
 """
 after = """
-pub fn run_with(cache: &crate::config::ParseCache, command: &str, err: &mut dyn Write) -> Result<u8> {
+pub fn run_with(cache: &crate::run_cache::ParseCache, command: &str, err: &mut dyn Write) -> Result<u8> {
     let note = "run_with(command, err)"; // a decoy in a string
     // run_with(command, err) in a comment
     let _ = runner.run_with(command);
     run_in_with(cache, command, err)
 }
-fn caller(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+fn caller(cache: &crate::run_cache::ParseCache, err: &mut dyn Write) {
     let _ = exec::run_with(cache, "ls", err);
 }
 """

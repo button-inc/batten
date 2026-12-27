@@ -5,10 +5,10 @@ roots = ["crates/batten/src/epoch.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "admission_entries",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "add-leading-argument", functions = [
     "read_tracked",
     "module_digest",
     "state_dir",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
 ]

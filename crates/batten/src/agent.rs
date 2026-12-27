@@ -288,7 +288,7 @@ mod tests {
     fn configured_follows_the_authority_not_the_resolution() {
         let absent = crate::scratch::scratch("agent-configured-absent");
         let resolved = crate::resolve::resolve(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &absent,
             &crate::resolve::Overrides::default(),
         )
@@ -303,7 +303,7 @@ mod tests {
         )
         .unwrap();
         let resolved = crate::resolve::resolve(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &present,
             &crate::resolve::Overrides::default(),
         )

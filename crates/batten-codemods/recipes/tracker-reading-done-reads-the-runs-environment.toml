@@ -31,7 +31,7 @@ fn done(root: &Path) -> Option<String> {
     let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn reading(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn reading(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     done(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -43,7 +43,7 @@ fn done(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
     let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::resolve_ref(env, root).ok()
 }
-fn reading(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn reading(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     done(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

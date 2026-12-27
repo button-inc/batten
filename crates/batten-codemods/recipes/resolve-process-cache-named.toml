@@ -23,7 +23,7 @@ steps = [
     "crate::resolve::resolve",
     "crate::resolve::committed",
     "crate::resolve::committed_here",
-  ], from = ["cache"], to = "crate::config::ParseCache::process()", within = [
+  ], from = ["cache"], to = "crate::run_cache::ParseCache::process()", within = [
     "base_answer",
     "case",
     "committed_trunk",

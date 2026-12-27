@@ -13,5 +13,5 @@ steps = [
     "mint",
     "reading",
     "record",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
 ]

@@ -7,7 +7,7 @@ roots = [
 steps = [
   { primitive = "add-leading-argument", functions = [
     "wiring",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -27,7 +27,7 @@ mod tests {
 }
 """
 after = """
-pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, source: &str) -> Result<u8> {
+pub fn wiring(cache: &crate::run_cache::ParseCache, files: &dyn Files, source: &str) -> Result<u8> {
     let note = "wiring(files, source)"; // a decoy in a string
     // wiring(files, source) in a comment
     let _ = hook.wiring();
@@ -37,7 +37,7 @@ pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, source: &str
 mod tests {
     #[test]
     fn a_case() {
-        let _ = wiring(&crate::config::ParseCache::off(), &files, "srv");
+        let _ = wiring(&crate::run_cache::ParseCache::off(), &files, "srv");
     }
 }
 """

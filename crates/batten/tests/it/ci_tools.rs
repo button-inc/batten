@@ -157,13 +157,13 @@ struct Checked {
 
 fn check(dir: &Path) -> Checked {
     let resolved = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         dir,
         &batten::loader::resolve::Overrides::default(),
     )
     .expect("the fixture's config resolves");
     let scan = batten::rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &resolved.rules,
         &[],
         crate::policy_rows::vocabulary(&resolved),

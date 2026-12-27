@@ -1818,7 +1818,7 @@ pub const SPAWNING_VERB: &str = "batten enforce";
 /// processes, naming [`SPAWNING_VERB`] as the verb that runs it, and for a
 /// malformed rule. An I/O failure propagates as an internal error (→ exit `3`).
 pub fn run_static(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     // The declared pattern table (CLOUD-885), riding beside `provisions` for the
@@ -1862,7 +1862,7 @@ pub fn run_static(
 /// As [`run_static`]: a config fault at load, or a declared row this surface
 /// cannot honestly run.
 pub fn run_static_over(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -1886,7 +1886,7 @@ pub fn run_static_over(
 ///
 /// As [`run_all`]: a config fault at load, or a rule whose command fails to run.
 pub fn run_all_over(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2036,7 +2036,7 @@ enum RunKind {
 }
 
 fn run_over(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2051,7 +2051,7 @@ fn run_over(
 }
 
 fn run_static_inner(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     _provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2097,7 +2097,12 @@ fn run_static_inner(
         }
     }
     let bundles = crate::policy::load(
-        (&cache.env(), cache.census(), cache.stores(), cache.files()),
+        (
+            &cache.env(),
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            cache.stores(),
+            cache.files(),
+        ),
         root,
         rules,
         vocabulary,
@@ -2159,7 +2164,7 @@ fn run_static_inner(
 /// As [`run`]: a [`UsageError`] (→ exit `1`) for a malformed rule, and an I/O
 /// failure while walking the tree as an internal error (→ exit `3`).
 pub fn run_recorded(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2183,7 +2188,12 @@ pub fn run_recorded(
         .partition(|rule| !rule.kind.carries_ambient_authority());
     let evaluable: Vec<Rule> = evaluable.into_iter().cloned().collect();
     let bundles = crate::policy::load(
-        (&cache.env(), cache.census(), cache.stores(), cache.files()),
+        (
+            &cache.env(),
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            cache.stores(),
+            cache.files(),
+        ),
         root,
         &evaluable,
         vocabulary,
@@ -2237,7 +2247,7 @@ pub fn run_recorded(
 /// `1`): a config naming a capability the binary lacks is the config-or-usage
 /// class (§7), never a policy verdict about the repository.
 pub fn run_all(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2267,7 +2277,7 @@ pub fn run_all(
 }
 
 fn run_all_inner(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     vocabulary: crate::policy::Vocabulary<'_>,
@@ -2302,7 +2312,12 @@ fn run_all_inner(
         }
     }
     let bundles = crate::policy::load(
-        (&cache.env(), cache.census(), cache.stores(), cache.files()),
+        (
+            &cache.env(),
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            cache.stores(),
+            cache.files(),
+        ),
         root,
         rules,
         vocabulary,
@@ -2437,7 +2452,7 @@ fn workers_for(surface: crate::facts::Surface) -> usize {
 /// `glob`). An I/O failure while walking the tree propagates as an internal
 /// error (→ exit `3`).
 fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     provisions: &[crate::config_model::Provision],
     root: &Path,
@@ -2484,7 +2499,7 @@ fn run(
     // That is the entire point: the shell layer this replaces re-derives because
     // a producer's value cannot cross the boundary, so it pays the extraction
     // per consumer. Here the producer pays once and every reader reads.
-    let census = cache.rule_census();
+    let census = cache.memo::<crate::rules::RuleCensus>();
     let derived = resolve_derived(&cache.env(), census, stores, fs, rules, root, &files);
     // Resolved ONCE for the whole run, beside the two above and for the same
     // reason (CLOUD-850), and measured onto its own census row. Extracted rather
@@ -2543,7 +2558,7 @@ fn run(
     // resource is two numbers that can disagree.
     let external = external_facts(
         cache,
-        cache.rule_census(),
+        cache.memo::<crate::rules::RuleCensus>(),
         cache.stores(),
         cache.files(),
         rules,
@@ -2836,7 +2851,11 @@ fn evaluate_rules(
     for (rule, done) in due.iter().zip(evaluated) {
         scan.findings.extend(done.findings);
         scan.classes.extend(done.classes);
-        inputs.cache.rule_census().costs_lock().push(done.cost);
+        inputs
+            .cache
+            .memo::<crate::rules::RuleCensus>()
+            .costs_lock()
+            .push(done.cost);
         match done.outcome {
             Isolated::Evaluated => {}
             Isolated::NotEvaluated(why) => {
@@ -2883,7 +2902,7 @@ fn evaluate_due(
 ) -> Vec<Evaluated> {
     let one = |rule: &Rule| {
         let started = inputs.cache.clock().mark();
-        let reads = Reads::counting(inputs.cache.rule_census());
+        let reads = Reads::counting(inputs.cache.memo::<crate::rules::RuleCensus>());
         let mut findings = Vec::new();
         let mut classes = BTreeMap::new();
         let outcome = isolate(|| {
@@ -3100,7 +3119,7 @@ struct RunInputs<'a> {
     stores: &'a dyn batten_facts::unit_store::Stores,
     /// The run's parse cache, whose pin memo a command or scanner spawn
     /// repairs through (AU30).
-    cache: &'a crate::config::ParseCache,
+    cache: &'a crate::run_cache::ParseCache,
     /// The file set a rule is SELECTED against, which is `files` narrowed by the
     /// caller's declared change-set (CLOUD-519), and `files` itself when no flag
     /// narrowed it.
@@ -3233,14 +3252,14 @@ impl<'a> RunTables<'a> {
     /// run's filesystem and its unit stores, both read off its parse cache.
     fn new(
         vocabulary: crate::policy::Vocabulary<'a>,
-        (cache, root): (&'a crate::config::ParseCache, &'a Path),
+        (cache, root): (&'a crate::run_cache::ParseCache, &'a Path),
         files: &'a [String],
         spill_bound: u64,
     ) -> anyhow::Result<Self> {
         let (stores, fs) = (cache.stores(), cache.files());
         let patterns = crate::pattern::compiled(vocabulary.patterns);
         let traversals = walk_traversals(
-            (&cache.env(), cache.rule_census()),
+            (&cache.env(), cache.memo::<crate::rules::RuleCensus>()),
             stores,
             fs,
             vocabulary,
@@ -3584,7 +3603,7 @@ pub(crate) enum Acquired {
 }
 
 /// What one run's rules acquired and cost (CLOUD-850, CLOUD-1217): the run's,
-/// on its parse cache ([`crate::config::ParseCache::rule_census`]), never the
+/// on its parse cache ([`crate::run_cache::ParseCache::memo`]), never the
 /// process's (CLOUD-2904 AU30), so two runs in one process each read only
 /// their own.
 ///
@@ -4922,7 +4941,7 @@ fn project_uses(
 /// the read budget, the counter and the error mapping the document family
 /// already has.
 fn external_facts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     census: &RuleCensus,
     stores: &dyn batten_facts::unit_store::Stores,
     fs: &dyn crate::fsio::files::Files,
@@ -5470,7 +5489,7 @@ fn minted_facts(
 /// store was read and answered nothing"), which is exactly what a board gate must
 /// not infer from a store nobody filled.
 fn captured_facts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
@@ -5520,7 +5539,7 @@ fn captured_facts(
 /// today, which is exactly why the distinction has to be right here rather than
 /// in whichever arm happens to render the same.
 fn effect_facts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     root: &Path,
     surface: crate::facts::Surface,
@@ -5543,7 +5562,7 @@ fn effect_facts(
 }
 
 fn symbols_fact(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     root: &Path,
 ) -> crate::facts::Look<crate::symbols::Resolved> {
@@ -5587,7 +5606,7 @@ fn symbols_fact(
 /// through to the bare program, which is what a project with no pin has anyway.
 #[must_use]
 pub fn symbols_launcher(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> crate::symbols::Launcher {
     // THE EAGER DOOR, AND THE LAZY ONE IS REFUSED HERE — measured, having tried
@@ -5614,9 +5633,11 @@ pub fn symbols_launcher(
     // cheap; making every fixture pay two runner spawns is not.
     let read = crate::pinned::cached(&cache.env(), root);
     let pinned = match read {
-        crate::facts::Look::CouldNotLook => {
-            crate::pinned::repaired(&cache.env(), cache.pins_memo(), root)
-        }
+        crate::facts::Look::CouldNotLook => crate::pinned::repaired(
+            &cache.env(),
+            cache.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
+            root,
+        ),
         other => other,
     };
     let installed = matches!(pinned, crate::facts::Look::Is(_))
@@ -5649,7 +5670,7 @@ fn launcher_for(installed: Option<&Path>) -> crate::symbols::Launcher {
 /// `IsNot` when no row declares a review, which is what keeps the cost off every
 /// other consumer — the same gating `symbols_fact` applies one rung down.
 fn review_fact(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rules: &[Rule],
     root: &Path,
 ) -> crate::facts::Look<std::collections::BTreeMap<String, crate::review::Record>> {
@@ -8740,7 +8761,7 @@ pub const MAX_FILES_BYTES: usize = 16_384;
 /// that position, batched under [`MAX_FILES_BYTES`]; otherwise the command runs
 /// once and self-discovers its own inputs (the glob still gated it).
 fn command_rule(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rule: &Rule,
     root: &Path,
     matched: &[&String],
@@ -8864,7 +8885,7 @@ pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
 /// alone. `None` leaves the caller reporting the original spawn error, the
 /// one-way discipline the shebang fallback keeps.
 pub(crate) fn on_path_verbatim(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     program: &str,
 ) -> Option<std::path::PathBuf> {
     lookup_verbatim(
@@ -8903,7 +8924,7 @@ fn executable_extensions(pathext: Option<&std::ffi::OsStr>) -> Vec<String> {
 /// `markers::scannable` shape the Rust rules prescribe — test the decision, not
 /// a conclusion drawn over a precondition the suite cannot create.
 fn lookup_verbatim(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     program: &str,
     path: &std::ffi::OsStr,
 ) -> Option<std::path::PathBuf> {
@@ -8971,7 +8992,7 @@ pub(crate) fn is_not_an_executable_image(err: &std::io::Error) -> bool {
 /// nothing above it. Every failure is ignored: progress is a signal, never a
 /// verdict.
 pub fn record_progress(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     program: &str,
     args: &[String],
@@ -9059,12 +9080,12 @@ fn quiet_status(
 /// "not an executable image" is a truer account of that path than "not found on
 /// PATH", which is now false.
 pub(crate) fn spawn_resolving<T>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: Option<&Path>,
     program: &str,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    let memo = cache.pins_memo();
+    let memo = cache.memo::<std::sync::Mutex<crate::pinned::Memo>>();
     let toolchain = Toolchain {
         cached: crate::pinned::cached,
         repaired: &|env, root| crate::pinned::repaired(env, memo, root),
@@ -9084,7 +9105,7 @@ pub(crate) fn spawn_resolving<T>(
 /// exist for.
 ///
 /// The two repairs are borrowed closures, so the real ones bind the run's pin
-/// memo ([`crate::config::ParseCache::pins_memo`], AU30).
+/// memo ([`crate::run_cache::ParseCache::memo`], AU30).
 struct Toolchain<'memo> {
     cached: fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
     repaired: &'memo dyn Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
@@ -9113,7 +9134,7 @@ fn pinned_off_path(env: &batten_ambient::host::HostEnv, program: &str) -> std::i
 
 /// [`spawn_resolving`] over the pin `toolchain` answers.
 fn spawn_resolving_pinned<T>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     toolchain: &Toolchain<'_>,
     root: Option<&Path>,
     program: &str,
@@ -9523,7 +9544,7 @@ fn spawn_resolving_on_image<T>(
 /// *config* error (exit `1`), never a silent pass — the failure mode that would
 /// turn a broken gate into a false green.
 fn run_once(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rule: &Rule,
     root: &Path,
     program: &str,
@@ -11115,7 +11136,7 @@ mod tests {
 
     #[test]
     fn a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         // CLOUD-908's grammar has two readers — this ratchet and `replay.sh` — and
@@ -11230,7 +11251,7 @@ mod tests {
             declared_in: "crates/batten/tests/**/*.rs".to_owned(),
         };
         let files = crate_paths();
-        let claimed = claimed_cases(&crate::fsio::files::Disk, root, &conserves, &files);
+        let claimed = claimed_cases(&crate::fsio::disk::Disk, root, &conserves, &files);
 
         for case in RETIRED_CONTRACT_DRIFT_CASES {
             let claims = claimed.claims.get(case).map_or(&[][..], Vec::as_slice);
@@ -11337,7 +11358,7 @@ mod tests {
                 &batten_ambient::host::HostEnv::default(),
                 &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &dir,
                 name,
                 super::want_for(name, super::Wanted::Document),
@@ -12041,18 +12062,18 @@ mod tests {
     /// same store, so nothing the case asserts can come from the disk.
     trait Fixture {
         fn put(&self, dir: &Path, rel: &str, contents: &str);
-        fn cache(&self) -> crate::config::ParseCache;
+        fn cache(&self) -> crate::run_cache::ParseCache;
         fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
         fn run_all(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
     }
 
-    impl Fixture for crate::fsio::files::Memory {
+    impl Fixture for crate::fsio::memory::Memory {
         fn put(&self, dir: &Path, rel: &str, contents: &str) {
             write_in(self, dir, rel, contents);
         }
 
-        fn cache(&self) -> crate::config::ParseCache {
-            crate::config::ParseCache::off().with_files(std::sync::Arc::new(self.clone()))
+        fn cache(&self) -> crate::run_cache::ParseCache {
+            crate::run_cache::ParseCache::off().with_files(std::sync::Arc::new(self.clone()))
         }
 
         fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
@@ -12113,7 +12134,7 @@ mod tests {
         let cache = super::acquire_declared(
             &batten_ambient::host::HostEnv::default().sealed(),
             &super::Reads::default(),
-            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::disk::Disk),
             &[as_lines.clone(), as_calls.clone()],
             &dir,
             &files,
@@ -12297,7 +12318,7 @@ mod tests {
         /// bundle, so nothing resolves a class.
         registry: Registry<'static>,
         /// The case's own parse cache, fresh per harness.
-        cache: crate::config::ParseCache,
+        cache: crate::run_cache::ParseCache,
     }
 
     impl BareFacts {
@@ -12312,7 +12333,7 @@ mod tests {
                 git: crate::git::GitFacts::default(),
                 symbols: crate::facts::Look::IsNot,
                 registry: Registry::fixed(&[]),
-                cache: crate::config::ParseCache::off(),
+                cache: crate::run_cache::ParseCache::off(),
             }
         }
 
@@ -12321,7 +12342,7 @@ mod tests {
                 half: None,
                 provisions: &[],
                 files,
-                fs: &crate::fsio::files::Disk,
+                fs: &crate::fsio::disk::Disk,
                 stores: &batten_facts::unit_store::OnDisk,
                 cache: &self.cache,
                 scoped: files,
@@ -12446,7 +12467,7 @@ mod tests {
     /// suite reading as it did before that half existed.
     fn run_static(rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
         super::run_static(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             rules,
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -12457,7 +12478,7 @@ mod tests {
 
     fn run_all(rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>> {
         super::run_all(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             rules,
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -12492,8 +12513,8 @@ mod tests {
 
     #[test]
     fn an_unset_root_is_a_different_cause_from_an_absent_file() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         // THE CAUSE DISTINCTION (CLOUD-1167), asserted here because it is not
         // observable through the binary: `tree_document`'s causes are the
         // caller's, and `check` reports a skipped rule without them. The
@@ -12562,8 +12583,8 @@ mod tests {
 
     #[test]
     fn an_undeclared_external_row_acquires_nothing() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         // THE ANTI-SCANNER HALF, one level below the compiled-binary tier: a run
         // whose rows declare no `[[rule.external]]` reads no environment variable
         // and opens no file. That guard is what keeps `crate::facts::EXTERNAL`'s
@@ -12944,7 +12965,7 @@ mod tests {
 
     #[test]
     fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The producer side of CLOUD-81's fail-closed law. A rule whose glob
         // matched no file emits exactly what a clean rule emits — nothing — so
         // the findings list alone cannot tell the two apart. `Scan` carries the
@@ -13082,7 +13103,7 @@ mod tests {
 
     #[test]
     fn forbid_reports_pointer_only_findings() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-forbid-hit");
         files.put(&dir, "src/a.rs", "ok line\nTODO here\nanother TODO\n");
         files.put(&dir, "README.md", "TODO in docs is ignored by the glob\n");
@@ -13119,7 +13140,7 @@ mod tests {
 
     #[test]
     fn clean_tree_yields_no_findings() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-forbid-clean");
         files.put(&dir, "src/a.rs", "all clear\n");
         let findings = files
@@ -13130,7 +13151,7 @@ mod tests {
 
     #[test]
     fn results_are_byte_stable_across_runs() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-stable");
         files.put(&dir, "b.rs", "TODO\n");
         files.put(&dir, "a.rs", "TODO\n");
@@ -13146,7 +13167,7 @@ mod tests {
 
     #[test]
     fn git_directory_is_never_inspected() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-skip-git");
         files.put(&dir, ".git/config", "TODO must not be read\n");
         files.put(&dir, "a.rs", "clean\n");
@@ -13158,7 +13179,7 @@ mod tests {
 
     #[test]
     fn non_utf8_file_never_matches() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-binary");
         files
             .replace_at(dir.join("blob.rs"), [0xff_u8, 0xfe, 0x00])
@@ -13294,7 +13315,7 @@ mod tests {
     fn a_declared_precondition_skips_before_the_body_and_names_what_it_wanted() {
         // CLOUD-125 at the loop. The rule's glob matches a file that WOULD fire,
         // so the absence of a finding is the precondition and nothing else.
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = store.scratch("batten-precondition-loop");
         store.put(&root, "lib.rs", "TODO fix\n");
 
@@ -13344,7 +13365,7 @@ mod tests {
         // Byte-stability (§6): which requirement a skip names must be a function
         // of the config, never of the filesystem's ordering or of how many
         // entries happen to be missing.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("batten-precondition-order");
 
         let mut rule = blank("wants-three", RuleKind::Forbid);
@@ -14041,7 +14062,7 @@ mod tests {
 
     #[test]
     fn the_tree_engine_skips_a_mediated_call_rule_without_running_it() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // Routing, from the tree side: a shape row contributes no finding and no
         // error to `check`. It must not be refused either — `check` refusing a
         // rule another surface owns would make every hook-using repo unable to
@@ -14521,7 +14542,7 @@ mod tests {
 
     #[test]
     fn dedup_leaves_span_findings_at_two_lines_alone() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The exclusion the dedup rests on. A `forbid` rule reports a pointer
         // per line, and its identity is not the scope kind — so two matches of
         // the same text are two findings, and collapsing them would delete a
@@ -14627,7 +14648,7 @@ mod tests {
 
     #[test]
     fn empty_glob_is_a_usage_error() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-empty-glob");
         files.put(&dir, "a.rs", "TODO\n");
         let err = files
@@ -14685,7 +14706,7 @@ mod tests {
 
     #[test]
     fn an_allow_rule_is_configured_off() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // `allow` means off: a match is not a finding at all, on both surfaces.
         let dir = files.scratch("rules-allow-off");
         files.put(&dir, "a.rs", "TODO\n");
@@ -14796,7 +14817,7 @@ mod tests {
 
     #[test]
     fn an_allow_rule_is_still_validated() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // "Off" must never double as "unreadable": a malformed rule is a config
         // error even at severity `allow`, so flipping a broken rule on can
         // never be the moment its config first fails to parse.
@@ -14848,7 +14869,7 @@ mod tests {
 
     #[test]
     fn an_approximating_row_cannot_block_through_any_flag() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // CLOUD-331's bound, composed where it can actually be reached.
         //
         // NOT an end-to-end case, and that is a property of the one
@@ -14960,7 +14981,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 ";
 
     fn sets(text: &str) -> Sets {
-        let config = crate::config::parse(&crate::config::ParseCache::off(), text, "test").unwrap();
+        let config =
+            crate::config::parse(&crate::run_cache::ParseCache::off(), text, "test").unwrap();
         Sets::from_config(&config).unwrap()
     }
 
@@ -15068,7 +15090,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         for key in ["protected", "unlanded"] {
             let text = format!("version = 1\n{key} = [\"!src/**\"]\n");
             let config =
-                crate::config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
+                crate::config::parse(&crate::run_cache::ParseCache::off(), &text, "test").unwrap();
             let err = Sets::from_config(&config).unwrap_err();
             assert!(err.downcast_ref::<UsageError>().is_some());
             assert!(
@@ -15081,7 +15103,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_bare_exclude_marker_is_a_usage_error() {
         let config = crate::config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "version = 1\nscope = [\"!\"]\n",
             "test",
         )
@@ -15614,7 +15636,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// The first program the ladder tried for `sh` under `toolchain`, with a
     /// spawn that accepts anything.
-    fn first_attempt_for_sh(cache: &crate::config::ParseCache, toolchain: &Toolchain) -> String {
+    fn first_attempt_for_sh(cache: &crate::run_cache::ParseCache, toolchain: &Toolchain) -> String {
         let mut attempts = Vec::new();
         let _ = spawn_resolving_pinned(
             cache,
@@ -15639,7 +15661,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// route taken through the pin's runner, or firing inside the pin.
     #[test]
     fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let outside_pin = Toolchain {
             cached: pins_sh,
             repaired: &pins_sh,
@@ -15673,7 +15695,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         fn refuses(_: &batten_ambient::host::HostEnv, _: &Path) -> crate::pinned::PinnedFacts {
             panic!("a path-named program read the pin")
         }
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let no_pin = Toolchain {
             cached: refuses,
             repaired: &refuses,
@@ -15704,7 +15726,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Every program `spawn_resolving_pinned` tried, under a spawn that only
     /// the pin's runner would answer, and the refusal it ended with, if any.
     fn attempts_under(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         toolchain: &Toolchain,
     ) -> (Option<String>, Vec<String>) {
         let mut attempts = Vec::new();
@@ -15734,7 +15756,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// program nor the pin, or the repair dropped (the bare name spawned first).
     #[test]
     fn an_unread_pin_is_repaired_and_its_off_path_program_refused() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let (refused, attempts) = attempts_under(
             &cache,
             &Toolchain {
@@ -15761,7 +15783,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// pin), or the runner spawned for the program.
     #[test]
     fn a_pin_only_the_re_ask_finds_refuses_once_the_ladder_fails() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let (refused, attempts) = attempts_under(
             &cache,
             &Toolchain {
@@ -15807,7 +15829,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// own `NotFound` standing.
     #[test]
     fn a_pin_nothing_finds_leaves_not_found_standing() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let (refused, attempts) = attempts_under(
             &cache,
             &Toolchain {
@@ -16766,7 +16788,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let tree = Scope::Tree;
         assert_eq!(
             found(run_static_over(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &rows,
                 &[],
                 crate::policy::Vocabulary::EMPTY,
@@ -16777,7 +16799,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             found(run_all_over(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &rows,
                 &[],
                 crate::policy::Vocabulary::EMPTY,
@@ -16788,7 +16810,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         let recorded = [rows[0].clone(), command("spawns", "**/*.rs", "false")];
         let scan = run_recorded(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &recorded,
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -16816,7 +16838,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         write(&dir, "src/a.rs", "TODO one\n");
         write(&dir, "src/b.rs", "TODO two\n");
         // The run's own census (AU30): exact, whatever else runs beside it.
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         super::run_static(
             &cache,
             &[forbid("no-todo", "**/*.rs", "TODO")],
@@ -16826,7 +16848,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         )
         .expect("runs");
         let costs: Vec<(String, usize, usize)> = cache
-            .rule_census()
+            .memo::<crate::rules::RuleCensus>()
             .costs()
             .into_iter()
             .map(|cost| (cost.rule, cost.files_read, cost.bytes_read))
@@ -16840,7 +16862,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: a constant counter, or reading every failure as absent.
     #[test]
     fn an_acquisition_is_counted_and_a_directory_is_unreadable() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let dir = temp_dir("rules-acquire");
         memory
@@ -16907,7 +16929,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// recording a cost row for an empty acquisition.
     #[test]
     fn only_a_tree_policy_rows_documents_are_acquired_and_costed() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-acquire-declared");
@@ -17156,7 +17178,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         )
         .expect("HEAD resolves")["HEAD"]
             .clone();
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let record = crate::forge::record_path(&git_dir, &head);
         files
             .create_dir_all_at(record.parent().expect("a directory"))
@@ -17204,7 +17226,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 .expect("a git dir");
         let query = tool_query("probe", "validator", "1.0", "a.txt");
         let key = crate::tools::record_key(&query, &crate::tools::digest(b"a\n"));
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let record = crate::tools::record_path(&git_dir, &key);
         files
             .create_dir_all_at(record.parent().expect("a directory"))
@@ -17258,7 +17280,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             tools: vec![tool_query("probe", "validator", "1.0", "a.txt")],
             ..blank("p", RuleKind::Policy)
         };
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let open = batten_ambient::host::HostEnv::default().sealed();
         let fenced = open.clone().set(
             "GIT_CEILING_DIRECTORIES",
@@ -17286,7 +17308,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let git_dir =
             crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
                 .expect("a git dir");
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let store = crate::minted::store_path(&git_dir);
         files.create_dir_all_at(&store).expect("mkdir");
         files
@@ -17299,7 +17321,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         assert_ne!(
             minted_facts(
                 &batten_ambient::host::HostEnv::default().sealed(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &[row()],
                 &dir,
                 Some(1000)
@@ -17582,7 +17604,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// inverted.
     #[test]
     fn a_sink_is_requested_over_the_findings_its_row_owns() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-requested-sinks");
         files.put(&dir, "a.rs", "TODO\nTODO\n");
         files.put(&dir, "c.rs", "TODO\n");
@@ -17646,7 +17668,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_tree_document_is_acquired_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
         // THE TREE IS THE CASE'S OWN, in memory (AU31).
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::PathBuf::from("/rules-acquire-tree");
         files.create_dir_all(&root).expect("mkdir");
         files
@@ -17683,7 +17705,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 &batten_ambient::host::HostEnv::default(),
                 &super::RuleCensus::default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "doc.md",
                 markdown
@@ -17701,7 +17723,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     fn a_blocked_recorder_line_needs_both_halves() {
         use crate::fsio::files::Files as _;
         // THE STORE IS THE CASE'S OWN, in memory (AU31).
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = std::path::PathBuf::from("/rules-recorder-blocked/.git");
         let path = crate::recorder::blocked_path(&git_dir, "feature/x", None);
         files
@@ -17730,7 +17752,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         use crate::fsio::files::Files as _;
         // THE STORE IS THE CASE'S OWN, in memory (AU31): the claim the
         // partition is read from is in it too.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = std::path::PathBuf::from("/rules-recorder-records/.git");
         let receipts = git_dir.join("batten-receipts");
         files.create_dir_all(&receipts).expect("mkdir");
@@ -17771,7 +17793,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// could-not-look arm dropped.
     #[test]
     fn a_projection_answers_only_from_its_own_form() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-declared");
@@ -17850,8 +17872,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: the kind-and-scope conjunction disjoined.
     #[test]
     fn only_a_tree_policy_rows_external_rows_are_acquired() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         let external = vec![crate::facts::Rooted {
             id: String::from("e"),
             root: String::from("BATTEN_RULES_TEST_ROOT_NEVER_SET"),
@@ -17893,7 +17915,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: projecting nothing.
     #[test]
     fn an_external_file_is_projected_or_named_missing() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-project-external");
@@ -18022,7 +18044,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// Fails by: any placeholder map.
     #[test]
     fn a_declared_capture_reduction_is_the_reducers_answer() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let dir = temp_dir("rules-captured-facts");
         let declared = vec![crate::facts::CaptureQuery {
@@ -18037,15 +18059,15 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         let disk = memory;
-        let answer = captured_facts(&crate::config::ParseCache::off(), &disk, &[row], &dir);
+        let answer = captured_facts(&crate::run_cache::ParseCache::off(), &disk, &[row], &dir);
         assert!(answer.is_some(), "the store is addressable here");
         assert_eq!(
             answer,
-            crate::captured::reduce(&crate::config::ParseCache::off(), &disk, &dir, &declared)
+            crate::captured::reduce(&crate::run_cache::ParseCache::off(), &disk, &dir, &declared)
         );
         assert_eq!(
             captured_facts(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &disk,
                 &[blank("p", RuleKind::Policy)],
                 &dir
@@ -18063,7 +18085,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let dir = temp_dir("rules-symbols-undeclared");
         assert!(matches!(
             symbols_fact(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &[blank("p", RuleKind::Policy)],
                 &dir
             ),
@@ -18390,7 +18412,7 @@ violation contains {
         };
         let tree = Scope::Tree;
         let scan = run_static_over(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[row],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -18590,7 +18612,7 @@ violation contains {
     /// evaluate.
     fn ratchet_run(rule: Rule, dir: &Path) -> (Vec<String>, Vec<String>) {
         let scan = super::run_static(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[rule],
             &[],
             crate::policy::Vocabulary::EMPTY,
@@ -19006,7 +19028,7 @@ violation contains {
     /// Fails by: a zero-based line, or any placeholder name set.
     #[test]
     fn claims_and_cases_are_read_with_their_lines_and_names() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("rules-claimed-cases");
         files.put(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
         let conserves = ledger_vocabulary();
@@ -19174,7 +19196,7 @@ violation contains {
         let dir = temp_dir("rules-command-once");
         let mut findings = Vec::new();
         command_rule(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &command("c", "*.none", "false"),
             &dir,
             &[],
@@ -19214,7 +19236,7 @@ violation contains {
     /// Fails by: answering `None`.
     #[test]
     fn a_program_on_path_is_found() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         if cfg!(unix) {
             assert!(
                 on_path_verbatim(&cache, "sh").is_some(),
@@ -19239,7 +19261,7 @@ violation contains {
         let rule = command("c", "*", "x");
         let refused = |program: &str| {
             run_once(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &rule,
                 &dir,
                 program,
@@ -19286,7 +19308,7 @@ violation contains {
     /// Fails by: the not-found guard forced false.
     #[test]
     fn a_vanished_path_is_skipped_by_forbid() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = temp_dir("rules-forbid-vanished");
         let absent = String::from("absent.rs");
         let mut findings = Vec::new();
@@ -19309,7 +19331,7 @@ violation contains {
     fn forbid_reads_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
         // THE TREE IS THE CASE'S OWN, in memory (AU31).
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::PathBuf::from("/rules-forbid-memory");
         files.create_dir_all(&root).expect("mkdir");
         files
@@ -19328,7 +19350,7 @@ violation contains {
         assert_eq!(found.len(), 1, "the forbidden text in memory is found");
         let mut on_disk = Vec::new();
         forbid_in_files(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &forbid("f", "*.rs", "x"),
             &root,
             &[&path],
@@ -19344,7 +19366,7 @@ violation contains {
     /// Fails by: passing every file, or the comparison inverted.
     #[test]
     fn a_document_row_compares_its_node() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-document-in-file");
@@ -19501,7 +19523,7 @@ violation contains {
     /// inverted, or either document arm dropped.
     #[test]
     fn every_citer_shape_gathers_its_tokens() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let dir = reference_fixture("rules-gather-citations");
         let files = vec![
             String::from("bad.json"),
@@ -19588,7 +19610,7 @@ violation contains {
     /// Fails by: any placeholder path list, or either acquisition arm dropped.
     #[test]
     fn a_register_is_built_from_the_paths_it_selects() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-build-register");
@@ -19656,7 +19678,7 @@ violation contains {
     /// first pass that advanced.
     #[test]
     fn derived_values_resolve_through_a_chain() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-resolve-derived");
@@ -19769,7 +19791,7 @@ violation contains {
     /// register lookup inverted, or either document arm dropped.
     #[test]
     fn a_declared_walk_is_answered_per_seed() {
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let temp_dir = |name: &str| memory.scratch(name);
         let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
         let dir = temp_dir("rules-walk-traversals");
@@ -19834,7 +19856,7 @@ violation contains {
     /// Fails by: dropping the edge targets from the registers the walk builds.
     #[test]
     fn an_edge_naming_an_undeclared_register_is_refused() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = temp_dir("rules-walk-undeclared-register");
         let traversals: Vec<crate::traversal::DeclaredTraversal> = vec![
             batten_facts::json::from_value(batten_facts::json::json!({

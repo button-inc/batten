@@ -59,7 +59,7 @@ fn root() -> PathBuf {
 /// The six records per class, rendered through the committed authority.
 fn records() -> Vec<RenderRecord> {
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root().join("batten.toml"),
     )
     .expect("this repository's committed config loads");
@@ -87,7 +87,7 @@ fn arm(
 /// rather than restated: the pointer arm is what a repeat sighting must equal.
 fn compact_line(class: &str, rule: &str) -> String {
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root().join("batten.toml"),
     )
     .expect("the config loads");
@@ -231,7 +231,7 @@ fn the_declared_ceiling_bounds_the_repeat_rather_than_the_sighting() {
     // So the repeat is what is held to the number, and the sighting is only held
     // to being at least as long as it.
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root().join("batten.toml"),
     )
     .expect("the config loads");

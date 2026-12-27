@@ -52,7 +52,7 @@ fn brief(check: &str) -> String {
 #[test]
 fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
     use batten::fsio::files::Files as _;
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let dir = std::path::Path::new("/repo/.git/batten-receipts/dispatch");
     let created = batten_facts::json::json!({ "prompt": brief("cargo nextest run --workspace") });
     let result = format!(r#"{{"session_id":"{SESSION}"}}"#);
@@ -76,7 +76,7 @@ fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
 /// an absent ledger read as admitting.
 #[test]
 fn an_appended_receipt_is_what_the_ledger_admits() {
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let dir = std::path::Path::new("/repo/.git/batten-receipts/dispatch");
     assert!(!batten::dispatch_goal::archive_admitted_in(
         &files, dir, SESSION, TIP

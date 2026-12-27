@@ -1103,7 +1103,7 @@ mod tests {
     #[test]
     fn an_eject_copies_the_module_and_switches_the_vendored_one_off() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::PathBuf::from("/repo");
         let config = root.join("batten.toml");
         let text = format!("version = 1\n\n[[rule]]\n{GIT_ROW}");

@@ -6,7 +6,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "first_line",
     "commit_subject_for",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]
@@ -43,6 +43,6 @@ fn call_facts(cache: &ParseCache) {
 }
 #[test]
 fn a_case() {
-    assert_eq!(first_line(&crate::fsio::files::Disk, &dir.join("missing")), Look::CouldNotLook);
+    assert_eq!(first_line(&crate::fsio::disk::Disk, &dir.join("missing")), Look::CouldNotLook);
 }
 """

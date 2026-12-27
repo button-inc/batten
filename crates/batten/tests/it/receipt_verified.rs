@@ -507,22 +507,22 @@ fn a_recorded_receipt_is_stamped_on_the_runs_clock() {
 fn held_store(
     dir: &Path,
 ) -> (
-    std::sync::Arc<batten::fsio::files::Memory>,
-    batten::loader::config::ParseCache,
+    std::sync::Arc<batten::fsio::memory::Memory>,
+    batten::run_cache::ParseCache,
 ) {
     use batten::fsio::files::Files as _;
 
-    let config = batten::fsio::files::Disk
+    let config = batten::fsio::disk::Disk
         .source_text(&dir.join("batten.toml"))
         .expect("the fixture's config");
-    let files = std::sync::Arc::new(batten::fsio::files::Memory::new());
+    let files = std::sync::Arc::new(batten::fsio::memory::Memory::new());
     files
         .create_dir_all(dir)
         .expect("the worktree root in the store");
     files
         .replace(&dir.join("batten.toml"), config.as_bytes())
         .expect("the config in the store");
-    let cache = batten::loader::config::ParseCache::off().with_files(files.clone());
+    let cache = batten::run_cache::ParseCache::off().with_files(files.clone());
     (files, cache)
 }
 
@@ -579,7 +579,7 @@ fn a_record_refuses_the_dirty_tree_it_records_wherever_the_process_stands() {
     let dir = repo("receipt-verified-dirty");
     // THE GIT WORKING TREE IS THE SUBJECT, so the edit is on disk: `status` is
     // git's answer about real files.
-    batten::fsio::files::Disk
+    batten::fsio::disk::Disk
         .replace(&dir.join("src.rs"), b"fn main() { let _ = 1; }\n")
         .expect("dirty the fixture");
     let (_files, cache) = held_store(&dir);

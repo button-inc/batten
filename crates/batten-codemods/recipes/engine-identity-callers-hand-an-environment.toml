@@ -44,7 +44,7 @@ before = """
 fn digest(x: u8) -> u8 {
     x
 }
-fn lap_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn lap_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "engine::digest(root)";
     let _ = digest(1);
     engine::digest(root).ok()
@@ -57,7 +57,7 @@ after = """
 fn digest(x: u8) -> u8 {
     x
 }
-fn lap_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn lap_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "engine::digest(root)";
     let _ = digest(1);
     engine::digest(&cache.env(), root).ok()

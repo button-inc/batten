@@ -209,7 +209,7 @@ impl Problem {
 /// — a shallow clone with no remote HEAD still gets the `HEAD` comparison. The
 /// case where neither resolves is a repository with no commits, where there is
 /// no history to preserve and every row is genuinely an append.
-fn bases(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<String>> {
+fn bases(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Vec<String>> {
     let mut bases = Vec::new();
     if crate::git::resolve_ref(&cache.env(), repo, "HEAD")?.is_some() {
         bases.push("HEAD".to_owned());
@@ -243,7 +243,7 @@ fn bases(cache: &crate::config::ParseCache, repo: &Path) -> Result<Vec<String>> 
 /// finding here, not a usage error: `check` must be able to report it beside
 /// everything else it found rather than aborting the whole run on one bad row.
 pub fn gate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     declared: &Defects,
 ) -> Result<Vec<Finding>> {
@@ -766,7 +766,7 @@ mod tests {
     fn a_row_rewritten_in_the_working_tree_is_found_against_head() {
         let (repo, declared, row) = committed_ledger("defects-gate");
         assert_eq!(
-            bases(&crate::config::ParseCache::off(), &repo).unwrap(),
+            bases(&crate::run_cache::ParseCache::off(), &repo).unwrap(),
             vec!["HEAD".to_owned()]
         );
         assert_eq!(
@@ -790,14 +790,14 @@ mod tests {
             None
         );
         assert!(
-            gate(&crate::config::ParseCache::off(), &repo, &declared)
+            gate(&crate::run_cache::ParseCache::off(), &repo, &declared)
                 .unwrap()
                 .is_empty(),
             "the premise"
         );
         let rewritten = record("d-1", "silent-skip").line().unwrap();
         std::fs::write(repo.join(&declared.path), format!("{rewritten}\n")).unwrap();
-        let found = gate(&crate::config::ParseCache::off(), &repo, &declared).unwrap();
+        let found = gate(&crate::run_cache::ParseCache::off(), &repo, &declared).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, NOT_APPEND_ONLY);
         assert_eq!(found[0].line, Some(1));

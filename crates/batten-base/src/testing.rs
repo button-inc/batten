@@ -3,6 +3,35 @@
 //! `#[doc(hidden)]` test-support, as in `batten`'s own `testing`, which
 //! re-exports these under their old paths.
 
+use std::path::{Path, PathBuf};
+
+// PROCESS-WIDE: a test process's one policy cache, shared across its processes by design
+/// The compiled-policy cache directory a test shares across processes
+/// ([`share_policy_cache`]).
+static SHARED_POLICY_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Read and write compiled policy programs under `dir` from now on, whatever
+/// repository or state root a load names (CLOUD-2904).
+///
+/// THE CACHE THE CASE PROCESSES SHARE. Each case has its own state root, which
+/// is right for state and wrong for this cache: an entry is a pure function of
+/// what its key names (the sources, the pattern table, the origin, the running
+/// binary's build ID), so a program one case compiled is the program every
+/// other case would compile. Keyed per state root, every case recompiled its
+/// module cold — about 300 ms for `ci-parity.rego`. Set once per process, first
+/// value wins; it reads no environment variable and the binary never calls it.
+#[doc(hidden)]
+pub fn share_policy_cache(dir: &Path) {
+    let _ = SHARED_POLICY_CACHE.set(dir.to_path_buf());
+}
+
+/// The compiled-policy cache directory a test shares, if one set it.
+#[doc(hidden)]
+#[must_use]
+pub fn shared_policy_cache() -> Option<&'static Path> {
+    SHARED_POLICY_CACHE.get().map(PathBuf::as_path)
+}
+
 /// What [`declared_variants`] counted: variants enumerated by a list, and
 /// variants enumerated by delegating to another vocabulary.
 #[doc(hidden)]

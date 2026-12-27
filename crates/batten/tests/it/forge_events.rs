@@ -143,15 +143,15 @@ fn a_wake_refusal_exits_zero_and_lands_in_the_findings_store() {
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert_eq!(dispatched(&dir), 1);
     let store = batten::store::resolve(
-        &batten::loader::config::ParseCache::off(),
-        &batten::fsio::files::Disk,
+        &batten::run_cache::ParseCache::off(),
+        &batten::fsio::disk::Disk,
         &dir,
     )
     .ok()
     .and_then(|opened| batten::store::bound_dir(&opened))
     .expect("a bound store");
     let records =
-        batten::findings::load_all(&batten::loader::config::ParseCache::off(), &store).unwrap();
+        batten::findings::load_all(&batten::run_cache::ParseCache::off(), &store).unwrap();
     let forge: Vec<_> = records
         .iter()
         .filter(|record| record.rule == "forge-intake")

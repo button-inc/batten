@@ -45,7 +45,7 @@ steps = [
     "receipt::record_sourced",
     "crate::receipt::record_sourced",
     "record_one_agent_fact",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "respell-leading-argument", functions = [
     "crate::git::common_dir",
     "crate::git::current_branch",
@@ -89,7 +89,7 @@ fn branch_facts(root: &Path) -> Option<String> {
     let note = "git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn verdicts(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn verdicts(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     branch_facts(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -97,11 +97,11 @@ fn elsewhere(root: &Path) -> Option<String> {
 }
 """
 after = """
-fn branch_facts(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn branch_facts(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::head_commit(&cache.env(), root).ok()
 }
-fn verdicts(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn verdicts(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     branch_facts(cache, root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

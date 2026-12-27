@@ -7,7 +7,7 @@ steps = [
     "resolve::resolve",
     "resolve::committed",
     "resolve::committed_here",
-  ], from = ["cache"], to = "crate::config::ParseCache::process()", within = [
+  ], from = ["cache"], to = "crate::run_cache::ParseCache::process()", within = [
     "adopt_engine_key",
     "attribution_policy",
     "board_check_over",

@@ -14,11 +14,11 @@ steps = [
     "collect_on_demand",
     "disk_watcher",
     "collect_before_admitting",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "bind-at-entry", within = [
     "a_unit_a_running_program_executes_is_never_collected",
     "a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program",
-  ], statement = "let cache = batten::loader::config::ParseCache::off();" },
+  ], statement = "let cache = batten::run_cache::ParseCache::off();" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -38,7 +38,7 @@ fn disk_watcher(root: &Path) -> Option<Watch> {
     Some(Watch { kept: collect::engine_kept() })
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     other::disk_watcher(root);
     disk_watcher(root);
 }
@@ -53,17 +53,17 @@ fn a_unit_a_running_program_executes_is_never_collected() {
 }
 """
 after = """
-pub fn engine_kept(cache: &crate::config::ParseCache) -> Vec<Kept> {
+pub fn engine_kept(cache: &crate::run_cache::ParseCache) -> Vec<Kept> {
     let note = "batten_ambient::host::var(\\"PATH\\")"; // a decoy in a string
     // batten_ambient::host::var("PATH") in a comment
     cache.env().var("PATH").map(kept).unwrap_or_default()
 }
 
-fn disk_watcher(cache: &crate::config::ParseCache, root: &Path) -> Option<Watch> {
+fn disk_watcher(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Watch> {
     Some(Watch { kept: collect::engine_kept(cache) })
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     other::disk_watcher(root);
     disk_watcher(cache, root);
 }
@@ -74,7 +74,7 @@ fn unlisted() -> Option<String> {
 
 #[test]
 fn a_unit_a_running_program_executes_is_never_collected() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let kept = batten::collect::engine_kept(&cache);
 }
 """

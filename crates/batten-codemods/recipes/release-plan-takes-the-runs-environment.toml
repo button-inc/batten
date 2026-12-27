@@ -30,7 +30,7 @@ fn plan(root: &Path) -> Option<String> {
     let note = "crate::git::tag_facts(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::tag_facts(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn run_backfill(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_backfill(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     plan(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -42,7 +42,7 @@ fn plan(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
     let note = "crate::git::tag_facts(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::tag_facts(env, root).ok()
 }
-fn run_backfill(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_backfill(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     plan(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

@@ -30,6 +30,7 @@ pub mod lease;
 pub mod main_watch;
 pub mod path_set;
 pub mod pr_watch;
+pub mod roots;
 pub mod selector;
 pub mod severity;
 pub mod shell;

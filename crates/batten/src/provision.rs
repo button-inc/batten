@@ -312,7 +312,7 @@ pub fn entry_dir(cache_root: &Path, entry: &Provision) -> PathBuf {
 /// # Errors
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failures.
-pub fn cache_root(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+pub fn cache_root(cache: &crate::run_cache::ParseCache, repo_root: &Path) -> Result<PathBuf> {
     let env = cache.env();
     crate::state::repo_state_dir_in(&env, &crate::git::state_checkout(&env, repo_root))
 }
@@ -1165,7 +1165,7 @@ fn launcher(entry: &Provision, cached: &Path) -> Result<Vec<u8>> {
 /// `None` means an ordinary invocation, and the caller carries on. `Some` is a
 /// launcher run that FAILED, because a successful one never returns.
 pub fn launched(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     argv: impl Iterator<Item = std::ffi::OsString>,
 ) -> Option<anyhow::Error> {
     let mut argv = argv.skip(1);
@@ -1291,7 +1291,7 @@ fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
 /// launcher that disagree, and is repaired by `provision apply`. On Unix a
 /// successful `exec` never returns, so a returned error is always a real one.
 pub fn exec_launcher(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     script: &Path,
     args: &[std::ffi::OsString],
@@ -1370,7 +1370,7 @@ const SYSTEM_TRUST_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// fails in, and the safe one here: the cost of a wrong `false` is a refusal the
 /// operator can see, and the cost of a wrong `true` is traffic silently leaving
 /// a path they chose.
-fn trust_names(cache: &crate::config::ParseCache, org: &str) -> bool {
+fn trust_names(cache: &crate::run_cache::ParseCache, org: &str) -> bool {
     let Ok(text) = crate::fsio::stream::source_text(trust_bundle(cache)) else {
         return false;
     };
@@ -1385,7 +1385,7 @@ fn trust_names(cache: &crate::config::ParseCache, org: &str) -> bool {
 /// intercepting sandbox the system store carries the interceptor too, so the
 /// fallback would resurrect the bypass exactly where the operator had pointed
 /// the tool somewhere else. The system path is for a host that names none.
-fn trust_bundle(cache: &crate::config::ParseCache) -> PathBuf {
+fn trust_bundle(cache: &crate::run_cache::ParseCache) -> PathBuf {
     TRUST_BUNDLE_VARS
         .iter()
         .find_map(|name| cache.env().var(name))
@@ -1482,7 +1482,7 @@ fn attribute_text(value: &x509_cert::der::Any) -> Option<String> {
 /// function up. A caller cannot act on the answer without knowing which step
 /// gave it.
 fn credential_declaration(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
 ) -> std::result::Result<CredentialProbe, String> {
     let cwd = std::env::current_dir().map_err(|err| format!("no working directory: {err}"))?;
     credential_declaration_in(cache, &cwd)
@@ -1495,10 +1495,10 @@ fn credential_declaration(
 /// worktree reported `<main checkout>/batten.toml will not load` over a branch
 /// whose own file loaded fine.
 fn credential_declaration_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     start: &Path,
 ) -> std::result::Result<CredentialProbe, String> {
-    let root = crate::config::authority_root(start)
+    let root = batten_core::roots::authority_root(start)
         .map_err(|err| format!("{} is in no repository: {err}", start.display()))?;
     // The FILE, not the directory. `load` takes a path to `batten.toml`, and
     // handing it the root read as `Is a directory (os error 21)` — swallowed by
@@ -1549,7 +1549,7 @@ const CREDENTIAL_MAX_AGE: u64 = 300;
 /// candidate is skipped rather than trusted, and if NO candidate proves usable
 /// the caller keeps the host's own wiring instead of stripping it.
 fn credential_usable(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     value: &Secret,
     probe: &str,
@@ -1624,7 +1624,7 @@ fn credential_usable(
 /// consumer's config to write. Reporting the distinction is the only thing
 /// separating this from a mechanism that loads clean and decides nothing.
 pub(crate) fn credential_health(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
 ) -> Credential {
     credential_check(cache, answering, true)
@@ -1638,7 +1638,7 @@ pub(crate) fn credential_health(
 /// silently degrades. The same decision, so the two never disagree about
 /// whether the fence is owed.
 pub(crate) fn credential_quiet(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
 ) -> Credential {
     credential_check(cache, answering, false)
@@ -1647,7 +1647,7 @@ pub(crate) fn credential_quiet(
 /// The credential decision itself, saying its could-not-look reasons where
 /// `report` asks.
 fn credential_check(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     report: bool,
 ) -> Credential {
@@ -1735,7 +1735,7 @@ type DirectGet<'a> = &'a dyn Fn(&str, &[(String, String)]) -> Result<crate::fetc
 /// candidate rather than once, because "shaped like it" is only meaningful
 /// against a particular credential.
 fn route_honours_credentials(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     probe: &str,
     real: &Secret,
     get: DirectGet<'_>,
@@ -1916,7 +1916,7 @@ fn probe_credential(probe: &str, token: &Secret, get: DirectGet<'_>) -> Look {
 /// A rule that resolves to nothing sets nothing, which is what keeps an absent
 /// credential absent rather than empty.
 fn resolved_env(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     rules: &[ProvisionEnv],
 ) -> Vec<(String, EnvAction)> {
@@ -2559,7 +2559,7 @@ fn body_of(url: &str, response: crate::fetch::Response) -> Result<Vec<u8>> {
 /// Propagates [`cache_root`]'s failure to resolve the out-of-tree state
 /// directory.
 pub fn binary_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo_root: &Path,
     entry: &Provision,
 ) -> Result<PathBuf> {
@@ -3450,7 +3450,7 @@ mod tests {
         // it is there is `status`'s question.
         let entry = entry("tool", &"a".repeat(64));
         let path = binary_path(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new("/nowhere/repo"),
             &entry,
         )
@@ -3558,10 +3558,11 @@ mod tests {
         let nested = linked.join("src");
         fs::create_dir_all(&nested).unwrap();
 
-        let probe = credential_declaration_in(&crate::config::ParseCache::off(), &nested).expect(
-            "a worktree whose own batten.toml declares a probe answers with it, \
+        let probe = credential_declaration_in(&crate::run_cache::ParseCache::off(), &nested)
+            .expect(
+                "a worktree whose own batten.toml declares a probe answers with it, \
              not with the main checkout's load failure",
-        );
+            );
         assert_eq!(probe.probe_url.as_deref(), Some("https://probe.invalid/"));
     }
 
@@ -3606,7 +3607,7 @@ mod tests {
         assert_eq!(crate::fsio::stream::source_bytes(&binary).unwrap(), body);
         if cfg!(unix) {
             let ran = crate::exec::piped_argv(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &dir,
                 &[binary.to_string_lossy().into_owned()],
                 "",
@@ -3817,14 +3818,14 @@ mod tests {
     #[test]
     fn only_a_launcher_invocation_is_launched() {
         let ordinary = ["batten", "status"].map(std::ffi::OsString::from);
-        assert!(launched(&crate::config::ParseCache::off(), ordinary.into_iter()).is_none());
+        assert!(launched(&crate::run_cache::ParseCache::off(), ordinary.into_iter()).is_none());
         let launcher = [
             std::ffi::OsString::from("batten"),
             std::ffi::OsString::from(LAUNCHER_VERB),
             std::ffi::OsString::from("/nowhere/launcher"),
         ];
         assert!(
-            launched(&crate::config::ParseCache::off(), launcher.into_iter()).is_some(),
+            launched(&crate::run_cache::ParseCache::off(), launcher.into_iter()).is_some(),
             "an unreadable launcher fails rather than running batten"
         );
     }
@@ -3890,7 +3891,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
     /// for one it does not; an unreadable bundle answers for nothing.
     #[test]
     fn the_host_bundle_names_what_it_carries_and_nothing_else() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         assert!(!trust_names(&cache, "no authority is named this"));
         let named = TRUST_BUNDLE_VARS
             .iter()
@@ -3929,14 +3930,14 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let probe = "https://batten-provision-test.invalid/";
         fs::write(&receipt, "live\n").unwrap();
         assert!(credential_usable(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::fetch::Answering::network(),
             &value,
             probe
         ));
         fs::write(&receipt, "unusable\n").unwrap();
         assert!(!credential_usable(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::fetch::Answering::network(),
             &value,
             probe
@@ -3966,7 +3967,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             .set_modified(aged)
             .unwrap();
         let usable = credential_usable(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::fetch::Answering::network(),
             &value,
             "https://batten-provision-test.invalid/",
@@ -4049,15 +4050,25 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let accepting: DirectGet<'_> = &|_, _| Ok(response(200));
         let unreachable: DirectGet<'_> = &|_, _| anyhow::bail!("connection refused");
         assert_eq!(
-            route_honours_credentials(&crate::config::ParseCache::off(), probe, &real, refusing),
+            route_honours_credentials(&crate::run_cache::ParseCache::off(), probe, &real, refusing),
             Some(true)
         );
         assert_eq!(
-            route_honours_credentials(&crate::config::ParseCache::off(), probe, &real, accepting),
+            route_honours_credentials(
+                &crate::run_cache::ParseCache::off(),
+                probe,
+                &real,
+                accepting
+            ),
             Some(false)
         );
         assert_eq!(
-            route_honours_credentials(&crate::config::ParseCache::off(), probe, &real, unreachable),
+            route_honours_credentials(
+                &crate::run_cache::ParseCache::off(),
+                probe,
+                &real,
+                unreachable
+            ),
             None
         );
     }

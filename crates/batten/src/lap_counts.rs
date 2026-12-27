@@ -348,7 +348,7 @@ pub fn read_probes(
     pid: &str,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, u64>> {
     let entries =
-        crate::record::keyed_group_entries(&crate::fsio::files::Disk, git_dir, FAMILY, pid.trim());
+        crate::record::keyed_group_entries(&crate::fsio::disk::Disk, git_dir, FAMILY, pid.trim());
     probes(entries.iter().map(|(_, value)| value.as_str()))
 }
 
@@ -356,7 +356,7 @@ pub fn read_probes(
 #[must_use]
 pub fn read_ledger(git_dir: &Path, pid: u32) -> std::collections::BTreeMap<String, Stage> {
     let entries = crate::record::keyed_group_entries(
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         git_dir,
         FAMILY,
         &pid.to_string(),
@@ -396,7 +396,7 @@ pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n
     let (_, body) = layout(git_dir, pid, step, shard, field, n);
     let key = entry(step, shard, field);
     let _ = crate::record::keyed_group_write(
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         git_dir,
         FAMILY,
         pid.trim(),
@@ -408,7 +408,12 @@ pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n
 /// Record `n` for one field to the supervising lap, if a lap supervises this
 /// process. The step and shard come from [`STEP`] and [`SHARD`] when the caller
 /// names none.
-pub fn to_supervisor(cache: &crate::config::ParseCache, step: Option<&str>, field: Field, n: u64) {
+pub fn to_supervisor(
+    cache: &crate::run_cache::ParseCache,
+    step: Option<&str>,
+    field: Field,
+    n: u64,
+) {
     let Some(pid) = cache
         .env()
         .var(crate::step::TASK_PID)
@@ -449,7 +454,7 @@ pub fn to_supervisor(cache: &crate::config::ParseCache, step: Option<&str>, fiel
 #[must_use]
 pub fn read(git_dir: &Path, pid: u32) -> Option<Counts> {
     let entries = crate::record::keyed_group_entries(
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         git_dir,
         FAMILY,
         &pid.to_string(),
@@ -461,10 +466,10 @@ pub fn read(git_dir: &Path, pid: u32) -> Option<Counts> {
 pub fn clear(git_dir: &Path, pid: u32) {
     let group = pid.to_string();
     for (name, _) in
-        crate::record::keyed_group_entries(&crate::fsio::files::Disk, git_dir, FAMILY, &group)
+        crate::record::keyed_group_entries(&crate::fsio::disk::Disk, git_dir, FAMILY, &group)
     {
         let _ = crate::record::keyed_group_remove(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             git_dir,
             FAMILY,
             &group,

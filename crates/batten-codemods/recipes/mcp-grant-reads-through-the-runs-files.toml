@@ -5,7 +5,7 @@ roots = ["crates/batten/src/mcp_grant.rs"]
 steps = [
   { primitive = "bind-at-entry", within = [
     "an_arm_is_its_string_rules_and_an_unread_file_is_none",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "add-leading-argument", functions = [
     "rules_in",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "inputs.files", test_arg = "&files" },

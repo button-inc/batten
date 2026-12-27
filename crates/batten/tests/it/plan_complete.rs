@@ -92,7 +92,7 @@ fn write_record(root: &Path, record: &str, lines: &[&str]) {
     } else {
         batten::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &git_dir.join("batten-receipts"),
             "work",
         )
@@ -131,7 +131,7 @@ fn row() -> Rule {
 fn scan(root: &Path) -> rules::Scan {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -317,7 +317,7 @@ fn an_unclaimed_branch_is_not_this_gates_business() {
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
     let committed: Vec<Rule> = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &common::committed_config_file("plan-complete"),
     )
     .expect("the committed config loads")
@@ -372,7 +372,7 @@ fn plan_store(root: &Path) -> String {
     let git_dir = Path::new(git_dir.trim());
     let claim = batten::claim::claimed_token(
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &git_dir.join("batten-receipts"),
         "work",
     );
@@ -469,7 +469,7 @@ fn branch_plan_store(dir: &Path) -> String {
     let branch = branch.trim();
     let claim = batten::claim::claimed_token(
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &git_dir.join("batten-receipts"),
         branch,
     );

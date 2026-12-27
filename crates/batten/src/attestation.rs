@@ -101,7 +101,7 @@ fn could(why: &str) -> Produced {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     tag: Option<&str>,
     binary: &str,
@@ -142,7 +142,7 @@ fn verifier_of(verifier: Option<&str>) -> &str {
 
 /// The reading, from the probe to the last archive's verdict.
 fn produce(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: Option<&str>,
@@ -221,7 +221,7 @@ fn word(path: &Path) -> String {
 /// one line: a posture line plus a short archive list is a window the module
 /// reads as complete.
 fn archive_verdicts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     scratch: &Path,
     slug: &str,
@@ -343,7 +343,7 @@ fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Optio
 
 /// Unpack a `.zip` with the system's `unzip`, then find the binary in it.
 fn unzip(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     archive: &Path,
     into: &Path,
@@ -470,7 +470,7 @@ mod tests {
         std::fs::create_dir_all(&into).unwrap();
         assert_eq!(
             unzip(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &dir,
                 &corrupt,
                 &into,

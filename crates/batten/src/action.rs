@@ -140,7 +140,7 @@ impl Facts<'_> {
 /// the decision document a host parses); its stdin is closed, so an action that
 /// waits on input fails immediately instead of hanging the mediated call.
 pub fn fire(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     actions: &[Action],
     event: Event,
     facts: Facts<'_>,
@@ -306,7 +306,7 @@ mod tests {
         ];
         let mut err = Vec::new();
         fire(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &actions,
             Event::Stop,
             facts(),
@@ -327,7 +327,7 @@ mod tests {
     fn a_clean_action_says_nothing_and_an_unspawnable_one_is_distinguishable() {
         let mut quiet = Vec::new();
         fire(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[action("ok", "stop", &["true"])],
             Event::Stop,
             facts(),
@@ -337,7 +337,7 @@ mod tests {
 
         let mut missing = Vec::new();
         fire(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[action(
                 "gone",
                 "stop",
@@ -366,7 +366,7 @@ mod tests {
 
         let mut err = Vec::new();
         fire(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[action(
                 "touch",
                 "stop",

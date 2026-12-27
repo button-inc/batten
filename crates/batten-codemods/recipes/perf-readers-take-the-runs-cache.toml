@@ -12,7 +12,7 @@ steps = [
     "binary_crates",
     "commit_toml",
     "pin_trunk",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "respell-leading-argument", functions = [
     "crate::git::base_delta",
     "crate::git::head_commit",
@@ -43,7 +43,7 @@ fn base_key(root: &Path) -> Option<String> {
     let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn measure(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn measure(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     base_key(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -51,11 +51,11 @@ fn elsewhere(root: &Path) -> Option<String> {
 }
 """
 after = """
-fn base_key(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn base_key(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::head_commit(&cache.env(), root).ok()
 }
-fn measure(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn measure(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     base_key(cache, root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

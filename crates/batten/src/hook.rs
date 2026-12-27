@@ -2219,7 +2219,7 @@ const CLAUDE_HOME: &str = ".claude/";
 /// and `.claude` under the home otherwise; every other harness's layout is the
 /// home's.
 pub(crate) fn user_config_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: Harness,
     home: &Path,
     surface: &str,
@@ -2249,7 +2249,7 @@ pub(crate) fn user_config_path_in(
 /// Whether this machine is disposable, by [`crate::environment::disposable`]
 /// over every harness's own host statement (CLOUD-2953): the variable, or the
 /// marker directory under its user config directory.
-pub(crate) fn disposable_here(cache: &crate::config::ParseCache, home: Option<&Path>) -> bool {
+pub(crate) fn disposable_here(cache: &crate::run_cache::ParseCache, home: Option<&Path>) -> bool {
     disposable_here_in(home, &|key| cache.env().var_os(key))
 }
 
@@ -2266,7 +2266,7 @@ pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead<'_>) -> bool
 
 /// The home directory every merged surface is joined to, or `None` where none
 /// resolves.
-pub(crate) fn home_dir(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+pub(crate) fn home_dir(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     use etcetera::BaseStrategy as _;
     // `HOME` THROUGH THE HOST SEAM FIRST (CLOUD-3135): etcetera reads the
     // process environment, which a stated scope never reaches.
@@ -4134,7 +4134,7 @@ fn decode_fields(harness: Harness, value: &Value, raw_event: String) -> Envelope
 /// payload decodes the same wherever it is read, and the run that adjudicates
 /// it states the host it answers for.
 pub(crate) fn background_ceiling(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: Harness,
 ) -> Option<u64> {
     (harness == Harness::ClaudeCode).then(|| {
@@ -4543,7 +4543,7 @@ impl Policy {
     /// a layer `hook` may not reach (`module-layering.rego`); the caller above
     /// both passes `mcp::answers` over its own resolved config.
     pub fn from_resolved(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         resolved: &Resolved,
         harness: Harness,
         root: &std::path::Path,
@@ -4726,7 +4726,7 @@ impl Policy {
 /// activation fails. Lifted out of [`Policy::from_resolved`] for
 /// `clippy::too_many_lines`.
 fn mediated_rows_in_force(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     resolved: &Resolved,
     harness: Harness,
 ) -> Vec<Rule> {
@@ -6245,7 +6245,7 @@ fn command_line_gates(policy: &Policy, envelope: &Envelope, receipts: &ReceiptFa
                 decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
                 Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {
                     protected_write(
-                        &crate::fsio::files::Disk,
+                        &crate::fsio::disk::Disk,
                         policy,
                         envelope,
                         WriteStage::CommandParsed,
@@ -6734,7 +6734,7 @@ pub struct Facts<'a> {
     pub stores: &'a dyn batten_facts::unit_store::Stores,
     /// The run's parse cache, whose environment places the stores a policy
     /// projection reads (the capture store, CLOUD-2904 AU30).
-    pub cache: &'a crate::config::ParseCache,
+    pub cache: &'a crate::run_cache::ParseCache,
     /// The call's policy answer memo (CLOUD-2315, AU30): one evaluation per
     /// bundle per input across this call's asks. `None` memoises nothing.
     pub answers: Option<&'a crate::policy::Answers>,
@@ -6940,10 +6940,10 @@ impl<'a> Facts<'a> {
             // and found no content.
             prospective: &crate::facts::Look::CouldNotLook,
             // The disk, as a caller that holds no run of its own reads it.
-            files: &crate::fsio::files::Disk,
+            files: &crate::fsio::disk::Disk,
             stores: &batten_facts::unit_store::OnDisk,
             // The process's own cache, as a caller that holds no run reads it.
-            cache: crate::config::ParseCache::process(),
+            cache: crate::run_cache::ParseCache::process(),
             // No call to hold answers for: every ask is evaluated afresh.
             answers: None,
             spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
@@ -9759,7 +9759,7 @@ pub fn policy_input(envelope: &Envelope, facts: &Facts<'_>) -> Option<batten_fac
 /// changes no decision, and it stops [`stop_advice`] nudging for a rule the
 /// consumer switched off.
 fn policy_refusal(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &Policy,
     envelope: &Envelope,
     facts: &Facts<'_>,
@@ -9966,7 +9966,7 @@ pub fn policy_rewrite(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -
 /// where no module grants, which leaves the prompt to the host and the person.
 #[must_use]
 pub fn permission_grant(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &Policy,
     envelope: &Envelope,
     host: crate::environment::Host,
@@ -10111,7 +10111,7 @@ pub fn permission_subject(
 // leave a reader assembling the answer from two places. The per-fact arms are
 // the correspondence property `no_hook_fact_is_left_unprojected` asserts.
 fn call_document(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Result<String, batten_facts::json::Error> {
@@ -10124,7 +10124,7 @@ fn call_document(
     reason = "the projected document is one object, and each arm carries why that fact is or is not in it"
 )]
 fn call_document_wanting(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     envelope: &Envelope,
     facts: &Facts<'_>,
@@ -10354,7 +10354,7 @@ fn call_document_wanting(
             // post-call records under the session home's git directory, where
             // the session-start clear reaches them too.
             crate::facts::Fact::SessionReads => {
-                let home = crate::hook_session_home();
+                let home = batten_core::roots::session_home(cache);
                 Some(
                     match (envelope.context(), crate::git::store_git_dir(&cache.env(), home)) {
                         (Some(context), Ok(git_dir)) => {
@@ -10881,7 +10881,7 @@ fn call_document_wanting(
         // copy is reading the journal — `null` when nothing is owed. Read by
         // `policy/directive-read-whole.rego`.
         if wants.reads("directives-owed") {
-            let home = crate::hook_session_home();
+            let home = batten_core::roots::session_home(cache);
             call.insert(
                 "directives-owed".to_owned(),
                 crate::directive_journal::directives_owed(&cache.env(), facts.stores,
@@ -16590,7 +16590,7 @@ mod tests {
                 // compiled tier `history_drop.rs` is where that fact is real.
                 discards: &crate::facts::Look::CouldNotLook,
                 prospective: &crate::facts::Look::CouldNotLook,
-                files: &crate::fsio::files::Memory::new(),
+                files: &crate::fsio::memory::Memory::new(),
                 stores: &batten_facts::unit_store::InMemory::default(),
                 answers: None,
                 spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
@@ -16609,7 +16609,7 @@ mod tests {
                 red_head: &crate::facts::Look::CouldNotLook,
                 pathspec_status: &crate::facts::Look::CouldNotLook,
                 shell_introduced: &crate::facts::Look::CouldNotLook,
-                cache: &crate::config::ParseCache::off(),
+                cache: &crate::run_cache::ParseCache::off(),
             },
         )
     }
@@ -16936,7 +16936,7 @@ mod tests {
     /// Fails by: the directory probe asking the disk, which holds none of it.
     #[test]
     fn a_calls_directory_is_the_written_start_only_where_the_store_holds_it() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let held = files.scratch("hook-written-start");
         let at = |cwd: &Path| {
             let mut call = envelope("echo x > f.rs");
@@ -18577,7 +18577,7 @@ mod tests {
                     &batten_ambient::host::HostEnv::default(),
                     &std::sync::Arc::default(),
                     &batten_facts::unit_store::OnDisk,
-                    &crate::fsio::files::Disk,
+                    &crate::fsio::disk::Disk,
                 ),
                 &dir,
                 &[row],
@@ -18630,7 +18630,7 @@ mod tests {
     fn a_forge_envelope_projects_its_tokens_and_no_other_event_does() {
         let project = |envelope: &Envelope| -> batten_facts::json::Value {
             let document = call_document(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 envelope,
                 &Facts::none(&crate::stop::StopFacts::default()),
             )
@@ -18691,26 +18691,26 @@ mod tests {
             ),
         );
         assert!(
-            shebang_script(&crate::fsio::files::Disk, &shell)
+            shebang_script(&crate::fsio::disk::Disk, &shell)
                 .is_some_and(|text| text.contains("git push"))
         );
-        assert!(shebang_script(&crate::fsio::files::Disk, &through_env).is_some());
-        assert_eq!(shebang_script(&crate::fsio::files::Disk, &python), None);
-        assert_eq!(shebang_script(&crate::fsio::files::Disk, &plain), None);
-        assert_eq!(shebang_script(&crate::fsio::files::Disk, &big), None);
-        assert_eq!(shebang_script(&crate::fsio::files::Disk, "shell"), None);
-        assert_eq!(script_file_text(&crate::fsio::files::Disk, &big), None);
-        assert!(script_file_text(&crate::fsio::files::Disk, &plain).is_some());
+        assert!(shebang_script(&crate::fsio::disk::Disk, &through_env).is_some());
+        assert_eq!(shebang_script(&crate::fsio::disk::Disk, &python), None);
+        assert_eq!(shebang_script(&crate::fsio::disk::Disk, &plain), None);
+        assert_eq!(shebang_script(&crate::fsio::disk::Disk, &big), None);
+        assert_eq!(shebang_script(&crate::fsio::disk::Disk, "shell"), None);
+        assert_eq!(script_file_text(&crate::fsio::disk::Disk, &big), None);
+        assert!(script_file_text(&crate::fsio::disk::Disk, &plain).is_some());
         assert_eq!(
             script_file_text(
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &dir.join("absent").to_string_lossy()
             ),
             None
         );
         let reached = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &format!("sh {plain}"),
         );
         assert!(
@@ -18786,7 +18786,7 @@ mod tests {
         );
         let reached = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "python3 -c \"import subprocess; subprocess.run(['git', 'push'])\"",
         );
         assert!(
@@ -18797,7 +18797,7 @@ mod tests {
         );
         let opaque = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "python3 -c \"import subprocess; subprocess.run(argv)\"",
         );
         assert!(
@@ -18826,7 +18826,7 @@ mod tests {
         ] {
             let reached = program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 line,
             );
             assert!(
@@ -18851,7 +18851,7 @@ mod tests {
         );
         let reached = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "perl -pe 's/`a`/`b`/' f && mise run land",
         );
         assert!(
@@ -18866,7 +18866,7 @@ mod tests {
     fn program_reach_hands_no_redirection_to_the_program() {
         let reach = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "git config --get core.hooksPath 2>/dev/null",
         );
         assert_eq!(
@@ -18876,7 +18876,7 @@ mod tests {
         assert_eq!(
             *program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 "> /tmp/f"
             ),
             Vec::<batten_facts::json::Value>::new()
@@ -18889,7 +18889,7 @@ mod tests {
     fn a_joined_lines_redirects_stay_with_their_own_line() {
         let reach = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "cd /tmp 2>/dev/null\ngit config --get core.hooksPath 2>/dev/null",
         );
         assert_eq!(reach[0]["arguments"], batten_facts::json::json!(["/tmp"]));
@@ -18904,7 +18904,7 @@ mod tests {
     #[test]
     fn the_call_document_projects_a_segments_redirections() {
         let document = call_document(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &envelope("cargo build > /tmp/log 2>&1"),
             &Facts::none(&crate::stop::StopFacts::default()),
         )
@@ -18955,12 +18955,12 @@ mod tests {
     /// shared by calls serves the second call the first call's script.
     #[test]
     fn a_calls_program_reach_is_its_own() {
-        let pushing = crate::fsio::files::Memory::new();
+        let pushing = crate::fsio::memory::Memory::new();
         let script = pushing.scratch("hook-reach-own").join("s.sh");
         pushing
             .replace_at(&script, "git push origin main\n")
             .expect("an in-memory script");
-        let listing = crate::fsio::files::Memory::new();
+        let listing = crate::fsio::memory::Memory::new();
         assert_eq!(
             listing.scratch("hook-reach-own").join("s.sh"),
             script,
@@ -18990,7 +18990,7 @@ mod tests {
 
     #[test]
     fn a_sourced_scripts_functions_and_assignments_are_no_programs() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let script = files.scratch("hook-sourced-functions").join("s.sh");
         files
             .replace_at(
@@ -19041,7 +19041,7 @@ mod tests {
             super::command_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 text,
             )
         };
@@ -19093,7 +19093,7 @@ mod tests {
             super::command_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 text,
             )
         };
@@ -19122,7 +19122,7 @@ mod tests {
         // An argument lands where the body reads it: the push is the call's.
         let reach = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "f() { git \"$1\" --force origin main; }; f push",
         );
         assert!(
@@ -19154,7 +19154,7 @@ mod tests {
             super::command_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 text,
             )
         };
@@ -19207,7 +19207,7 @@ mod tests {
             let programs = super::command_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 text,
             );
             assert!(
@@ -19253,7 +19253,7 @@ mod tests {
             super::command_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 text,
             )
         };
@@ -19369,7 +19369,7 @@ mod tests {
     #[test]
     fn every_hook_resolvable_fact_is_projected_under_its_own_token() {
         let document = call_document(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &envelope("git status"),
             &Facts::none(&crate::stop::StopFacts::default()),
         )
@@ -19412,7 +19412,7 @@ mod tests {
     #[test]
     fn a_fact_the_boundary_could_not_resolve_is_null_rather_than_absent() {
         let document = call_document(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &envelope("git status"),
             &Facts::none(&crate::stop::StopFacts::default()),
         )
@@ -19460,7 +19460,7 @@ mod tests {
         let stop = crate::stop::StopFacts::default();
         let rendered = |receipts: &ReceiptFacts, keys: &KeyFacts| {
             let document = call_document(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &envelope("git status"),
                 &Facts {
                     receipts,
@@ -19501,7 +19501,7 @@ mod tests {
         let mut verdicts = std::collections::BTreeMap::new();
         verdicts.insert("verify".to_owned(), crate::receipt::Validity::StaleHead);
         let document = call_document(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &envelope("git status"),
             &Facts {
                 receipts: &crate::facts::Look::Is(verdicts),
@@ -19750,9 +19750,9 @@ deny contains "refused by themodule" if {
     /// declares none has turned the gate off, so no module path is derived.
     #[test]
     fn a_registered_module_is_protected_iff_the_gate_is_declared() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let module = "package batten\n\nimport rego.v1\n\ndeny contains \"x\" if { false }\n";
         let row = "[[rule]]\nid = \"policy-guard\"\nkind = \"policy\"\n\
                    scope = \"mediated_call\"\nmodule = \"guard.rego\"\nseverity = \"deny\"\n";
@@ -23325,7 +23325,7 @@ deny contains "refused by themodule" if {
         );
         assert_eq!(
             protected_write(
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &protected_policy(vec![verb("rm", Some("restore it with git"))]),
                 &envelope,
                 WriteStage::ToolNamed
@@ -23336,7 +23336,7 @@ deny contains "refused by themodule" if {
         assert!(
             matches!(
                 protected_write(
-                    &crate::fsio::files::Disk,
+                    &crate::fsio::disk::Disk,
                     &protected_policy(vec![verb("rm", Some("restore it with git"))]),
                     &envelope,
                     WriteStage::CommandParsed
@@ -24183,7 +24183,7 @@ deny contains "refused by themodule" if {
     /// Fails by: answering for another host, or a constant for Claude.
     #[test]
     fn only_claude_code_reports_a_background_ceiling() {
-        let raised = <crate::config::ParseCache>::off().with_host_env(
+        let raised = <crate::run_cache::ParseCache>::off().with_host_env(
             batten_ambient::host::HostEnv::default()
                 .set("BASH_MAX_TIMEOUT_MS", "604800000")
                 .unset("BASH_DEFAULT_TIMEOUT_MS"),
@@ -24193,7 +24193,7 @@ deny contains "refused by themodule" if {
             Some(background_max(Some("604800000"), None))
         );
         // The host's floor, whatever its two variables say.
-        let unset = <crate::config::ParseCache>::off().with_host_env(
+        let unset = <crate::run_cache::ParseCache>::off().with_host_env(
             batten_ambient::host::HostEnv::default()
                 .unset("BASH_MAX_TIMEOUT_MS")
                 .unset("BASH_DEFAULT_TIMEOUT_MS"),
@@ -24480,7 +24480,7 @@ deny contains "refused by themodule" if {
     /// Fails by: a per-process memo answering the second call with `first`.
     #[test]
     fn a_changed_manifest_names_its_new_binary() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("hook-default-binary");
         let manifest = root.join("Cargo.toml");
         let named = |binary: &str| {
@@ -24506,7 +24506,7 @@ deny contains "refused by themodule" if {
     /// which holds none of this tree.
     #[test]
     fn a_workspaces_one_binary_is_found_through_its_members() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("hook-workspace-binary");
         let put = |rel: &str, text: &str| {
             let path = root.join(rel);
@@ -24619,7 +24619,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn the_shell_fact_is_resolved_for_a_pre_tool_write_only() {
         use crate::facts::Look;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let policy = ceiling_policy(vec![policy_row("p")]);
         let post = Envelope {
             event: Event::PostTool,
@@ -24861,9 +24861,9 @@ deny contains "refused by themodule" if {
     /// Fails by: either scope filter inverted.
     #[test]
     fn a_resolved_policy_keeps_only_the_mediated_rows() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let dir = files.scratch("resolved-scope");
         files
             .replace_at(
@@ -24904,7 +24904,7 @@ deny contains "refused by themodule" if {
     /// the host's own `CLAUDE_CODE_REMOTE` and force the same host.
     #[test]
     fn a_forced_host_is_detected_in_the_runs_environment() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("forced-host");
         files
             .replace_at(
@@ -24915,7 +24915,7 @@ deny contains "refused by themodule" if {
             )
             .expect("write authority");
         let host = |env: batten_ambient::host::HostEnv| {
-            let cache = <crate::config::ParseCache>::off()
+            let cache = <crate::run_cache::ParseCache>::off()
                 .with_files(std::sync::Arc::new(files.clone()))
                 .with_host_env(env);
             let resolved =
@@ -24942,9 +24942,9 @@ deny contains "refused by themodule" if {
     /// take.
     #[test]
     fn a_read_route_no_declared_source_resolves_is_dropped() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let dir = files.scratch("redirect-unreachable");
         files
             .replace_at(dir.join("batten.toml"), "version = 1\n")
@@ -25083,7 +25083,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn an_edits_current_text_is_read_from_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let root = Path::new("/r");
         files.create_dir_all(root).expect("an in-memory directory");
         files
@@ -25099,7 +25099,7 @@ deny contains "refused by themodule" if {
             crate::facts::Look::Is(String::from("one three"))
         );
         assert_eq!(
-            prospective_facts(&crate::fsio::files::Disk, root, &edit),
+            prospective_facts(&crate::fsio::disk::Disk, root, &edit),
             crate::facts::Look::CouldNotLook,
             "the disk holds no such file"
         );
@@ -25114,7 +25114,7 @@ deny contains "refused by themodule" if {
             "the edit puts a shebang on a file only the in-memory store holds"
         );
         assert_eq!(
-            shell_introduced(&crate::fsio::files::Disk, root, &script),
+            shell_introduced(&crate::fsio::disk::Disk, root, &script),
             crate::facts::Look::CouldNotLook,
             "the disk holds no such file"
         );
@@ -25128,7 +25128,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn a_protected_write_is_replayed_from_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         files
             .create_dir_all(Path::new("/r"))
             .expect("an in-memory directory");
@@ -25149,7 +25149,7 @@ deny contains "refused by themodule" if {
             ))
         );
         assert_eq!(
-            proposed_write(&crate::fsio::files::Disk, &edit),
+            proposed_write(&crate::fsio::disk::Disk, &edit),
             None,
             "the disk holds no such module"
         );
@@ -25161,7 +25161,7 @@ deny contains "refused by themodule" if {
     /// Fails by: inverting the write test.
     #[test]
     fn only_a_write_has_prospective_content() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = scratch_root("prospective-op");
         let mut write = write_envelope("Write", "a.txt");
         write.input = batten_facts::json::json!({ "content": "landed" });
@@ -25183,7 +25183,7 @@ deny contains "refused by themodule" if {
     /// Fails by: a ceiling of zero, or refusing at or below the ceiling.
     #[test]
     fn an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("prospective-ceiling");
         let at = usize::try_from(MAX_PROSPECTIVE_BYTES).expect("fits");
         let mut edit = write_envelope("Edit", "big.txt");
@@ -25614,7 +25614,7 @@ deny contains "refused by themodule" if {
     fn each_program_is_projected_with_its_arguments() {
         let reach = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "./bin/tool --flag x",
         );
         assert_eq!(reach.len(), 1);
@@ -25637,7 +25637,7 @@ deny contains "refused by themodule" if {
         let entry = |command: &str| {
             program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 command,
             )[0]
             .clone()
@@ -25669,7 +25669,7 @@ deny contains "refused by themodule" if {
     fn reached(command: &str) -> Vec<String> {
         program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             command,
         )
         .iter()
@@ -25713,7 +25713,7 @@ deny contains "refused by themodule" if {
         }
         let script = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "bash -c 'git push \"unterminated'",
         );
         let git = script.iter().find(|entry| entry["name"] == "git").unwrap();
@@ -25721,7 +25721,7 @@ deny contains "refused by themodule" if {
         assert_eq!(git["via"], "script");
         let mediated = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "mise exec -- bash -c 'cargo build'",
         );
         let cargo = mediated
@@ -25742,7 +25742,7 @@ deny contains "refused by themodule" if {
         // (CLOUD-2775: any script that cannot be read is opaque).
         let file = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "bash script.sh",
         );
         assert_eq!(
@@ -25766,7 +25766,7 @@ deny contains "refused by themodule" if {
         let source = |command: &str| {
             program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 command,
             )
             .iter()
@@ -25807,7 +25807,7 @@ deny contains "refused by themodule" if {
             let command = format!("cd {} && {inner}; bash s.sh", root.display());
             let reach = program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &command,
             );
             assert!(
@@ -25830,7 +25830,7 @@ deny contains "refused by themodule" if {
             let command = format!("cd {} && {inner}", root.display());
             let reach = program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &command,
             );
             assert!(
@@ -25868,7 +25868,7 @@ deny contains "refused by themodule" if {
         ] {
             let reach = program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 command,
             );
             let inner = reach
@@ -25887,7 +25887,7 @@ deny contains "refused by themodule" if {
         );
         let step = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "batten step run t -- cargo nextest run --workspace",
         );
         assert_eq!(step[1]["name"], "cargo");
@@ -25928,7 +25928,7 @@ deny contains "refused by themodule" if {
         );
         let steps = step_programs(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &bodies,
         );
         let found: Vec<(String, String, String)> = steps
@@ -25962,7 +25962,7 @@ deny contains "refused by themodule" if {
         assert!(
             step_programs(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &crate::facts::Look::CouldNotLook
             )
             .is_null()
@@ -26015,7 +26015,7 @@ deny contains "refused by themodule" if {
         );
         let steps = step_programs(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &bodies,
         );
         let steps = steps.as_array().unwrap();
@@ -26034,7 +26034,7 @@ deny contains "refused by themodule" if {
     fn batten_verbs_and_mise_tasks_are_projected_once() {
         let land = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "batten land lap main",
         )[0]
         .clone();
@@ -26060,7 +26060,7 @@ deny contains "refused by themodule" if {
             assert_eq!(
                 program_reach(
                     &batten_ambient::host::HostEnv::default(),
-                    &crate::fsio::files::Disk,
+                    &crate::fsio::disk::Disk,
                     command
                 )[0]
                 .clone()["tasks"],
@@ -26071,7 +26071,7 @@ deny contains "refused by themodule" if {
         assert_eq!(
             program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 "mise exec -- ls"
             )[0]
             .clone()["tasks"],
@@ -26080,7 +26080,7 @@ deny contains "refused by themodule" if {
         assert_eq!(
             program_reach(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 "mise ls"
             )[0]
             .clone()["tasks"],
@@ -26115,7 +26115,7 @@ deny contains "refused by themodule" if {
             task_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 command,
                 &bodies,
             )
@@ -26168,7 +26168,7 @@ deny contains "refused by themodule" if {
             task_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 command,
                 &bodies,
             )
@@ -26190,7 +26190,7 @@ deny contains "refused by themodule" if {
             task_programs(
                 &batten_ambient::host::HostEnv::default(),
                 &crate::hook::ReachMemo::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 "ls",
                 &crate::facts::Look::CouldNotLook
             ),
@@ -26371,7 +26371,7 @@ deny contains "refused by themodule" if {
                 &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
             ),
             &dir,
             &loaded,
@@ -26427,7 +26427,7 @@ deny contains "refused by themodule" if {
             "",
         );
         let (_, strongest) =
-            no_facts(|f| policy_refusal(&crate::config::ParseCache::off(), &ties, &call, f))
+            no_facts(|f| policy_refusal(&crate::run_cache::ParseCache::off(), &ties, &call, f))
                 .expect("a warn violation");
         assert_eq!(strongest.verdict(), Some("refused by alpha"));
     }
@@ -26560,7 +26560,7 @@ deny contains "refused by themodule" if {
         let started = |command: &str| {
             singleton_task_started(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &envelope(command),
             )
         };
@@ -26579,7 +26579,7 @@ deny contains "refused by themodule" if {
         let pushes = |command: &str| {
             pushes_git(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &envelope(command),
             )
         };
@@ -26598,7 +26598,7 @@ deny contains "refused by themodule" if {
         let target = |command: &str| {
             destructive_reset_target(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &envelope(command),
             )
         };
@@ -27273,7 +27273,7 @@ deny contains "refused by themodule" if {
     /// a notebook path and a cell, when either alone makes it a notebook's.
     #[test]
     fn a_notebook_write_could_not_look_for_a_shebang() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("hook-shell-introduced-notebook");
         let with = |input: Value| {
             let mut write = write_envelope("Write", "n.ipynb");
@@ -27362,7 +27362,7 @@ deny contains "refused by themodule" if {
     /// Fails by: a write carrying only one notebook key read as a file write.
     #[test]
     fn either_notebook_key_alone_could_not_look() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("hook-shell-introduced-notebook");
         let mut envelope = write_envelope("Write", "new.sh");
         envelope.input = batten_facts::json::json!({"content": "echo hi\n"});
@@ -27422,7 +27422,7 @@ deny contains "refused by themodule" if {
                 REACH_DEPTH,
                 call_stage(
                     &batten_ambient::host::HostEnv::default(),
-                    &crate::fsio::files::Disk,
+                    &crate::fsio::disk::Disk,
                 ),
             );
             assert_eq!(
@@ -27442,7 +27442,7 @@ deny contains "refused by themodule" if {
                 &["-n", "2"],
                 call_stage(
                     &batten_ambient::host::HostEnv::default(),
-                    &crate::fsio::files::Disk
+                    &crate::fsio::disk::Disk
                 )
             ),
             Vec::<String>::new()
@@ -27453,7 +27453,7 @@ deny contains "refused by themodule" if {
                 &["-n", "2", "git", "push"],
                 call_stage(
                     &batten_ambient::host::HostEnv::default(),
-                    &crate::fsio::files::Disk
+                    &crate::fsio::disk::Disk
                 )
             ),
             ["git push"]
@@ -27473,7 +27473,7 @@ deny contains "refused by themodule" if {
                 &["-d", "-n", "2", "git", "push"],
                 call_stage(
                     &batten_ambient::host::HostEnv::default(),
-                    &crate::fsio::files::Disk
+                    &crate::fsio::disk::Disk
                 )
             ),
             ["git push"]
@@ -27557,13 +27557,9 @@ deny contains "refused by themodule" if {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, file).unwrap();
         }
-        let state = protected_state_of(
-            &crate::fsio::files::Disk,
-            &root,
-            &[String::from("**")],
-            None,
-        )
-        .unwrap();
+        let state =
+            protected_state_of(&crate::fsio::disk::Disk, &root, &[String::from("**")], None)
+                .unwrap();
         assert_eq!(
             state.keys().map(String::as_str).collect::<Vec<_>>(),
             ["a", "sub/b"]
@@ -27579,8 +27575,8 @@ deny contains "refused by themodule" if {
         let size = usize::try_from(SCRIPT_FILE_MAX).unwrap();
         std::fs::write(&at, "#".repeat(size)).unwrap();
         std::fs::write(&past, "#".repeat(size + 1)).unwrap();
-        assert!(script_file_text(&crate::fsio::files::Disk, &at.to_string_lossy()).is_some());
-        assert!(script_file_text(&crate::fsio::files::Disk, &past.to_string_lossy()).is_none());
+        assert!(script_file_text(&crate::fsio::disk::Disk, &at.to_string_lossy()).is_some());
+        assert!(script_file_text(&crate::fsio::disk::Disk, &past.to_string_lossy()).is_none());
     }
 
     /// Fails by: either name `node` answers to left out.
@@ -27698,7 +27694,7 @@ deny contains "refused by themodule" if {
     fn only_step_run_reaches_what_follows_its_separator() {
         let reached = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "batten step record s -- git push",
         );
         assert!(
@@ -27707,7 +27703,7 @@ deny contains "refused by themodule" if {
         );
         let reached = program_reach(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "batten step run s -- git push",
         );
         assert!(
@@ -27726,13 +27722,13 @@ deny contains "refused by themodule" if {
             toml::from_str("[package]\nname = \"pkg\"\n[[bin]]\nname = \"tool\"\n").unwrap();
         let package = declared["package"].as_table().unwrap().clone();
         assert_eq!(
-            package_binaries(&crate::fsio::files::Disk, &declared, &package, &dir),
+            package_binaries(&crate::fsio::disk::Disk, &declared, &package, &dir),
             ["tool"]
         );
         let plain: toml::Table = toml::from_str("[package]\nname = \"pkg\"\n").unwrap();
         let package = plain["package"].as_table().unwrap().clone();
         assert_eq!(
-            package_binaries(&crate::fsio::files::Disk, &plain, &package, &dir),
+            package_binaries(&crate::fsio::disk::Disk, &plain, &package, &dir),
             ["pkg"]
         );
     }
@@ -27740,7 +27736,7 @@ deny contains "refused by themodule" if {
     /// Fails by: the protected walk stopping a visit early, or never.
     #[test]
     fn the_protected_walk_visits_exactly_its_bound() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("hook-protected-bound");
         files.create_dir_all_at(root.join("d")).unwrap();
         for at in 0..PROTECTED_WALK_BOUND + 5 {
@@ -27773,7 +27769,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn a_protected_tree_is_walked_and_digested_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let root = Path::new("/r");
         files
             .create_dir_all(&root.join("d/deep"))
@@ -27801,7 +27797,7 @@ deny contains "refused by themodule" if {
             "new bytes in the store are a change"
         );
         assert!(
-            protected_state_of(&crate::fsio::files::Disk, root, &patterns, None)
+            protected_state_of(&crate::fsio::disk::Disk, root, &patterns, None)
                 .unwrap()
                 .is_empty(),
             "the disk holds no such tree"
@@ -27813,9 +27809,9 @@ deny contains "refused by themodule" if {
         let root = crate::scratch::scratch("hook-protected-same-bytes");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
+        let before = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
         rewrite_via_rename(&root, "guarded.rego", "package x\n");
-        let after = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
+        let after = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
         assert!(
             protected_changes(&before, &after).is_empty(),
             "same bytes through a new inode is not a write: {before:?} -> {after:?}"
@@ -27829,9 +27825,9 @@ deny contains "refused by themodule" if {
         let root = crate::scratch::scratch("hook-protected-other-bytes");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
+        let before = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
         rewrite_via_rename(&root, "guarded.rego", "package y\n");
-        let after = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
+        let after = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
         assert_eq!(protected_changes(&before, &after), ["guarded.rego"]);
     }
 
@@ -27843,7 +27839,7 @@ deny contains "refused by themodule" if {
         let root = crate::scratch::scratch("hook-protected-in-place");
         std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&crate::fsio::files::Disk, &root, &patterns, None).unwrap();
+        let before = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .open(root.join("guarded.rego"))
@@ -27854,7 +27850,7 @@ deny contains "refused by themodule" if {
             .unwrap();
         drop(file);
         let after =
-            protected_state_of(&crate::fsio::files::Disk, &root, &patterns, Some(&before)).unwrap();
+            protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, Some(&before)).unwrap();
         assert_eq!(protected_changes(&before, &after), ["guarded.rego"]);
     }
 
@@ -27864,7 +27860,7 @@ deny contains "refused by themodule" if {
     /// the digest was lent, not recomputed.
     #[test]
     fn a_protected_entry_whose_stat_is_unmoved_lends_its_prior_digest() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("hook-protected-lends");
         files
             .replace_at(root.join("guarded.rego"), "package x\n")
@@ -27943,7 +27939,7 @@ deny contains "refused by themodule" if {
         let host = crate::environment::Host::Machine;
         assert_eq!(
             permission_grant(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &policy,
                 &envelope("ls"),
                 host
@@ -27952,7 +27948,7 @@ deny contains "refused by themodule" if {
         );
         assert_eq!(
             permission_grant(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &policy,
                 &envelope_at(Event::PermissionRequest, "ls"),
                 host

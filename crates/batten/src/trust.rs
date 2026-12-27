@@ -4105,7 +4105,7 @@ mod tests {
     use crate::loader::config;
 
     fn parse(text: &str) -> Config {
-        config::parse(&crate::config::ParseCache::off(), text, "test").unwrap()
+        config::parse(&crate::run_cache::ParseCache::off(), text, "test").unwrap()
     }
 
     fn rule(id: &str, severity: &str) -> String {

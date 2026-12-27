@@ -70,7 +70,7 @@ before = """
 fn of(x: u8) -> u8 {
     x
 }
-fn carry(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn carry(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "crate::lap_tree::is_lap_tree(root)";
     crate::lap_tree::is_lap_tree(root)
 }
@@ -82,7 +82,7 @@ after = """
 fn of(x: u8) -> u8 {
     x
 }
-fn carry(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn carry(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "crate::lap_tree::is_lap_tree(root)";
     crate::lap_tree::is_lap_tree(&cache.env(), root)
 }

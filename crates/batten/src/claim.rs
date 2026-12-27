@@ -369,7 +369,7 @@ impl Verdict {
 /// Refused by name rather than by the readiness predicate's own message, which
 /// would send the reader to the wrong question.
 pub fn judge(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     grammar: &crate::ready::Grammar,
     columns: &crate::board::Columns,
     issues: &[Issue],
@@ -683,7 +683,7 @@ const READ_RECEIPT_PREFIX: &str = "issue-read.";
 ///
 /// Propagates the readiness predicate's own could-not-read.
 fn is_ready(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     grammar: &crate::ready::Grammar,
     issue: &Issue,
     description: &str,
@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
     #[test]
     fn a_gone_receipt_releases_and_one_that_will_not_go_is_refused() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = Path::new("/memory/claim-release-guard/repo/.git/receipts");
         files.create_dir_all_at(receipts).unwrap();
         files
@@ -1252,7 +1252,7 @@ pub(crate) mod tests {
                        * **Commit / bump (§6).** `ci` → **no bump**.\n";
         assert!(
             is_ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 grammar,
                 &issue,
                 refined,
@@ -1262,7 +1262,7 @@ pub(crate) mod tests {
         );
         assert!(
             !is_ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 grammar,
                 &issue,
                 "no block",
@@ -1313,7 +1313,7 @@ pub(crate) mod tests {
         };
         let judged_on = |columns: &crate::board::Columns, row: Issue| {
             judge(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 grammar,
                 columns,
                 &[row],
@@ -1442,7 +1442,7 @@ pub(crate) mod tests {
         let dest = mint(
             (
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 receipts,
             ),
             "user/branch",
@@ -1464,7 +1464,7 @@ pub(crate) mod tests {
     #[test]
     fn a_claim_minted_in_the_runs_filesystem_reads_back_from_it() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = PathBuf::from("/claim-held/.git/batten-receipts");
         let dest = mint(
             (&batten_facts::unit_store::OnDisk, &files, &receipts),
@@ -1510,7 +1510,7 @@ pub(crate) mod tests {
         assert_eq!(
             claimed_token(
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &receipts,
                 "user/branch"
             )
@@ -1532,7 +1532,7 @@ pub(crate) mod tests {
         assert_eq!(
             claimed_token(
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &receipts,
                 "user/branch"
             ),
@@ -1684,7 +1684,7 @@ pub(crate) mod tests {
         let issues = [issue("CLOUD-1", "In Progress")];
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             grammar,
             &test_columns(),
             &issues,
@@ -1715,7 +1715,7 @@ pub(crate) mod tests {
                 ..Request::default()
             };
             judge(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 grammar,
                 &test_columns(),
                 std::slice::from_ref(&held),
@@ -1768,7 +1768,7 @@ pub(crate) mod tests {
                 ..Request::default()
             };
             judge(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 grammar,
                 &test_columns(),
                 std::slice::from_ref(row),
@@ -1838,7 +1838,7 @@ pub(crate) mod tests {
         };
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             grammar,
             &test_columns(),
             std::slice::from_ref(&parsed),
@@ -1863,7 +1863,7 @@ pub(crate) mod tests {
         let issues = [issue("CLOUD-1", "Todo")];
         let grammar = crate::ready::Grammar::committed();
         let answer = judge(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             grammar,
             &test_columns(),
             &issues,
@@ -1898,7 +1898,7 @@ pub(crate) mod tests {
         let mut todo = issue("CLOUD-1", "Todo");
         todo.description = Some(String::from("A body with no Ready block at all."));
         let verdict = judge(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             crate::ready::Grammar::committed(),
             &test_columns(),
             &[todo],
@@ -1929,7 +1929,7 @@ pub(crate) mod tests {
     #[test]
     fn the_sequence_rule_reads_the_stamp_the_receipt_and_the_body() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // THE STORE IS THE CASE'S OWN (AU31), rooted where only it holds a file.
         let receipts = PathBuf::from("/memory/batten-claim-tests/sequence");
         files.create_dir_all_at(&receipts).unwrap();
@@ -1972,7 +1972,7 @@ pub(crate) mod tests {
         use crate::fsio::files::Files as _;
         // THE STORE IS THE CASE'S OWN, in memory (AU31): the disk holds none of
         // it, so a read that reached the disk would answer every arm `None`.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let store = std::path::PathBuf::from("/claim-baseline/.git/batten-receipts");
         files.create_dir_all(&store).unwrap();
         let receipt = store.join(format!("{READ_RECEIPT_PREFIX}CLOUD-1"));
@@ -2005,7 +2005,7 @@ pub(crate) mod tests {
         let dest = mint(
             (
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &receipts,
             ),
             "user/branch",
@@ -2032,7 +2032,7 @@ pub(crate) mod tests {
         use crate::fsio::files::Files as _;
         // THE STORE IS THE CASE'S OWN, in memory (AU31): the disk holds none of
         // these receipts, so an adoption that reached it would find no orphan.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = std::path::PathBuf::from("/claim-adopt/.git/batten-receipts");
         files.create_dir_all(&receipts.join("claim.dir")).unwrap();
         for (name, body) in [
@@ -2066,7 +2066,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_claimed_token_is_the_sorted_keys_of_the_receipts_first_line() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = files.scratch("token");
         assert_eq!(receipt_name("user/branch"), "claim.user-branch");
         assert_eq!(

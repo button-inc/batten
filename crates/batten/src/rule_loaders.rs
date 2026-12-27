@@ -250,8 +250,8 @@ pub fn derive(
     let mut loaders = Vec::new();
     for document in documents {
         let frontmatter = match rendered.iter().find(|loader| &loader.path == document) {
-            Some(loader) => crate::frontmatter_from(loader.text.as_bytes()),
-            None => crate::frontmatter_through(files, &root.join(document)),
+            Some(loader) => crate::frontmatter::of(loader.text.as_bytes()),
+            None => crate::frontmatter::at(files, &root.join(document)),
         };
         let Some(governs) = frontmatter.as_ref().and_then(Governs::from_frontmatter) else {
             continue;
@@ -391,7 +391,7 @@ pub fn documents(rules: &[crate::config_model::Rule]) -> Vec<String> {
 /// The config does not load, ripgrep's table does not compile, or a loader
 /// cannot be written or removed.
 pub fn owed_at(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn Files,
     root: &Path,
     check: bool,
@@ -409,7 +409,8 @@ mod tests {
     use super::{Governs, Loader, MARKER, Owed, derive, marked, reconcile, render};
     use crate::config_model::Harness;
     use crate::file_types::Table;
-    use crate::fsio::files::{Files, Memory};
+    use crate::fsio::files::Files;
+    use crate::fsio::memory::Memory;
     use std::path::Path;
 
     use anyhow::{Context as _, Result};

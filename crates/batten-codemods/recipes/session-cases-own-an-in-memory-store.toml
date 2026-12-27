@@ -21,7 +21,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "write_in",
     "dir_in",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "respell-leading-argument", functions = [
     "forget_result",
     "load",
@@ -33,7 +33,7 @@ steps = [
     "save_watermark",
     "sequence_session",
     "write_record",
-  ], from = ["&crate::config::ParseCache::off()"], to = "&cache", within = [
+  ], from = ["&crate::run_cache::ParseCache::off()"], to = "&cache", within = [
     "a_cycle_stops_at_the_bound_and_says_so_rather_than_hanging",
     "a_fork_chain_resolves_to_the_key_the_parent_minted",
     "a_fork_reads_the_cursor_its_parent_saved",

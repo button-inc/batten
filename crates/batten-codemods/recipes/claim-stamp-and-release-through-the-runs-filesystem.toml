@@ -9,7 +9,7 @@ steps = [
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
   { primitive = "bind-at-entry", within = [
     "the_sequence_rule_reads_the_stamp_the_receipt_and_the_body",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
     "std::fs::write",
   ], to = "files.write_at", within = [
@@ -51,7 +51,7 @@ mod tests {
     }
     #[test]
     fn the_sequence_rule_reads_the_stamp_the_receipt_and_the_body() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let note = "sequence(&receipts, body)"; // a decoy in a string
         stamp_session(&files, &receipts).unwrap();
         assert!(sequence(&files, &receipts, body).is_none());

@@ -16,7 +16,7 @@ steps = [
     "holds_any",
     "admitted",
     "admitted_path",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 fixtures = [
   { before = """

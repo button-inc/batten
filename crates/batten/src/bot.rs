@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn a_minted_receipt_is_the_pointer_lines_at_the_branch_s_name() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = std::path::Path::new("/git/batten-receipts");
         let attested = Attested {
             key: "CLOUD-700".to_owned(),

@@ -37,7 +37,7 @@ steps = [
 
 [[fixtures]]
 before = """
-fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn base_answer(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "crate::worktree::land_target(root)";
     crate::worktree::land_target(root)
 }
@@ -46,7 +46,7 @@ fn elsewhere(root: &Path) -> Option<String> {
 }
 """
 after = """
-fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn base_answer(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "crate::worktree::land_target(root)";
     crate::worktree::land_target(&cache.env(), root)
 }

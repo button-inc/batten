@@ -104,7 +104,7 @@ pub fn pr_number(raw: &str) -> Result<u64> {
 /// reads its absence as "nothing to do", never as a refusal. An id that is not
 /// one path component would put a receipt outside the store, so it reads as none.
 #[must_use]
-pub fn session(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+pub fn session(cache: &crate::run_cache::ParseCache, host: &Host) -> Option<String> {
     safe_id(&cache.env().var(&host.session_env)?)
 }
 
@@ -156,7 +156,7 @@ pub fn names_pr(answer: &str, pr: u64) -> bool {
 ///
 /// An internal error when the store cannot be written.
 pub fn mint(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     git_dir: &Path,
     host: &Host,
     session: &str,
@@ -179,7 +179,12 @@ pub fn mint(
 
 /// The reading a module decides over, as the record family's body.
 #[must_use]
-pub fn reading(cache: &crate::config::ParseCache, git_dir: &Path, host: &Host, pr: u64) -> String {
+pub fn reading(
+    cache: &crate::run_cache::ParseCache,
+    git_dir: &Path,
+    host: &Host,
+    pr: u64,
+) -> String {
     let session = session(cache, host);
     let receipt = match &session {
         Some(session)
@@ -302,7 +307,7 @@ fn owner_repo(slug: &str) -> Option<(String, String)> {
 /// Only an output channel that cannot be written. Every failure to establish an
 /// input or to reach the endpoint is a `give_up` at exit `0`.
 pub fn drop_subscription(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     git_dir: &Path,
     host: &Host,
@@ -361,7 +366,7 @@ type Slug<'a> = &'a dyn Fn() -> Option<(String, String)>;
 /// or a refusal is the endpoint's to say, and no hermetic fixture is that
 /// endpoint; a transport handed in answers as either, and no clone is read.
 fn ask_endpoint(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     git_dir: &Path,
     host: &Host,
     (session, token): (&str, &str),
@@ -438,7 +443,7 @@ fn ask_endpoint(
 ///
 /// An internal error when the store cannot be written or a channel refuses.
 pub fn record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     git_dir: &Path,
     host: &Host,
     pr: u64,
@@ -497,9 +502,9 @@ mod tests {
     use super::*;
 
     /// A fresh in-memory filesystem the case owns: no receipt reaches disk.
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     /// Fails by: any one unsafe spelling admitted as a session id, which would

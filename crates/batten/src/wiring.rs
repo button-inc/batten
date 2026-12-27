@@ -643,7 +643,7 @@ pub struct UserRegistration {
 /// When an owed surface cannot be written back. A surface that will not parse
 /// is left alone.
 pub fn register_user(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     home: &Path,
     repo: Option<&Path>,
@@ -1237,7 +1237,7 @@ impl GateReport {
 /// hooks directory does not resolve; an internal error when the directory
 /// cannot be created or a hook cannot be replaced.
 pub fn link_git_hooks(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     check: bool,
 ) -> Result<GateReport> {
@@ -1710,8 +1710,8 @@ mod tests {
 
     #[test]
     fn a_user_surface_that_is_the_committed_one_is_skipped() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         // A checkout AT the home: the user surface is the committed file, which
         // is never this verb's subject.
         let home = files.scratch("register-user-at-home");
@@ -1722,8 +1722,8 @@ mod tests {
 
     #[test]
     fn a_check_owes_the_user_surface_only_where_disposable_and_writes_nothing() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         let home = files.scratch("register-user-check");
         let done = register_user(&cache, &files, &home, None, true).unwrap();
         assert_eq!(
@@ -1753,7 +1753,7 @@ mod tests {
     #[test]
     fn a_user_surface_is_owned_only_where_disposable() {
         use crate::fsio::files::Files as _;
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let home = scratch("register-user-existing");
         let path = hook::user_config_path(
             &cache,
@@ -1765,13 +1765,13 @@ mod tests {
         );
         // THE SURFACE LIVES IN THE FILESYSTEM THE CALL IS HANDED: an in-memory
         // store, which the disk never sees.
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         files.create_dir_all(path.parent().unwrap()).unwrap();
         files.replace(&path, b"{\"permissions\": {}}\n").unwrap();
         let done = register_user(&cache, &files, &home, None, false).unwrap();
         assert_eq!(done.written, done.authoritative);
         assert!(
-            crate::fsio::files::Disk.source_text(&path).is_err(),
+            crate::fsio::disk::Disk.source_text(&path).is_err(),
             "the surface reached the disk"
         );
         let after: batten_facts::json::Value =
@@ -1794,8 +1794,8 @@ mod tests {
     /// counted conflict everywhere else.
     #[test]
     fn a_foreign_merged_hook_is_removed_or_reported() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         let home = files.scratch("register-user-foreign");
         let local = home.join(".claude").join("settings.local.json");
         files.create_dir_all_at(local.parent().unwrap()).unwrap();
@@ -1867,7 +1867,7 @@ mod tests {
         let fenced = open
             .clone()
             .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         assert!(
             write_at_load(&fenced, &files, &nested, &[]).is_err(),
             "under the run's ceiling the walk stops short of the store"
@@ -1890,7 +1890,7 @@ mod tests {
         }];
         // THE RECORD LIVES IN THE FILESYSTEM IT IS HANDED: an in-memory store,
         // which the disk never sees.
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         assert_eq!(
             read_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir).unwrap(),
             None
@@ -1906,7 +1906,7 @@ mod tests {
         );
         assert!(
             !crate::fsio::files::Files::exists(
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &record_path(
                     &crate::git::store_git_dir(
                         &batten_ambient::host::current().unwrap_or_default(),
@@ -1937,7 +1937,7 @@ mod tests {
     /// disposable environment, rewritten with the record taken first.
     #[test]
     fn a_merged_sibling_is_counted_and_reclaimed_only_where_disposable() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let dir = scratch("reclaim-repo");
         crate::gitwrite::init_on_main(&dir).unwrap();
         let home = scratch("reclaim-home");
@@ -1955,7 +1955,7 @@ mod tests {
         let env = |key: &str| cache.env().var_os(key);
         let checked = reclaim(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir,
             &home,
             true,
@@ -1979,7 +1979,7 @@ mod tests {
 
         let done = reclaim(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir,
             &home,
             false,
@@ -1997,23 +1997,23 @@ mod tests {
     #[test]
     fn a_disarms_posture_is_the_runs_environment() {
         let home = scratch("disarm-runs-posture");
-        let cache = crate::config::ParseCache::off().with_host_env(
+        let cache = crate::run_cache::ParseCache::off().with_host_env(
             batten_ambient::host::HostEnv::default()
                 .set("BATTEN_ENVIRONMENT", "kept")
                 .unset("CLAUDE_CODE_REMOTE"),
         );
         let env = |key: &str| cache.env().var_os(key);
-        let done = disarm(&crate::fsio::files::Disk, &home, &[], true, &env).unwrap();
+        let done = disarm(&crate::fsio::disk::Disk, &home, &[], true, &env).unwrap();
         assert!(!done.authoritative);
     }
 
     /// A disarm carries the environment's own posture, whatever it declared.
     #[test]
     fn a_disarm_reports_whether_its_environment_is_disposable() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let home = scratch("disarm-posture");
         let env = |key: &str| cache.env().var_os(key);
-        let done = disarm(&crate::fsio::files::Disk, &home, &[], true, &env).unwrap();
+        let done = disarm(&crate::fsio::disk::Disk, &home, &[], true, &env).unwrap();
         assert_eq!(
             done.authoritative,
             hook::disposable_here(&cache, Some(&home))
@@ -2066,7 +2066,7 @@ mod tests {
     fn the_gate_links_every_git_hook_and_refuses_one_it_cannot_replace() {
         let dir = scratch("link-gate");
         crate::gitwrite::init_on_main(&dir).unwrap();
-        let report = link_git_hooks(&crate::config::ParseCache::off(), &dir, false).unwrap();
+        let report = link_git_hooks(&crate::run_cache::ParseCache::off(), &dir, false).unwrap();
         assert!(!report.owed(), "{report:?}");
         let hooks =
             crate::doctor::hooks_dir(&batten_ambient::host::HostEnv::default().sealed(), &dir)
@@ -2076,7 +2076,7 @@ mod tests {
             assert_eq!(std::fs::read_link(hooks.join(name)).unwrap(), exe, "{name}");
         }
         assert!(
-            !link_git_hooks(&crate::config::ParseCache::off(), &dir, true)
+            !link_git_hooks(&crate::run_cache::ParseCache::off(), &dir, true)
                 .unwrap()
                 .owed()
         );
@@ -2084,7 +2084,7 @@ mod tests {
         std::fs::remove_file(&blocked).unwrap();
         std::fs::create_dir_all(&blocked).unwrap();
         // A directory is a foreign file: kept, and named, never linked over.
-        let kept = link_git_hooks(&crate::config::ParseCache::off(), &dir, true).unwrap();
+        let kept = link_git_hooks(&crate::run_cache::ParseCache::off(), &dir, true).unwrap();
         assert_eq!(kept.foreign, vec!["pre-commit".to_owned()]);
     }
 
@@ -2100,11 +2100,11 @@ mod tests {
             crate::doctor::hooks_dir(&batten_ambient::host::HostEnv::default().sealed(), &dir)
                 .unwrap();
         let _ = std::fs::remove_dir_all(&hooks);
-        let owed = link_git_hooks(&crate::config::ParseCache::off(), &dir, true).unwrap();
+        let owed = link_git_hooks(&crate::run_cache::ParseCache::off(), &dir, true).unwrap();
         assert!(owed.owed(), "{owed:?}");
         assert!(!hooks.exists(), "--check created {}", hooks.display());
         assert!(
-            !link_git_hooks(&crate::config::ParseCache::off(), &dir, false)
+            !link_git_hooks(&crate::run_cache::ParseCache::off(), &dir, false)
                 .unwrap()
                 .owed()
         );
@@ -2113,8 +2113,8 @@ mod tests {
 
     #[test]
     fn a_repository_beside_the_home_does_not_hide_the_user_surface() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         let parent = files.scratch("register-sibling");
         let (home, repo) = (parent.join("home"), parent.join("repo"));
         files.create_dir_all_at(&home).unwrap();
@@ -2240,7 +2240,7 @@ mod tests {
         let hooks = dir.join("githooks");
         std::fs::create_dir_all(&hooks).unwrap();
         std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
-        let report = link_git_hooks(&crate::config::ParseCache::off(), &dir, false).unwrap();
+        let report = link_git_hooks(&crate::run_cache::ParseCache::off(), &dir, false).unwrap();
         assert!(report.foreign.is_empty(), "{report:?}");
         assert_eq!(report.runner_unresolved, vec!["pre-push".to_owned()]);
         assert_eq!(
@@ -2255,7 +2255,7 @@ mod tests {
     #[test]
     fn an_unreadable_surface_is_skipped_and_an_absent_one_is_owed() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let repo = files.scratch("register-committed-unreadable");
         let surface = |file: hook::WiringFile| match file {
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,

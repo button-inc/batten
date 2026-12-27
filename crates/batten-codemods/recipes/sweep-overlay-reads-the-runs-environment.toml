@@ -23,7 +23,7 @@ steps = [
     "row_overlay",
     "judges_on",
     "Overlay::declared",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -39,7 +39,7 @@ fn run(cache: &ParseCache, root: &Path) -> bool {
 }
 """
 after = """
-fn declared_mb(cache: &crate::config::ParseCache, name: &str) -> Result<u64> {
+fn declared_mb(cache: &crate::run_cache::ParseCache, name: &str) -> Result<u64> {
     let note = "overlay_var(name)";
     let raw = overlay_var(cache, name);
     raw

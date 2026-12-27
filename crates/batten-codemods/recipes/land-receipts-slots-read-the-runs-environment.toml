@@ -39,7 +39,7 @@ fn slot_listings(root: &Path) -> Option<String> {
     let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn pull_rows(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn pull_rows(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     crate::gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root);
     slot_listings(root)
 }
@@ -52,7 +52,7 @@ fn slot_listings(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Str
     let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::resolve_ref(env, root).ok()
 }
-fn pull_rows(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn pull_rows(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     crate::gitwrite::set_ref(&cache.env(), root);
     slot_listings(&cache.env(), root)
 }

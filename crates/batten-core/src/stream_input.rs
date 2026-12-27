@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_result_over_the_bound_spills_and_one_under_it_is_kept() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("bound");
         let big = "word ".repeat(40_000);
         let read = super::read(&files, payload(&big).as_bytes(), &dir, 1000, |text| {
@@ -548,7 +548,7 @@ mod tests {
     /// in TOKENS reads as under it and reaches the model whole.
     #[test]
     fn a_result_over_the_bound_in_bytes_counts_every_piece_it_read() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("deferred");
         // 900 counted units first, within the bound in bytes and so deferred;
         // then a leaf whose first 200 units carry the total past 1000.
@@ -575,7 +575,7 @@ mod tests {
 
     #[test]
     fn the_spool_holds_the_exact_bytes_the_host_sent() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("raw");
         let sent = format!("\u{feff}{}", payload("é and \\\"quoted\\\" text"));
         let read = super::read(&files, sent.as_bytes(), &dir, 1000, |text| {
@@ -598,7 +598,7 @@ mod tests {
     /// byte from the first — the held part included.
     #[test]
     fn a_payload_past_the_held_size_is_spooled_whole() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("raw-spooled");
         let sent = payload(&"x".repeat(super::RAW_HELD_MAX));
         let read = super::read(&files, sent.as_bytes(), &dir, u64::MAX, |text| {
@@ -618,7 +618,7 @@ mod tests {
     /// marker (CLOUD-2224's regression, task #31 on #1132).
     #[test]
     fn a_spilled_leaf_is_restored_for_the_recorders_up_to_the_cap() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("restore");
         let big = "word ".repeat(40_000);
         let read = super::read(&files, payload(&big).as_bytes(), &dir, 1000, |text| {
@@ -649,7 +649,7 @@ mod tests {
     /// the marker overwritten with the leaf.
     #[test]
     fn only_the_marker_is_restored_wherever_it_sits() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("restore-array");
         files.create_dir_all(&dir).expect("dir");
         let path = dir.join("leaf.txt");
@@ -670,7 +670,7 @@ mod tests {
     /// under the wrong index or with the wrong length.
     #[test]
     fn a_leaf_inside_a_result_array_spills_under_its_index() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("array");
         let big = "q".repeat(40_000);
         let sent = batten_facts::json::json!({"tool_response": ["small", big]}).to_string();
@@ -689,7 +689,7 @@ mod tests {
     /// passed — a leaf that short is kept whole whatever the result's total.
     #[test]
     fn a_leaf_no_longer_than_the_kept_length_is_never_spilled() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("keep");
         let at = "q".repeat(LEAF_KEEP_BYTES);
         let kept = super::read(&files, payload(&at).as_bytes(), &dir, 0, q_count).expect("reads");
@@ -703,7 +703,7 @@ mod tests {
     /// it — the bound is the most a kept result may count.
     #[test]
     fn a_result_counting_exactly_the_bound_is_kept() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch("at-bound");
         let sent = payload(&"q".repeat(40_000));
         let kept = super::read(&files, sent.as_bytes(), &dir, 40_000, q_count).expect("reads");

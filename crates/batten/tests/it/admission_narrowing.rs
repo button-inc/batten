@@ -103,7 +103,7 @@ fn load_fixture(root: &Path, rows: &[Rule]) -> Vec<Bundle> {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         root,
         rows,
@@ -260,7 +260,7 @@ fn bundles_over_the_tree() {
     let root = common::committed_config_file("admission_narrowing");
     let root = root.parent().expect("the committed config has a parent");
     let config = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         root,
         &batten::loader::resolve::Overrides::default(),
     )
@@ -278,7 +278,7 @@ fn bundles_over_the_tree() {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &common::at_root("."),
         &policy_rows,

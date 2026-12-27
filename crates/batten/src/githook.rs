@@ -38,7 +38,7 @@ use crate::{exec, git};
 /// `None` when argv[0] names no git hook: the binary parses its own arguments.
 #[must_use]
 pub fn dispatched(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Option<Hooked> {
     let invoked = PathBuf::from(args.next()?);
@@ -85,7 +85,7 @@ const ENGINE: &str = "batten";
 
 /// [`dispatched`]'s body, over git's arguments.
 fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     name: &str,
     rest: &[String],
     err: &mut dyn Write,
@@ -208,7 +208,8 @@ const GATE_PID: &str = "BATTEN_GATE_PID";
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::fsio::files::{Files as _, Memory};
+    use crate::fsio::files::Files as _;
+    use crate::fsio::memory::Memory;
 
     /// Fails by: the raw read reaching the process's disk instead of the run's
     /// filesystem (every answer then `None`), or an undeclared name read as

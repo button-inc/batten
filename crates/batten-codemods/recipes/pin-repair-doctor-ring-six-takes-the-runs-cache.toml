@@ -9,7 +9,7 @@ steps = [
     "rustup_has",
     "purge",
     "run_target",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -20,7 +20,7 @@ fn purge(root: &Path) -> Option<u8> {
     let _ = gate.purge(root);
     rustup(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = purge(root);
 }
 #[cfg(test)]
@@ -32,20 +32,20 @@ mod tests {
 }
 """
 after = """
-fn purge(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn purge(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "purge(root)"; // a decoy in a string
     // purge(root) in a comment
     let _ = gate.purge(root);
     rustup(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = purge(cache, root);
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::purge(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::purge(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

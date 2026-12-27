@@ -3,7 +3,7 @@ summary = "every recorder case's `Context` carries a parse cache of its own, so 
 edition = "2024"
 roots = ["crates/batten/src/recorder.rs"]
 steps = [
-  { primitive = "add-struct-field", ty = "Context", after = "grammar", field = "cache", value = "&crate::config::ParseCache::off()" },
+  { primitive = "add-struct-field", ty = "Context", after = "grammar", field = "cache", value = "&crate::run_cache::ParseCache::off()" },
 ]
 fixtures = [
   { before = """
@@ -29,7 +29,7 @@ fn f() {
     let c = Context {
         result: &r,
         grammar: None,
-        cache: &crate::config::ParseCache::off(),
+        cache: &crate::run_cache::ParseCache::off(),
         root,
     };
 }

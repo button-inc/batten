@@ -31,7 +31,7 @@ fn authored_log_from(root: &Path) -> Option<String> {
     let note = "crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn authored_log(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn authored_log(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     authored_log_from(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -43,7 +43,7 @@ fn authored_log_from(env: &batten_ambient::host::HostEnv, root: &Path) -> Option
     let note = "crate::git::merge_base(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::merge_base(env, root).ok()
 }
-fn authored_log(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn authored_log(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     authored_log_from(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

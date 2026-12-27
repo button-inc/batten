@@ -94,8 +94,8 @@ fn stored(dir: &Path, handle: &str) -> String {
     };
     String::from_utf8_lossy(
         &batten::capture::read(
-            &batten::loader::config::ParseCache::off(),
-            &batten::fsio::files::Disk,
+            &batten::run_cache::ParseCache::off(),
+            &batten::fsio::disk::Disk,
             dir,
             &record,
         )
@@ -518,7 +518,7 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
     use batten::config_model::CaptureConfig;
     let store = common::scratch(name);
     let row_less = batten::capture::store_in(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &store,
         Stream::Response,
         b"a capture no row names",
@@ -531,7 +531,7 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
         .and_then(|file| file.set_modified(batten_ambient::clock::real::wall() - age))
         .expect("age the row-less record");
     let read = batten::capture::store_in(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &store,
         Stream::Response,
         b"{\"id\":\"CLOUD-9\"}",
@@ -539,7 +539,7 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
     .expect("store the read");
     batten::capture::record_call_in(
         &batten_ambient::clock::Clock::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &store,
         &CallRow {
             order: 0,
@@ -564,7 +564,7 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
     };
     batten::capture::evict_to_budget_in(
         &batten_ambient::clock::Clock::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &store,
         Some(&one),
     )

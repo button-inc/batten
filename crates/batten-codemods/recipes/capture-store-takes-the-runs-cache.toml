@@ -34,13 +34,13 @@ steps = [
     "find",
     "find_any_tool",
     "prune",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
-  { primitive = "add-method-argument", method = "seal", param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
+  { primitive = "add-method-argument", method = "seal", param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "drop-leading-argument", functions = [
     "walk",
   ], only = [
-    "cache: &crate::config::ParseCache",
-    "&crate::config::ParseCache::off()",
+    "cache: &crate::run_cache::ParseCache",
+    "&crate::run_cache::ParseCache::off()",
     "cache",
   ] },
 ]
@@ -57,10 +57,10 @@ pub fn list(files: &dyn Files, root: &Path) -> Result<Vec<PathBuf>> {
 }
 """
 after = """
-pub(crate) fn captures_dir(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+pub(crate) fn captures_dir(cache: &crate::run_cache::ParseCache, repo_root: &Path) -> Result<PathBuf> {
     Ok(state::repo_state_dir(repo_root)?.join("captures"))
 }
-pub fn list(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Result<Vec<PathBuf>> {
+pub fn list(cache: &crate::run_cache::ParseCache, files: &dyn Files, root: &Path) -> Result<Vec<PathBuf>> {
     let note = "captures_dir(root)";
     let dir = captures_dir(cache, root)?;
     files.list(&dir)

@@ -103,7 +103,7 @@ pub fn tracked_paths(config: &Config) -> Result<Vec<String>> {
 /// repo-relative path, or cannot be read. See the module docs: skipping an
 /// unreadable path would forge a stable epoch over a changed surface.
 pub fn compute(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
 ) -> Result<String> {
@@ -123,7 +123,7 @@ pub fn compute(
 /// an error: it is derived out-of-tree state, so every such failure degrades to
 /// the cold recompute. A cache that can fail a run is worse than no cache.
 pub fn describe_cached(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
 ) -> Result<(String, Vec<String>)> {
@@ -187,7 +187,7 @@ pub fn describe_cached(
 ///
 /// As [`compute`].
 pub fn describe(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
 ) -> Result<(String, Vec<String>)> {
@@ -248,7 +248,7 @@ fn cache_key(tracked: &[String], stamps: &[crate::cache::Stamp]) -> String {
 /// take the no-cache path. A cache that is never written is not a safe default —
 /// it is a feature that reports success and does nothing.
 fn state_dir(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
 ) -> Option<PathBuf> {
@@ -318,7 +318,7 @@ fn write_cache(
 /// The config whose `[epoch] tracked` list governs, from the same place its
 /// bytes will come from.
 fn authority(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
 ) -> Result<Config> {
@@ -368,7 +368,7 @@ fn authority(
 ///
 /// As [`compute`], and a `batten.toml` that will not parse as TOML.
 pub fn for_rule(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
@@ -462,7 +462,7 @@ pub fn for_rule(
 ///
 /// As [`for_rule`].
 pub fn for_admission(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
@@ -482,7 +482,7 @@ pub fn for_admission(
 type Entries = Vec<(String, Vec<u8>)>;
 
 fn admission_entries(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
@@ -566,7 +566,7 @@ fn admission_entries(
 ///
 /// As [`for_rule`].
 pub fn for_rule_cached(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
@@ -1053,7 +1053,7 @@ mod tests {
     use crate::loader::config;
 
     fn parse(text: &str) -> Config {
-        config::parse(&crate::config::ParseCache::off(), text, "test").unwrap()
+        config::parse(&crate::run_cache::ParseCache::off(), text, "test").unwrap()
     }
 
     /// The admitted rule `owned` with its module, an unrelated rule `other`,
@@ -1065,7 +1065,7 @@ mod tests {
 
     /// [`ADMITTED`] as `batten.toml`, its module, and the admitted subject
     /// `src/held.rs` beside an unrelated `src/other.rs`.
-    fn admission_fixture(files: &crate::fsio::files::Memory, name: &str) -> PathBuf {
+    fn admission_fixture(files: &crate::fsio::memory::Memory, name: &str) -> PathBuf {
         let dir = files.scratch(name);
         files.create_dir_all_at(dir.join("policy")).unwrap();
         files.create_dir_all_at(dir.join("src")).unwrap();
@@ -1080,9 +1080,9 @@ mod tests {
         dir
     }
 
-    fn admission_epoch(files: &crate::fsio::files::Memory, dir: &std::path::Path) -> String {
+    fn admission_epoch(files: &crate::fsio::memory::Memory, dir: &std::path::Path) -> String {
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         super::for_admission(
             &cache_off(),
             dir,
@@ -1100,9 +1100,9 @@ mod tests {
     /// unbound `0b52c8aa`, issued by a branch build and spent by the pin.
     #[test]
     fn an_admission_binds_no_engine_version() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let dir = admission_fixture(&files, "epoch-admission-entries");
         let entries = super::admission_entries(
             &cache_off(),
@@ -1124,7 +1124,7 @@ mod tests {
     /// unbound `eba66262` and `2d907ce9` within minutes of the owner's answer.
     #[test]
     fn an_unrelated_change_keeps_an_admission_bound() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = admission_fixture(&files, "epoch-admission-kept");
         let issued = admission_epoch(&files, &dir);
         // A PIN BUMP TOO: every session's pin moves on this branch.
@@ -1148,7 +1148,7 @@ mod tests {
     /// repository. Fails by: any one of them left out of the binding.
     #[test]
     fn a_change_to_what_it_admits_unbinds_an_admission() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let row = ADMITTED.replace(
             "module = \"policy/owned.rego\"\n",
             "module = \"policy/owned.rego\"\nseverity = \"warn\"\n",
@@ -1241,13 +1241,13 @@ mod tests {
     fn the_cached_epoch_is_the_uncached_one() {
         let dir = repo_on_disk("cached", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
-        let uncached = describe(&crate::config::ParseCache::off(), &dir, None).unwrap();
+        let uncached = describe(&crate::run_cache::ParseCache::off(), &dir, None).unwrap();
         assert_eq!(
-            describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap(),
+            describe_cached(&crate::run_cache::ParseCache::off(), &dir, None).unwrap(),
             uncached
         );
         assert_eq!(
-            describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap(),
+            describe_cached(&crate::run_cache::ParseCache::off(), &dir, None).unwrap(),
             uncached
         );
     }
@@ -1258,11 +1258,11 @@ mod tests {
     fn the_cache_is_written_and_never_outlives_its_surface() {
         let dir = repo_on_disk("cache-written", "version = 1\n");
         crate::testing::contain_state(&dir.join("state"));
-        describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap();
+        describe_cached(&crate::run_cache::ParseCache::off(), &dir, None).unwrap();
         let entry = cache_path(
             &state_dir(
-                &crate::config::ParseCache::off(),
-                &crate::fsio::files::Disk,
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
                 &dir,
             )
             .unwrap(),
@@ -1282,13 +1282,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            describe_cached(&crate::config::ParseCache::off(), &dir, None).unwrap(),
-            describe(&crate::config::ParseCache::off(), &dir, None).unwrap()
+            describe_cached(&crate::run_cache::ParseCache::off(), &dir, None).unwrap(),
+            describe(&crate::run_cache::ParseCache::off(), &dir, None).unwrap()
         );
     }
 
     /// A scratch repository whose `batten.toml` is `text`.
-    fn repo(files: &crate::fsio::files::Memory, name: &str, text: &str) -> PathBuf {
+    fn repo(files: &crate::fsio::memory::Memory, name: &str, text: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("batten-epoch-tests").join(name);
         let _ = files.remove_dir_all(&dir);
         files.create_dir_all_at(&dir).unwrap();
@@ -1346,9 +1346,9 @@ mod tests {
 
     #[test]
     fn the_same_surface_hashes_the_same_twice() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let dir = repo(&files, "stable", "version = 1\n");
         assert_eq!(
             compute(&cache_off(), &dir, None).unwrap(),
@@ -1363,7 +1363,7 @@ mod tests {
     #[test]
     fn the_surface_is_read_through_the_runs_filesystem() -> Result<()> {
         use crate::fsio::files::Files as _;
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
         let root = Path::new("/epoch-held");
         files.create_dir_all(root)?;
         files.replace(
@@ -1371,7 +1371,7 @@ mod tests {
             b"version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"notes.md\"]\n",
         )?;
         files.replace(&root.join("notes.md"), b"first\n")?;
-        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         let before = compute(&cache, root, None)?;
         files.replace(&root.join("notes.md"), b"second\n")?;
         assert_ne!(before, compute(&cache, root, None)?);
@@ -1380,9 +1380,9 @@ mod tests {
 
     #[test]
     fn changing_a_tracked_file_changes_the_epoch() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let dir = repo(&files, "changes", "version = 1\n");
         let before = compute(&cache_off(), &dir, None).unwrap();
         files
@@ -1396,9 +1396,9 @@ mod tests {
 
     #[test]
     fn a_line_ending_difference_does_not_change_the_epoch() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         // The same policy checked out on Windows must attribute identically, or
         // the epoch would distinguish runs governed by the same rules.
         let unix = repo(&files, "eol-lf", "version = 1\n");
@@ -1411,9 +1411,9 @@ mod tests {
 
     #[test]
     fn an_unreadable_tracked_path_is_refused_by_name() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         // The load-bearing refusal: skipping would compute a *stable* epoch over
         // a surface that changed, which looks exactly like a valid answer. It is
         // a Usage error because the tracked set is config.
@@ -1432,9 +1432,9 @@ mod tests {
 
     #[test]
     fn the_epoch_is_lowercase_hex_of_the_expected_width() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         let dir = repo(&files, "shape", "version = 1\n");
         let epoch = compute(&cache_off(), &dir, None).unwrap();
         assert_eq!(epoch.len(), 64);
@@ -1483,7 +1483,7 @@ mod rule_surface_tests {
     }
 
     /// A scratch repository with `config`, the module and an `AGENTS.md`.
-    fn repo(files: &crate::fsio::files::Memory, name: &str, config: &str) -> PathBuf {
+    fn repo(files: &crate::fsio::memory::Memory, name: &str, config: &str) -> PathBuf {
         let dir = files.scratch(name);
         files.create_dir_all_at(dir.join("policy")).unwrap();
         files.replace_at(dir.join("batten.toml"), config).unwrap();
@@ -1502,9 +1502,9 @@ mod rule_surface_tests {
         dir
     }
 
-    fn epoch(files: &crate::fsio::files::Memory, dir: &Path) -> String {
+    fn epoch(files: &crate::fsio::memory::Memory, dir: &Path) -> String {
         let cache_off =
-            || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+            || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
         for_rule(&cache_off(), dir, None, RULE, VERDICT).unwrap()
     }
 
@@ -1527,7 +1527,14 @@ mod rule_surface_tests {
 
     /// [`epoch`] over the disk, beside [`repo_on_disk`].
     fn epoch_on_disk(dir: &Path) -> String {
-        for_rule(&crate::config::ParseCache::off(), dir, None, RULE, VERDICT).unwrap()
+        for_rule(
+            &crate::run_cache::ParseCache::off(),
+            dir,
+            None,
+            RULE,
+            VERDICT,
+        )
+        .unwrap()
     }
 
     /// Fails by: a table the module is never handed, or a tracked file its row
@@ -1535,7 +1542,7 @@ mod rule_surface_tests {
     /// config edit voiding the held admission (#1276).
     #[test]
     fn an_unrelated_verb_row_or_tracked_file_leaves_the_epoch() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = repo(&files, "epoch-rule-unrelated", &config("", "restore it"));
         let before = epoch(&files, &dir);
         files
@@ -1560,7 +1567,7 @@ mod rule_surface_tests {
     /// in its epoch, or one whose store it does read dropped from it.
     #[test]
     fn only_a_recorder_row_for_a_store_it_reads_moves_the_epoch() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let recorder = |name: &str, record: &str| {
             format!(
                 "\n[[recorder]]\nname = \"{name}\"\nrecord = \"{record}\"\ntool = \"save_issue\"\n\
@@ -1609,17 +1616,22 @@ mod rule_surface_tests {
     #[test]
     fn a_module_rules_cached_epoch_is_served_while_its_module_holds() {
         let dir = repo_on_disk("epoch-rule-cached", &config("", "restore it"));
-        let cold =
-            super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
-                .unwrap();
+        let cold = super::for_rule_cached(
+            &crate::run_cache::ParseCache::off(),
+            &dir,
+            None,
+            RULE,
+            VERDICT,
+        )
+        .unwrap();
         assert_eq!(
             cold,
             epoch_on_disk(&dir),
             "the cache answers what `for_rule` does"
         );
         let root = super::state_dir(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
+            &crate::run_cache::ParseCache::off(),
+            &crate::fsio::disk::Disk,
             &dir,
         )
         .as_deref()
@@ -1640,8 +1652,14 @@ mod rule_surface_tests {
         );
         fs::write(&entries[0], format!("served-from-cache\n{rest}")).unwrap();
         assert_eq!(
-            super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
-                .unwrap(),
+            super::for_rule_cached(
+                &crate::run_cache::ParseCache::off(),
+                &dir,
+                None,
+                RULE,
+                VERDICT
+            )
+            .unwrap(),
             "served-from-cache",
             "an unchanged module is a hit"
         );
@@ -1651,8 +1669,14 @@ mod rule_surface_tests {
         )
         .unwrap();
         assert_ne!(
-            super::for_rule_cached(&crate::config::ParseCache::off(), &dir, None, RULE, VERDICT)
-                .unwrap(),
+            super::for_rule_cached(
+                &crate::run_cache::ParseCache::off(),
+                &dir,
+                None,
+                RULE,
+                VERDICT
+            )
+            .unwrap(),
             "served-from-cache",
             "an edited module is a miss"
         );
@@ -1662,7 +1686,7 @@ mod rule_surface_tests {
     /// row or its module changing leaves an admission bound.
     #[test]
     fn its_own_row_or_module_moves_the_epoch() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = repo(&files, "epoch-rule-own", &config("", "restore it"));
         let before = epoch(&files, &dir);
         files
@@ -1694,7 +1718,7 @@ mod rule_surface_tests {
     /// the whole config and voids its admissions on any edit (CLOUD-2789).
     #[test]
     fn a_moduleless_row_naming_the_config_keeps_its_projection() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let moduleless = |severity: &str| {
             format!(
                 "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"AGENTS.md\"]\n\n\
@@ -1722,7 +1746,7 @@ mod rule_surface_tests {
     /// dropped.
     #[test]
     fn an_unnamed_read_or_a_declared_document_still_moves_the_epoch() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = repo(&files, "epoch-rule-opaque", &config("", "restore it"));
         files
             .replace_at(
@@ -1851,7 +1875,7 @@ mod module_digest_tests {
     /// Fails by: two modules, or a module and none, digesting alike.
     #[test]
     fn a_modules_digest_is_its_bytes() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("epoch-module-digest");
         files.replace_at(dir.join("a.rego"), "package a").unwrap();
         files.replace_at(dir.join("b.rego"), "package b").unwrap();

@@ -676,7 +676,7 @@ fn record_path(store_dir: &Path, fingerprint: Fingerprint) -> PathBuf {
 /// is what lets a new binary run against a store it has not migrated. A record
 /// from the *future* is still absent — that half stays fail-closed, because a
 /// field this binary cannot see is a field it would silently drop on write.
-fn read_record(cache: &crate::config::ParseCache, path: &Path) -> Option<FindingRecord> {
+fn read_record(cache: &crate::run_cache::ParseCache, path: &Path) -> Option<FindingRecord> {
     let text = cache.files().source_text(path).ok()?;
     let record: FindingRecord = batten_facts::json::from_str(&text).ok()?;
     (FINDINGS_SCHEMA_MIN..=FINDINGS_SCHEMA)
@@ -686,7 +686,7 @@ fn read_record(cache: &crate::config::ParseCache, path: &Path) -> Option<Finding
 
 /// Write one record atomically, so a concurrent worktree never reads a torn file.
 fn write_record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     record: &FindingRecord,
 ) -> Result<()> {
@@ -717,7 +717,7 @@ fn write_record(
 /// Infallible today; the signature matches [`load_all`] so a caller can handle
 /// both the same way.
 pub fn load_one(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     fingerprint: Fingerprint,
 ) -> Result<Option<FindingRecord>> {
@@ -730,7 +730,7 @@ pub fn load_one(
 /// still counts as present here; [`load_one`] decides whether it parses.
 #[must_use]
 pub fn is_recorded(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     fingerprint: Fingerprint,
 ) -> bool {
@@ -749,7 +749,7 @@ pub fn is_recorded(
 ///
 /// Returns an error when the record cannot be written or published.
 pub fn save_one(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     record: &FindingRecord,
 ) -> Result<()> {
@@ -775,7 +775,7 @@ pub fn save_one(
 ///
 /// Returns an error when the record exists and cannot be removed.
 pub fn forget(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     fingerprint: Fingerprint,
 ) -> Result<()> {
@@ -795,7 +795,10 @@ pub fn forget(
 /// # Errors
 ///
 /// Returns an error only when the findings directory exists but cannot be read.
-pub fn load_all(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Vec<FindingRecord>> {
+pub fn load_all(
+    cache: &crate::run_cache::ParseCache,
+    store_dir: &Path,
+) -> Result<Vec<FindingRecord>> {
     let dir = findings_dir(store_dir);
     // PARSED ONCE WHILE NO RECORD CHANGES (CLOUD-2813). Measured: one `stop`
     // called this from six sites and opened the 689-file store about 3,560
@@ -822,7 +825,7 @@ pub fn load_all(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<V
         })
         .collect();
     stamp.sort();
-    let memo = cache.findings_memo();
+    let memo = cache.memo::<std::sync::Mutex<crate::findings::Memo>>();
     if let Some(found) = memo.lock().ok().and_then(|memo| {
         memo.get(&dir)
             .filter(|(seen, _)| *seen == stamp)
@@ -845,7 +848,7 @@ pub fn load_all(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<V
 /// the first record that reads: a yes-or-no question parses one record, not
 /// the store. A torn or future-schema file is not a record here either.
 #[must_use]
-pub fn any(cache: &crate::config::ParseCache, store_dir: &Path) -> bool {
+pub fn any(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> bool {
     let dir = findings_dir(store_dir);
     cache.files().list(&dir).is_ok_and(|names| {
         names
@@ -911,7 +914,7 @@ pub struct Recorded {
 /// that is the deny channel. Returns an error when a record cannot be read or
 /// written.
 pub fn record(
-    (cache, store_dir): (&crate::config::ParseCache, &Path),
+    (cache, store_dir): (&crate::run_cache::ParseCache, &Path),
     context: &Context,
     commit: &str,
     worktree: Option<&str>,
@@ -1112,7 +1115,7 @@ pub struct Advisory {
 ///
 /// Returns an error when the record cannot be read or written.
 pub fn record_advisory(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     context: &Context,
     commit: &str,
@@ -1183,7 +1186,7 @@ pub fn record_advisory(
 ///
 /// Returns an error when the record cannot be read or written.
 pub fn record_sequence(
-    (cache, store_dir): (&crate::config::ParseCache, &Path),
+    (cache, store_dir): (&crate::run_cache::ParseCache, &Path),
     context: &Context,
     commit: &str,
     worktree: Option<&str>,
@@ -1245,7 +1248,7 @@ pub fn record_sequence(
 ///
 /// Returns an error when a record cannot be read, written, or removed.
 pub fn gc(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     live: &BTreeSet<Context>,
 ) -> Result<usize> {
@@ -1385,9 +1388,9 @@ mod tests {
     /// The case's run: a parse cache over a fresh in-memory filesystem (AU31),
     /// so no case reads or writes the disk and no two cases share a store or
     /// the store's memo.
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     fn finding_for(severity: RuleSeverity) -> Finding {
@@ -1416,7 +1419,7 @@ mod tests {
     /// observations. A `PartialEq` over a deserialized enum cannot see a write
     /// path that re-serialized the field differently.
     fn stored_tier_bytes(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         dir: &Path,
         fingerprint: Fingerprint,
     ) -> String {

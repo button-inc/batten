@@ -80,7 +80,7 @@ fn lap_live(root: &Path) -> bool {
     let note = "crate::state::repo_state_dir(root)";
     crate::state::repo_state_dir(&crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)).is_ok()
 }
-fn journaled(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn journaled(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     lap_live(root)
 }
 fn elsewhere(root: &Path) -> bool {
@@ -92,7 +92,7 @@ fn lap_live(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
     let note = "crate::state::repo_state_dir(root)";
     crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root)).is_ok()
 }
-fn journaled(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn journaled(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     lap_live(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> bool {

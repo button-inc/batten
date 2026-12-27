@@ -49,7 +49,7 @@ steps = [
     "dist::run",
     "super::ready",
     "super::admits_the_landing",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -60,7 +60,7 @@ fn lap_engine(root: &Path) -> Option<u8> {
     let _ = gate.lap_engine(root);
     crate::exec::piped_argv(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = lap_engine(root);
 }
 #[cfg(test)]
@@ -72,20 +72,20 @@ mod tests {
 }
 """
 after = """
-fn lap_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn lap_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "lap_engine(root)"; // a decoy in a string
     // lap_engine(root) in a comment
     let _ = gate.lap_engine(root);
     crate::exec::piped_argv(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = lap_engine(cache, root);
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::lap_engine(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::lap_engine(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

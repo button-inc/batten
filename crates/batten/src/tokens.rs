@@ -375,7 +375,7 @@ pub struct Measured {
 /// findings and `exec` exits 1 over a promoted zero, and both codes are part of
 /// the answer rather than a harness problem.
 fn run_arm(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     steps: &[String],
     binary: &Path,
@@ -427,7 +427,7 @@ fn run_arm(
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
 pub fn measure(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     binary: &Path,
     scratch: &Path,
@@ -1187,7 +1187,7 @@ mod tests {
             "printf '%s' \"$BATTEN\"; exit 3".to_owned(),
         ];
         let (output, exit) = run_arm(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &dir,
             &steps,
             Path::new("/opt/batten"),
@@ -1218,7 +1218,7 @@ mod tests {
         )
         .unwrap();
         let measured = measure(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             Path::new("batten"),
             &scratch,

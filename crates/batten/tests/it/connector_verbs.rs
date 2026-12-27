@@ -216,7 +216,7 @@ fn each_refusal_names_its_own_remedy() {
         // The row's own text, as the resolved authority carries it (what
         // `policy rule <id>` prints), read in process.
         let resolved = batten::loader::resolve::resolve(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &repo,
             &batten::Overrides::default(),
         )

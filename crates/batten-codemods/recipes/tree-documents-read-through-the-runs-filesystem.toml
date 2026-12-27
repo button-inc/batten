@@ -7,7 +7,7 @@ steps = [
     "acquire",
     "acquire_counted",
     "acquire_reading",
-  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "add-leading-argument", functions = [
     "walk_traversals",
     "derive_one",
@@ -19,7 +19,7 @@ steps = [
     "external_facts",
     "document_in_file_counted",
     "document_in_file",
-  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "resolve_derived",
     "acquire_declared_measured",
@@ -52,7 +52,7 @@ steps = [
     "claimed_cases",
     "forbid_in_files_counted",
     "forbid_in_files",
-  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "fs: &dyn crate::fsio::files::Files", arg = "fs", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "ratchet_rule",
     "forbid_in_files_counted",
@@ -65,13 +65,13 @@ steps = [
     "claimed_cases_counted",
     "forbid_in_files_counted",
   ], from = [
-    "&crate::fsio::files::Disk",
+    "&crate::fsio::disk::Disk",
   ], to = "fs", within = [
     "claimed_cases",
     "forbid_in_files",
   ] },
-  { primitive = "add-struct-field", ty = "RunInputs", after = "files", field = "fs", value = "&crate::fsio::files::Disk" },
-  { primitive = "add-struct-field", ty = "RegisterInputs", after = "files", field = "fs", value = "&crate::fsio::files::Disk" },
+  { primitive = "add-struct-field", ty = "RunInputs", after = "files", field = "fs", value = "&crate::fsio::disk::Disk" },
+  { primitive = "add-struct-field", ty = "RegisterInputs", after = "files", field = "fs", value = "&crate::fsio::disk::Disk" },
 ]
 fixtures = [
   { before = """

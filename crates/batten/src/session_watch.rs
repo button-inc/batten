@@ -383,7 +383,7 @@ impl Cache {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            files: std::sync::Arc::new(crate::fsio::files::Disk),
+            files: std::sync::Arc::new(crate::fsio::disk::Disk),
         }
     }
 
@@ -858,7 +858,7 @@ mod tests {
     /// A reduction cache under `dir` on a fresh in-memory filesystem the case
     /// owns: nothing it keeps reaches disk.
     fn held_cache(dir: PathBuf) -> Cache {
-        Cache::new(dir).with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+        Cache::new(dir).with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     /// Fails by: the transport answering a page where the dispatch failed, so

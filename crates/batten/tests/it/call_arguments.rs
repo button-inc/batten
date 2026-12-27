@@ -711,13 +711,13 @@ reason = "publishing needs a key"
     )
     .expect("write config");
     let resolved = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &batten::loader::resolve::Overrides::default(),
     )
     .expect("the config resolves");
     let policy = batten::hook::Policy::from_resolved(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &resolved,
         batten::config_model::Harness::ExitCode,
         &dir,
@@ -726,7 +726,7 @@ reason = "publishing needs a key"
             resolved.mcp.as_ref().is_some_and(|mcp| {
                 batten::mcp::answers(
                     &batten_ambient::host::HostEnv::default(),
-                    &batten::fsio::files::Disk,
+                    &batten::fsio::disk::Disk,
                     mcp,
                     &dir,
                     server,

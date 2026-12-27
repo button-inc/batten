@@ -9,5 +9,5 @@ steps = [
     "resolve::resolve_with_env",
     "resolve::committed",
     "resolve::committed_here",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

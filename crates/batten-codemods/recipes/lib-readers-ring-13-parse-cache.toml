@@ -6,5 +6,5 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "resolve_backgrounded",
     "write_records",
-  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::run_cache::ParseCache::process()" },
 ]

@@ -29,7 +29,7 @@ steps = [
     "crate::recorder::append_all",
     "crate::exec::run_in_env",
     "exec::run_in_env",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -40,7 +40,7 @@ fn regenerate(root: &Path) -> Option<u8> {
     let _ = tree.regenerate(root);
     crate::exec::run_in_env(root, &[])
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = regenerate(root);
 }
 #[cfg(test)]
@@ -52,20 +52,20 @@ mod tests {
 }
 """
 after = """
-fn regenerate(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn regenerate(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "regenerate(root)"; // a decoy in a string
     // regenerate(root) in a comment
     let _ = tree.regenerate(root);
     crate::exec::run_in_env(cache, root, &[])
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = regenerate(cache, root);
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::regenerate(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::regenerate(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

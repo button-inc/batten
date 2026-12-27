@@ -10,7 +10,7 @@ steps = [
     "a_launch_counts_only_inside_the_attempts_window",
     "an_empty_server_name_enables_nothing",
     "an_exec_failure_names_its_line_and_only_inside_the_window",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "add-leading-argument", functions = [
     "ledger",
     "newest_log",

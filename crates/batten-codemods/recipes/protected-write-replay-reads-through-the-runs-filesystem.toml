@@ -7,7 +7,7 @@ steps = [
     "protected_write",
     "protected_tool_write",
     "proposed_write",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "facts.files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "facts.files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "protected_tool_write",
     "proposed_write",
@@ -21,7 +21,7 @@ steps = [
     "protected_write",
   ], from = [
     "facts.files",
-  ], to = "&crate::fsio::files::Disk", within = [
+  ], to = "&crate::fsio::disk::Disk", within = [
     "command_line_gates",
   ] },
 ]
@@ -48,7 +48,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
     protected_write(facts.files, policy, envelope, WriteStage::ToolNamed)
 }
 fn command_line_gates(policy: &Policy, envelope: &Envelope) -> Decision {
-    protected_write(&crate::fsio::files::Disk, policy, envelope, WriteStage::CommandParsed)
+    protected_write(&crate::fsio::disk::Disk, policy, envelope, WriteStage::CommandParsed)
 }
 fn protected_write(files: &dyn crate::fsio::files::Files, policy: &Policy, envelope: &Envelope, stage: WriteStage) -> Decision {
     let s = "protected_tool_write(policy, envelope)";

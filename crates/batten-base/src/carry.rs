@@ -404,7 +404,7 @@ tool/runner-action@aaa\tMIT\tCopyright (c) 2018 A Holder and contributors\n";
     #[test]
     fn mint_writes_the_pointer_only_receipt_where_it_says() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = PathBuf::from("/git/batten-receipts");
         let path = mint(&files, &receipts, "a/b", 2, None, "2026-10-19T00:00:00Z").unwrap();
         assert_eq!(path, receipts.join("carry.a-b"));

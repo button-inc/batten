@@ -13,5 +13,5 @@ steps = [
     "run_land_laps",
     "run_land_verify",
     "run_receipt",
-  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::run_cache::ParseCache::process()" },
 ]

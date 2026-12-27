@@ -1611,7 +1611,7 @@ pub fn run_shell(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::fsio::files::Memory;
+    use crate::fsio::memory::Memory;
     use std::path::PathBuf;
 
     #[cfg(test)]

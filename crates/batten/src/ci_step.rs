@@ -221,7 +221,7 @@ fn append_to(named: Option<std::ffi::OsString>, var: &str, text: &str) -> Result
 /// non-zero code; an I/O error when an output, summary or save file will not
 /// take its write.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     request: &StepRequest,
     out: &mut dyn Write,
@@ -321,7 +321,8 @@ pub fn run(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::fsio::files::{Files as _, Memory};
+    use crate::fsio::files::Files as _;
+    use crate::fsio::memory::Memory;
     #[cfg(test)]
     #[test]
     fn a_runner_file_takes_the_text_only_where_one_is_named() {
@@ -412,7 +413,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &Memory::new(),
                 &request,
                 &mut out,
@@ -439,7 +440,7 @@ mod tests {
         };
         let stated = |value: Option<&str>| {
             let env = batten_ambient::host::HostEnv::default();
-            crate::config::ParseCache::off().with_host_env(match value {
+            crate::run_cache::ParseCache::off().with_host_env(match value {
                 Some(value) => env.set("AU30_REQUIRED", value),
                 None => env.unset("AU30_REQUIRED"),
             })
@@ -470,7 +471,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &Memory::new(),
                 &request,
                 &mut out,
@@ -492,7 +493,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &Memory::new(),
                 &request,
                 &mut out,
@@ -518,7 +519,7 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &cat("/ci/in.txt"),
             &mut out,
@@ -529,7 +530,7 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), "piped\n");
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let missing = run(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &cat("/ci/absent.txt"),
             &mut out,

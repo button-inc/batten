@@ -23,23 +23,23 @@ steps = [
 
 [[fixtures]]
 before = """
-fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "tool_facts(&cache.env(), root)";
     let plan = plan_facts(&cache.env(), root);
     tool_facts(&cache.env(), root)
 }
-fn elsewhere(cache: &crate::config::ParseCache, root: &Path) {
+fn elsewhere(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = tool_facts(&cache.env(), root);
 }
 """
 after = """
-fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let env = cache.env();
     let note = "tool_facts(&cache.env(), root)";
     let plan = plan_facts(&env, root);
     tool_facts(&env, root)
 }
-fn elsewhere(cache: &crate::config::ParseCache, root: &Path) {
+fn elsewhere(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = tool_facts(&cache.env(), root);
 }
 """

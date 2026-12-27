@@ -14,8 +14,8 @@ steps = [
     "stop_facts_at",
     "verify_stall",
   ], from = [
-    "crate::config::ParseCache::process()",
-  ], to = "&crate::config::ParseCache::off()", within = [
+    "crate::run_cache::ParseCache::process()",
+  ], to = "&crate::run_cache::ParseCache::off()", within = [
     "a_bounded_result_replaces_only_its_bulky_leaves",
     "a_checkout_has_its_at_risk_half_read",
     "a_head_no_gate_passed_is_never_readied",
@@ -32,8 +32,8 @@ steps = [
     "super::stop_facts_at",
     "super::verify_stall",
   ], from = [
-    "crate::config::ParseCache::process()",
-  ], to = "&crate::config::ParseCache::off()", within = [
+    "crate::run_cache::ParseCache::process()",
+  ], to = "&crate::run_cache::ParseCache::off()", within = [
     "a_bounded_result_replaces_only_its_bulky_leaves",
     "a_checkout_has_its_at_risk_half_read",
     "a_registered_verify_is_watched_for_a_stall",

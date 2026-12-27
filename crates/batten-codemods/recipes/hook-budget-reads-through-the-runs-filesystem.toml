@@ -9,7 +9,7 @@ steps = [
     "projected_write",
     "budgeted_for",
     "frontmatter_facts",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "budgeted_for",
     "frontmatter_facts",
@@ -26,7 +26,7 @@ steps = [
 ]
 fixtures = [
   { before = """
-fn call_facts(cache: &crate::config::ParseCache, policy: &hook::Policy) -> CallFacts {
+fn call_facts(cache: &crate::run_cache::ParseCache, policy: &hook::Policy) -> CallFacts {
     CallFacts {
         budgeted: budgeted_for(policy),
         frontmatter: frontmatter_facts(policy, root()),
@@ -56,7 +56,7 @@ fn a_read_is_refused_only_past_one_mib() {
     assert!(read_capped(Path::new("over")).is_err());
 }
 """, after = """
-fn call_facts(cache: &crate::config::ParseCache, policy: &hook::Policy) -> CallFacts {
+fn call_facts(cache: &crate::run_cache::ParseCache, policy: &hook::Policy) -> CallFacts {
     CallFacts {
         budgeted: budgeted_for(cache.files(), policy),
         frontmatter: frontmatter_facts(cache.files(), policy, root()),
@@ -83,7 +83,7 @@ fn first_line(path: &Path) -> std::io::Result<String> {
 }
 #[test]
 fn a_read_is_refused_only_past_one_mib() {
-    assert!(read_capped(&crate::fsio::files::Disk, Path::new("over")).is_err());
+    assert!(read_capped(&crate::fsio::disk::Disk, Path::new("over")).is_err());
 }
 """ },
 ]

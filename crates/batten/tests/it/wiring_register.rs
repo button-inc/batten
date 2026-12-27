@@ -517,9 +517,9 @@ fn register_all_writes_flat_hosts_flat() {
 /// in-memory store does not hold.
 #[test]
 fn a_registration_check_reads_the_home_the_run_states() {
-    let files = std::sync::Arc::new(batten::fsio::files::Memory::new());
+    let files = std::sync::Arc::new(batten::fsio::memory::Memory::new());
     let run = |home: &str| {
-        batten::loader::config::ParseCache::off()
+        batten::run_cache::ParseCache::off()
             .with_files(files.clone())
             .with_host_env(
                 batten_ambient::host::HostEnv::default()
@@ -537,7 +537,7 @@ fn a_registration_check_reads_the_home_the_run_states() {
         false,
     )
     .expect("the user surface is written into memory");
-    let check = |cache: &batten::loader::config::ParseCache| {
+    let check = |cache: &batten::run_cache::ParseCache| {
         batten::startup::registration(cache, files.as_ref(), Path::new("/no-repository"), false)
             .0
             .ok

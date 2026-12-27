@@ -53,7 +53,7 @@ fn stream(fixture: &str) -> transcript::Stream {
     // placed in the case's own in-memory store, so no two cases share a
     // directory to wipe under each other (CLOUD-1243's race) and nothing
     // reaches the disk but the recording's read.
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let dir = std::path::PathBuf::from("/memory-injection");
     files
         .create_dir_all(&dir)
@@ -62,7 +62,7 @@ fn stream(fixture: &str) -> transcript::Stream {
         .create(&dir.join("transcript.jsonl"))
         .expect("the transcript's place");
     batten::stream::pump(
-        batten::fsio::files::Disk
+        batten::fsio::disk::Disk
             .open(&source)
             .expect("the committed fixture"),
         &mut [&mut placed],

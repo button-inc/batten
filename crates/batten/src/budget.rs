@@ -723,7 +723,7 @@ mod tests {
         assert!(
             measure_all(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Memory::new(),
+                &crate::fsio::memory::Memory::new(),
                 &crate::fixture_root::fixture_root(
                     "measuring_no_declared_budget_is_empty_for_check_and_never_an_error"
                 ),
@@ -801,7 +801,7 @@ mod tests {
             embedded: Vec::new(),
         };
         let listed = |env: &batten_ambient::host::HostEnv| -> Vec<String> {
-            measure(env, &crate::fsio::files::Disk, &nested, "set", &set)
+            measure(env, &crate::fsio::disk::Disk, &nested, "set", &set)
                 .unwrap()
                 .files
                 .into_iter()
@@ -857,7 +857,7 @@ mod tests {
         };
         let report = measure(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir,
             "set",
             &set,
@@ -891,7 +891,7 @@ mod tests {
     /// misreported as a dead entry.
     #[test]
     fn only_a_missing_embedded_file_is_a_dead_entry() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = Path::new("/repo");
         files.create_dir_all(&dir.join("dir.json")).unwrap();
         let decl = |path: &str| EmbeddedDecl {

@@ -18,7 +18,7 @@ steps = [
     "no_rival_holds_lease",
     "place_the_bet",
     "reconcile_at_entry",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "lease_identity",
     "bet_liveness",

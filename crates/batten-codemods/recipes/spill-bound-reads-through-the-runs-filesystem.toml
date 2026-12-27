@@ -6,7 +6,7 @@ steps = [
   { primitive = "bind-at-entry", within = [
     "a_spill_is_within_its_bound_exactly_at_it",
     "only_a_raised_bound_keeps_a_spill_and_only_when_it_fits",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "bind-at-entry", within = [
     "spills_within_bound",
   ], statement = "let files = cache.files();" },
@@ -47,7 +47,7 @@ fn spills_within(files: &dyn crate::fsio::files::Files, result: &Value, spilled:
 }
 #[test]
 fn a_spill_is_within_its_bound_exactly_at_it() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     assert!(spills_within(&files, &inline, &spilled, total));
 }
 """

@@ -219,7 +219,7 @@ fn status(dir: &Path, check: &str, key: ReceiptKey) -> (Option<i32>, String, Str
     std::env::set_current_dir(dir).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = match batten::receipt::run_status_any(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[check.to_owned()],
         key,
         None,

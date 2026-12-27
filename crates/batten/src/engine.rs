@@ -847,7 +847,7 @@ fn existing(build: PathBuf) -> Option<PathBuf> {
 /// one file therefore agree for every value of the variable, absolute or
 /// relative — which is the agreement this issue exists to restore.
 #[must_use]
-pub fn own_build(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+pub fn own_build(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     existing(release_build(cache, root))
 }
 
@@ -882,7 +882,7 @@ pub fn own_build_in(root: &Path, target: Option<&std::ffi::OsStr>) -> Option<Pat
 /// directory to a child instead, as `replay`, `perf` and `mutate` each do for
 /// their own spawns, would have to pass it in.
 #[must_use]
-pub fn release_build(cache: &crate::config::ParseCache, root: &Path) -> PathBuf {
+pub fn release_build(cache: &crate::run_cache::ParseCache, root: &Path) -> PathBuf {
     release_build_in(
         root,
         cache
@@ -1007,8 +1007,8 @@ pub fn check(
 /// it named no binary and refused every push with a remedy (`batten engine
 /// path`) a source pin cannot answer.
 #[must_use]
-pub fn source_pinned(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
-    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+pub fn source_pinned(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
+    let authority = batten_core::roots::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let text = pin_text(&authority, &crate::resolve::Overrides::default())?;
     source_pinned_in(&text, |digest| source_engine(cache, root, digest))
 }
@@ -1029,7 +1029,7 @@ fn source_pinned_in(text: &str, resolve: impl FnOnce(&str) -> Option<PathBuf>) -
 /// that engine, wherever it lies; `None` when no candidate is.
 #[must_use]
 pub fn source_engine(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     digest: &str,
 ) -> Option<PathBuf> {
@@ -3489,7 +3489,7 @@ pub(crate) fn pinned_path(
     root: &Path,
     overrides: &crate::resolve::Overrides,
 ) -> Result<Option<(String, PathBuf)>> {
-    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let authority = batten_core::roots::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let Some(tag) = pin_text(&authority, overrides)
         .and_then(|text| declared(&text))
         .and_then(|pin| pin.release)

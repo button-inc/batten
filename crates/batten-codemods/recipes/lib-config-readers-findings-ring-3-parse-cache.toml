@@ -8,5 +8,5 @@ steps = [
     "rules::run_recorded",
     "run_state_migrate",
     "stop::facts",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

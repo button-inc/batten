@@ -91,7 +91,7 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
     // reason — how `job spelling wrong` once shipped two dead predicates under a green
     // `batten policy test` reporting 330 passed.
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

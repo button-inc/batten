@@ -223,7 +223,7 @@ pub(crate) fn recorded_stores(
 /// verb-written stores are still read, as [`recorded_stores`] reads them
 /// whatever the consumer declared.
 pub(crate) fn recorded_for_digest(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Option<String> {
     let config = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE)).ok();
@@ -450,7 +450,7 @@ pub struct Context<'a> {
     pub grammar: Option<&'a crate::ready::Grammar>,
     /// The run's parse cache, whose filesystem an [`Ask::Ready`] column's review
     /// records are read through.
-    pub cache: &'a crate::config::ParseCache,
+    pub cache: &'a crate::run_cache::ParseCache,
     /// Where a relative program path resolves against.
     pub root: &'a Path,
     /// The branch the record is keyed by, where the clone is on one.
@@ -484,7 +484,7 @@ pub struct Context<'a> {
 /// a claim nothing here checked).
 #[must_use]
 pub fn evaluate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     value: &Value,
     context: &Context<'_>,
@@ -662,7 +662,7 @@ fn section(text: &str, label: &regex::Regex, select: &regex::Regex) -> String {
 /// spawn rather than becoming a port because the censused program is the single
 /// authority on a grammar 19 other files share.
 fn run_program(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     program: &Program,
     payload: &str,
@@ -683,7 +683,7 @@ fn run_program(
 /// record grow a column without the previous one swallowing it.
 #[must_use]
 pub fn render_column(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     column: &Column,
     context: &Context<'_>,
@@ -726,7 +726,7 @@ pub fn render_column(
 /// The whole record line this result earns, or `None` where it earns none.
 #[must_use]
 pub fn render(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     declared: &Declared,
     context: &Context<'_>,
@@ -812,7 +812,7 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
 /// that wants to count, never for a verdict — a recorder decides nothing.
 pub fn append_all(
     (cache, stores, files, git_dir): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
         &Path,
@@ -976,7 +976,7 @@ pub fn record_path(
 /// Every column must match, never any: the columns together are the anchor, and
 /// matching on one of them is what let a comment line stand in for a filing.
 fn already_recorded(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     snapshot: &str,
     recorded: &Recorded,
@@ -1235,7 +1235,7 @@ mod outcome_tests {
         let answered = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let row = declared(&["stdout"], &[("command", "fetch")]);
 
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let context = |input: &'static batten_facts::json::Value,
                        result: &'static batten_facts::json::Value| Context {
             input,
@@ -1264,7 +1264,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
-            cache: &crate::config::ParseCache::off(),
+            cache: &crate::run_cache::ParseCache::off(),
             now: 0,
             lease: crate::lease::Paired::default(),
         };
@@ -1282,7 +1282,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
-            cache: &crate::config::ParseCache::off(),
+            cache: &crate::run_cache::ParseCache::off(),
             now: 0,
             lease: crate::lease::Paired::default(),
         };
@@ -1301,7 +1301,7 @@ mod outcome_tests {
             patterns: &patterns,
             programs: &programs,
             grammar: None,
-            cache: &crate::config::ParseCache::off(),
+            cache: &crate::run_cache::ParseCache::off(),
             now: 0,
             lease: crate::lease::Paired::default(),
         };
@@ -1325,7 +1325,7 @@ mod outcome_tests {
         let foreground = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let mut row = declared(&["stdout"], &[("command", "fetch")]);
         row.refused_when_result = vec!["backgroundTaskId".to_owned()];
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let context = |result| Context {
             input: &input,
             result,
@@ -1345,7 +1345,7 @@ mod outcome_tests {
     /// A context over `input` and `result` with the given tables, rooted at
     /// `root`. `now` is fixed: nothing here grades a lifetime.
     fn context_over<'a>(
-        cache: &'a crate::config::ParseCache,
+        cache: &'a crate::run_cache::ParseCache,
         input: &'a batten_facts::json::Value,
         result: &'a batten_facts::json::Value,
         programs: &'a BTreeMap<String, Program>,
@@ -1421,7 +1421,7 @@ mod outcome_tests {
     /// table that answers for a status it does not map.
     #[test]
     fn evaluate_and_read_back_answer_exactly() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let fixture = crate::fixture_root::fixture_root("evaluate_and_read_back_answer_exactly");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
@@ -1431,7 +1431,7 @@ mod outcome_tests {
         let context = context_over(&cache, &input, &result, &programs, &patterns, root);
         assert_eq!(
             evaluate(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &Value::Literal("k".to_owned()),
                 &context
@@ -1440,7 +1440,7 @@ mod outcome_tests {
         );
         assert_eq!(
             evaluate(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &Value::Inputs(vec!["ids[]".to_owned()]),
                 &context
@@ -1480,7 +1480,12 @@ mod outcome_tests {
             args: Vec::new(),
         };
         assert_eq!(
-            run_program(&crate::config::ParseCache::off(), &dir, &program, "payload"),
+            run_program(
+                &crate::run_cache::ParseCache::off(),
+                &dir,
+                &program,
+                "payload"
+            ),
             Some((3, "payload".to_owned()))
         );
     }
@@ -1490,7 +1495,7 @@ mod outcome_tests {
     /// joined columns.
     #[test]
     fn a_column_renders_its_tokens_after_every_set_operation() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let fixture = crate::fixture_root::fixture_root(
             "a_column_renders_its_tokens_after_every_set_operation",
         );
@@ -1504,7 +1509,7 @@ mod outcome_tests {
         col.without = Some(Value::Literal("c".to_owned()));
         assert_eq!(
             render_column(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &col,
                 &context
@@ -1514,7 +1519,7 @@ mod outcome_tests {
         col.counted_with = Some(":".to_owned());
         assert_eq!(
             render_column(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &col,
                 &context
@@ -1524,7 +1529,7 @@ mod outcome_tests {
         col.minus = Some(Value::Literal("a b d".to_owned()));
         assert_eq!(
             render_column(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &col,
                 &context
@@ -1534,7 +1539,7 @@ mod outcome_tests {
         col.zero_is_a_count = true;
         assert_eq!(
             render_column(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &col,
                 &context
@@ -1546,7 +1551,7 @@ mod outcome_tests {
         row.columns.push(column(Value::Literal("two".to_owned())));
         assert_eq!(
             render(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &row,
                 &context
@@ -1556,7 +1561,7 @@ mod outcome_tests {
         row.requires = vec!["absent".to_owned()];
         assert_eq!(
             render(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &row,
                 &context
@@ -1658,7 +1663,7 @@ mod outcome_tests {
     /// columns, or misses the line carrying all of them.
     #[test]
     fn already_recorded_needs_every_named_column_on_one_line() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let fixture = crate::fixture_root::fixture_root(
             "already_recorded_needs_every_named_column_on_one_line",
         );
@@ -1675,21 +1680,21 @@ mod outcome_tests {
             .into(),
         };
         assert!(already_recorded(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::rest::Fixture::live(),
             "comment K-1\nissue K-1 x\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::rest::Fixture::live(),
             "comment K-1\nissue K-2\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::rest::Fixture::live(),
             "",
             &recorded,
@@ -1723,7 +1728,7 @@ mod outcome_tests {
             None,
         );
         let written = |env: &batten_ambient::host::HostEnv| {
-            let files = crate::fsio::files::Memory::new();
+            let files = crate::fsio::memory::Memory::new();
             append_lap(
                 env,
                 &batten_facts::unit_store::InMemory::default(),
@@ -1748,9 +1753,9 @@ mod outcome_tests {
     #[test]
     fn append_all_writes_each_earned_line_against_the_snapshot_and_counts_them() {
         use crate::fsio::files::Files as _;
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         // THE RECORD IS THE CASE'S OWN, in memory (AU31).
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = std::path::PathBuf::from("/recorder-append-all/.git");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
@@ -1774,7 +1779,7 @@ mod outcome_tests {
         assert_eq!(
             append_all(
                 (
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &batten_facts::unit_store::OnDisk,
                     &files,
                     &git_dir
@@ -1794,7 +1799,7 @@ mod outcome_tests {
         assert_eq!(
             append_all(
                 (
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &batten_facts::unit_store::OnDisk,
                     &files,
                     &git_dir

@@ -474,7 +474,7 @@ fn the_stop_reader_stops_calling_an_answered_finding_pending() {
 
     let store = env.segment();
     let before = batten::stop::facts(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         None,
         None,
         Some(&store),
@@ -496,7 +496,7 @@ fn the_stop_reader_stops_calling_an_answered_finding_pending() {
     env.run(&["enforce"]);
 
     let after = batten::stop::facts(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         None,
         None,
         Some(&store),

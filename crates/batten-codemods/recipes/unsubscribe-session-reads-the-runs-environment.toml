@@ -5,7 +5,7 @@ roots = ["crates/batten/src/unsubscribe.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "session",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -20,7 +20,7 @@ pub fn session(host: &Host) -> Option<String> {
     safe_id(&batten_ambient::host::var(&host.session_env)?)
 }
 
-pub fn record(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+pub fn record(cache: &crate::run_cache::ParseCache, host: &Host) -> Option<String> {
     let found = session(host)?;
     let other = shape::session(host);
     let kept = batten_ambient::host::var("HOME");
@@ -28,12 +28,12 @@ pub fn record(cache: &crate::config::ParseCache, host: &Host) -> Option<String> 
 }
 """
 after = """
-pub fn session(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+pub fn session(cache: &crate::run_cache::ParseCache, host: &Host) -> Option<String> {
     let note = "batten_ambient::host::var(name)";
     safe_id(&cache.env().var(&host.session_env)?)
 }
 
-pub fn record(cache: &crate::config::ParseCache, host: &Host) -> Option<String> {
+pub fn record(cache: &crate::run_cache::ParseCache, host: &Host) -> Option<String> {
     let found = session(cache, host)?;
     let other = shape::session(host);
     let kept = batten_ambient::host::var("HOME");

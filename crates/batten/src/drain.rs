@@ -939,7 +939,11 @@ fn wake_path(store_dir: &Path, session: &str) -> PathBuf {
 /// being wrong is one extra drain, where refusing would make a garbled bookkeeping
 /// file the reason findings stop being surfaced.
 #[must_use]
-pub fn load_wake(cache: &crate::config::ParseCache, store_dir: &Path, session: &str) -> WakeState {
+pub fn load_wake(
+    cache: &crate::run_cache::ParseCache,
+    store_dir: &Path,
+    session: &str,
+) -> WakeState {
     let Ok(text) = cache.files().source_text(&wake_path(store_dir, session)) else {
         return WakeState::default();
     };
@@ -956,7 +960,7 @@ pub fn load_wake(cache: &crate::config::ParseCache, store_dir: &Path, session: &
 ///
 /// Returns an error when the state cannot be written or published.
 pub fn save_wake(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     session: &str,
     state: &WakeState,
@@ -1003,7 +1007,7 @@ pub fn save_wake(
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn record_suppressions(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     shard: &str,
     withheld: &[FindingRecord],
@@ -1056,7 +1060,7 @@ pub fn record_suppressions(
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn journal_suppressions(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     shard: &str,
     cycle: &Drained,
@@ -1107,7 +1111,7 @@ pub fn journal_suppressions(
 ///
 /// Returns an error when a shard cannot be appended to.
 pub fn record_emissions(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     shard: &str,
     records: &[FindingRecord],
@@ -1166,14 +1170,14 @@ mod tests {
     }
 
     /// The case's parse cache, over a fresh in-memory filesystem (AU31).
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     /// `path` holding `bytes`, written through the case's filesystem.
     fn write_in(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         path: impl AsRef<Path>,
         bytes: impl AsRef<[u8]>,
     ) -> std::io::Result<()> {
@@ -1182,14 +1186,14 @@ mod tests {
 
     /// The text at `path`, read through the case's filesystem.
     fn text_in(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         path: impl AsRef<Path>,
     ) -> std::io::Result<String> {
         cache.files().source_text(path.as_ref())
     }
 
     /// `path` and its parents made, through the case's filesystem.
-    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+    fn dir_in(cache: &crate::run_cache::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
         cache.files().create_dir_all(path.as_ref())
     }
 

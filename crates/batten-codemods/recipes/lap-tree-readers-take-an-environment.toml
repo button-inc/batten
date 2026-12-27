@@ -80,7 +80,7 @@ pub fn is_lap_tree(root: &Path) -> bool {
 pub fn staged(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
     is_lap_tree(root)
 }
-pub fn build_root(cache: &crate::config::ParseCache, root: &Path) -> bool {
+pub fn build_root(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     is_lap_tree(root)
 }
 fn holds(root: &Path) -> bool {
@@ -95,7 +95,7 @@ pub fn is_lap_tree(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 pub fn staged(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
     is_lap_tree(env, root)
 }
-pub fn build_root(cache: &crate::config::ParseCache, root: &Path) -> bool {
+pub fn build_root(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     is_lap_tree(&cache.env(), root)
 }
 fn holds(root: &Path) -> bool {

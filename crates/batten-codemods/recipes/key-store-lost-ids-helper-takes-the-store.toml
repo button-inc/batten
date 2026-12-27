@@ -11,7 +11,7 @@ steps = [
 [[fixtures]]
 before = """
 fn a_same_day_re_mint_is_still_a_lost_generation() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let note = "lost_ids(&path, date())"; // a decoy in a string
     assert!(lost_ids(&path, date()).is_empty());
 }
@@ -21,7 +21,7 @@ fn lost_ids(path: &Path, today: Date) -> Vec<String> {
 """
 after = """
 fn a_same_day_re_mint_is_still_a_lost_generation() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let note = "lost_ids(&path, date())"; // a decoy in a string
     assert!(lost_ids(&files, &path, date()).is_empty());
 }

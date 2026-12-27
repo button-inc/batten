@@ -321,7 +321,7 @@ mod claim {
             };
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let answered = claim_check_on(
-                &batten::loader::config::ParseCache::off(),
+                &batten::run_cache::ParseCache::off(),
                 self,
                 self.grammar,
                 &columns(),
@@ -1062,7 +1062,7 @@ mod claim {
         std::fs::write(refs.join("heads/feature/claim"), format!("{tip}\n")).unwrap();
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/feature/claim\n").unwrap();
         let store = dir.join(".git").join("batten-receipts");
-        batten::claim::stamp_session(&batten::fsio::files::Disk, &store).unwrap();
+        batten::claim::stamp_session(&batten::fsio::disk::Disk, &store).unwrap();
         let digest = batten::git::blob_id(&refined_body()).unwrap();
         std::fs::write(
             store.join("issue-read.CLOUD-1"),
@@ -1079,7 +1079,7 @@ mod claim {
         std::fs::create_dir_all(&forge).unwrap();
         let overrides = batten::Overrides::default();
         let fixture = batten::rest::Fixture::at(&forge);
-        let cache = batten::loader::config::ParseCache::off();
+        let cache = batten::run_cache::ParseCache::off();
         let site = batten::Checkout {
             cache: &cache,
             repo: dir,
@@ -1096,7 +1096,7 @@ mod claim {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let answered = {
             claim_check_on(
-                &batten::loader::config::ParseCache::off(),
+                &batten::run_cache::ParseCache::off(),
                 &site,
                 &MINIMAL,
                 &columns(),
@@ -1233,7 +1233,7 @@ mod claim {
         )
         .unwrap();
         let overrides = batten::Overrides::default();
-        let cache = batten::loader::config::ParseCache::off();
+        let cache = batten::run_cache::ParseCache::off();
         assert!(
             batten::claim_base(&cache, &dir, &dir, "claim check", &overrides).is_err(),
             "no origin/main resolves, so there is no base to record"

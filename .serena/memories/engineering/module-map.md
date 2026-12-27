@@ -56,6 +56,7 @@ row here, so a new module lands with its line.
 - `error.rs` (crate `batten-facts`) — two typed carriers the binary boundary downcasts on: `UsageError` → `ExitCode::Usage` (1), and `Denial` → `ExitCode::Violation` (2). `batten`'s own `error.rs` re-exports it and keeps the test-only `Denial` alias (CLOUD-2789).
 - `codemod.rs` (crate `batten-base`) — lossless Rust rewrites through `ra_ap_syntax`'s CST, the substrate a Rust `fix` writes through (CLOUD-1580): output differs from input only at the edited tokens, parser errors are could-not-look and never a silent no-op, and the edition is a required input with no default. A leaf.
 - `fix.rs` (crate `batten-codemods`) — applies rustc's own `MachineApplicable` suggestions through `rustfix`, deciding each unused import across TWO builds (CLOUD-2803): unused only in the non-test build is gated `#[cfg(test)]`, unused in the test build is deleted, and a partial group removal used only by tests is counted and left, never guessed.
+- `frontmatter.rs` — a document's leading frontmatter block, read no further than its first 16 KiB (CLOUD-2904).
 - `config.rs` — loads/validates one `batten.toml` (typed, no unknown keys, required `version`).
 - `config_reads.rs` — config parts a step read, appended on first read, never at exit (CLOUD-2784), so a killed run still names them.
 - `config_model.rs` — the config MODEL: `Config`, its sections and the file constants; `config` keeps the load, cache and validators and re-exports every name here, so a module reading only the model does not depend on the load (CLOUD-2789).
@@ -103,7 +104,11 @@ row here, so a new module lands with its line.
 - `lap_probe.rs` (crate `batten-facts`) — the leaf `lap_counts` and `land corpus` share: the counted fields as words, the bases mask, the published rates and the per-stage probes, below `step` so `lap_corpus` never reaches it (CLOUD-3123).
 - `receipts.rs` (under `land/`) — published receipts (CLOUD-1544): `publish` carries every proof a gate minted (verify, step, claim, spent override, the mutate state) to `refs/heads/batten/receipts/<branch>` in the private state repository, never origin, and `pull` brings them back into a fresh checkout.
 - `lease.rs` (crate `batten-core`) — the landing lease's compare-and-swap, spoken as git smart-HTTP over `fetch.rs` (CLOUD-1274).
-- `low_water.rs` (crate `batten-base`) — the lowest free space any disk watcher in this process read since the window opened: a leaf, so `land` judges a disk-full gate without depending on `disk_watch` (CLOUD-2789).
+- `low_water.rs` (crate `batten-base`) — the lowest free space a run's disk watchers read since the window opened: a leaf, so `land` judges a disk-full gate without depending on `disk_watch` (CLOUD-2789).
+- `run_cache.rs` (crate `batten-base`) — `ParseCache`, what one run carries: its filesystem, stores, clock, environment, lap, streams and command script, where it files cached parses, and each module's memo; below every reader, so carrying a run is no link into the config loader (CLOUD-2904).
+- `memos.rs` (crate `batten-base`) — one value per type, append-only: what each module keeps for a run, named by its owner alone.
+- `scripted.rs` (crate `batten-base`) — a run's scripted answers to child commands, standing in for their spawn (CLOUD-3135).
+- `roots.rs` (crate `batten-core`) — a run's anchor, the root a mediated call is judged by, and its session's home (CLOUD-2204, CLOUD-2672).
 - `forge.rs` (crate `batten-base`) — the forge's verdict for a commit, read back from a record something else wrote (CLOUD-1154).
 - `tools.rs` (crate `batten-base`) — a third-party tool's verdict, read back from a record keyed to (tool, pinned version, input digest) (CLOUD-1171).
 - `captured.rs` — declared REDUCTIONS over responses the agent already captured (CLOUD-1188).
@@ -183,6 +188,9 @@ row here, so a new module lands with its line.
 - `pinned.rs` — the programs the project's pin puts on `PATH` (CLOUD-1028), and the record that lets a mediated call read them.
 - `signer_posture.rs` (crate `batten-core`) — whether a git signing configuration names a key anyone can verify (CLOUD-669, CLOUD-1717).
 - `stream.rs` (crate `batten-fsio`) — lazy reads (CLOUD-3134): open, bound or fold a file; never load it whole.
+- `files.rs` (crate `batten-fsio`) — `Files`, the filesystem seam a run carries; names neither implementation (CLOUD-2904).
+- `disk.rs` (crate `batten-fsio`) — `Disk`, the seam's production side over `stream.rs` and `durable.rs`.
+- `memory.rs` (crate `batten-fsio`, feature `memory`) — `Memory`, the seam's in-memory double over `vfs`'s `MemoryFS`, held to the disk's answers by a contract case.
 - `durable.rs` (crate `batten-fsio`) — the ONE place this crate mutates a file (CLOUD-1919): `append` is one `write(2)` plus `fsync`, and `replace` is temp, `fsync`, `rename`, then a directory `fsync`; `create_empty` and `open_handle` too (CLOUD-2361).
 - `unit_store.rs` (crate `batten-facts`) — the one embedded store for unit results (CLOUD-2979): redb, `MultiWriter`, one table per kind.
 - `cache.rs` (crate `batten-facts`) — the ONE cross-process cache mechanism (CLOUD-2315): content keys through `identity::cache_key`, the binary named by its build ID, self-validating entries, a `CACHEDIR.TAG` directory partitioned per binary.

@@ -277,7 +277,7 @@ fn scan_rows(root: &Path, rows: &[Rule]) -> rules::Scan {
     }];
     let declared = recorders();
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         rows,
         &[],
         batten::policy::Vocabulary {
@@ -992,7 +992,7 @@ fn a_record_with_no_sec1_column_is_outside_this_arm() {
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
     let committed: Vec<Rule> = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &common::committed_config_file("filed_here"),
     )
     .expect("the committed config loads")

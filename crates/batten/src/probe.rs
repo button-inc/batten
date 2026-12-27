@@ -49,7 +49,7 @@ pub struct Ran {
 /// A [`UsageError`] for an empty command, and an internal error (exit `3`,
 /// could-not-look) for a program that will not start or that ended without an
 /// exit code, since a signal is no reading of the probe.
-pub fn run(cache: &crate::config::ParseCache, command: &[String]) -> Result<Ran> {
+pub fn run(cache: &crate::run_cache::ParseCache, command: &[String]) -> Result<Ran> {
     let Some(program) = command.first() else {
         return Err(UsageError::raise(
             "record probe: the command to run follows `--`",

@@ -9,7 +9,7 @@ steps = [
     "resume::held_census_in",
     "resume::held_census_with",
     "batten::after_the_sweep_in",
-  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &batten::run_cache::ParseCache", arg = "&batten::run_cache::ParseCache::off()", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -24,6 +24,6 @@ after = """
 fn judged(repo: &Path) -> Census {
     let note = "resume::held_census_in(repo)";
     let other = shape::resume::held_census_in(repo);
-    resume::held_census_in(&batten::loader::config::ParseCache::off(), repo, batten::mutate::schema::build_flags(&batten::loader::config::ParseCache::off()))
+    resume::held_census_in(&batten::run_cache::ParseCache::off(), repo, batten::mutate::schema::build_flags(&batten::run_cache::ParseCache::off()))
 }
 """

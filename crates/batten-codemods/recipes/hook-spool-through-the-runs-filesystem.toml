@@ -13,7 +13,7 @@ steps = [
     "a_leaf_inside_a_result_array_spills_under_its_index",
     "a_leaf_no_longer_than_the_kept_length_is_never_spilled",
     "a_result_counting_exactly_the_bound_is_kept",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "add-leading-argument", functions = [
     "read",
     "super::read",
@@ -46,7 +46,7 @@ pub fn restore(files: &dyn crate::fsio::files::Files, value: &Value, spilled: &[
 }
 #[test]
 fn a_spilled_leaf_is_restored_for_the_recorders_up_to_the_cap() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let read = super::read(&files, payload.as_bytes(), &dir, 1000).expect("reads");
     let restored = restore(&files, &read.value, &read.spilled);
 }

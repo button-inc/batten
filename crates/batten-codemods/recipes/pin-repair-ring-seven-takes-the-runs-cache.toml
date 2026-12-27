@@ -44,7 +44,7 @@ steps = [
     "super::built_engine",
     "super::lap_engine",
     "super::gate_engine",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -55,7 +55,7 @@ fn held_census(root: &Path) -> Option<u8> {
     let _ = gate.held_census(root);
     case_build_digest(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = held_census(root);
     let _ = tokens::measure(root);
 }
@@ -68,13 +68,13 @@ mod tests {
 }
 """
 after = """
-fn held_census(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn held_census(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "held_census(root)"; // a decoy in a string
     // held_census(root) in a comment
     let _ = gate.held_census(root);
     case_build_digest(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = held_census(cache, root);
     let _ = tokens::measure(cache, root);
 }
@@ -82,7 +82,7 @@ fn caller(cache: &crate::config::ParseCache, root: &Path) {
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::built_engine(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::built_engine(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

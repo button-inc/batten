@@ -54,7 +54,7 @@ fn manifests(root: &Path) -> Option<String> {
     let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn run_over(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_over(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     manifests(root)
 }
 """
@@ -63,7 +63,7 @@ fn manifests(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String>
     let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::head_commit(env, root).ok()
 }
-fn run_over(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_over(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     manifests(&cache.env(), root)
 }
 """

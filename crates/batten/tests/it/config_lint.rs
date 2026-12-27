@@ -1119,10 +1119,10 @@ fn this_repositorys_own_config_is_clean() {
     // A smell the operator admitted in the committed ledger is a decision, not
     // a defect: judged the way the gate judges it, only a refused one fails.
     let root = common::at_root(".");
-    let smells = batten::lint::run(&batten::loader::config::ParseCache::off(), &root, None)
+    let smells = batten::lint::run(&batten::run_cache::ParseCache::off(), &root, None)
         .expect("this repository's batten.toml lints");
     let ledger = batten::asked::Ledger::Added(batten::asked::ledger_entries(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &[root],
     ));
     let refused: Vec<_> = batten::lint::admissions(&smells, &ledger)
@@ -1875,7 +1875,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     .unwrap();
     common::git_in(&dir, &["commit", "-q", "-am", "move x into b"]);
     let found: Vec<String> = batten::lint::run(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         Some("origin/main"),
     )
@@ -1907,7 +1907,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     fs::write(unmoved.join("crates/b/src/y.rs"), "pub fn y() {}\n").unwrap();
     crate::common::commit_all(&unmoved, "add y in b");
     let found: Vec<String> = batten::lint::run(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &unmoved,
         Some("origin/main"),
     )

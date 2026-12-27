@@ -43,7 +43,7 @@ steps = [
     "singleton_task_started",
     "hook::singleton_task_started",
     "destructive_call_facts",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]
@@ -78,7 +78,7 @@ fn program_reach(files: &dyn crate::fsio::files::Files, command: &str) -> Vec<St
 }
 #[test]
 fn a_case() {
-    assert!(script_file_text(&crate::fsio::files::Disk, "x").is_none());
-    let _ = program_reach(&crate::fsio::files::Disk, "ls");
+    assert!(script_file_text(&crate::fsio::disk::Disk, "x").is_none());
+    let _ = program_reach(&crate::fsio::disk::Disk, "ls");
 }
 """

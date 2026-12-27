@@ -37,7 +37,7 @@ fn main() -> anyhow::Result<()> {
     // refusal is followed by is one this repository actually declares.
     // The example is its own process, so the process's parse cache is its run's.
     let config = batten::loader::config::load(
-        batten::loader::config::ParseCache::process(),
+        batten::run_cache::ParseCache::process(),
         Path::new("batten.toml"),
     )?;
     let registry = batten::policy::registry_for(config.verdicts())?;

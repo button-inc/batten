@@ -249,7 +249,7 @@ impl Baseline {
 /// An unreadable or absent state root is `false` for the same reason: nothing has
 /// been recorded, so nothing can be suppressed. The direction is safe — findings
 /// report.
-fn any_baseline_exists(cache: &crate::config::ParseCache, files: &dyn Files) -> bool {
+fn any_baseline_exists(cache: &crate::run_cache::ParseCache, files: &dyn Files) -> bool {
     let Ok(root) = state::state_root_in(&cache.env()) else {
         return false;
     };
@@ -281,7 +281,7 @@ fn any_baseline_exists(cache: &crate::config::ParseCache, files: &dyn Files) -> 
 /// Propagates a store-resolution failure. Resolution **reads and never writes**,
 /// which is what keeps `check`'s declared `read` effect honest.
 pub fn path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> Result<Option<PathBuf>> {
@@ -311,7 +311,7 @@ pub fn path(
 /// Raises when the file exists and cannot be read or parsed, or carries a schema
 /// outside this build's range.
 pub fn load(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn Files,
     root: &Path,
 ) -> Result<Option<Baseline>> {
@@ -350,7 +350,7 @@ pub fn load(
 /// Raises a [`crate::UsageError`] when no store is bound — there is nowhere
 /// honest to put it — and propagates an I/O failure otherwise.
 pub fn save(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn Files,
     root: &Path,
     baseline: &Baseline,
@@ -1013,7 +1013,7 @@ mod tests {
         store::commit(
             &batten_ambient::clock::Clock::default(),
             files,
-            store::resolve(&crate::config::ParseCache::off(), files, &repo).unwrap(),
+            store::resolve(&crate::run_cache::ParseCache::off(), files, &repo).unwrap(),
         )
         .unwrap();
         repo
@@ -1026,39 +1026,45 @@ mod tests {
         // The store is resolved from a real repository; the baseline file lives
         // in this case's own in-memory filesystem, so no other case's mint is
         // seen by the short-circuit.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let repo = bound_repository(&files, "baseline-round-trip");
         assert!(
-            !any_baseline_exists(&crate::config::ParseCache::off(), &files),
+            !any_baseline_exists(&crate::run_cache::ParseCache::off(), &files),
             "the premise: nothing minted yet"
         );
         assert_eq!(
-            load(&crate::config::ParseCache::off(), &files, &repo).unwrap(),
+            load(&crate::run_cache::ParseCache::off(), &files, &repo).unwrap(),
             None
         );
         let baseline = minted_over(vec![finding("no-todo", "lib.rs", "TODO old")]);
-        let file = save(&crate::config::ParseCache::off(), &files, &repo, &baseline).unwrap();
+        let file = save(
+            &crate::run_cache::ParseCache::off(),
+            &files,
+            &repo,
+            &baseline,
+        )
+        .unwrap();
         assert_eq!(
-            path(&crate::config::ParseCache::off(), &files, &repo).unwrap(),
+            path(&crate::run_cache::ParseCache::off(), &files, &repo).unwrap(),
             Some(file.clone())
         );
         assert!(file.ends_with(BASELINE_FILE));
         assert!(any_baseline_exists(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files
         ));
         assert!(!file.exists(), "the disk was not written");
         assert_eq!(
-            load(&crate::config::ParseCache::off(), &files, &repo).unwrap(),
+            load(&crate::run_cache::ParseCache::off(), &files, &repo).unwrap(),
             Some(baseline.clone())
         );
         let future = Baseline {
             schema: BASELINE_SCHEMA + 1,
             ..baseline
         };
-        save(&crate::config::ParseCache::off(), &files, &repo, &future).unwrap();
+        save(&crate::run_cache::ParseCache::off(), &files, &repo, &future).unwrap();
         assert!(
-            load(&crate::config::ParseCache::off(), &files, &repo).is_err(),
+            load(&crate::run_cache::ParseCache::off(), &files, &repo).is_err(),
             "an unknown schema is never empty"
         );
     }
@@ -1066,7 +1072,7 @@ mod tests {
     /// Fails by: uncommitted work admitted to a mint.
     #[test]
     fn uncommitted_work_may_not_be_baselined() {
-        let repo = bound_repository(&crate::fsio::files::Memory::new(), "baseline-mintable");
+        let repo = bound_repository(&crate::fsio::memory::Memory::new(), "baseline-mintable");
         std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
         assert!(matches!(
             mintable(

@@ -204,7 +204,7 @@ fn tree(name: &str, config: &str) -> PathBuf {
 fn findings(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {

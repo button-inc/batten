@@ -42,7 +42,7 @@ steps = [
     "run_published",
     "spawn_node",
     "run_arm",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -53,7 +53,7 @@ fn run_arm(root: &Path) -> Option<u8> {
     let _ = gate.run_arm(root);
     crate::exec::piped_argv(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = run_arm(root);
 }
 #[cfg(test)]
@@ -65,20 +65,20 @@ mod tests {
 }
 """
 after = """
-fn run_arm(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn run_arm(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "run_arm(root)"; // a decoy in a string
     // run_arm(root) in a comment
     let _ = gate.run_arm(root);
     crate::exec::piped_argv(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = run_arm(cache, root);
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::run_arm(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::run_arm(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

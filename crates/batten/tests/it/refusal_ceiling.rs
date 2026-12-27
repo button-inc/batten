@@ -1182,7 +1182,7 @@ fn every_class_routed_only_into_a_protected_path_is_admissible() {
     use batten::preset_catalog::RouteKind;
     use batten::verdict::routed_only_into_protection;
     let starter = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         batten::init::STARTER,
         batten::config_model::CONFIG_FILE,
     )

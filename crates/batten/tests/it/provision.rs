@@ -918,7 +918,7 @@ fn a_subtree_key_without_an_archive_is_refused_at_load() {
         manifest("file:///nonexistent/tool", &"0".repeat(64))
     );
     let error = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &with_bin,
         "batten.toml",
     )
@@ -930,7 +930,7 @@ fn a_subtree_key_without_an_archive_is_refused_at_load() {
     let without = manifest("file:///nonexistent/tool", &"0".repeat(64));
     assert!(
         batten::loader::config::parse(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &without,
             "batten.toml"
         )

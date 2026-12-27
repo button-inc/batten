@@ -119,19 +119,17 @@ pub fn exercise_config_parse(data: &[u8]) {
     // DETERMINISM, same reason as above: `config show` is byte-stable by
     // contract (house-style §6), which is a claim about the parse as much as
     // about the printing.
-    let parsed =
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), text, "fuzz");
+    let parsed = batten::loader::config::parse(&batten::run_cache::ParseCache::off(), text, "fuzz");
     assert_eq!(
         parsed.is_ok(),
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), text, "fuzz")
-            .is_ok(),
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), text, "fuzz").is_ok(),
         "parse is not a function of its input"
     );
 
     // The override surface is a SECOND type, not a second reading of `Config`
     // (CLOUD-239), so it is a second decision and gets its own exercise.
     // An empty in-memory tree: the parse reads no disk (AU31).
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let overridden = batten::loader::config::parse_override(&files, text, "fuzz");
     assert_eq!(
         overridden.is_ok(),
@@ -155,12 +153,9 @@ pub fn exercise_config_parse(data: &[u8]) {
         // config surface, which is a finding rather than a case to tolerate.
         let emitted =
             batten::loader::config::emit(&config).expect("an accepted Config must be re-emittable");
-        let reread = batten::loader::config::parse(
-            &batten::loader::config::ParseCache::off(),
-            &emitted,
-            "fuzz",
-        )
-        .expect("an accepted Config must survive its own emitted form");
+        let reread =
+            batten::loader::config::parse(&batten::run_cache::ParseCache::off(), &emitted, "fuzz")
+                .expect("an accepted Config must survive its own emitted form");
         assert_eq!(
             config, reread,
             "the loader accepted a value it does not read back: a silently-wrong parse"

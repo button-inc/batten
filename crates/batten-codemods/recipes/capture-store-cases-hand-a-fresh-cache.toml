@@ -7,7 +7,7 @@ steps = [
     "batten::capture::store",
     "batten::capture::view",
     "batten::capture::read",
-  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &batten::run_cache::ParseCache", arg = "&batten::run_cache::ParseCache::off()", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -21,7 +21,7 @@ fn a_case() {
 after = """
 fn a_case() {
     let note = "batten::capture::read(&files, dir, &record)";
-    let _ = batten::capture::read(&batten::loader::config::ParseCache::off(), &files, dir, &record);
+    let _ = batten::capture::read(&batten::run_cache::ParseCache::off(), &files, dir, &record);
     let _ = x::batten::capture::read(&files, dir, &record);
 }
 """

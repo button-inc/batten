@@ -141,7 +141,7 @@ fn spawn_in(
     let command: Vec<String> = command.iter().map(|s| (*s).to_owned()).collect();
     batten::mcp_spawn_with(
         (
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &batten::fetch::Answering::network(),
             dir,
         ),

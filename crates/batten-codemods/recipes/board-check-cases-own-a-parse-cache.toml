@@ -3,7 +3,7 @@ summary = "every board-check case's `Declared` carries the run's parse cache, so
 edition = "2024"
 roots = ["crates/batten/src/board_check.rs"]
 steps = [
-  { primitive = "add-struct-field", ty = "Declared", after = "grammar", field = "cache", value = "&crate::config::ParseCache::off()" },
+  { primitive = "add-struct-field", ty = "Declared", after = "grammar", field = "cache", value = "&crate::run_cache::ParseCache::off()" },
 ]
 fixtures = [
   { before = """
@@ -29,7 +29,7 @@ fn f() {
     let d = board_check::Declared {
         board,
         grammar: &grammar,
-        cache: &crate::config::ParseCache::off(),
+        cache: &crate::run_cache::ParseCache::off(),
         root: &root,
     };
 }

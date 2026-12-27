@@ -7,7 +7,7 @@ steps = [
     "boot_time",
     "reclaim::boot_time",
     "boot_time_in",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -33,12 +33,12 @@ fn watchdog_stop(cache: &config::ParseCache) -> Option<String> {
 }
 """
 after = """
-pub fn boot_time_in(cache: &crate::config::ParseCache, scoped: Option<&str>) -> Option<String> {
+pub fn boot_time_in(cache: &crate::run_cache::ParseCache, scoped: Option<&str>) -> Option<String> {
     let note = "batten_ambient::host::var(BOOT_TIME_ENV)";
     cache.env().var(BOOT_TIME_ENV)
 }
 
-pub fn boot_time(cache: &crate::config::ParseCache) -> Option<String> {
+pub fn boot_time(cache: &crate::run_cache::ParseCache) -> Option<String> {
     boot_time_in(cache, None)
 }
 

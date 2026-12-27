@@ -748,7 +748,7 @@ effect = "write"
 
 fn tables() -> batten::config_model::Config {
     batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         TABLES,
         "fixture batten.toml",
     )
@@ -781,7 +781,7 @@ fn suppression_marker_counts_come_from_config_not_from_the_crate() {
 
     let hits = batten::markers::find(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo.dir,
         config.markers(),
     )
@@ -813,7 +813,7 @@ fn marker_hits_are_pointers_and_never_the_matched_line() {
 
     let hits = batten::markers::find(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo.dir,
         config.markers(),
     )
@@ -843,14 +843,14 @@ fn marker_scanning_is_byte_stable_and_skips_binaries() {
 
     let first = batten::markers::find(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo.dir,
         config.markers(),
     )
     .expect("scan");
     let second = batten::markers::find(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo.dir,
         config.markers(),
     )
@@ -876,7 +876,7 @@ fn no_markers_configured_finds_nothing() {
     assert!(
         batten::markers::find(
             &batten_ambient::host::HostEnv::default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo.dir,
             &[]
         )
@@ -947,7 +947,7 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     // refusal production never performed.
     let empty_token = "version = 1\n\n[[marker]]\nid = \"waiver\"\ntoken = \"\"\n";
     let err = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         empty_token,
         "fixture",
     )
@@ -958,21 +958,15 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     );
 
     let empty_id = "version = 1\n\n[[marker]]\nid = \"\"\ntoken = \"WAIVED\"\n";
-    let err = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
-        empty_id,
-        "fixture",
-    )
-    .unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), empty_id, "fixture")
+            .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     let empty_glob = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\nglob = \"\"\n";
-    let err = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
-        empty_glob,
-        "fixture",
-    )
-    .unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), empty_glob, "fixture")
+            .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an empty glob reads as everywhere and selects nothing"
@@ -981,7 +975,7 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     // Two rows under one id make a count that answers no question.
     let twice = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"A\"\n\n[[marker]]\nid = \"w\"\ntoken = \"B\"\n";
     let err =
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), twice, "fixture")
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), twice, "fixture")
             .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
@@ -989,7 +983,7 @@ fn a_marker_that_cannot_be_counted_is_refused_at_load() {
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[marker]]\nid = \"w\"\ntoken = \"WAIVED\"\n";
     let config =
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), valid, "fixture")
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), valid, "fixture")
             .expect("a valid marker table loads");
     assert_eq!(config.markers().len(), 1);
 }
@@ -1005,14 +999,14 @@ fn a_verb_table_that_would_be_inert_is_refused_at_load() {
     // certified a refusal production never performed (CLOUD-242).
     let inert = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"read\"\n";
     let err =
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), inert, "fixture")
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), inert, "fixture")
             .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
     // Same for a verb declared twice: one verb, one effect, one redirect.
     let twice = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"write\"\n\n[[verb]]\nverb = \"x\"\neffect = \"write\"\n";
     let err =
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), twice, "fixture")
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), twice, "fixture")
             .unwrap_err();
     assert!(err.downcast_ref::<UsageError>().is_some());
 
@@ -1020,17 +1014,14 @@ fn a_verb_table_that_would_be_inert_is_refused_at_load() {
     // fails": a well-formed table still loads.
     let valid = "version = 1\n\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n";
     let config =
-        batten::loader::config::parse(&batten::loader::config::ParseCache::off(), valid, "fixture")
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), valid, "fixture")
             .expect("a valid verb table loads");
     assert_eq!(config.verbs().len(), 1);
 
     let unknown = "version = 1\n\n[[verb]]\nverb = \"x\"\neffect = \"nonsense\"\n";
-    let err = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
-        unknown,
-        "fixture",
-    )
-    .unwrap_err();
+    let err =
+        batten::loader::config::parse(&batten::run_cache::ParseCache::off(), unknown, "fixture")
+            .unwrap_err();
     assert!(
         err.downcast_ref::<UsageError>().is_some(),
         "an effect outside the vocabulary is bad config, not an internal failure"
@@ -1080,7 +1071,7 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     // kinds and *refuses* the rest loudly, which is what keeps a skipped gate
     // from exiting 0.
     let config = batten::loader::config::parse(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         "version = 1\n\n[[rule]]\nid = \"acceptance\"\nkind = \"command\"\nglob = \"**/*.txt\"\n\
          check = \"true\"\nseverity = \"deny\"\n",
         "fixture",
@@ -1090,7 +1081,7 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     repo.write("a.txt", "content\n");
 
     let err = batten::rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         config.rules(),
         config.provisions(),
         batten::policy::Vocabulary::from(&config),
@@ -1103,7 +1094,7 @@ fn the_acceptance_runner_is_the_landed_rule_engine() {
     );
     assert!(
         batten::rules::run_all(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             config.rules(),
             config.provisions(),
             batten::policy::Vocabulary::from(&config),
@@ -1194,15 +1185,15 @@ fn the_crate_bakes_in_no_consumer_vocabulary() {
 /// A session store the case owns: a parse cache over a fresh in-memory
 /// filesystem and the store's path on it (AU31), so no case touches the disk
 /// or shares a store.
-fn session_store(name: &str) -> (batten::loader::config::ParseCache, PathBuf) {
-    let cache = batten::loader::config::ParseCache::off()
-        .with_files(std::sync::Arc::new(batten::fsio::files::Memory::new()));
+fn session_store(name: &str) -> (batten::run_cache::ParseCache, PathBuf) {
+    let cache = batten::run_cache::ParseCache::off()
+        .with_files(std::sync::Arc::new(batten::fsio::memory::Memory::new()));
     (cache, PathBuf::from(format!("/session-store-case/{name}")))
 }
 
 /// Record a chain `keys[0]` <- `keys[1]` <- …, each declaring the one before it
 /// as its parent, the way a run of separate forked processes would.
-fn fork_chain(cache: &batten::loader::config::ParseCache, dir: &Path, keys: &[&str]) {
+fn fork_chain(cache: &batten::run_cache::ParseCache, dir: &Path, keys: &[&str]) {
     for pair in keys.windows(2) {
         batten::session::observe(
             cache,

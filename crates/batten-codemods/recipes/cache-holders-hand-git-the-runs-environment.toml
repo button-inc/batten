@@ -40,7 +40,7 @@ steps = [
 
 [[fixtures]]
 before = """
-fn advance(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn advance(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let note = "gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
     gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)?;
     other::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)
@@ -50,7 +50,7 @@ fn elsewhere(root: &Path) -> Result<()> {
 }
 """
 after = """
-fn advance(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn advance(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let note = "gitwrite::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
     gitwrite::set_ref(&cache.env(), root)?;
     other::set_ref(&batten_ambient::host::current().unwrap_or_default(), root)

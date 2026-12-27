@@ -20,7 +20,7 @@ fn a_landed_branch_leaves_the_tracking_ref_at_the_landed_head() {
     common::git_in(&root, &["commit", "-qam", "the landed change"]);
 
     let recorded = batten::land::record_landed_trunk(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root,
         "main",
         "feature",

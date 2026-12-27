@@ -18,7 +18,7 @@ steps = [
     "credential_usable",
     "piped_answer",
     "route_honours_credentials",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "add-leading-argument", functions = [
     "crate::config::report",
   ], param = "err: &mut dyn std::io::Write", arg = "&mut cache.stderr()", test_arg = "&mut Vec::new()" },
@@ -58,7 +58,7 @@ fn run_one(cache: &ParseCache) {
     not_run(cache, id, "no engine");
     crate::config::report(&mut cache.stderr(), &why);
 }
-fn not_run(cache: &crate::config::ParseCache, id: &str, why: &str) {
+fn not_run(cache: &crate::run_cache::ParseCache, id: &str, why: &str) {
     // crate::exec::stderr() in a comment
     let _ = writeln!(cache.stderr().lock(), "{id} {why}");
 }
@@ -66,7 +66,7 @@ fn not_run(cache: &crate::config::ParseCache, id: &str, why: &str) {
 mod tests {
     #[test]
     fn a_case() {
-        let sink = ChildSink::of(&crate::config::ParseCache::off(), settings, "child");
+        let sink = ChildSink::of(&crate::run_cache::ParseCache::off(), settings, "child");
     }
 }
 """

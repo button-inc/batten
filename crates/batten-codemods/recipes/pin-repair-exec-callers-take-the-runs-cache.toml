@@ -7,7 +7,7 @@ steps = [
     "piped_through_status",
     "piped_argv_on",
     "run_one",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -30,11 +30,11 @@ mod tests {
 }
 """
 after = """
-fn piped_through_status(cache: &crate::config::ParseCache, root: &Path, program: &str) -> Option<u8> {
+fn piped_through_status(cache: &crate::run_cache::ParseCache, root: &Path, program: &str) -> Option<u8> {
     let note = "piped_argv_on(root, program)"; // a decoy in a string
     piped_child(cache, root, program)
 }
-async fn piped_argv_on(cache: &crate::config::ParseCache, root: &Path, argv: &[String]) -> Option<u8> {
+async fn piped_argv_on(cache: &crate::run_cache::ParseCache, root: &Path, argv: &[String]) -> Option<u8> {
     // piped_through_status(root, x) in a comment
     let _ = self.piped_through_status(root, "x");
     piped_through_status(cache, root, &argv[0])
@@ -43,7 +43,7 @@ async fn piped_argv_on(cache: &crate::config::ParseCache, root: &Path, argv: &[S
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::piped_through_status(&crate::config::ParseCache::off(), Path::new("."), "x");
+        let _ = super::piped_through_status(&crate::run_cache::ParseCache::off(), Path::new("."), "x");
     }
 }
 """

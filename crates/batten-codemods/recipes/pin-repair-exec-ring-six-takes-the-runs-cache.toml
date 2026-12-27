@@ -8,7 +8,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "run_in_with_env",
     "classify_in_env",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -19,7 +19,7 @@ fn classify_in_env(root: &Path) -> Option<u8> {
     let _ = gate.classify_in_env(root);
     classify_bounded(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = classify_in_env(root);
 }
 #[cfg(test)]
@@ -31,20 +31,20 @@ mod tests {
 }
 """
 after = """
-fn classify_in_env(cache: &crate::config::ParseCache, root: &Path) -> Option<u8> {
+fn classify_in_env(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<u8> {
     let note = "classify_in_env(root)"; // a decoy in a string
     // classify_in_env(root) in a comment
     let _ = gate.classify_in_env(root);
     classify_bounded(cache, root)
 }
-fn caller(cache: &crate::config::ParseCache, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) {
     let _ = classify_in_env(cache, root);
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::classify_in_env(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = super::classify_in_env(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

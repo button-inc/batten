@@ -167,7 +167,7 @@ fn judge() -> &'static Judge {
                 &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
-                &batten::fsio::files::Disk,
+                &batten::fsio::disk::Disk,
             ),
             &common::at_root("."),
             &[row],

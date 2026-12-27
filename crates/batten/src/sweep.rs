@@ -211,7 +211,7 @@ pub fn prepare(text: &str) -> std::result::Result<(String, usize), &'static str>
 ///
 /// Only when a write to `out` or `err` fails. Every gate failure is a lane.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     gates: &[SweepGate],
     payload: &str,
@@ -382,7 +382,7 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &crate::fixture_root::fixture_root(
                 "a_refusing_gates_report_is_forwarded_whole_and_summarised",
             ),

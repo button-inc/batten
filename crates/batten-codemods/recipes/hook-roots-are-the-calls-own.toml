@@ -1,0 +1,42 @@
+requires = "^1.23"
+summary = "A hook call's judging root and its session's home are read from the run that placed them, never a process slot (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "hook_authority_root",
+    "hook_session_home",
+    "pinned_for",
+    "red_head_for",
+    "recoverable_without_rules",
+    "unadjudicable_remedy",
+    "expire_wiring_record",
+    "task_facts",
+    "ratcheted_for",
+    "budgeted_for",
+    "prospective_for",
+    "record_asked",
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn drain(cache: &ParseCache) {
+    let note = "hook_session_home()"; // hook_session_home()
+    let root = hook_session_home();
+    let root = other::hook_session_home();
+}
+fn hook_session_home() -> PathBuf {
+    hook_authority_root()
+}
+"""
+after = """
+fn drain(cache: &ParseCache) {
+    let note = "hook_session_home()"; // hook_session_home()
+    let root = hook_session_home(cache);
+    let root = other::hook_session_home();
+}
+fn hook_session_home(cache: &crate::run_cache::ParseCache) -> PathBuf {
+    hook_authority_root(cache)
+}
+"""

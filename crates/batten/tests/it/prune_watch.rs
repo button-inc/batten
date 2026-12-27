@@ -374,7 +374,7 @@ fn await_reading_a_pipe(pid: u32) {
 
 #[test]
 fn a_unit_a_running_program_executes_is_never_collected() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     // Measured on #1132: a hook collecting during a nextest run removed the
     // test binaries nextest was executing; no `.cargo-lock` was held. The
     // unit's binary here is a copy of the engine, held running by a verb that
@@ -448,7 +448,7 @@ fn the_installed_engine_kept_is_found_on_the_runs_path() {
         .expect("the placed binary has one identity");
     let kept_on = |path: &std::path::Path| {
         let env = batten_ambient::host::HostEnv::default().set("PATH", path.to_str().unwrap());
-        let cache = batten::loader::config::ParseCache::off().with_host_env(env);
+        let cache = batten::run_cache::ParseCache::off().with_host_env(env);
         batten::collect::engine_kept(&cache)
     };
     assert!(kept_on(&bin).contains(&placed), "the run's PATH names it");
@@ -1988,7 +1988,7 @@ fn a_traced_watch_writes_its_samples_to_stderr() {
 #[test]
 fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     use std::io::Write as _;
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     if !cfg!(target_os = "linux") {
         return;
     }

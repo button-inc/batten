@@ -289,7 +289,7 @@ pub fn claimed_from(
 /// refuses — never the narrower one, which would silently stop catching races.
 #[must_use]
 pub fn authored_log(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &std::path::Path,
     base: &str,
 ) -> String {
@@ -877,7 +877,7 @@ static TRAILER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 /// `{owner}`/`{repo}` from it, and a second derivation of the slug would be a
 /// second answer to which repository a forge read is about.
 #[must_use]
-pub fn repo_slug(cache: &crate::config::ParseCache, root: &std::path::Path) -> Option<String> {
+pub fn repo_slug(cache: &crate::run_cache::ParseCache, root: &std::path::Path) -> Option<String> {
     if let Some(declared) = cache.lap_var(crate::lap_env::REPO)
         && !declared.trim().is_empty()
     {
@@ -1335,7 +1335,7 @@ mod tests {
     /// replayed commits read as this one's own.
     #[test]
     fn a_published_ancestor_narrows_the_log_and_anything_else_does_not() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let dir = crate::scratch::scratch("race-authored-log");
         crate::gitwrite::init_on_main(&dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();

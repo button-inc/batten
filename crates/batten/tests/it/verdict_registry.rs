@@ -68,7 +68,7 @@ fn load(
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[row("gate", &module)],
@@ -369,7 +369,7 @@ fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[preset],
@@ -468,7 +468,7 @@ fn route_findings(name: &str, authority: &str, manifest: &str) -> Vec<String> {
     // it cannot drift, and a hand-written table beside it would.
     let verdicts = common::verdicts_in(&root);
     batten::rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[routes_row],
         &[],
         Vocabulary {

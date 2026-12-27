@@ -6,7 +6,7 @@ steps = [
   { primitive = "respell-leading-argument", functions = [
     "resolve::resolve",
   ], from = [
-    "crate::config::ParseCache::process()",
+    "crate::run_cache::ParseCache::process()",
   ], to = "cache", within = [
     "diagnose",
     "diagnose_config",
@@ -20,5 +20,5 @@ steps = [
     "diagnose_hooks_in",
     "diagnose_session",
     "transcript_reason",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

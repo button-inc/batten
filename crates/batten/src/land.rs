@@ -165,7 +165,7 @@ fn columnar(value: &str) -> String {
 /// A transport failure, a reference the remote does not advertise, or an odb that
 /// will not take the objects.
 pub(crate) fn advance(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -217,7 +217,7 @@ pub enum Linearity {
 // this function's mutants.
 #[must_use]
 pub fn linearity(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     tip: &str,
     head: &str,
@@ -251,7 +251,7 @@ pub fn linearity(
 /// # Errors
 ///
 /// A present `batten.toml` that will not load.
-pub fn requires_line(cache: &crate::config::ParseCache, root: &Path) -> Result<bool> {
+pub fn requires_line(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<bool> {
     let site = crate::config::authority_site(root, None);
     if !cache.files().is_file(&site.path) {
         return Ok(true);
@@ -280,7 +280,7 @@ pub fn requires_line(cache: &crate::config::ParseCache, root: &Path) -> Result<b
 ///
 /// When the repository cannot be read or the ref cannot be written.
 pub fn record_landed_trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     reference: &str,
     branch: &str,
@@ -315,7 +315,7 @@ pub fn record_landed_trunk(
 /// The caller is mid-replay with a moved base; a tracking ref that would not
 /// list or would not delete must not replace that with an error. The next lap
 /// takes another advertisement and tries again.
-fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) {
+fn prune(cache: &crate::run_cache::ParseCache, root: &Path, advertised: &[String]) {
     let Ok(local) = crate::git::refs(&cache.env(), root) else {
         return;
     };
@@ -382,7 +382,7 @@ pub fn stale_tracking(local: &[String], advertised: &[String], prefix: &str) -> 
 /// for every lap: the driver passes `&[]` so an unattended loop can never apply
 /// one, which is [`crate::gitwrite::rebase_resolving`]'s whole precondition.
 pub fn replay(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -419,7 +419,7 @@ pub fn replay(
 /// a resolution spent on the wrong path is a resolution the right one did not
 /// get. An internal error when the record cannot be written.
 pub fn replay_onto(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     tracking: &str,
     branch: &str,
@@ -477,7 +477,7 @@ pub fn replay_onto(
 /// would take its replayed side and nothing would ever regenerate it. A present
 /// `batten.toml` that will not load.
 pub fn generated_commands(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Result<Vec<(String, Vec<String>)>> {
     let marked = gitwrite::generated_paths(root);
@@ -523,7 +523,7 @@ pub fn generated_commands(
 /// A command that will not spawn or exits non-zero, named by its path, or a
 /// commit that will not write.
 pub fn regenerate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     reference: &str,
     generated: &[(String, Vec<String>)],
@@ -571,7 +571,7 @@ pub fn regenerate(
 /// not write.
 pub fn replay_proposing(
     (cache, stores, files): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
     ),
@@ -595,7 +595,7 @@ pub fn replay_proposing(
 /// As [`replay_onto`], plus a git dir that will not resolve or a candidate that
 /// will not write.
 pub fn replay_onto_proposing(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -874,7 +874,7 @@ fn append_lap_record(
 
 /// The branch's sha before a replay rewrites it, or `-` — the record's
 /// could-not-look spelling — when the ref will not resolve.
-fn pre_replay_head(cache: &crate::config::ParseCache, root: &Path, branch: &str) -> String {
+fn pre_replay_head(cache: &crate::run_cache::ParseCache, root: &Path, branch: &str) -> String {
     if crate::lap_tree::is_lap_tree(&cache.env(), root) {
         return crate::git::head_commit(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
     }
@@ -2056,7 +2056,7 @@ pub fn red_head_fact(
 /// config is loaded only when a record could owe something.
 #[must_use]
 pub fn red_head_owed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
 ) -> Option<Vec<String>> {
@@ -2223,7 +2223,7 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
 /// publish is durability and never stops a landing on a transport error.
 pub fn publish_at_entry(
     files: &dyn crate::fsio::files::Files,
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     remote: &str,
@@ -2278,7 +2278,7 @@ pub fn publish_at_entry(
 ///
 /// As [`replay_onto`], and a graft that cannot be attempted.
 pub fn catch_up(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     tracking: &str,
     branch: &str,
@@ -2319,7 +2319,7 @@ pub fn catch_up(
 /// that replay's pre-image is behind the remote tip it never carried: a trunk
 /// replay a sibling pushed past. `None` for every other head.
 fn trunk_replay(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     tracking: &str,
@@ -2801,7 +2801,7 @@ fn comments_only(before: &str, after: &str) -> bool {
 ///
 /// When the repository cannot be read at either revision.
 pub fn scenario_of(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     last_verified: Option<&str>,
     pulled_valid: bool,
@@ -2958,7 +2958,7 @@ impl Verified {
 ///
 /// A HEAD this clone cannot resolve, or a lap record that will not append.
 pub fn verified_by_receipt(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     receipt: &str,
@@ -2998,7 +2998,7 @@ pub fn verified_by_receipt(
 /// start the program. A gate that RAN and refused is [`Verified::Refused`], not
 /// an error: that is an answer about the tree.
 pub fn verify(
-    (cache, branch): (&crate::config::ParseCache, &str),
+    (cache, branch): (&crate::run_cache::ParseCache, &str),
     (run_suite, root): (&crate::mutate::schema::RunSuite, &Path),
     command: &[String],
     published: &[(String, String)],
@@ -3196,7 +3196,7 @@ fn graph_groups(command: &[String]) -> Option<Vec<String>> {
 /// lines go to this process's stderr, as a spawned gate's echo did, and are
 /// returned for the output patterns. The working directory is put back.
 fn graph_in_process(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     groups: &[String],
@@ -3388,7 +3388,7 @@ pub struct Gate<'g> {
 /// The lap record's `watch` line: the root, the tip the watcher armed on,
 /// and where the tracking ref stands now.
 fn record_watch(
-    (cache, (stores, files)): (&crate::config::ParseCache, Seams<'_>),
+    (cache, (stores, files)): (&crate::run_cache::ParseCache, Seams<'_>),
     owner: &Path,
     branch: &str,
     started_tip: Option<&str>,
@@ -3417,7 +3417,7 @@ fn record_watch(
 /// The pushed tip of `branch`, where it has moved past `started_tip` since the
 /// lap began; recorded before the caller cancels (8 Dec).
 fn branch_moved_since(
-    (cache, (stores, files)): (&crate::config::ParseCache, Seams<'_>),
+    (cache, (stores, files)): (&crate::run_cache::ParseCache, Seams<'_>),
     owner: &Path,
     branch: &str,
     tracking: &str,
@@ -3461,7 +3461,7 @@ fn branch_moved_since(
 /// tracking ref's commit, or the trunk's recorded base where it does not
 /// resolve. `None` where no trunk is watched.
 fn trunk_watched<'a>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     trunk: Option<(&'a crate::main_watch::Config, &str)>,
 ) -> Option<(&'a crate::main_watch::Config, String)> {
@@ -3484,7 +3484,7 @@ fn trunk_watched<'a>(
 /// # Errors
 ///
 /// When the clone's `HEAD` cannot be read.
-pub(crate) fn clone_head(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+pub(crate) fn clone_head(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<String> {
     crate::git::head_commit(&cache.env(), root).context("land: read this clone's HEAD")
 }
 
@@ -3544,7 +3544,7 @@ pub(crate) fn clone_head(cache: &crate::config::ParseCache, root: &Path) -> Resu
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
 pub fn verify_raced(
-    run @ (cache, seams): (&crate::config::ParseCache, Seams<'_>),
+    run @ (cache, seams): (&crate::run_cache::ParseCache, Seams<'_>),
     (run_suite, fixture, root): (&RunSuite, &crate::rest::Fixture, &Path),
     branch: &str,
     gate: Gate<'_>,
@@ -3697,7 +3697,10 @@ pub fn verify_raced(
 /// answer sent only if it claims the race first. It reads no forge: the run's
 /// forge value goes to the trunk watcher alone (AU19).
 fn gate_on_pool(
-    (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
+    (cache, run_suite): (
+        &crate::run_cache::ParseCache,
+        &crate::mutate::schema::RunSuite,
+    ),
     (root, branch, gate): (&Path, &str, Gate<'_>),
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
     (stop, bell, to_race): (
@@ -4231,7 +4234,7 @@ fn moved_past(start: &str, tip: &str, contained: bool) -> bool {
 }
 
 fn lap_start_tip(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     lap: &Path,
     owner: &Path,
     tracking: &str,
@@ -4549,7 +4552,7 @@ fn ticks_per_beat(beat: std::time::Duration, tick: std::time::Duration) -> u32 {
 /// at no rate-limit cost, which is the entire reason the interval is affordable.
 #[must_use]
 pub fn stale(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     poll: &mut crate::main_watch::Poll,
@@ -5172,7 +5175,7 @@ pub enum Readied {
 /// clean is exactly how a retired or renamed gate goes silently dead.
 #[must_use]
 pub fn ready(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     gates: &[Vec<String>],
     body: &str,
@@ -5266,7 +5269,7 @@ pub struct Retired {
 /// tracking ref manufactures exactly that state.
 #[must_use]
 pub fn retire_branch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -5407,7 +5410,7 @@ pub enum Admitted {
 /// consumer's runner does not rebuild-check it.
 #[must_use]
 pub fn admits_the_landing(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     gates: &[Vec<String>],
     pr: &str,
@@ -6897,7 +6900,8 @@ mod forge_tests {
             .unwrap()
             .expect("the fixture tags it");
             assert_eq!(
-                lap_start_tip(&crate::config::ParseCache::off(), &dir, &dir, tracking).as_deref(),
+                lap_start_tip(&crate::run_cache::ParseCache::off(), &dir, &dir, tracking)
+                    .as_deref(),
                 Some(lapped.as_str()),
                 "{case}"
             );
@@ -7051,7 +7055,7 @@ mod forge_tests {
     fn a_prune_deletes_only_the_tracking_refs_the_remote_stopped_advertising() {
         let (dir, _) = tracked("land-prune", &["main", "gone"]);
         prune(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &dir,
             &[String::from("refs/heads/main")],
         );
@@ -7089,7 +7093,7 @@ mod forge_tests {
         let found = {
             let fixture = crate::rest::Fixture::at(&fixture);
             stale(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &fixture,
                 &dir,
                 &mut poll,
@@ -7109,7 +7113,7 @@ mod forge_tests {
         let mut poll = crate::main_watch::Poll::default();
         assert_eq!(
             stale(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::at(&unmoved),
                 &dir,
                 &mut poll,
@@ -7480,7 +7484,7 @@ mod lap_tests {
 
         assert_eq!(
             super::stale(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::rest::Fixture::live(),
                 &dir,
                 &mut crate::main_watch::Poll::default(),
@@ -7828,7 +7832,7 @@ mod tests {
     #[test]
     fn an_unconfigured_verify_command_refuses_rather_than_guessing() {
         let Err(problem) = verify(
-            (&crate::config::ParseCache::off(), "work"),
+            (&crate::run_cache::ParseCache::off(), "work"),
             (
                 &crate::mutate::schema::RunSuite::default(),
                 &crate::fixture_root::fixture_root(
@@ -8053,7 +8057,7 @@ mod tests {
 
         assert_eq!(
             super::ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate,
                 "   \n ",
@@ -8065,7 +8069,7 @@ mod tests {
 
         assert_eq!(
             super::ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate,
                 "Closes CLOUD-1",
@@ -8101,7 +8105,7 @@ mod tests {
 
         assert_eq!(
             super::ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate,
                 "Closes CLOUD-1",
@@ -8149,7 +8153,7 @@ mod tests {
 
         assert_eq!(
             super::ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate,
                 "Closes CLOUD-1",
@@ -8171,7 +8175,7 @@ mod tests {
         assert!(
             matches!(
                 super::ready(
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &root,
                     &gate,
                     "Closes CLOUD-1",
@@ -8240,7 +8244,7 @@ mod tests {
         for requires in [true, false] {
             assert_eq!(
                 super::linearity(
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &root,
                     &tip,
                     &work,
@@ -8250,7 +8254,7 @@ mod tests {
             );
             assert_eq!(
                 super::linearity(
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &root,
                     &work,
                     &tip,
@@ -8266,7 +8270,7 @@ mod tests {
     /// the branch's lap record reads back without it.
     #[test]
     fn a_recorded_line_reads_back_from_the_branchs_lap_record() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-record-line");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
@@ -8306,7 +8310,7 @@ mod tests {
         let root = crate::scratch::scratch("land-record-line-held");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         super::record_line(
             &batten_ambient::host::current().unwrap_or_default(),
             (&batten_facts::unit_store::OnDisk, &files),
@@ -8328,7 +8332,7 @@ mod tests {
         assert!(
             super::branch_lap_lines(
                 &batten_ambient::host::current().unwrap_or_default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "work"
             )
@@ -8347,7 +8351,7 @@ mod tests {
     #[test]
     fn a_waits_entry_line_reaches_the_branch_head_names() {
         use crate::pipeline::Step;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-wait-entry");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
@@ -8411,7 +8415,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         super::record_line(
             &batten_ambient::host::current().unwrap_or_default(),
-            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::disk::Disk),
             &root,
             "work",
             "engine used x",
@@ -8422,7 +8426,7 @@ mod tests {
                 .unwrap();
         let claim = crate::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &git_dir.join("batten-receipts"),
             "work",
         );
@@ -8437,7 +8441,7 @@ mod tests {
         std::fs::write(&path, torn).unwrap();
         super::record_line(
             &batten_ambient::host::current().unwrap_or_default(),
-            (&batten_facts::unit_store::OnDisk, &crate::fsio::files::Disk),
+            (&batten_facts::unit_store::OnDisk, &crate::fsio::disk::Disk),
             &root,
             "work",
             "engine used y",
@@ -8446,7 +8450,7 @@ mod tests {
         assert_eq!(
             super::branch_lap_lines(
                 &batten_ambient::host::current().unwrap_or_default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "work"
             ),
@@ -8459,7 +8463,7 @@ mod tests {
     /// line of the right kind admits.
     #[test]
     fn the_verified_head_is_the_latest_verdict_and_only_a_clean_one() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-verified");
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
@@ -8512,7 +8516,7 @@ mod tests {
         assert!(
             super::branch_lap_lines(
                 &batten_ambient::host::current().unwrap_or_default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "work"
             )
@@ -8528,7 +8532,7 @@ mod tests {
     /// is admitted.
     #[test]
     fn a_head_pushed_mid_gate_is_raced_never_rewound_by_the_verified_push() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-mid-gate");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || {
@@ -8605,7 +8609,7 @@ mod tests {
     /// (CLOUD-2971: `force_push f78c9f264 -> 3f59075ae`).
     #[test]
     fn a_head_behind_the_remote_is_never_admitted() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-rewind");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || {
@@ -8685,9 +8689,9 @@ mod tests {
         // Each run's cache is named `cache`, the parameter's own name, so the
         // recipe that threaded it reads the call as already passing it.
         let head_of =
-            |cache: &crate::config::ParseCache| super::pre_replay_head(cache, &nested, "main");
-        let open = crate::config::ParseCache::off().with_host_env(env.clone());
-        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+            |cache: &crate::run_cache::ParseCache| super::pre_replay_head(cache, &nested, "main");
+        let open = crate::run_cache::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::run_cache::ParseCache::off().with_host_env(env.set(
             "GIT_CEILING_DIRECTORIES",
             repo.join("a").display().to_string(),
         ));
@@ -8706,7 +8710,7 @@ mod tests {
     #[test]
     fn a_remote_is_admitted_only_by_this_clone_s_own_record_of_it() {
         let env = batten_ambient::host::HostEnv::default();
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-admit");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || {
@@ -8770,7 +8774,7 @@ mod tests {
             crate::lease::ZERO,
             &head
         ));
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         assert_eq!(super::pre_replay_head(&cache, &root, "main"), remote);
         assert_eq!(super::pre_replay_head(&cache, &root, "no-such-branch"), "-");
         super::record_disk(
@@ -8881,7 +8885,7 @@ mod tests {
     #[test]
     fn a_branchs_lap_record_is_found_under_the_runs_ceiling() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-lap-lines-ceiling");
         crate::gitwrite::init_on_main(&root).unwrap();
         let nested = root.join("a").join("b");
@@ -8917,7 +8921,7 @@ mod tests {
         use crate::fsio::files::Files as _;
         // THE STORE IS THE CASE'S OWN, in memory (AU31); the repository is real
         // only so the record's path can be named under its git dir.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-lap-lines");
         crate::gitwrite::init_on_main(&root).unwrap();
         let git_dir =
@@ -8950,7 +8954,7 @@ mod tests {
         assert!(
             super::branch_lap_lines(
                 &batten_ambient::host::current().unwrap_or_default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "work"
             )
@@ -8967,7 +8971,7 @@ mod tests {
         let env = batten_ambient::host::HostEnv::default();
         // THE RECORD STORE IS THE CASE'S OWN, in memory (AU31); the repository
         // is real only so the record's path can be named under its git dir.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-red-head");
         crate::gitwrite::init_on_main(&root).unwrap();
         let branch = "work/red";
@@ -8982,7 +8986,7 @@ mod tests {
         super::record_red_head(&env, &files, &root, branch, "abc", &reading).unwrap();
         assert!(
             matches!(
-                super::read_red_head(&env, &crate::fsio::files::Disk, &root, branch),
+                super::read_red_head(&env, &crate::fsio::disk::Disk, &root, branch),
                 crate::facts::Look::IsNot
             ),
             "the record was written to the run's filesystem, not the disk"
@@ -9016,7 +9020,7 @@ mod tests {
         assert!(super::clear_red_head(&env, &files, &root, branch).unwrap());
         assert!(!super::clear_red_head(&env, &files, &root, branch).unwrap());
         assert_eq!(
-            super::red_head_owed(&crate::config::ParseCache::off(), &root, branch),
+            super::red_head_owed(&crate::run_cache::ParseCache::off(), &root, branch),
             None
         );
         // A record that is there and will not read or remove is no absence.
@@ -9042,7 +9046,7 @@ mod tests {
         let gate = |word: &str| vec![vec![String::from(word)]];
         assert!(matches!(
             super::admits_the_landing(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate("false"),
                 "7",
@@ -9052,7 +9056,7 @@ mod tests {
         ));
         assert!(matches!(
             super::admits_the_landing(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate(&format!("{}false", super::ADVISORY)),
                 "7",
@@ -9062,7 +9066,7 @@ mod tests {
         ));
         assert!(matches!(
             super::admits_the_landing(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate("true"),
                 "7",
@@ -9095,7 +9099,7 @@ mod tests {
         )];
         assert!(matches!(
             super::admits_the_landing(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate,
                 "7",
@@ -9105,7 +9109,13 @@ mod tests {
         ));
         let other = [(String::from("BATTEN_BIN"), Some(String::from("/elsewhere")))];
         assert!(matches!(
-            super::admits_the_landing(&crate::config::ParseCache::off(), &root, &gate, "7", &other),
+            super::admits_the_landing(
+                &crate::run_cache::ParseCache::off(),
+                &root,
+                &gate,
+                "7",
+                &other
+            ),
             super::Admitted::Refused { .. }
         ));
     }
@@ -9117,7 +9127,7 @@ mod tests {
         use crate::fsio::files::Files as _;
         // THE RECEIPT STORE IS THE CASE'S OWN, in memory (AU31); the repository
         // is real only for the tracking ref and the store's git dir.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-retire");
         crate::gitwrite::init_on_main(&root).unwrap();
         let store =
@@ -9146,7 +9156,7 @@ mod tests {
         )
         .unwrap();
         let retired = super::retire_branch(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &crate::rest::Fixture::live(),
             &root,
@@ -9204,10 +9214,10 @@ mod tests {
     #[test]
     fn only_a_claimed_false_relaxes_the_linear_history_rule() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("land-line");
         let cache =
-            || crate::config::ParseCache::off().with_files(std::sync::Arc::new(files.clone()));
+            || crate::run_cache::ParseCache::off().with_files(std::sync::Arc::new(files.clone()));
         assert!(
             super::requires_line(&cache(), &root).unwrap(),
             "no batten.toml"
@@ -9243,7 +9253,7 @@ mod tests {
     fn a_consumer_declaring_no_body_gates_is_clear_rather_than_unrunnable() {
         assert_eq!(
             super::ready(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &std::env::temp_dir(),
                 &[],
                 "Closes CLOUD-1",

@@ -8,7 +8,7 @@ steps = [
     "build",
     "count",
     "self::count",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -36,13 +36,13 @@ fn measure(cache: &ParseCache, dir: &Path) -> Result<()> {
     measured.ir = self::count(cache, dir, out)?;
     Ok(())
 }
-fn build(cache: &crate::config::ParseCache, dir: &Path, target: Option<&Path>) -> Result<bool> {
+fn build(cache: &crate::run_cache::ParseCache, dir: &Path, target: Option<&Path>) -> Result<bool> {
     run(cache, dir, Tool::Cargo)
 }
-fn count(cache: &crate::config::ParseCache, dir: &Path, out: &Path) -> Result<Option<u64>> {
+fn count(cache: &crate::run_cache::ParseCache, dir: &Path, out: &Path) -> Result<Option<u64>> {
     run(cache, dir, Tool::Valgrind)
 }
-fn run(cache: &crate::config::ParseCache, dir: &Path, tool: Tool) -> Result<bool> {
+fn run(cache: &crate::run_cache::ParseCache, dir: &Path, tool: Tool) -> Result<bool> {
     Ok(true)
 }
 """

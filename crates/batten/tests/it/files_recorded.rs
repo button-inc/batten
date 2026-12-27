@@ -12,7 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use batten::fsio::files::{Files as _, Memory};
+use batten::fsio::files::Files as _;
+use batten::fsio::memory::Memory;
 
 /// The committed recording of an initialised repository.
 fn recording() -> PathBuf {
@@ -34,7 +35,7 @@ fn record_an_initialised_repository() {
     let produced = std::env::temp_dir().join(format!("batten-record-init-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&produced);
     std::fs::create_dir_all(&produced).expect("a scratch repository");
-    let disk = batten::fsio::files::Disk;
+    let disk = batten::fsio::disk::Disk;
     batten::init::apply(&disk, &produced, false).expect("init writes its starter");
     batten::wiring::register_committed(&disk, &produced, false).expect("init wires every host");
     let _ = std::fs::remove_dir_all(recording());
@@ -88,7 +89,7 @@ fn a_surface_removed_from_the_recording_is_owed_alone() {
 /// Fails by: a starter the loader refuses, or a load that reads the disk.
 #[test]
 fn the_recorded_starter_config_loads() {
-    let cache = batten::loader::config::ParseCache::off().with_files(initialised());
+    let cache = batten::run_cache::ParseCache::off().with_files(initialised());
     let loaded = batten::loader::config::load(&cache, Path::new("/batten.toml"));
     assert!(loaded.is_ok(), "{:?}", loaded.err());
 }

@@ -82,7 +82,7 @@ steps = [
     "crate::step::run_exists",
     "base_verb",
     "super::base_verb",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "respell-leading-argument", functions = [
     "batten_core::git::log_identities",
     "batten_core::git::log_messages",
@@ -137,7 +137,7 @@ fn read_by(root: &Path) -> Option<String> {
     let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn base_answer(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     read_by(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -149,11 +149,11 @@ fn a_read_is_said() {
 }
 """
 after = """
-fn read_by(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn read_by(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::head_commit(&cache.env(), root).ok()
 }
-fn base_answer(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn base_answer(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     read_by(cache, root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -161,6 +161,6 @@ fn elsewhere(root: &Path) -> Option<String> {
 }
 #[test]
 fn a_read_is_said() {
-    assert!(super::read_by(&crate::config::ParseCache::off(), Path::new(".")).is_some());
+    assert!(super::read_by(&crate::run_cache::ParseCache::off(), Path::new(".")).is_some());
 }
 """

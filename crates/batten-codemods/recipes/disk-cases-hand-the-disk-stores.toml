@@ -25,7 +25,7 @@ fn case(root: &Path) {
     let note = "admission::load(stores, files, root)";
     let stores = 1; // a local named alike, in another call
     other::load(stores, root);
-    admission::load(stores, &batten::fsio::files::Disk, root, &address);
+    admission::load(stores, &batten::fsio::disk::Disk, root, &address);
 }
 """
 after = """
@@ -33,6 +33,6 @@ fn case(root: &Path) {
     let note = "admission::load(stores, files, root)";
     let stores = 1; // a local named alike, in another call
     other::load(stores, root);
-    admission::load(&batten_facts::unit_store::OnDisk, &batten::fsio::files::Disk, root, &address);
+    admission::load(&batten_facts::unit_store::OnDisk, &batten::fsio::disk::Disk, root, &address);
 }
 """

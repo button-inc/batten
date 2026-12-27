@@ -79,7 +79,7 @@ fn root() -> PathBuf {
 /// configuration is not a fidelity replay, and it passes for that reason.
 fn grammar() -> batten::ready::Grammar {
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root().join("batten.toml"),
     )
     .expect("the committed config loads");
@@ -353,7 +353,7 @@ fn the_compiled_authority_answers_what_the_program_was_recorded_answering() {
     );
     for ((shape, value), (status, body, blockers, bump)) in corpus.into_iter().zip(RECORDED) {
         let (compiled_status, out) = batten::ready::adjudicate(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &grammar,
             &value,
             &root,
@@ -400,7 +400,7 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "description": "**Refinement — Ready**\n\n* **Commit / bump (§6).** `test` → **no bump**.",
     });
     let (_, out) = batten::ready::adjudicate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &grammar,
         &non_releasing,
         &root,
@@ -418,7 +418,7 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "description": "**Refinement — Ready**\n\n* **Commit / bump (§6).** `fix` → **patch**.",
     });
     let (status, _) = batten::ready::adjudicate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &grammar,
         &after_cutover,
         &root,
@@ -436,7 +436,7 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
         "relations": { "blockedBy": [ { "id": "CLOUD-2" } ] },
     });
     let (status, out) = batten::ready::adjudicate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &grammar,
         &unlinked,
         &root,
@@ -450,7 +450,7 @@ fn the_recorded_divergences_are_the_compiled_authoritys_decided_answers() {
     );
     let keyless = batten_facts::json::json!({ "id": "CLOUD-1", "description": sentence });
     let (status, out) = batten::ready::adjudicate(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &grammar,
         &keyless,
         &root,
@@ -474,7 +474,7 @@ fn the_corpus_reaches_every_status_the_columns_map() {
         .into_iter()
         .filter_map(|(_, value)| {
             batten::ready::adjudicate(
-                &batten::loader::config::ParseCache::off(),
+                &batten::run_cache::ParseCache::off(),
                 &grammar,
                 &value,
                 &root,

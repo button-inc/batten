@@ -13,7 +13,7 @@ steps = [
     "receipt_fields",
     "explain_name",
     "owning_row",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "state_repo_for",
     "dispatch_row_for",
@@ -41,7 +41,7 @@ steps = [
 ]
 fixtures = [
   { before = """
-fn call_facts(cache: &crate::config::ParseCache, envelope: &hook::Envelope) -> CallFacts {
+fn call_facts(cache: &crate::run_cache::ParseCache, envelope: &hook::Envelope) -> CallFacts {
     CallFacts {
         dispatch_row: dispatch_row_for(envelope),
     }
@@ -64,7 +64,7 @@ fn a_receipt_names_its_fields() {
     assert!(receipt_fields(Path::new("r")).is_none());
 }
 """, after = """
-fn call_facts(cache: &crate::config::ParseCache, envelope: &hook::Envelope) -> CallFacts {
+fn call_facts(cache: &crate::run_cache::ParseCache, envelope: &hook::Envelope) -> CallFacts {
     CallFacts {
         dispatch_row: dispatch_row_for(cache.files(), envelope),
     }
@@ -84,7 +84,7 @@ fn other(path: &Path) -> String {
 }
 #[test]
 fn a_receipt_names_its_fields() {
-    assert!(receipt_fields(&crate::fsio::files::Disk, Path::new("r")).is_none());
+    assert!(receipt_fields(&crate::fsio::disk::Disk, Path::new("r")).is_none());
 }
 """ },
 ]

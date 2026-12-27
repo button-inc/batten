@@ -11,7 +11,7 @@ steps = [
     "keyed_group_entries",
     "keyed_group_remove",
     "run_keyed_show",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "run_keyed_show",
   ], from = [

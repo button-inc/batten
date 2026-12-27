@@ -135,7 +135,7 @@ const KEY_BYTES: usize = 32;
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failure to resolve the
 /// out-of-tree state directory.
-pub fn key_path(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+pub fn key_path(cache: &crate::run_cache::ParseCache, repo_root: &Path) -> Result<PathBuf> {
     Ok(crate::state::repo_state_dir_in(
         &cache.env(),
         &crate::git::state_checkout(&cache.env(), repo_root),
@@ -166,7 +166,7 @@ pub fn key_path(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<P
 /// the silent re-mint the custody contract forbids, so it is reported and the run
 /// stops.
 pub fn load_or_mint(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
@@ -311,7 +311,7 @@ pub fn custody_at(
 ///
 /// As [`load_or_mint`].
 pub fn custody(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
@@ -577,7 +577,7 @@ const LEDGER_FILE: &str = "custody.jsonl";
 /// # Errors
 ///
 /// Propagates [`key_path`]'s failure to resolve the state directory.
-pub fn ledger_path(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+pub fn ledger_path(cache: &crate::run_cache::ParseCache, repo_root: &Path) -> Result<PathBuf> {
     Ok(ledger_beside(&key_path(cache, repo_root)?))
 }
 
@@ -714,7 +714,7 @@ fn append_event(files: &dyn crate::fsio::files::Files, key: &Path, event: &Event
 ///
 /// Returns an error when the ledger exists and cannot be read.
 pub fn events(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
 ) -> Result<Vec<Event>> {
@@ -802,7 +802,7 @@ pub struct Rotation {
 ///   for twice on one date. The id is inside every preimage, so two generations
 ///   sharing an id are conflated and a join cannot name which is which.
 pub fn rotate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
@@ -987,7 +987,7 @@ pub fn record_orphan(
 ///
 /// Returns an error when the ledger or the key file cannot be read.
 pub fn orphaned_key_ids(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     today: Date,
@@ -1088,7 +1088,10 @@ struct Match {
 ///   found exit that produced none, and any other exit code or signal. Clean is
 ///   never inferred from a stream that failed to parse.
 pub fn scan(
-    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
+    (cache, files): (
+        &crate::run_cache::ParseCache,
+        &dyn crate::fsio::files::Files,
+    ),
     rule: &Rule,
     provisions: &[Provision],
     root: &Path,
@@ -1179,7 +1182,7 @@ fn discriminated(fingerprint: Fingerprint, rule: &Rule) -> Fingerprint {
 
 /// Where the scanner binary is, or a refusal naming the verb that installs it.
 fn resolve_scanner(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     provisions: &[Provision],
     root: &Path,
 ) -> Result<PathBuf> {
@@ -1230,7 +1233,7 @@ fn resolve_scanner(
 
 /// One scanner invocation over one batch of paths.
 fn run_once(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rule: &Rule,
     binary: &Path,
     root: &Path,
@@ -1407,7 +1410,7 @@ mod tests {
 
     #[test]
     fn a_mint_is_owner_only_and_a_second_load_reuses_it() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("mint");
         let first = load_or_mint_at(&files, &path, date()).unwrap();
         assert!(files.is_file(&path), "the mint wrote a key file");
@@ -1450,7 +1453,7 @@ mod tests {
 
     #[test]
     fn a_malformed_key_is_refused_rather_than_re_minted() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("malformed");
         load_or_mint_at(&files, &path, date()).unwrap();
         let before = files.source_text_at(&path).unwrap();
@@ -1476,7 +1479,7 @@ mod tests {
 
     #[test]
     fn losing_the_create_race_reads_the_winners_key() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // `mint` directly, not `load_or_mint_at`, because the race is exactly the
         // window between that function's `read` and its `create_new`: a test
         // going through the front door would take the read path and never reach
@@ -1506,7 +1509,7 @@ mod tests {
     /// because the caller mints over an absent one.
     #[test]
     fn an_unreadable_key_file_is_refused_rather_than_read_as_absent() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("unreadable");
         files.create_dir_all_at(&path).unwrap();
         assert!(
@@ -1518,7 +1521,7 @@ mod tests {
     /// A retired generation with no id is half a pair, refused as one.
     #[test]
     fn a_retired_key_with_an_empty_id_is_refused() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("retired-empty-id");
         load_or_mint_at(&files, &path, date()).unwrap();
         let text = files.source_text_at(&path).unwrap();
@@ -1534,7 +1537,7 @@ mod tests {
     /// An absent ledger is an empty history, never an unreadable one.
     #[test]
     fn an_absent_ledger_is_an_empty_history() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("absent-ledger");
         assert!(
             !files.exists(&ledger_beside(&path)),
@@ -1551,30 +1554,30 @@ mod tests {
     /// and re-minted orphans the generation the ledger still names.
     #[test]
     fn a_repositorys_ledger_records_its_mint_and_names_a_lost_generation() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         crate::testing::contain_state(&crate::scratch::scratch("secrets-data"));
         let root = crate::scratch::scratch("secrets-repository-root");
-        let key = key_path(&crate::config::ParseCache::off(), &root).unwrap();
+        let key = key_path(&crate::run_cache::ParseCache::off(), &root).unwrap();
         assert!(
             key.ends_with(Path::new(KEY_DIR).join(KEY_FILE)),
             "{}",
             key.display()
         );
         assert_eq!(
-            ledger_path(&crate::config::ParseCache::off(), &root).unwrap(),
+            ledger_path(&crate::run_cache::ParseCache::off(), &root).unwrap(),
             key.with_file_name(LEDGER_FILE)
         );
 
-        let held = custody(&crate::config::ParseCache::off(), &files, &root, date()).unwrap();
+        let held = custody(&crate::run_cache::ParseCache::off(), &files, &root, date()).unwrap();
         assert_eq!(
-            events(&crate::config::ParseCache::off(), &files, &root).unwrap(),
+            events(&crate::run_cache::ParseCache::off(), &files, &root).unwrap(),
             vec![Event::Minted {
                 key_id: key_id(date()),
                 witness: held.witnesses().unwrap()[0].clone(),
             }]
         );
         assert_eq!(
-            orphaned_key_ids(&crate::config::ParseCache::off(), &files, &root, date()).unwrap(),
+            orphaned_key_ids(&crate::run_cache::ParseCache::off(), &files, &root, date()).unwrap(),
             Vec::<String>::new()
         );
 
@@ -1585,14 +1588,14 @@ mod tests {
             day: 1,
         };
         assert_eq!(
-            orphaned_key_ids(&crate::config::ParseCache::off(), &files, &root, later).unwrap(),
+            orphaned_key_ids(&crate::run_cache::ParseCache::off(), &files, &root, later).unwrap(),
             vec![key_id(date())]
         );
     }
 
     #[test]
     fn the_key_bytes_reach_no_rendering() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("redaction");
         let key = load_or_mint_at(&files, &path, date()).unwrap();
         let hex = crate::fsio::stream::lines_of(files.open(&path).unwrap());
@@ -1750,7 +1753,7 @@ severity = "deny"
             cross_check(&rule(), Some(2), 0).unwrap_err().to_string(),
             cross_check(&rule(), None, 0).unwrap_err().to_string(),
             resolve_scanner(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &[],
                 Path::new("/nowhere"),
             )
@@ -1783,7 +1786,7 @@ sha256 = "00"
         )
         .expect("the fixture row loads");
         let err = resolve_scanner(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[other],
             Path::new("/nowhere"),
         )
@@ -1798,8 +1801,8 @@ sha256 = "00"
         assert!(
             scan(
                 (
-                    &crate::config::ParseCache::off(),
-                    &crate::fsio::files::Memory::new()
+                    &crate::run_cache::ParseCache::off(),
+                    &crate::fsio::memory::Memory::new()
                 ),
                 &rule(),
                 &[],
@@ -1815,7 +1818,7 @@ sha256 = "00"
     #[test]
     fn a_missing_scanner_entry_names_the_verb_that_installs_it() {
         let err = resolve_scanner(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &[],
             Path::new("/nowhere"),
         )
@@ -1859,7 +1862,7 @@ sha256 = "00"
     // the key new identities are minted under rather than the retired one.
     #[test]
     fn a_rotation_holds_both_generations_with_the_current_one_first() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("rotate-holds-both");
         let before = load_or_mint_at(&files, &path, date()).unwrap();
         let rotation = rotate_at(&files, &path, tomorrow()).unwrap();
@@ -1881,7 +1884,7 @@ sha256 = "00"
     // exists for could not reproduce a single old fingerprint.
     #[test]
     fn the_retired_generation_is_the_key_that_was_current() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("rotate-preserves");
         load_or_mint_at(&files, &path, date()).unwrap();
         let span = crate::identity::SecretSpan::mint("shhh");
@@ -1918,7 +1921,7 @@ sha256 = "00"
     // silently. They are `UsageError` (exit 1), never a verdict about the tree.
     #[test]
     fn rotation_refuses_every_case_that_would_lose_a_generation() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let missing = scratch("rotate-nothing");
         let err = rotate_at(&files, &missing, date()).expect_err("nothing to rotate");
         assert!(err.to_string().contains("no secret-identity key"), "{err}");
@@ -1955,7 +1958,7 @@ sha256 = "00"
     // reports `None` rather than rewriting the file.
     #[test]
     fn retiring_closes_the_window_and_is_a_no_op_without_one() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("retire");
         load_or_mint_at(&files, &path, date()).unwrap();
         assert_eq!(retire(&files, &path).unwrap(), None, "no window is open");
@@ -1975,7 +1978,7 @@ sha256 = "00"
     // the published file was never readable by anyone else.
     #[test]
     fn a_rewritten_key_file_is_still_owner_only() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("rotate-mode");
         load_or_mint_at(&files, &path, date()).unwrap();
         rotate_at(&files, &path, tomorrow()).unwrap();
@@ -1987,7 +1990,7 @@ sha256 = "00"
     // and dropping it into the absent case is the silent path.
     #[test]
     fn a_half_present_retired_generation_is_refused() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("retired-half");
         let key = load_or_mint_at(&files, &path, date()).unwrap();
         let (id, hex) = generation_lines(&files, &path).unwrap();
@@ -2016,7 +2019,7 @@ sha256 = "00"
     // hand-edited into that shape must not be used.
     #[test]
     fn two_generations_under_one_id_are_refused_on_read() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("retired-same-id");
         load_or_mint_at(&files, &path, date()).unwrap();
         let (id, hex) = generation_lines(&files, &path).unwrap();
@@ -2033,7 +2036,7 @@ sha256 = "00"
     // minted it. A first mint records itself, and a rotation records the pair.
     #[test]
     fn the_ledger_records_every_generation_that_ever_minted() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("ledger");
         load_or_mint_at(&files, &path, date()).unwrap();
         rotate_at(&files, &path, tomorrow()).unwrap();
@@ -2071,7 +2074,7 @@ sha256 = "00"
     // it protects, in a file that is not the key file.
     #[test]
     fn no_ledger_event_can_carry_a_key_byte() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("ledger-pointer-only");
         let key = load_or_mint_at(&files, &path, date()).unwrap();
         let hex = generation_lines(&files, &path).unwrap().1;
@@ -2103,7 +2106,7 @@ sha256 = "00"
     // generation which once existed is no longer held.
     #[test]
     fn a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("orphan-detect");
         // A first mint names one generation, and nothing is lost.
         load_or_mint_at(&files, &path, date()).unwrap();
@@ -2132,7 +2135,7 @@ sha256 = "00"
     // the check meant to catch it.
     #[test]
     fn a_same_day_re_mint_is_still_a_lost_generation() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("orphan-same-day");
         load_or_mint_at(&files, &path, date()).unwrap();
         files.remove_file_at(&path).unwrap();
@@ -2153,7 +2156,7 @@ sha256 = "00"
     // comparison is against the file, so an open rotation window is not a loss.
     #[test]
     fn an_open_rotation_window_is_not_a_loss() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("orphan-window");
         load_or_mint_at(&files, &path, date()).unwrap();
         rotate_at(&files, &path, tomorrow()).unwrap();
@@ -2186,7 +2189,7 @@ sha256 = "00"
     // the store actually holds, override and all.
     #[test]
     fn a_join_names_the_same_identity_the_store_holds() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = scratch("join-identity");
         load_or_mint_at(&files, &path, date()).unwrap();
         rotate_at(&files, &path, tomorrow()).unwrap();

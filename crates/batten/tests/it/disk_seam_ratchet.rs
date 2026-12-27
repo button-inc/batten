@@ -210,7 +210,7 @@ fn each_direct_disk_reach_is_counted_and_the_seam_and_test_code_are_not() {
             let _ = compio::fs::File::open(path);
             let _ = crate::fsio::stream::lines(path);
             let _ = crate::fsio::stream::lines_of(files.open(path).unwrap());
-            let _ = crate::fsio::files::Disk.open(path);
+            let _ = crate::fsio::disk::Disk.open(path);
             let _ = File::create(path);
             let _ = OpenOptions::new();
             let _ = path.is_file();

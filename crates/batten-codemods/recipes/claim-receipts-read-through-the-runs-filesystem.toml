@@ -6,7 +6,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "sequence_refusal",
     "read_baseline",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "sequence_refusal",
   ], from = [

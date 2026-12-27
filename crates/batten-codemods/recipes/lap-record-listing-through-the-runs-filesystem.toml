@@ -24,7 +24,7 @@ steps = [
     "super::verify_log",
     "trunk_replay",
     "lap_published",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "land::carries",
     "land::last_verified",
@@ -45,8 +45,8 @@ steps = [
     "land::admitted",
     "land::last_verified",
   ], from = [
-    "&crate::fsio::files::Disk",
-  ], to = "&batten::fsio::files::Disk", within = [
+    "&crate::fsio::disk::Disk",
+  ], to = "&batten::fsio::disk::Disk", within = [
     "a_branch_replayed_twice_replaces_its_first_pre_rebase_head",
     "a_hand_pushed_head_replayed_onto_trunk_is_admitted",
     "a_rebased_branch_replaces_its_own_pre_rebase_head",

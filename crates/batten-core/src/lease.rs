@@ -4954,7 +4954,7 @@ mod tests {
     /// This clone's own holder id.
     fn own_holder(root: &Path) -> String {
         Local::under(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
                 .expect("git dir"),
         )
@@ -5137,7 +5137,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 Asked::Status,
                 &mine,
@@ -5149,7 +5149,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 Asked::Successor,
                 &mine,
@@ -5165,7 +5165,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 Asked::Status,
                 &theirs,
@@ -5181,7 +5181,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 Asked::Status,
                 &garbled,
@@ -5208,7 +5208,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 Asked::Successor,
                 &free,
@@ -5222,7 +5222,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 restood.forge(),
                 Asked::Successor,
                 &free,
@@ -5237,7 +5237,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &super::Paired::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 restood.forge(),
                 Asked::Successor,
                 &free,
@@ -5250,7 +5250,7 @@ mod tests {
             adjudicate(
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &paired,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 restood.forge(),
                 Asked::Successor,
                 &mine,
@@ -5273,7 +5273,7 @@ mod tests {
         assert_eq!(
             beat(
                 &batten_ambient::host::HostEnv::default().sealed(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 &dir,
                 &terms,
@@ -5295,7 +5295,7 @@ mod tests {
         assert_eq!(
             beat(
                 &batten_ambient::host::HostEnv::default().sealed(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 stand.forge(),
                 &dir,
                 &terms,
@@ -6414,7 +6414,7 @@ mod tests {
 
     #[test]
     fn a_first_sighting_is_zero_and_the_second_measures_from_it() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let local = Local::under(&files, Path::new("/memory/sighting/.git"));
         assert_eq!(local.held_for("seen", "abc", 100), 0);
         assert_eq!(local.held_for("seen", "abc", 130), 30);
@@ -6430,7 +6430,7 @@ mod tests {
     /// Fails by: a process read, where the host's own `HOSTNAME` is named.
     #[test]
     fn a_holder_id_names_the_host_the_environment_states() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let named = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("HOSTNAME", "au30-host");
@@ -6450,7 +6450,7 @@ mod tests {
         // that won, so a per-process id would leave the holder unable to
         // recognise its own lease.
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let local = Local::under(&files, Path::new("/memory/holder/.git"));
         let first = local
             .holder(&batten_ambient::host::HostEnv::default().sealed())
@@ -7472,7 +7472,7 @@ mod tests {
     #[test]
     fn a_poison_reads_back_only_whole() {
         use crate::fsio::files::FilesAt as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let local = Local::under(&files, Path::new("/memory/lease-poisoned/.git"));
         assert_eq!(local.poisoned(), None, "never poisoned");
         local.poison("refs/heads/main", "abc").expect("poison");

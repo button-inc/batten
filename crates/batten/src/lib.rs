@@ -128,6 +128,7 @@ pub use batten_base::forge;
 pub mod forge_catalog;
 pub mod forge_event;
 pub mod forge_query;
+pub mod frontmatter;
 pub use batten_core::git;
 pub mod githook;
 pub mod input;
@@ -168,6 +169,8 @@ pub use batten_base::landed;
 pub use batten_core::lease;
 pub mod lint;
 pub use batten_base::low_water;
+pub use batten_base::run_cache;
+pub use batten_base::scripted;
 pub use batten_core::main_watch;
 pub mod markers;
 pub mod mcp;
@@ -367,7 +370,7 @@ pub struct Entry {
     /// The parse cache the run reads its authority through
     /// ([`Entry::with_parse_cache`]); the binary's default where none was
     /// handed (CLOUD-2904 AU26). A test hands each case its own.
-    parse_cache: Option<std::sync::Arc<config::ParseCache>>,
+    parse_cache: Option<std::sync::Arc<crate::run_cache::ParseCache>>,
     /// The lap this run is ([`Entry::with_lap_env`]), put on whichever parse
     /// cache the run settles on (CLOUD-2904 AU30); `None` outside a lap.
     lap: Option<lap_env::LapEnv>,
@@ -410,7 +413,7 @@ impl Entry {
     }
 
     /// This entry publishing `pairs` to every child of its run
-    /// ([`config::ParseCache::with_published`]).
+    /// ([`crate::run_cache::ParseCache::with_published`]).
     pub fn with_published(mut self, pairs: Vec<(String, String)>) -> Self {
         self.published = pairs;
         self
@@ -481,7 +484,7 @@ impl Entry {
     /// through (CLOUD-2904 AU26): a value of this run, so a case's counts and
     /// memos are its own.
     #[doc(hidden)]
-    pub fn with_parse_cache(mut self, cache: std::sync::Arc<config::ParseCache>) -> Self {
+    pub fn with_parse_cache(mut self, cache: std::sync::Arc<crate::run_cache::ParseCache>) -> Self {
         self.parse_cache = Some(cache);
         self
     }
@@ -499,14 +502,14 @@ impl Entry {
     /// the run's tail ([`finish_run`]) through the same one.
     #[doc(hidden)]
     #[must_use]
-    pub fn parse_cache(&self) -> Option<std::sync::Arc<config::ParseCache>> {
+    pub fn parse_cache(&self) -> Option<std::sync::Arc<crate::run_cache::ParseCache>> {
         self.parse_cache.clone()
     }
 
     /// The filesystem this run reads and writes: the one handed, else the disk.
     #[must_use]
     pub fn files(&self) -> &dyn fsio::files::Files {
-        self.files.as_deref().unwrap_or(&fsio::files::Disk)
+        self.files.as_deref().unwrap_or(&fsio::disk::Disk)
     }
 
     /// When this build refused the argv — an argument, a subcommand, `--help`
@@ -527,7 +530,7 @@ impl Entry {
         let cache = self
             .parse_cache
             .as_deref()
-            .unwrap_or_else(|| config::ParseCache::process());
+            .unwrap_or_else(|| crate::run_cache::ParseCache::process());
         Some(run_followed(
             cache,
             &target.root,
@@ -683,7 +686,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     let followed = match words.as_deref().filter(|_| may_follow).map(|args| {
         // BEFORE ANY ENTRY, THE BINARY'S OWN RUN: the cache `parse` defaults to.
         follow_pin(
-            config::ParseCache::process(),
+            crate::run_cache::ParseCache::process(),
             &crate::fetch::Answering::network(),
             Path::new("."),
             hook_path,
@@ -758,7 +761,7 @@ mod own_surface_tests {
 /// prints is never missing in process. Measured 17 Dec: the door skipped the
 /// drainer's `step counters unpushed=…` line, so every in-process lap read
 /// `unpushed` as absent (conformance X7's K3).
-pub fn finish_run(cache: &crate::config::ParseCache, err: &mut dyn Write) {
+pub fn finish_run(cache: &crate::run_cache::ParseCache, err: &mut dyn Write) {
     if let Some(line) = land::receipts::pushed_line() {
         step::counters(cache, err, &line);
     }
@@ -933,15 +936,15 @@ pub fn run(
     // are this run's, never a previous in-process run's.
     let own = match (&parse_cache, &files) {
         (None, Some(files)) => {
-            Some(config::ParseCache::off().with_files(std::sync::Arc::clone(files)))
+            Some(crate::run_cache::ParseCache::off().with_files(std::sync::Arc::clone(files)))
         }
-        (None, None) => Some(config::ParseCache::process().for_one_run()),
+        (None, None) => Some(crate::run_cache::ParseCache::process().for_one_run()),
         (Some(_), _) => None,
     };
-    let cache: &config::ParseCache = parse_cache
+    let cache: &crate::run_cache::ParseCache = parse_cache
         .as_deref()
         .or(own.as_ref())
-        .unwrap_or_else(|| config::ParseCache::process());
+        .unwrap_or_else(|| crate::run_cache::ParseCache::process());
     // THE RUN'S LAP (CLOUD-2904 AU30), on the cache the run settled on: a
     // clone is the same run, so its counts and memos stay the run's.
     let lapped = lap.map(|lap| cache.clone().with_lap_env(lap));
@@ -1206,7 +1209,7 @@ pub fn run(
         Some(Command::Wiring { command }) => run_wiring(
             cache,
             Path::new("."),
-            files.as_deref().unwrap_or(&fsio::files::Disk),
+            files.as_deref().unwrap_or(&fsio::disk::Disk),
             &command,
             mode,
             &overrides,
@@ -1770,7 +1773,7 @@ pub fn run(
 /// its refusal is recorded in the findings store instead, and its faults are
 /// a stderr pointer.
 fn run_forge_intake(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     (root, overrides): (&Path, &Overrides),
     input: &mut input::Input,
     event: Option<String>,
@@ -1880,7 +1883,7 @@ enum Intake {
 /// findings store (CLOUD-2690): the step `forge intake` and `forge poll`
 /// share, so a pushed and a polled copy of one change fire once.
 fn intake_one(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     (loads, fixture): (&HookLoads, &crate::rest::Fixture),
     ring: &Path,
     envelope: hook::Envelope,
@@ -1932,7 +1935,7 @@ fn intake_one(
 /// `--every` loops, registered with `task` as `forge-poll` and ticking once
 /// per round, and a round's could-not-look is a pointer the loop survives.
 fn run_forge_poll(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     every: Option<&str>,
     mode: Mode,
@@ -1994,7 +1997,7 @@ fn run_forge_poll(
 
 /// One poll round: read, dispatch each event, save the cursor.
 fn forge_round(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     loads: &HookLoads,
     root: &Path,
     mode: Mode,
@@ -2071,7 +2074,7 @@ fn forge_round(
 /// `record_ripcord`'s shape and contract: a record that cannot be written is a
 /// stderr pointer and never changes the exit.
 fn record_forge_refusal(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     envelope: &hook::Envelope,
     deny: &str,
@@ -2169,7 +2172,7 @@ fn follow_guard(engine: &str) -> (String, String) {
 /// FETCH is not best-effort — a pin that cannot be fetched is reported, since
 /// running anyway would decide under the very engine the pin refuses.
 fn follow_pin(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     hook_path: bool,
@@ -2181,7 +2184,7 @@ fn follow_pin(
     };
     // THE PIN IS READ FROM THE AUTHORITY, which is the worktree's own file when
     // it carries one and the repository's otherwise (CLOUD-2532).
-    let authority = config::authority_root(&root).unwrap_or_else(|_| root.clone());
+    let authority = batten_core::roots::authority_root(&root).unwrap_or_else(|_| root.clone());
     let Some(text) = engine::pin_text(&authority, overrides) else {
         return Ok(Followed::Nothing);
     };
@@ -2295,7 +2298,7 @@ fn follow_pin(
 /// Run the pinned engine `argv` names as this invocation, teed, with stdin
 /// inherited, and take its code: every follow but the hook's payload hand-off.
 fn run_followed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     argv: &[String],
     pin_name: &str,
@@ -2400,7 +2403,7 @@ fn follow_line(pinned: &str) -> String {
 ///
 /// A payload naming no session says the line every time, as a sighting does.
 fn say_follow_once(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     target: &FollowTarget,
     value: &batten_facts::json::Value,
     err: &mut dyn Write,
@@ -2412,7 +2415,7 @@ fn say_follow_once(
         // The store `expire_sightings` forgets, so a compacted window hears it again.
         sighting::first_sighting(
             cache,
-            hook_authority_root(),
+            batten_core::roots::judging(cache),
             &context,
             "engine-followed",
             &line,
@@ -2447,7 +2450,7 @@ fn say_follow_once(
 /// install can fail after it has replaced a binary, and a restored pin would
 /// then disagree with the engine on disk.
 fn engine_update(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
@@ -2599,7 +2602,7 @@ fn never_lands(config_path: &Path, kind: &str, out: &mut dyn Write) -> Result<Ex
 ///
 /// A tree whose tracked files cannot be listed: an update that cannot look for
 /// a stale copy does not get to report none.
-fn workflow_files(cache: &crate::config::ParseCache, root: &Path) -> Result<Vec<String>> {
+fn workflow_files(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<Vec<String>> {
     let tracked = git::tracked_paths(&cache.env(), root).map_err(|why| {
         UsageError::raise(format!(
             "engine update: cannot list the tracked files to look for a stale copy ({why:#}); \
@@ -2749,7 +2752,7 @@ fn write_distance(
 /// [`distance`] bounded by [`NOTICE_LOOKUP`]: `None` for a lookup that failed
 /// or did not answer in time. The thread left behind ends with the process.
 fn distance_bounded(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repository: &str,
     tag: &str,
 ) -> Option<Distance> {
@@ -2773,7 +2776,7 @@ fn distance_bounded(
 /// notice exists for a pin that is behind, and a config this engine cannot
 /// load must not silence it.
 fn notice_enabled(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     text: &str,
@@ -2830,7 +2833,7 @@ fn notice_due(files: &dyn crate::fsio::files::Files, stamp: &Path, now: u64, tag
 /// `land`'s red-head records use, shared on purpose so the encoding has one
 /// spelling.
 fn notice_stamp(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: Option<&str>,
 ) -> Result<std::path::PathBuf> {
@@ -2912,7 +2915,7 @@ fn declared_release(
 /// it last spoke is not repeated. A suppressed notice with no record to write
 /// looks at nothing. Fallible here; its caller makes it best-effort.
 fn notice_once(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     ask: &Outdated,
@@ -2981,7 +2984,7 @@ fn notice_once(
 /// looks at nothing, and a run that fails before it reads the pin (no worktree,
 /// no branch), which cannot name the record it would clear.
 fn engine_outdated(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
@@ -3198,7 +3201,7 @@ fn sync_declarations(text: &str, tag: &str, sums: &dyn Fn() -> Result<String>) -
 /// The repository releases are fetched from: `BATTEN_RELEASES`, the
 /// bootstrap's own seam so a suite serves both halves of an install from one
 /// fixture host, else the engine's own.
-fn releases_repository(cache: &crate::config::ParseCache) -> String {
+fn releases_repository(cache: &crate::run_cache::ParseCache) -> String {
     named_env(cache, "BATTEN_RELEASES")
         .unwrap_or_else(|| String::from(env!("CARGO_PKG_REPOSITORY")))
 }
@@ -3308,7 +3311,7 @@ fn release_bytes(
 
 /// Environment variable `name`, an empty value read as unset: the one reading
 /// `engine install` and `engine update` share of the knobs they both take.
-fn named_env(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
+fn named_env(cache: &crate::run_cache::ParseCache, name: &str) -> Option<String> {
     cache.env().var(name).filter(|value| !value.is_empty())
 }
 
@@ -3335,7 +3338,7 @@ fn named_env(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
 /// Off `PATH` is a refusal, as it always was: every hook registration names
 /// `batten` bare, so a binary the shell cannot resolve is not installed.
 fn engine_install(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     config_from: Option<&str>,
@@ -3390,7 +3393,7 @@ fn engine_install(
 /// choice, which `engine update` calls with the release it just wrote so the
 /// environment can never pick a different one (CLOUD-2418).
 fn install_wanted(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     want: Want,
     root: Option<std::path::PathBuf>,
@@ -3442,7 +3445,7 @@ fn install_wanted(
 /// toolchain (`install-does-one-thing`), so the download is placed as it is and
 /// the installed engine then follows the pin to the checkout's build.
 fn place_download(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     exe: &Path,
     want: Want,
@@ -3524,7 +3527,7 @@ fn place_download(
 
 /// Whether `binary`'s bytes answer `--version` with exit 0 on this host: written
 /// beside where they would be installed, run with no shell, then removed.
-fn runs_here(cache: &crate::config::ParseCache, dir: &Path, binary: &[u8]) -> bool {
+fn runs_here(cache: &crate::run_cache::ParseCache, dir: &Path, binary: &[u8]) -> bool {
     let probe = dir.join(format!(".batten-probe-{}", std::process::id()));
     let ran = durable::replace(&probe, binary).is_ok()
         && engine::make_executable(&probe).is_ok()
@@ -3539,7 +3542,7 @@ fn runs_here(cache: &crate::config::ParseCache, dir: &Path, binary: &[u8]) -> bo
 /// it already carries that stamp, then swapped in by rename and stamped, so a
 /// crash leaves the old binary.
 fn install_source(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     want: &str,
     out: &mut dyn Write,
@@ -3622,7 +3625,7 @@ fn writable_dir(dir: &Path) -> bool {
 ///
 /// Exits 1 naming `batten.toml` where it pins no release.
 fn engine_path(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     out: &mut dyn Write,
@@ -3633,7 +3636,8 @@ fn engine_path(
         // resolver — whichever `batten` answers this verb (9 Dec). It was the
         // RUNNING binary alone, so an unstamped `batten` first on PATH said
         // "pins no release" about a source pin.
-        let authority = config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+        let authority =
+            batten_core::roots::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
         let source = engine::pin_text(&authority, &Overrides::default())
             .and_then(|text| engine::declared(&text))
             .and_then(|pin| pin.source);
@@ -3666,7 +3670,7 @@ fn engine_path(
 /// The tree is the WORKTREE's, `census`' reasoning: what a branch's engine is
 /// built from is what that checkout carries.
 fn run_engine(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     command: cli::EngineCommand,
@@ -3785,7 +3789,7 @@ fn run_engine(
 /// Exit 3 when mise will not spawn, exits non-zero, or prints stdout that is not
 /// a JSON object — each a could-not-look, never a pass.
 fn engine_tools_outdated(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     held: &str,
     out: &mut dyn Write,
@@ -3818,7 +3822,7 @@ impl output::Line for engine::ToolsReading {
 /// its two thresholds arrive together or are refused.
 fn run_outdated(
     (cache, stores, files): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
     ),
@@ -3876,7 +3880,7 @@ fn run_outdated(
 /// engine's own release, which is how the release pull request moves the pin
 /// with the version it bumps.
 fn engine_pin(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     value: Option<&str>,
     check: bool,
@@ -4015,7 +4019,7 @@ fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> 
 ///
 /// Every finding is a pointer: the file, the token, the pin.
 fn engine_gate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     root: &Path,
@@ -4421,7 +4425,7 @@ fn bench_drift(
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
 fn run_bench(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     command: cli::BenchCommand,
     out: &mut dyn Write,
@@ -4604,7 +4608,7 @@ fn release_survey(
 /// `Internal` rather than a refusal, because a gate that could not look must not
 /// report a contract it never checked.
 fn run_release(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -4762,7 +4766,7 @@ fn release_report(
 /// while `-J` emits its document unconditionally, because JSON that is sometimes
 /// absent is unparseable.
 fn run_design_audit(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut input::Input,
     json: bool,
@@ -4843,7 +4847,7 @@ fn run_design_audit(
 /// checkout's parent left the dispatch, the one command the hold admits,
 /// failing `not a git repository`, and the session held for good. The session
 /// id the harness gives its tool shells names the home its hook recorded.
-fn session_setup_home(cache: &config::ParseCache, root: &Path) -> Option<PathBuf> {
+fn session_setup_home(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     let dot = root;
     (session_setup::git_dir_of(&cache.env(), dot).is_none()
         && crate::git::store_git_dir(&cache.env(), dot).is_err())
@@ -4868,7 +4872,7 @@ fn session_setup_home(cache: &config::ParseCache, root: &Path) -> Option<PathBuf
 /// Whether `startup --repair`, run here, is this session's setup task
 /// ([`session_setup::owes_task`]), resolved where [`run_session_setup`]
 /// resolves it.
-fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
+fn session_setup_owed(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let recorded = session_setup_home(cache, root);
     let here = recorded.as_deref().unwrap_or(root);
     session_setup::git_dir_of(&cache.env(), here)
@@ -4882,7 +4886,7 @@ fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
 /// What it found is recorded for the next call by [`session_setup::run`]. Exit `0` when every step passed,
 /// `1` otherwise, for a person who runs it by hand.
 fn run_session_setup(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     overrides: &Overrides,
@@ -4946,7 +4950,7 @@ fn run_session_setup(
 }
 
 fn run_startup(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     repair: bool,
     json: bool,
@@ -4996,7 +5000,7 @@ fn run_startup(
 }
 
 fn run_provision_status(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     json: bool,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -5062,7 +5066,7 @@ impl ProvisionSite {
 }
 
 /// The directories on this process's `PATH`, in order; empty when it is unset.
-fn path_dirs(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
+fn path_dirs(cache: &crate::run_cache::ParseCache) -> Vec<PathBuf> {
     cache
         .env()
         .var("PATH")
@@ -5077,7 +5081,7 @@ fn path_dirs(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
 ///
 /// A config that will not resolve, or no repository or cache root.
 fn provision_site(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<ProvisionSite> {
@@ -5107,7 +5111,7 @@ fn provision_site(
 /// keeps the one thing it could print — what it installed — off a stream a
 /// caller might be parsing.
 fn run_provision_apply(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     dry_run: bool,
     overrides: &Overrides,
@@ -5147,7 +5151,7 @@ fn run_provision_apply(
 /// caller that asked for `-q` after a write it requested wants the pointer and
 /// not the prose.
 fn run_init(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     dry_run: bool,
@@ -5280,7 +5284,7 @@ fn run_hk_plan(
 /// hunting a change nobody made. Could-not-look is the honest answer, and
 /// regenerating at the new pin is the remedy the message names.
 fn run_hk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     command: HkCommand,
     mode: Mode,
@@ -5421,7 +5425,7 @@ fn run_hk(
 /// Propagates config resolution, the rule scan, and the store write. Raises a
 /// [`UsageError`] (exit `1`) when no findings store is bound to this checkout.
 fn run_baseline(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     prune: bool,
     dry_run: bool,
     mode: Mode,
@@ -5568,7 +5572,7 @@ const fn plural(count: usize) -> &'static str {
 /// `git::landing`: a target the author named and got wrong is a config error,
 /// which is a different thing from naming none.
 fn run_worktree_status(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     overrides: &Overrides,
@@ -5602,7 +5606,7 @@ fn run_worktree_status(
 /// records" there would be the false green the engine exists to catch — the same
 /// reading `policy budget` gives an absent budget.
 fn declared_ledger(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<(crate::config_model::Defects, PathBuf)> {
@@ -5626,7 +5630,7 @@ fn read_ledger(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<Vec
 
 /// List recorded defects, as pointers (CLOUD-52).
 fn run_defects_query(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     json: bool,
     class: Option<&str>,
     id: Option<&str>,
@@ -5685,7 +5689,7 @@ fn run_defects_query(
 /// import safe to re-run; the same id with different content is refused, because
 /// that is a revision and revisions append with `supersedes`.
 fn run_defects_add(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     dry_run: bool,
     mode: Mode,
@@ -5835,7 +5839,7 @@ fn open_drain_lock(path: &Path) -> std::io::Result<std::fs::File> {
 /// a blocking `flock` (CLOUD-2789); a lock this thread already holds is an
 /// error rather than a wait on itself.
 fn take_write_lock(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     path: &Path,
     surface: facts::Surface,
 ) -> Result<Option<batten_ambient::lock_wait::Held>> {
@@ -5914,7 +5918,7 @@ fn report_withheld(scan: &rules::Scan, mode: Mode, err: &mut dyn Write) -> Resul
 ///
 /// Propagates a failure to read the repository's refs or to write the store.
 fn collect_dead_refs(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     store_dir: &Path,
 ) -> Result<usize> {
@@ -5967,7 +5971,7 @@ fn unscanned(config: &resolve::Resolved) -> rules::Scan {
 }
 
 fn run_state_record(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     overrides: &Overrides,
     mode: Mode,
     err: &mut dyn Write,
@@ -6218,7 +6222,7 @@ fn run_state_record(
 /// before the merge there, so a binary that may not write the store does not
 /// write a session record either.
 fn record_session_position(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     mode: Mode,
     err: &mut dyn Write,
@@ -6274,7 +6278,7 @@ fn record_session_position(
 /// path may do this, which is what keeps a routine `check` in one worktree from
 /// rewriting a store an older binary is using in another.
 fn run_state_migrate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -6335,7 +6339,7 @@ fn run_state_migrate(
 /// disposition is bookkeeping, never a verdict, so the success path is exit `0`
 /// and no finding it settles can move an exit code.
 fn run_state_settle(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     identity: &str,
     disposition: &str,
@@ -6416,7 +6420,7 @@ fn run_state_settle(
 /// resolves a selection, `list` filters a directory, and `prune` removes, which
 /// are three jobs sharing nothing but a repository root.
 fn run_capture(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     command: &cli::CaptureCommand,
     mode: Mode,
@@ -6514,7 +6518,11 @@ fn run_capture(
 /// What `become_launch` returns when the launch fails, after the failure is
 /// recorded.
 pub fn mcp_spawn_with(
-    (cache, answering, root): (&config::ParseCache, &crate::fetch::Answering, &Path),
+    (cache, answering, root): (
+        &crate::run_cache::ParseCache,
+        &crate::fetch::Answering,
+        &Path,
+    ),
     server: &str,
     command: &[String],
     overrides: &Overrides,
@@ -6531,7 +6539,7 @@ pub fn mcp_spawn_with(
 }
 
 fn provisioned_launch(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     command: &[String],
     overrides: &Overrides,
@@ -6550,7 +6558,7 @@ fn provisioned_launch(
 /// applied first (checksum-verified, cache first); `None` where no row ships it
 /// or it cannot be applied.
 fn provisioned_binary(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     binary: &str,
     overrides: &Overrides,
@@ -6595,7 +6603,7 @@ fn mcp_call_params(params: Option<&str>) -> Result<batten_facts::json::Value> {
 }
 
 fn run_mcp(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     answering: &crate::fetch::Answering,
     input: &mut input::Input,
     command: &cli::McpCommand,
@@ -6744,7 +6752,7 @@ fn run_mcp(
 /// it failed (its receipt is recorded) or the checkout is not at the tip; 3 no
 /// goal or branch was recorded for the session, or no tip resolves.
 fn run_session_verify(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     session: &str,
@@ -6799,7 +6807,7 @@ fn run_session_verify(
 ///
 /// Pointer-only: one line per child, then the path of the full inventory.
 fn run_session(
-    (parse_cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (parse_cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     command: &cli::SessionCommand,
     mode: Mode,
@@ -6892,7 +6900,7 @@ fn run_session(
 /// never changes the watch's exit, which answers what the child did — the
 /// handler's verdict is a finding about that, as a forge refusal is.
 fn dispatch_session_endings(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     watch: &session_watch::Watch,
     reports: &[session_watch::Report],
@@ -6989,7 +6997,7 @@ fn mcp_settings(repo: &Path, given: Option<&str>) -> PathBuf {
 /// `--guard`, where every degradation is silence at exit 0: a pre-tool handler
 /// that could not look must neither grant nor refuse.
 fn run_mcp_grant(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     input: &mut input::Input,
     request: &McpGrantRequest<'_>,
     overrides: &Overrides,
@@ -7036,7 +7044,7 @@ fn run_mcp_grant(
 /// Outside a checkout, under a config that will not resolve, or over a settings
 /// file that exists and will not parse.
 fn run_mcp_posture(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     settings: Option<&str>,
     wiring: Option<&str>,
     logs: Option<&str>,
@@ -7072,7 +7080,7 @@ fn run_mcp_posture(
 /// ([`crate::config_model::Harness::mcp_logs`]); the host keys it by the working directory with
 /// every separator written as `-`, which is the host's layout rather than a
 /// consumer's.
-fn mcp_log_root(cache: &config::ParseCache) -> Option<PathBuf> {
+fn mcp_log_root(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     let tree = crate::config_model::Harness::ClaudeCode.mcp_logs()?;
     let home = cache
         .env()
@@ -7121,7 +7129,7 @@ struct McpAnswer<'a> {
 /// worktree that is the MAIN checkout, and a receipt minted there answers about
 /// a different checkout than the one being judged.
 fn mint_root(start: &Path) -> PathBuf {
-    config::anchor_at(start)
+    batten_core::roots::anchor_at(start)
 }
 
 /// The receipts a dispatched call mints: [`mint_receipts`] over the method, the
@@ -7132,7 +7140,7 @@ fn mint_root(start: &Path) -> PathBuf {
 /// whose input is the same document. Before this the verb passed `null`, and
 /// such a row selected nothing on this route.
 fn mint_dispatched(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     mints: &[crate::config_model::MintDeclared],
     patterns: &[crate::pattern::NamedPattern],
     method: &str,
@@ -7170,7 +7178,7 @@ pub fn mint_dispatched_for_test(
 ) -> Result<()> {
     // THE CASE'S OWN CACHE (AU26): a fresh one per call, so no case reads a
     // resolve another case filed.
-    let cache = config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     let resolved = resolve::resolve(&cache, start, &Overrides::default())?;
     mint_dispatched(
         &cache,
@@ -7192,7 +7200,7 @@ pub fn mint_dispatched_for_test(
 /// **reported and never raised**: the exchange has already happened by the time
 /// this runs, and refusing here would turn a completed dispatch into an error.
 fn file_and_report(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     answer: &McpAnswer<'_>,
     out: &mut dyn Write,
@@ -7302,7 +7310,7 @@ fn file_and_report(
 
 /// `batten target prune` (CLOUD-1030).
 fn run_target(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &input::Input,
     command: &cli::TargetCommand,
@@ -7436,7 +7444,7 @@ fn run_target(
 ///
 /// Free space that cannot be read is could-not-look.
 fn collect_on_demand(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     disk: Option<(&str, &Path)>,
     here: &Path,
     declared: &crate::config_model::Prune,
@@ -7500,7 +7508,7 @@ struct ShowRequest<'a> {
 /// capture that is not JSON, or a pointer that names nothing, is a usage error:
 /// the caller asked about a field that is not there.
 fn field_text(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     parsed: &capture::Handle,
@@ -7576,7 +7584,7 @@ fn refuse_show_combinations(asked: &ShowRequest<'_>) -> Result<()> {
 /// wants both greps first and then widens around what it found, which is the
 /// navigation loop this verb exists to make possible.
 fn run_capture_show(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     handle: &str,
     asked: &ShowRequest<'_>,
@@ -7711,7 +7719,7 @@ struct RawRequest {
 /// the workspace lints forbid. So the verbatim guarantee is a guarantee about a
 /// REDIRECTED stdout, which is the only way a program consumes these bytes.
 fn run_capture_raw(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     parsed: &capture::Handle,
     asked: RawRequest,
@@ -7828,7 +7836,7 @@ const DEFAULT_KEY_AT: &str = "id";
 /// harness that read "no capture here" as a deny would be reading a fact about a
 /// local store as a fact about the repository.
 fn run_capture_find(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
@@ -7944,7 +7952,7 @@ struct ClaimAsk<'a> {
 /// The authority the call is made under: the working directory's linked
 /// worktree when it carries a `batten.toml`, else the repository root.
 fn board_authority(root: &Path) -> PathBuf {
-    config::anchor_at(root)
+    batten_core::roots::anchor_at(root)
 }
 
 /// The repository root, or the working directory where there is none.
@@ -7991,7 +7999,7 @@ fn evidence_file(
 }
 
 fn run_landed(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     input: &mut input::Input,
     command: LandedCommand,
     mode: Mode,
@@ -8111,7 +8119,7 @@ struct Gathered {
 /// thinner evidence set would read landed rows as live and live branches as
 /// dead, and both push a row toward ABANDONED.
 fn gather_evidence(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     ask: &AbandonAsk<'_>,
@@ -8187,7 +8195,7 @@ fn gather_evidence(
 /// `--refs <file>` still takes the names, and an arm the caller names a file for
 /// is never gathered.
 fn remote_branches(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> std::result::Result<std::collections::BTreeSet<String>, String> {
@@ -8244,7 +8252,7 @@ fn remote_branches(
 /// never looked at has shipped here twice, and both times the silence was
 /// byte-identical to a pass.
 fn run_landed_check(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     (claimed, merged_prs, landed_by, declined): (
         Option<&str>,
@@ -8486,7 +8494,7 @@ fn abandon_evidence(
 /// or when a row whose verdict needs a key does not carry it. Every one is exit
 /// 2: a sweep that could not look must never render as a clean column.
 fn run_landed_abandoned(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     input: &mut input::Input,
     overrides: &Overrides,
     ask: &AbandonAsk<'_>,
@@ -8652,7 +8660,7 @@ fn render_drain(
 }
 
 fn run_ready(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     command: ReadyCommand,
     mode: Mode,
@@ -8662,7 +8670,7 @@ fn run_ready(
 ) -> Result<ExitCode> {
     let files = cache.files();
     match command {
-        // THE RESOLVED REPO ROOT, not the anchor. `hook_authority_root` answers
+        // THE RESOLVED REPO ROOT, not the anchor. `roots::judging` answers
         // `.` where the config sits in the cwd, and the capture store is keyed by
         // the repository's own directory NAME, which cannot be derived from a
         // relative path — measured as "cannot derive a repository name from .",
@@ -8749,7 +8757,7 @@ fn parse_run(line: &str) -> Option<checks_green::Run> {
 /// forever rather than hearing that it could not look.
 //
 fn checks_green_fetch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     sha: &str,
@@ -8782,7 +8790,7 @@ fn checks_green_fetch(
 }
 
 fn run_checks(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     input: &mut input::Input,
     command: ChecksCommand,
@@ -8918,7 +8926,7 @@ fn run_checks(
 /// table, and a nested arm makes one verb's shape visible in it while every
 /// other verb's is not.
 fn run_receipt(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     command: ReceiptCommand,
     overrides: &Overrides,
@@ -9018,7 +9026,7 @@ fn run_receipt(
 /// and never a body. A remote that cannot be reached is an error, exit `3`;
 /// never `2`, because a publish that fails is not a gate's verdict.
 fn run_receipt_transfer(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     publish: bool,
     overrides: &Overrides,
@@ -9072,7 +9080,7 @@ pub fn receipt_stores(state: &Path, git_dir: &Path) -> land::receipts::Stores {
 /// through the state repository: the one implementation the verbs, the land
 /// lap and `step run` share, so none of them can carry a different set.
 fn carry(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     publish: bool,
@@ -9199,7 +9207,7 @@ fn in_flight_publish(handed: &(dyn Fn(&Path, usize) + Sync)) -> mutate::schema::
 /// cut off is not an error of the stage and loses nothing local: the next
 /// count publishes again, so every failure is dropped here.
 fn publish_in_flight(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     reach: &Path,
@@ -9281,7 +9289,7 @@ mod unexported_verdict_tests {
 }
 
 fn retain_at_entry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -9343,7 +9351,7 @@ fn retain_local(
 
 /// The shared side of [`retain_at_entry`].
 fn retain_shared_at_entry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     budget: u64,
@@ -9388,7 +9396,7 @@ fn retain_shared_at_entry(
 }
 
 fn carry_quietly(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     publish: bool,
     err: &mut dyn Write,
@@ -9431,7 +9439,7 @@ const WAKE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 /// exit notice starts the next turn, and the call's description names the
 /// plan's next step.
 fn task_wake(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
 ) -> Result<ExitCode> {
     let runtime =
@@ -9484,7 +9492,7 @@ fn plan_next_step(text: &str) -> Option<String> {
 /// rephrasing (operator, 8 Dec: "so you don't run the exact same shit twice in
 /// a row"; 60 reworded wakes passed the description check).
 fn wake_state(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     plan: Option<&str>,
@@ -9518,7 +9526,7 @@ fn wake_state(
 /// policy verdict everywhere, and a caller branching on the code alone must not
 /// read "I could not tell" as an answer about what is running.
 fn run_task(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     command: TaskCommand,
@@ -9632,7 +9640,7 @@ fn run_task(
 /// flags. `0` recorded; `2` refused with its pointer, writing nothing; `1` no
 /// claim to record it under.
 fn run_review(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut input::Input,
     command: crate::cli::ReviewCommand,
@@ -9662,7 +9670,7 @@ fn run_review(
 }
 
 fn run_singleton(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     command: SingletonCommand,
     out: &mut dyn Write,
@@ -9734,7 +9742,11 @@ fn supplied_epoch(clock: &batten_ambient::clock::Clock, raw: Option<&str>) -> Re
 /// The whole of it runs under [`record::hold_decide`], so no other decide can
 /// clear this one's reading between its write and its judgement (CLOUD-2069).
 fn run_record_decide(
-    (cache, input, overrides): (&config::ParseCache, &mut crate::input::Input, &Overrides),
+    (cache, input, overrides): (
+        &crate::run_cache::ParseCache,
+        &mut crate::input::Input,
+        &Overrides,
+    ),
     family: &str,
     inputs: &[String],
     rules: &[String],
@@ -9790,7 +9802,7 @@ fn run_record_decide(
 /// `[tasks.pr-unsubscribed]` under CLOUD-843). The mechanism is
 /// [`unsubscribe`]'s; `check`'s decision is the consumer's rule.
 fn run_pr_unsubscribed(
-    (cache, overrides): (&config::ParseCache, &Overrides),
+    (cache, overrides): (&crate::run_cache::ParseCache, &Overrides),
     (fixture, root): (&crate::rest::Fixture, &Path),
     input: &mut input::Input,
     request: &cli::UnsubscribedRequest,
@@ -9845,7 +9857,7 @@ fn run_pr_unsubscribed(
 }
 
 fn run_pr(
-    (cache, overrides): (&config::ParseCache, &Overrides),
+    (cache, overrides): (&crate::run_cache::ParseCache, &Overrides),
     (fixture, root): (&crate::rest::Fixture, &Path),
     input: &mut input::Input,
     command: PrCommand,
@@ -9982,7 +9994,7 @@ fn run_pr(
 /// engine defaults would file a row asserting a bump nobody configured, which is
 /// the class this whole surface exists to refuse.
 fn bot_lane(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::BotLane> {
@@ -10083,7 +10095,7 @@ fn derive_row(
 /// the same gate that checks a human's — which is what keeps "derived" from
 /// meaning "exempt".
 fn run_pr_derive(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
@@ -10120,7 +10132,7 @@ fn run_pr_derive(
 /// request closes the tracker key instead, and the merge moves the row exactly as
 /// it does for an agent's.
 fn run_pr_file(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
@@ -10159,7 +10171,7 @@ fn file_mirror(
 /// APPENDED rather than templated in, because the bot rewrites its own body on
 /// every rebase and an append survives being reconstructed around.
 fn run_pr_link(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     number: &str,
     key: &str,
@@ -10217,7 +10229,7 @@ fn link(
 /// a guess about somebody else's latency dressed as a mechanism. A tick that
 /// cannot finish returns `0` having made progress, and the next one finishes.
 fn run_pr_ensure(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
@@ -10292,7 +10304,7 @@ fn run_pr_ensure(
 /// REFUSING IS AN ORDINARY OUTCOME. The next tick re-runs `ensure`, the key comes
 /// back, and it lands then. Nothing is lost but the interval.
 fn run_pr_closes(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     number: &str,
     overrides: &Overrides,
@@ -10353,13 +10365,13 @@ fn refuse_claim_bot(err: &mut dyn Write, text: &str) -> Result<ExitCode> {
 /// took no overrides.
 #[doc(hidden)]
 pub fn claim_base(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     here: &Path,
     verb: &str,
     overrides: &Overrides,
 ) -> Result<String> {
-    let authority = config::authority_root(here)?;
+    let authority = batten_core::roots::authority_root(here)?;
     // LAZY WITHOUT AN OVERRIDE (CLOUD-2697): the one ref the receipt records,
     // never the whole config; a run that names another authority reads it whole.
     let trunk = if overrides.config_from.is_none() && overrides.config_in.is_none() {
@@ -10424,7 +10436,7 @@ struct ClaimKeysAsk<'a> {
 /// "no claim" as "do not judge", because a guard that guesses is one that blocks
 /// correct work. Outside a git repository the same applies.
 fn run_claim_keys(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     repo: &Path,
     ask: &ClaimKeysAsk<'_>,
@@ -10533,7 +10545,7 @@ const MERGED_PR_LIMIT: usize = 5000;
 /// forge are byte-identical (§6) — never a title or a body, which is where the
 /// keyword lives and which rule 4 keeps out of a report.
 fn run_claim_merged(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &Path,
     limit: Option<&str>,
@@ -10581,7 +10593,7 @@ fn run_claim_merged(
 /// The outer `Result` is config resolution and the checkout; the inner one is
 /// the forge's answer.
 fn merged_pr_lines(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &Path,
     limit: usize,
@@ -10666,7 +10678,7 @@ fn merged_pr_lines(
 }
 
 fn run_claim_bot(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &Path,
     mode: Mode,
@@ -10779,7 +10791,7 @@ fn run_claim_bot(
 /// no trunk is declared or the range cannot be read.
 ///
 /// Computed once per run, never once per competitor commit.
-fn own_commits(cache: &crate::config::ParseCache, repo: &Path) -> race::Ours {
+fn own_commits(cache: &crate::run_cache::ParseCache, repo: &Path) -> race::Ours {
     let Some(trunk) = worktree::declared_trunk(cache, repo).ok().flatten() else {
         return race::Ours::default();
     };
@@ -10803,7 +10815,7 @@ fn own_commits(cache: &crate::config::ParseCache, repo: &Path) -> race::Ours {
 /// only past the hundredth commit is not seen. That is the forge listing's
 /// bound, not this function's, and it is stated rather than papered over.
 fn pull_commits_many(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &Path,
     slug: &str,
@@ -10823,7 +10835,7 @@ fn pull_commits_many(
 
 /// A pull's listed commits, each with this clone's identity for its SHA.
 fn commits_with_identities(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     listing: Vec<(String, String)>,
 ) -> Vec<race::Commit> {
@@ -10851,7 +10863,7 @@ fn commits_with_identities(
 /// be resolved.
 #[doc(hidden)]
 pub fn run_claim_race(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     repo: &Path,
     published: Option<&str>,
     mode: Mode,
@@ -11115,7 +11127,7 @@ pub fn run_claim_race(
 /// - Reading the variable with `!is_empty()` rather than `!trim().is_empty()`
 ///   is caught by `a_blank_speculative_base_is_no_base_and_the_forge_still_answers`.
 fn own_log(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     repo: &Path,
     published: Option<&str>,
     slug: &str,
@@ -11214,7 +11226,7 @@ fn render_findings(findings: &[checks_green::Finding]) -> String {
 /// told which one rather than being silently measured against this
 /// repository's own words.
 fn board_columns(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<board::Columns> {
@@ -11235,7 +11247,7 @@ fn board_columns(
 /// byte-identical on the decision surface, and that is the one failure the whole
 /// module exists to avoid.
 fn board_grammar(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<ready::Grammar> {
@@ -11290,7 +11302,7 @@ fn board_grammar(
 /// read, or when the consumer has not declared the vocabulary the asked question
 /// needs.
 fn run_board_check(
-    (cache, input): (&config::ParseCache, &mut input::Input),
+    (cache, input): (&crate::run_cache::ParseCache, &mut input::Input),
     issues: &[String],
     cites: bool,
     refs: bool,
@@ -11327,7 +11339,7 @@ fn run_board_check(
 /// question needs.
 #[doc(hidden)]
 pub fn board_check_over(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     text: &str,
     cites: bool,
     refs: bool,
@@ -11368,7 +11380,7 @@ pub fn board_check_over(
 /// **A key with no stored read is could-not-look, never skipped**: a set short
 /// one row is exactly the closure the graph refuses to judge by guessing.
 fn board_check_payloads(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     issues: &[String],
@@ -11400,7 +11412,7 @@ fn board_check_payloads(
 }
 
 fn run_claim(
-    (cache, fixture, root): (&config::ParseCache, &crate::rest::Fixture, &Path),
+    (cache, fixture, root): (&crate::run_cache::ParseCache, &crate::rest::Fixture, &Path),
     input: &mut input::Input,
     command: ClaimCommand,
     mode: Mode,
@@ -11499,7 +11511,7 @@ fn run_claim(
 fn run_ready_lint(
     payload: &ready::Payload,
     repo: &Path,
-    (cache, grammar): (&crate::config::ParseCache, &ready::Grammar),
+    (cache, grammar): (&crate::run_cache::ParseCache, &ready::Grammar),
     json: bool,
     mode: Mode,
     out: &mut dyn Write,
@@ -11618,7 +11630,7 @@ fn run_ready_lint(
 /// then reports `no-ready-block` — a verdict about the store wearing the costume
 /// of a verdict about the issue.
 fn ready_payload(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     input: &mut input::Input,
     repo: &Path,
@@ -11675,7 +11687,7 @@ fn parse_json(text: &str) -> Result<batten_facts::json::Value> {
 /// payload set, and a key the store holds no read for — each could-not-look
 /// about the INPUT, before any gate runs.
 fn run_board_sweep(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut input::Input,
     issues: &[String],
@@ -11713,7 +11725,7 @@ fn run_board_sweep(
 /// omitting `relations` — so letting a later write displace the read would hand
 /// the gates a poorer payload than the one the tracker served (CLOUD-782).
 fn stored_payloads(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     issues: &[String],
@@ -11835,7 +11847,7 @@ fn with_own_pr(
 /// `<row>-<n>`, held by `plan declare held` until it is built. `say` reports
 /// the count added.
 fn record_decided_mechanisms(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     branch: &str,
     issues: &[claim::Issue],
@@ -11869,7 +11881,7 @@ fn record_decided_mechanisms(
 
 fn run_claim_check(
     (cache, fixture, input): (
-        &config::ParseCache,
+        &crate::run_cache::ParseCache,
         &crate::rest::Fixture,
         &mut input::Input,
     ),
@@ -11929,7 +11941,7 @@ pub struct ClaimMode<'a> {
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn claim_check_on(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     site: &dyn ClaimSite,
     grammar: &ready::Grammar,
     columns: &board::Columns,
@@ -11991,7 +12003,7 @@ pub trait ClaimSite {
 #[doc(hidden)]
 pub struct Checkout<'a> {
     /// The run's parse cache: the claim's base reads the authority through it.
-    pub cache: &'a config::ParseCache,
+    pub cache: &'a crate::run_cache::ParseCache,
     pub repo: &'a Path,
     pub authority: &'a Path,
     pub overrides: &'a Overrides,
@@ -12043,7 +12055,7 @@ impl ClaimSite for Checkout<'_> {
 /// `claim check` from the payload on: judge, report, and mint on a pull.
 #[allow(clippy::too_many_arguments)]
 fn claim_check_judged(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     site: &dyn ClaimSite,
     grammar: &ready::Grammar,
     columns: &board::Columns,
@@ -12166,7 +12178,7 @@ fn carry_document(branch: &str, carried: usize, refusal: Option<&str>) -> Result
 /// [`UsageError`] when there is no branch to key a receipt to, or when the merge
 /// base or the table cannot be read — could-not-look, never a silent pass.
 fn run_claim_carry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     mode: Mode,
     json: bool,
@@ -12312,7 +12324,7 @@ fn run_claim_adopt(
 /// Accepts either a JSON array or a single object, so a caller can pipe what the
 /// tracker returned without reshaping it.
 fn claim_payloads(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     input: &mut input::Input,
     repo: &Path,
@@ -12367,8 +12379,8 @@ pub fn claim_issues(text: &str) -> Result<Vec<claim::Issue>> {
     values.iter().map(claim::Issue::parse).collect()
 }
 
+use batten_core::roots::anchor_at;
 use claim::RECEIPT_DIR;
-use config::anchor_at;
 use lease::identity as lease_identity;
 pub use policy::case as policy_case;
 use race::repo_slug;
@@ -12417,7 +12429,7 @@ fn base64(bytes: &[u8]) -> String {
 /// never renders `seen_at`, because a listing that printed a timestamp would stop
 /// agreeing with itself across runs.
 fn run_capture_list(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     stream: Option<&str>,
@@ -12469,7 +12481,7 @@ fn run_capture_list(
 
 /// Remove this repository's captures — the one removal path.
 fn run_capture_prune(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     yes: bool,
@@ -12519,7 +12531,7 @@ fn run_capture_prune(
 ///
 /// Whatever the chosen sub-verb could not do.
 fn run_wiring(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     files: &dyn fsio::files::Files,
     command: &cli::WiringCommand,
@@ -12593,14 +12605,14 @@ fn run_wiring(
 /// Whatever [`wiring::register_user`] or [`wiring::register_committed`] could
 /// not write.
 fn run_wiring_register(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn fsio::files::Files,
     check: bool,
     all: bool,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repo = git::canonical(hook_authority_root());
+    let repo = git::canonical(batten_core::roots::judging(cache));
     let mut owed = false;
     if all {
         // THE RULE LOADERS (task #49 step 7): each host's native loader,
@@ -12692,7 +12704,7 @@ fn run_wiring_register(
 /// A [`UsageError`] without `-y`, and whatever [`wiring::reclaim`] could not
 /// write.
 fn run_wiring_reclaim(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     yes: bool,
     dry_run: bool,
     check: bool,
@@ -12702,7 +12714,7 @@ fn run_wiring_reclaim(
 ) -> Result<ExitCode> {
     let home = hook::home_dir(cache);
     wiring_reclaim_on(
-        (cache, hook_authority_root()),
+        (cache, batten_core::roots::judging(cache)),
         home.as_deref(),
         &|key| cache.env().var_os(key),
         Reclaim {
@@ -12733,7 +12745,7 @@ pub struct Reclaim {
 )]
 #[doc(hidden)]
 pub fn wiring_reclaim_on(
-    (cache, repo): (&config::ParseCache, &Path),
+    (cache, repo): (&crate::run_cache::ParseCache, &Path),
     home: Option<&Path>,
     env: &hook::EnvRead<'_>,
     flags: Reclaim,
@@ -12752,10 +12764,10 @@ pub fn wiring_reclaim_on(
     // repository has measured twice.
     let dry_run = dry_run || check;
 
-    // `hook_authority_root`, NOT `git::repo_root` — and the difference is a linked
+    // `roots::judging`, NOT `git::repo_root` — and the difference is a linked
     // worktree, which is CLOUD-824's defect one layer over. `reclaim` derives the
     // at-load record path from this argument, and the only thing that EXPIRES that
-    // record is `expire_wiring_record`, which reads `hook_authority_root()`.
+    // record is `expire_wiring_record`, which reads `roots::judging`.
     // `anchor` answers `.` whenever `batten.toml` sits beside the caller, where
     // `repo_root` answers the MAIN repository's root; from a linked worktree those
     // are two different git directories. So the pair would disagree: the repair
@@ -13038,7 +13050,7 @@ impl StateFilter<'_> {
 }
 
 fn run_state_list(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     only: StateFilter<'_>,
     json: bool,
@@ -13092,7 +13104,7 @@ fn run_state_list(
 /// run. (`check` reads the same absence the other way, and both are right: see
 /// [`budget::measure_all`].)
 fn run_budget(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     overrides: &Overrides,
@@ -13215,7 +13227,7 @@ impl SuiteReport {
 /// vocabulary, echoed back — and never a payload, so this is pointer-shaped by
 /// construction (non-negotiable rule 4).
 fn run_policy_tools(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     overrides: &Overrides,
@@ -13291,7 +13303,7 @@ struct Explained {
 /// partial answer is still an answer, and the miss is named rather than dropped.
 /// That is the usage class (exit `1`), as is a registry that will not load.
 fn run_policy_explain(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &[String],
     json: bool,
@@ -13610,7 +13622,7 @@ fn explain_rule(
 /// reason: that body is one line per verb, and a three-verb nested match is not
 /// one line.
 fn run_policy(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     command: PolicyCommand,
     overrides: &Overrides,
     mode: Mode,
@@ -13647,7 +13659,7 @@ fn run_policy(
 /// `batten preset eject <preset>/<module>` (CLOUD-2290): one pointer per file
 /// written, then the two rows it touched.
 fn run_preset_eject(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     target: &str,
     out: &mut dyn Write,
@@ -13715,7 +13727,7 @@ fn owning_row<'a>(
 /// could-not-look must be an error rather than a vacuous pass over nothing —
 /// exactly the shape `budget`'s dead-glob refusal takes one verb up.
 fn run_policy_hooks(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     overrides: &Overrides,
@@ -13785,7 +13797,7 @@ fn run_policy_hooks(
 /// line per verb, and a verb whose arm is a nested destructure stops it being
 /// readable as a table.
 fn run_override(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     command: OverrideCommand,
     overrides: &Overrides,
@@ -13859,7 +13871,7 @@ fn run_override(
 ///
 /// Returns an internal error when the store cannot be reached.
 fn run_override_spend(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (root, overrides): (&Path, &Overrides),
     admission: &str,
     rule: &str,
@@ -14066,7 +14078,7 @@ fn owner_answered(
 /// address, and suppress none of them. A refusal that says how many findings
 /// the pair reaches beats an override that appears to work.
 fn admission_anchor(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
     rule: &str,
@@ -14162,7 +14174,12 @@ fn admission_anchor(
         // set that will not load leaves no honest way to ask who publishes the
         // predicate, and `head()` is never weaker than what shipped.
         let Ok(bundles) = policy::load(
-            (&cache.env(), cache.census(), cache.stores(), cache.files()),
+            (
+                &cache.env(),
+                cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+                cache.stores(),
+                cache.files(),
+            ),
             root,
             &policy_rows,
             policy::Vocabulary::from(config),
@@ -14256,7 +14273,7 @@ fn admission_anchor(
 /// When HEAD, or the path's blob at HEAD, cannot be read: could-not-look binds
 /// nothing rather than a value two unreadable states would share.
 fn call_anchor(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     rule: &str,
     subject: &str,
@@ -14278,7 +14295,7 @@ fn call_anchor(
 /// ([`call_anchor`]), then `call:<head>`, so a record spent before CLOUD-2779
 /// still admits at its HEAD exactly as it did. One entry where the two agree.
 fn call_anchors(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     rule: &str,
     subject: &str,
@@ -14472,7 +14489,7 @@ fn anchor_among(
 /// Returns a [`error::UsageError`] for an unknown class or a class that declares
 /// no override route, and an internal error when the store cannot be written.
 fn run_override_request(
-    (cache, root, overrides): (&config::ParseCache, &Path, &Overrides),
+    (cache, root, overrides): (&crate::run_cache::ParseCache, &Path, &Overrides),
     input: &mut input::Input,
     rule: &str,
     token: &str,
@@ -14664,7 +14681,7 @@ fn explain_json(
     reason = "the report's terms and the verdict they decide belong in one place; separating them is how a term came to report without deciding"
 )]
 fn run_policy_test(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     overrides: &Overrides,
@@ -14676,7 +14693,12 @@ fn run_policy_test(
     let env = cache.env();
     let config = resolve::resolve(cache, root, overrides)?;
     let bundles = policy::load(
-        (&env, cache.census(), stores, cache.files()),
+        (
+            &env,
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            stores,
+            cache.files(),
+        ),
         root,
         &config.rules,
         policy::Vocabulary {
@@ -14711,7 +14733,7 @@ fn run_policy_test(
     // (CLOUD-850).
     let documents = rules::acquire_declared(
         &cache.env(),
-        &crate::rules::Reads::counting(cache.rule_census()),
+        &crate::rules::Reads::counting(cache.memo::<crate::rules::RuleCensus>()),
         (stores, cache.files()),
         &config.rules,
         root,
@@ -14829,7 +14851,11 @@ fn run_policy_test(
     }
     // Which evaluator decided each case (#1276), and how many cases the
     // coverage sweep — a report, never a verdict — ran on the interpreter.
-    report_policy_executions(cache.census(), mode, err)?;
+    report_policy_executions(
+        cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+        mode,
+        err,
+    )?;
     output::message(
         mode,
         Verbosity::Debug,
@@ -14871,7 +14897,7 @@ fn run_policy_test(
 /// policy, a `land lap`'s own receipt never left and the lap went red on
 /// `receipts unexported` (conformance X9, K16 and K17).
 fn carry_attribution(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::Attribution> {
@@ -14890,7 +14916,7 @@ fn carry_attribution(
 }
 
 fn attribution_policy(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::Attribution> {
@@ -14941,7 +14967,7 @@ struct Expectation {
 /// commit convention" and "these subjects are conventional" are different
 /// answers, and collapsing them would report green over a gate that never ran.
 fn commit_policy(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<crate::config_model::Commit> {
@@ -14971,14 +14997,14 @@ fn commit_policy(
 /// still how the noise floor is re-measured: a skip prints its one human line and
 /// answers `Success`, and only a could-not-look is non-zero.
 fn run_perf(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     command: cli::PerfCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     match command {
         cli::PerfCommand::Pair { null } => {
             match perf::pair(cache, root, perf::Options { null }) {
@@ -15081,7 +15107,7 @@ fn run_perf(
 /// Pointer-only per rule 4: the median, the budget and the verdict token, never
 /// a line of the command's output, which is discarded.
 fn run_perf_latency(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -15215,7 +15241,7 @@ fn report_comparison(
 /// refusal here fails closed, because the thing it protects is `main` rather than
 /// a runner's budget.
 fn run_lease(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     command: cli::LeaseCommand,
@@ -15346,7 +15372,7 @@ fn run_lease(
 /// there is no lease to read, split from [`run_lease`] by the remote's absence.
 fn run_lease_unremoted(
     command: cli::LeaseCommand,
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     overrides: &resolve::Overrides,
     out: &mut dyn Write,
@@ -15411,7 +15437,7 @@ fn run_lease_unremoted(
 /// at a lap's start, once [`exec::enter_lap_cgroup`] has killed the dead lap's
 /// cgroup and so its writer: each name said on `err`.
 fn clear_leftovers(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<()> {
@@ -15438,7 +15464,7 @@ fn clear_leftovers(
 
 /// `land verify`: the gate run by hand, its receipts drained before it answers.
 fn run_land_verify_verb(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
@@ -15450,7 +15476,7 @@ fn run_land_verify_verb(
     // holding one — but a bet is durable precisely because it outlives
     // the process that placed it, so publishing nothing here would tell
     // the gate this tree carries no borrowed range while it does.
-    step::forget_unreported_records(cache.step_memo());
+    step::forget_unreported_records(cache.memo::<crate::step::StepMemo>());
     let mut standing = speculation::Bet::default();
     let _ = speculation::recover(&cache.env(), root, &mut standing);
     // ARMED ONCE, AT THE PROCESS'S START (CLOUD-2991), on the resolved
@@ -15515,7 +15541,7 @@ fn run_land_verify_verb(
 /// there were, never a hunk and never a conflict marker — which is the whole of
 /// what a conflict consists of and exactly what a report must not carry.
 fn run_land(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
@@ -15564,7 +15590,7 @@ fn run_land(
 ///
 /// As the verb's: a configuration or I/O failure the lap cannot answer.
 pub fn land_verify_in(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
@@ -15593,7 +15619,7 @@ pub fn land_verify_in(
 /// `step run <step>` with no arguments, in this process: the node an
 /// in-process graph runs (CLOUD-2904), as the `step run` verb runs it.
 fn run_node_in_process<'run>(
-    cache: &'run config::ParseCache,
+    cache: &'run crate::run_cache::ParseCache,
     run_suite: &'run crate::mutate::schema::RunSuite,
     root: &'run Path,
     step: &'run str,
@@ -15660,7 +15686,7 @@ pub fn install_process_hooks() {
 /// The branch every land arm keys by, or `None` for a detached `HEAD` that is
 /// neither a lap worktree nor a cloud checkout one fast-forward from its tip.
 fn land_branch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Option<String> {
@@ -15691,7 +15717,7 @@ fn land_branch(
 
 /// [`run_land`]'s arms that key by `branch`.
 fn run_land_on(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     run_suite: &crate::mutate::schema::RunSuite,
     command: &cli::LandCommand,
     root: &Path,
@@ -15819,7 +15845,7 @@ fn run_land_on(
 ///
 /// A write failure, or a present `batten.toml` that will not load.
 fn land_reference(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     named: Option<&str>,
     err: &mut dyn Write,
@@ -15848,7 +15874,7 @@ fn land_reference(
 ///
 /// Only a write failure on `err`.
 fn shallow_refused(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     verb: &str,
     reference: &str,
@@ -15907,7 +15933,7 @@ fn shallow_refused(
 ///
 /// Only a write failure on either channel; every failure to look is an exit code.
 fn run_land_linear(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -16022,7 +16048,7 @@ fn run_land_linear(
 ///
 /// Only for a stream that will not accept output.
 fn base_moved(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     trunk_poll: &mut main_watch::Poll,
     reference: &str,
@@ -16055,7 +16081,7 @@ fn base_moved(
 ///
 /// Only for a stream that will not accept output.
 fn wait_out_the_lease(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<()> {
@@ -16083,7 +16109,7 @@ fn wait_out_the_lease(
 /// for a caller that paces itself. A clone with no lease terms falls back to the
 /// shipped TTL: the lease step that just answered could read them, so this is the
 /// unreachable arm, and a guessed pause beats a spin.
-fn lease_wait_pause(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+fn lease_wait_pause(cache: &crate::run_cache::ParseCache, root: &Path) -> u32 {
     if let Some(declared) = cache
         .env()
         .var("LAND_LEASE_WAIT_SECONDS")
@@ -16146,7 +16172,7 @@ fn lease_wait_pause(cache: &crate::config::ParseCache, root: &Path) -> u32 {
 /// without a human. Crash-only means the recovery path is the only path, so this
 /// guard is an optimisation of tidiness, never the mechanism.
 struct LandSingleton<'run> {
-    cache: &'run crate::config::ParseCache,
+    cache: &'run crate::run_cache::ParseCache,
     git_dir: PathBuf,
     pid: String,
 }
@@ -16289,7 +16315,7 @@ fn reap_abandoned(git_dir: &Path) -> Reaped {
 ///
 /// Only for a stream that will not accept output.
 fn run_land_singleton<'run>(
-    cache: &'run crate::config::ParseCache,
+    cache: &'run crate::run_cache::ParseCache,
     root: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -16396,7 +16422,7 @@ const SINGLETON_RECHECK: std::time::Duration = std::time::Duration::from_millis(
 /// it runs, and the lap's tree is clean at its start, so the binary is that
 /// tree's engine. `None` for an installed or hand-started binary.
 fn lap_engine_at_start(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Option<(PathBuf, String)> {
     let manifest = PathBuf::from(
@@ -16487,7 +16513,10 @@ fn rebuilt_at(used: EngineUse, now: &str) -> Option<&str> {
 /// (8 Dec): a second, one letter apart, built with no target named, so a moved
 /// digest compiled every dependency into `<lap tree>/target` again (lap 2:
 /// `syn`, `gix_*` rebuilt).
-fn engine_target(cache: &crate::config::ParseCache, root: &Path) -> [(String, Option<String>); 1] {
+fn engine_target(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+) -> [(String, Option<String>); 1] {
     let target = crate::lap_tree::cache_root(&cache.env(), root);
     [(
         String::from("CARGO_TARGET_DIR"),
@@ -16497,7 +16526,7 @@ fn engine_target(cache: &crate::config::ParseCache, root: &Path) -> [(String, Op
 
 /// The `batten` executable `cargo build` makes from `root`, as cargo names it
 /// (`executable` in its JSON messages), or `None` when the build fails.
-fn built_engine(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+fn built_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     let argv: Vec<String> = [
         "cargo",
         "build",
@@ -16539,10 +16568,10 @@ fn engine_executable(stdout: &str) -> Option<PathBuf> {
 /// its tree's engine once ([`built_engine`]); `None` only when that fails, and
 /// the gate keeps whatever `BATTEN_BIN` it inherits.
 fn lap_engine(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Option<(Option<String>, EngineUse)> {
-    let mut cell = cache.lap_memo().engine().lock().ok()?;
+    let mut cell = cache.memo::<crate::land::LapMemo>().engine().lock().ok()?;
     let now = engine::digest(&cache.env(), root).ok()?;
     // A LAP NOTHING SEEDED RUNS THE PIN, NEVER A BUILD (8 Dec, owner: "the
     // pin decides the engine"; "You only need a new release build if you need
@@ -16590,7 +16619,7 @@ fn lap_engine(
 /// existing copy whose stamp names `digest` is reused, and every other copy in
 /// the directory is removed, so the store holds one engine.
 fn gate_copy(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     exe: &Path,
     digest: &str,
@@ -16603,7 +16632,7 @@ fn gate_copy(
 /// [`gate_copy`] with the attestation `attested` handed in, so a case can
 /// answer it on every platform without running a binary.
 fn gate_copy_attested(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     exe: &Path,
     digest: &str,
@@ -16640,8 +16669,8 @@ fn gate_copy_attested(
 /// prefixes `digest`, as [`engine::stamp_refusal`] asks before any stamp. A
 /// binary that will not answer attests nothing. A run given its own answer
 /// ([`land::LapMemo::attested`]) asks no binary.
-fn attests(cache: &crate::config::ParseCache, root: &Path, binary: &Path, digest: &str) -> bool {
-    if let Some(answer) = cache.lap_memo().attested() {
+fn attests(cache: &crate::run_cache::ParseCache, root: &Path, binary: &Path, digest: &str) -> bool {
+    if let Some(answer) = cache.memo::<crate::land::LapMemo>().attested() {
         return answer(binary, digest);
     }
     // A PROBE OF WHAT THIS BINARY IS MUST NEVER BECOME A BUILD OF ANOTHER
@@ -16674,7 +16703,7 @@ fn version_attests(out: &str, digest: &str) -> bool {
 /// `{{vars.batten}}` too, and without it each paid a `cargo run` build walk.
 /// Empty where the lap has no engine of its own to hand over, so the gate keeps
 /// whatever `BATTEN_BIN` it inherits, as verify's does.
-fn gate_engine(cache: &crate::config::ParseCache, root: &Path) -> Vec<(String, Option<String>)> {
+fn gate_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<(String, Option<String>)> {
     // A RELEASE PIN RUNS THAT BINARY, NEVER A LOCAL BUILD (8 Dec, owner), as
     // the step graph's own seed already holds.
     // Unguarded, every entry and ready gate built the engine from the owner
@@ -16701,7 +16730,7 @@ fn release_pinned(text: Option<&str>) -> bool {
 
 fn run_land_lap(
     (cache, fixture, run_suite, root): (
-        &config::ParseCache,
+        &crate::run_cache::ParseCache,
         &crate::rest::Fixture,
         &crate::mutate::schema::RunSuite,
         &Path,
@@ -16726,7 +16755,7 @@ fn run_land_lap(
     // THE LAP RUNS THE PINNED ENGINE, NEVER A BUILD OR A FOLLOW (8 Dec, owner):
     // a pin is frozen; only a hand `batten engine install` builds, and moving
     // the pin is how newer code runs (`03ea9b5d6`'s follow removed).
-    if let Ok(mut cell) = cache.lap_memo().engine().lock() {
+    if let Ok(mut cell) = cache.memo::<crate::land::LapMemo>().engine().lock() {
         *cell = lap_engine_at_start(cache, root);
     }
     // THE COMPOSITION, VALIDATED BEFORE A LAP SPENDS ANYTHING. A pipeline that
@@ -16937,7 +16966,7 @@ fn run_land_lap(
 ///
 /// Whatever `laps` returned; the notes are best-effort and never an error.
 fn land_census_window(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     begin_note: &str,
     stop_note: &str,
@@ -16983,7 +17012,7 @@ fn takes_early_tree(early: Option<&str>, from: &str) -> bool {
 /// `what` names the occasion. `unwind_lap`'s undo and the entry reconcile
 /// (CLOUD-2371) share it, so the fan-in guard has one home.
 fn abandon_runs(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     repo: &str,
     sha: &str,
@@ -17044,7 +17073,7 @@ fn abandon_runs(
 /// would have: hands the lease back and retires the branch. A trunk the forge
 /// would not show is could-not-look, and the laps run as before.
 fn record_a_landing_at_entry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -17099,7 +17128,7 @@ fn record_a_landing_at_entry(
 /// conflicting replay or a race past the bound. A skip or a transport error is
 /// one line and the landing proceeds. No repository slug is no forge to ask.
 fn publish_at_landing_entry(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     branch: &str,
@@ -17182,7 +17211,7 @@ fn publish_at_landing_entry(
 }
 
 fn reconcile_at_entry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -17283,7 +17312,7 @@ fn after_the_step(
 /// End a held lap (CLOUD-2783): say where it stopped and what each phase cost,
 /// record that line, and return the verify's own code.
 fn stop_held(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     hold: &land::Hold,
@@ -17304,7 +17333,7 @@ fn stop_held(
 }
 
 fn run_land_laps(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (fixture, run_suite): (&crate::rest::Fixture, &crate::mutate::schema::RunSuite),
     run: Laps<'_>,
     out: &mut dyn Write,
@@ -17546,7 +17575,7 @@ fn run_land_laps(
 /// COMMIT, the one this lap judges; and THE NEXT LAP FREEZES FROM WHAT THIS ONE
 /// PUBLISHED (CLOUD-2971). Returns the start the next lap provisions from.
 fn settle_the_step(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     done: Option<pipeline::Step>,
     abandon: &lap_tree::Abandon,
     (owner, branch): (&Path, &str),
@@ -17589,7 +17618,11 @@ fn announce_the_lap(step: pipeline::Step, this_lap: Asked<'_>, out: &mut dyn Wri
 /// capture watermark. Below the `[prune]` band's minimum (the default band where
 /// none is declared) one collection runs first; if the disk is still below it,
 /// the lap does not start, and the refusal names both numbers.
-fn room_for_a_lap(cache: &config::ParseCache, owner: &Path, out: &mut dyn Write) -> Result<()> {
+fn room_for_a_lap(
+    cache: &crate::run_cache::ParseCache,
+    owner: &Path,
+    out: &mut dyn Write,
+) -> Result<()> {
     use crate::prune::PruneExt as _;
     let prune = resolve::resolve(cache, owner, &Overrides::default())
         .ok()
@@ -17641,7 +17674,7 @@ fn room_for_a_lap(cache: &config::ParseCache, owner: &Path, out: &mut dyn Write)
 ///
 /// The committed authority does not parse.
 pub(crate) fn committed_stages(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     revision: &str,
 ) -> Result<Vec<crate::pipeline::StepRow>> {
@@ -17676,7 +17709,7 @@ fn lap_room_refusal(free: u64, min: u64) -> Option<String> {
 /// composition that commit's own committed authority declares. `Err` carries
 /// the exit of a composition that will not load, each fault on `err`.
 fn the_lap_tree(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     owner: &Path,
     start: Option<&str>,
     early: Option<(String, lap_tree::Abandon)>,
@@ -17713,7 +17746,7 @@ fn the_lap_tree(
 }
 
 fn provision_the_lap(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     owner: &Path,
     start: Option<&str>,
     out: &mut dyn Write,
@@ -17748,7 +17781,7 @@ fn provision_the_lap(
 /// CHECKOUT FOLLOWS WHAT THE LAP PUBLISHED (CLOUD-3013), so its index is never
 /// left at the commit the branch moved off.
 fn follow_the_push(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     owner: &Path,
     root: &Path,
     branch: &str,
@@ -17773,7 +17806,7 @@ fn follow_the_push(
 /// only here, after the retirement returned `Ok` (CLOUD-2971): every other exit
 /// leaves it running.
 fn retire_the_lap(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     abandon: &lap_tree::Abandon,
@@ -17796,7 +17829,7 @@ fn retire_the_lap(
 /// The carried stops this stop runs: none when the pull request merged (they
 /// are spent) or when its merge state would not read (they stay carried).
 fn carries_to_run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -17831,7 +17864,7 @@ fn carries_to_run(
 /// Where a lap stands: the run's parse cache, its forge fixture and root, and
 /// the branch it lands. Bound once per landing; every stop takes it whole.
 type LapAt<'a> = (
-    &'a crate::config::ParseCache,
+    &'a crate::run_cache::ParseCache,
     (&'a crate::rest::Fixture, &'a Path),
     &'a str,
 );
@@ -17972,7 +18005,7 @@ fn run_on_stop(
 /// ready pull request and the live runs when `entered` was a binding. The line
 /// records the head `CancelRuns` needs and the verdict that guards it.
 fn carry_the_stop(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     pipeline: &pipeline::Pipeline,
@@ -18005,7 +18038,7 @@ fn carry_the_stop(
 
 /// Mark each carry spent in the lap record.
 fn spend_the_carries(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     carries: &[land::Carry],
@@ -18074,7 +18107,7 @@ fn merge_state(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> fast
 /// lander, or by a `land` this loop replaced, is adopted from its ref and
 /// unwound here rather than pushed, whether or not anything ever places one.
 fn settle_the_bet(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     bet: &mut speculation::Bet,
@@ -18097,7 +18130,13 @@ fn settle_the_bet(
     // trunk, and on a stale ref `base_on_main` reads FALSE for a base that has in
     // fact landed — which sends `speculation::settle` toward `Lost` and unwinds a
     // bet that actually won. See `advance_trunk`.
-    advance_trunk(cache, cache.lap_memo(), fixture, root, reference);
+    advance_trunk(
+        cache,
+        cache.memo::<crate::land::LapMemo>(),
+        fixture,
+        root,
+        reference,
+    );
     // `land::tracking_ref`, not a second spelling of it — and the second
     // spelling here carried the same last-segment defect it did (review of
     // #848): a trunk named `release/1.x` resolved to `origin/1.x`, so this
@@ -18159,7 +18198,7 @@ fn settle_the_bet(
 /// whether the base is still on that branch. Failing open here would make a
 /// network blip the thing that lands somebody else's work.
 fn bet_liveness(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -18357,7 +18396,7 @@ fn run_the_step(
 /// the body every few seconds and a later writer can overwrite the field: once
 /// asked, this holder has been asked.
 fn honour_the_notice(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: (&crate::rest::Fixture, &Path),
     from: &str,
     branch: &str,
@@ -18471,7 +18510,7 @@ fn note_the_poison(
 /// only through a git resolution and a filesystem write is a decision nothing
 /// tests.
 fn note_the_cooldown(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     reference: &str,
@@ -18532,7 +18571,7 @@ fn note_the_cooldown(
 /// row fetched it a fourth time; the first fetch answers all of them, and
 /// [`land::LapMemo::take_advanced`] hands it to that Replay.
 fn advance_trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     memo: &land::LapMemo,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -18547,7 +18586,7 @@ fn advance_trunk(
 }
 
 fn unwind_the_bet(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     branch: &str,
@@ -18557,7 +18596,13 @@ fn unwind_the_bet(
 ) -> Result<Option<ExitCode>> {
     // BEFORE THE TRACKING REF IS READ, because the arm below rebases onto it and
     // the drop set is computed from it. See `advance_trunk`.
-    advance_trunk(cache, cache.lap_memo(), fixture, root, reference);
+    advance_trunk(
+        cache,
+        cache.memo::<crate::land::LapMemo>(),
+        fixture,
+        root,
+        reference,
+    );
     // DERIVED HERE rather than handed in, which is one argument and one
     // duplicated derivation fewer: both are functions of what this already
     // holds, and the caller's copies are the same two calls.
@@ -18673,7 +18718,7 @@ fn unwind_the_bet(
 /// — which is CLOUD-862's state exactly, and the whole reason [`settle_the_bet`]
 /// opens by asking git.
 fn place_the_bet(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     bet: &mut speculation::Bet,
@@ -18695,7 +18740,13 @@ fn place_the_bet(
     // trunk and were being asked of the previous lap's. See `advance_trunk`: the
     // second guard's own comment reasons that "`run_land_replay` immediately
     // fetches a fresh trunk", which it does — one step AFTER this runs.
-    advance_trunk(cache, cache.lap_memo(), fixture, root, reference);
+    advance_trunk(
+        cache,
+        cache.memo::<crate::land::LapMemo>(),
+        fixture,
+        root,
+        reference,
+    );
     // THIS LANDING ALREADY DECLINED TO PUBLISH ONE (CLOUD-1681). The `Push`
     // precheck unwound a bet that reached the publish, so betting again buys
     // nothing before this branch lands and costs another unwind at the same row.
@@ -18799,7 +18850,7 @@ fn place_the_bet(
 /// lease this branch holds itself. [`place_the_bet`]'s header says why they all
 /// take the same exit.
 fn holder_head(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -18844,7 +18895,7 @@ fn holder_head(
 /// memory and the ref is the one a later run reads, so clearing only the struct
 /// leaves the next `land` adopting a bet this one already settled, and deleting
 /// only the ref leaves this lap believing it still holds one.
-fn drop_the_bet(cache: &crate::config::ParseCache, root: &Path, bet: &mut speculation::Bet) {
+fn drop_the_bet(cache: &crate::run_cache::ParseCache, root: &Path, bet: &mut speculation::Bet) {
     bet.forget();
     let _ = gitwrite::delete_ref(&cache.env(), root, speculation::BASE_REF);
     let _ = gitwrite::delete_ref(&cache.env(), root, speculation::LIVE_REF);
@@ -18882,7 +18933,7 @@ fn drop_the_bet(cache: &crate::config::ParseCache, root: &Path, bet: &mut specul
 /// Only for a stream that will not accept output; a lease that cannot be
 /// resolved is a code rather than an error, for the reason above.
 fn run_land_lease(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -18956,7 +19007,7 @@ enum Landing {
 ///
 /// Only for a stream that will not accept output.
 fn landed_for_real(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (fixture, root): (&crate::rest::Fixture, &Path),
     url: &str,
     reference: &str,
@@ -19010,7 +19061,7 @@ fn landed_for_real(
 
 /// The same reading with the placeholder kept for the sites that only ever
 /// RENDER it, so a message naming the repository still has something to name.
-fn repo_or_placeholder(cache: &crate::config::ParseCache, root: &Path) -> String {
+fn repo_or_placeholder(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     repo_slug(cache, root).unwrap_or_else(|| pr_watch::REPO_PLACEHOLDER.to_owned())
 }
 
@@ -19029,7 +19080,7 @@ fn short(sha: &str) -> &str {
 /// keeps the arms above from having to hold it alive across the call.
 /// Whether `root` has the remote [`land_remote`] lands against: a lap can run
 /// in it at all.
-fn has_land_remote(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn has_land_remote(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let name = cache
         .env()
         .var("LAND_LOCK_REMOTE")
@@ -19039,7 +19090,7 @@ fn has_land_remote(cache: &crate::config::ParseCache, root: &Path) -> bool {
 }
 
 fn land_remote(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<Option<String>> {
@@ -19161,7 +19212,7 @@ pub fn run_land_head_is(body: &str, head: &str, pr: &str, out: &mut dyn Write) -
 /// without it this step fell back to a placeholder that cannot resolve (review
 /// of #848).
 fn run_land_fast_forward(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -19362,7 +19413,7 @@ fn run_land_fast_forward(
 /// mediated `red-head` gate cannot see. Asked at the lap's entry and by the
 /// hand-driven `land push`, the two engine routes to the branch ref.
 fn refuse_unread_red_head(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     err: &mut dyn Write,
@@ -19384,7 +19435,7 @@ fn refuse_unread_red_head(
 
 /// `batten land push`: the branch to its own ref, under receive-pack's CAS.
 fn run_land_push(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -19401,7 +19452,7 @@ fn run_land_push(
 /// The lap's push: the head its gate passed, never a `HEAD` committed while the
 /// gate ran (#1276), which is the next lap's to verify.
 fn run_land_push_verified(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -19462,7 +19513,7 @@ struct ReplayAsk<'a> {
 }
 
 fn run_land_replay(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     url: &str,
     reference: &str,
@@ -19495,7 +19546,10 @@ fn run_land_replay(
         // THE TIP THIS LAP'S BET PRECHECK FETCHED A MOMENT AGO IS THE TIP
         // (CLOUD-2253 A8): fetched again here it bought a round trip and no fact.
         let tracking = crate::lease::tracking_ref(&cache.env(), reference);
-        let replayed = if cache.lap_memo().take_advanced(&tracking) {
+        let replayed = if cache
+            .memo::<crate::land::LapMemo>()
+            .take_advanced(&tracking)
+        {
             land::replay_onto(cache, root, &tracking, branch, resolve)?
         } else {
             land::replay(cache, fixture, root, url, reference, branch, resolve)?
@@ -19564,7 +19618,7 @@ fn run_land_replay(
 /// `None` — the run goes unwatched — where no band is declared or free space
 /// cannot be read: the fail-open direction every disk arm takes.
 fn disk_watcher<'a>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     config: Option<&'a crate::config_model::Prune>,
 ) -> Option<disk_watch::DiskWatch<'a>> {
@@ -19588,7 +19642,7 @@ fn disk_watcher<'a>(
 /// clippy, the test build, semver, deny, the cross and darwin links — goes
 /// through this verb, so watching here covers them without a wrapper per task.
 fn run_step_watched(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     step: &str,
@@ -19638,7 +19692,7 @@ fn run_step_watched(
 /// watched body on a blocking thread with its own runtime, never a `block_on`
 /// nested inside the graph's.
 async fn run_step_watched_on(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     step: &str,
@@ -19720,7 +19774,7 @@ pub const RUSTC_WRAPPER_PROBE: &str = "--batten-wrapper-probe";
 /// own arguments as ever.
 #[must_use]
 pub fn rustc_wrapped(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Option<std::process::ExitCode> {
     let args: Vec<std::ffi::OsString> = args.collect();
@@ -19833,7 +19887,7 @@ pub fn rustc_wrapped(
 /// Whether this call already runs inside a lap or a graph: one published its
 /// pid over this store, a graph spawned it as a node ([`step::GRAPH_NODE`]),
 /// or the working tree is the lap's own linked worktree.
-fn in_a_lap(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn in_a_lap(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     if land::in_this_lap(&cache.env()) || cache.env().var(step::GRAPH_NODE).is_some() {
         return true;
     }
@@ -19851,7 +19905,7 @@ fn in_a_lap(cache: &crate::config::ParseCache, root: &Path) -> bool {
 /// and the incremental receipts the next lap reuses. `--hold` stops it before
 /// any push.
 fn step_run_as_lap(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     step: &str,
@@ -19878,7 +19932,7 @@ fn step_run_as_lap(
     )
 }
 
-fn leased<T>(cache: &config::ParseCache, run: impl FnOnce() -> T) -> T {
+fn leased<T>(cache: &crate::run_cache::ParseCache, run: impl FnOnce() -> T) -> T {
     let target = std::env::current_dir()
         .ok()
         .map(|here| crate::lap_tree::cache_root(&cache.env(), &here))
@@ -19968,7 +20022,7 @@ pub fn capped_args(
 }
 
 /// Cargo's home as cargo resolves it: `CARGO_HOME`, else `~/.cargo`.
-fn cargo_home(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+fn cargo_home(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     cache
         .env()
         .var("CARGO_HOME")
@@ -19989,7 +20043,7 @@ fn cargo_home(cache: &crate::config::ParseCache) -> Option<PathBuf> {
 ///
 /// A declared `min_free_mb` above the default floor is honoured by the hook
 /// and the watchers, not here: reading it would cost every compile the config.
-fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) {
+fn guard_compile(cache: &crate::run_cache::ParseCache, rustc_args: &[std::ffi::OsString]) {
     let Some(out_dir) = rustc_args
         .iter()
         .position(|arg| arg == "--out-dir")
@@ -20023,7 +20077,7 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
     };
     // `[prune]` FROM THE WORKTREE'S AUTHORITY (CLOUD-2532), the collection over
     // the repository: `collect::trees` already ranks every linked worktree's.
-    let Ok(authority) = config::authority_root(&out_dir) else {
+    let Ok(authority) = batten_core::roots::authority_root(&out_dir) else {
         return;
     };
     let Some(pruning) = resolve::resolve(cache, &authority, &Overrides::default())
@@ -20046,7 +20100,7 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
 
 fn run_land_verify(
     (cache, fixture, run_suite, root): (
-        &config::ParseCache,
+        &crate::run_cache::ParseCache,
         &crate::rest::Fixture,
         &crate::mutate::schema::RunSuite,
         &Path,
@@ -20082,7 +20136,7 @@ fn run_land_verify(
 /// answers this head from the receipt this run writes (CLOUD-1891), so `land`
 /// is the next step and costs no second gate unless the trunk moves.
 fn run_land_placed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -20124,7 +20178,7 @@ fn run_land_placed(
 /// which it could say it moved. A gate making progress is never ended by a
 /// clock; the bound on a gate is the task's own limit.
 fn verify_stall(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     registered: Option<u32>,
 ) -> Option<land::Stall> {
@@ -20184,7 +20238,7 @@ fn verify_stall(
         progress: stall_progress,
         // The red slot a lap's own steps file on the disk (`step::red_under`'s
         // writer runs in those steps' processes), so the gate reads it there.
-        red: |git_dir, pid| step::red_under(&crate::fsio::files::Disk, git_dir, pid),
+        red: |git_dir, pid| step::red_under(&crate::fsio::disk::Disk, git_dir, pid),
         disk: Some(land::DiskFloor {
             floor_mb: lap_disk_floor(cache, root),
             free_mb: volume_free_mb,
@@ -20196,7 +20250,7 @@ fn verify_stall(
 /// The floor a lap's gate is stopped under (CLOUD-3018): half the `[prune]`
 /// band's minimum, the default band where none is declared. Above it the
 /// collector still runs; under it nothing it may free is left to keep pace.
-fn lap_disk_floor(cache: &config::ParseCache, root: &Path) -> u64 {
+fn lap_disk_floor(cache: &crate::run_cache::ParseCache, root: &Path) -> u64 {
     use crate::prune::PruneExt as _;
     resolve::resolve(cache, root, &Overrides::default())
         .ok()
@@ -20231,7 +20285,7 @@ fn stall_progress(git_dir: &Path, pid: u32) -> Option<String> {
 /// the gate's first step, reads [`land::LAP_GATE`] and lets the run through. And
 /// it is never held by its own lap (CLOUD-2783): the write hold exempts a call
 /// whose [`land::LAP_PID`] is the singleton's holder, this process.
-fn lap_markers(cache: &crate::config::ParseCache, root: &Path) -> Vec<(String, String)> {
+fn lap_markers(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<(String, String)> {
     let mut markers = vec![
         (land::LAP_GATE.to_owned(), "1".to_owned()),
         (land::LAP_PID.to_owned(), std::process::id().to_string()),
@@ -20253,7 +20307,7 @@ fn lap_markers(cache: &crate::config::ParseCache, root: &Path) -> Vec<(String, S
 /// (CLOUD-2982): the Usage, disk and receipt returns, an error, and every
 /// verdict. Where nothing ran, or the counts cannot be read, the line is zeros.
 fn run_land_verify_seen(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     gate: &VerifyGate<'_>,
@@ -20331,7 +20385,7 @@ fn run_land_verify_seen(
 /// (CLOUD-3123): its scenario, its rates from every earlier ledger row, and
 /// its change share since its last verified head.
 fn lap_published(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
     last: Option<&str>,
@@ -20356,7 +20410,7 @@ fn lap_published(
 
 /// `changed/tracked` lines between `last` and `head` (CLOUD-3123 M7).
 fn change_share(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     last: &str,
@@ -20400,7 +20454,7 @@ struct VerifyGate<'a> {
 /// then `batten receipt record <receipt>` only if the graph passed
 /// ([`land_groups_command`], CLOUD-3129), or its `verify` argv (CLOUD-3044),
 /// else empty.
-fn land_verify_command(cache: &config::ParseCache, root: &Path) -> Vec<String> {
+fn land_verify_command(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<String> {
     let declared = cache.lap_var(lap_env::VERIFY).unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if !command.is_empty() {
@@ -20415,7 +20469,10 @@ fn land_verify_command(cache: &config::ParseCache, root: &Path) -> Vec<String> {
 }
 
 /// The committed `[land]` table, when the authority loads and declares one.
-fn land_table(cache: &config::ParseCache, root: &Path) -> Option<crate::config_model::Land> {
+fn land_table(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+) -> Option<crate::config_model::Land> {
     resolve::committed(cache, root, &resolve::Overrides::default())
         .ok()
         .and_then(|config| config.land().clone())
@@ -20452,7 +20509,7 @@ pub fn land_groups_command(groups: &[String], receipt: Option<&str>) -> Vec<Stri
 
 /// The receipt a verify gate records under: `[land] receipt`, else
 /// `$LAND_VERIFY_RECEIPT` (CLOUD-3129), else none.
-fn land_verify_receipt(cache: &config::ParseCache, root: &Path) -> String {
+fn land_verify_receipt(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     land_table(cache, root)
         .and_then(|land| land.receipt)
         .or_else(|| cache.lap_var(lap_env::VERIFY_RECEIPT))
@@ -20460,7 +20517,7 @@ fn land_verify_receipt(cache: &config::ParseCache, root: &Path) -> String {
 }
 
 fn run_land_verify_gate(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     run_suite: &crate::mutate::schema::RunSuite,
     gate: &VerifyGate<'_>,
     (last, pulled, receipt): (Option<&str>, bool, &str),
@@ -20692,7 +20749,7 @@ fn answer_the_gate(
 /// declared. An authority that will not load, or no store to read counts
 /// from, is could-not-look: a ceiling with no pid, which reads as unread.
 fn lap_ceiling(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     scenario: land::Scenario,
     git_dir: Option<&Path>,
@@ -20788,7 +20845,7 @@ fn verify_refusal(
 /// A root that will not resolve falls back to the anchor: this function's whole
 /// posture is that a reading it cannot take yields no rows rather than an error.
 fn verify_environment(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Vec<crate::config_model::OutputPattern> {
     let anchor = git::worktree_root(root).unwrap_or_else(|_| root.to_path_buf());
@@ -20954,7 +21011,7 @@ struct Standing<'a> {
 ///
 /// Only for a stream that will not accept output.
 fn run_lease_guard(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (fixture, root): (&crate::rest::Fixture, &Path),
     overrides: &resolve::Overrides,
     terms: &lease::Terms,
@@ -21007,7 +21064,7 @@ fn run_lease_guard(
 /// the environment names no repository either, the answer is still `None` and
 /// the fail-open posture is exactly what it was.
 fn run_lease_guard_unleased(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
@@ -21047,7 +21104,7 @@ fn run_lease_guard_unleased(
 ///
 /// `Some(Success)` means *not judging this branch*; `None` means carry on.
 fn fast_forward_lane(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &resolve::Overrides,
     branch: &str,
@@ -21096,7 +21153,7 @@ fn fast_forward_lane(
 ///
 /// `None` is could-not-look and every caller reads it that way.
 fn lease_config(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &resolve::Overrides,
 ) -> Option<crate::config_model::Lease> {
@@ -21126,7 +21183,7 @@ fn lease_config(
 /// One place both guard arms read it, so they cannot disagree about which paths
 /// or which trunk.
 fn lease_staleness(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
@@ -21145,7 +21202,7 @@ fn lease_staleness(
 /// `None` is never `main`. Both readers turn it into [`no_lease_trunk`], which
 /// is could-not-look, which is exit `3`, which the caller reads as run — the
 /// direction this gate already takes for every reading it cannot make.
-fn lease_trunk(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn lease_trunk(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     cache.env().var("LEASE_TRUNK").or_else(|| {
         worktree::declared_trunk(cache, root)
             .ok()
@@ -21186,7 +21243,7 @@ fn no_lease_trunk() -> lease::Carries {
 /// Only for a stream that will not accept output. Every failure to reach the
 /// forge is a could-not-look reported as `3`.
 fn run_lease_carries(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &resolve::Overrides,
@@ -21241,7 +21298,7 @@ fn run_lease_carries(
 /// The trunk a verify gate watches for a race: none without a reference or a
 /// repository slug the run can read.
 fn raced_trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     reference: Option<&str>,
 ) -> Option<main_watch::Config> {
@@ -21289,7 +21346,7 @@ fn trunk_watch(reference: &str, base: &str, repo: &str, interval: u64) -> main_w
 /// ledger's paid count. `land::Ledger`'s own header records why that cannot be
 /// inferred from the lap counter instead.
 fn run_land_ready(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     branch: &str,
     bet: &speculation::Bet,
@@ -21402,7 +21459,7 @@ fn gate_passed(verified: Option<&str>, head: &str) -> bool {
 }
 
 fn spend_the_matrix(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -21470,7 +21527,7 @@ fn spend_the_matrix(
     // KEPT FOR THE WAIT ONLY WHEN THIS READY BUYS NOTHING (CLOUD-2253 A7): a
     // ready that fires starts runs this reading never saw.
     cache
-        .lap_memo()
+        .memo::<crate::land::LapMemo>()
         .keep_reading(ready_reading_kept(read, spend, &repo, &head));
     // THE RECEIPTS `gh pr ready` OWES, asked of this ready too (CLOUD-2293), and
     // only when a ready will actually fire: a lap that readies nothing — the
@@ -21614,7 +21671,7 @@ fn fired(
 /// cannot finish without a pull request anyway — `run_land_fast_forward` stops on
 /// the same absence — so this refuses at the cheap end instead of after a matrix.
 fn run_land_entry_gates(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     branch: &str,
@@ -21704,7 +21761,7 @@ fn run_land_entry_gates(
 /// makes a good outcome look broken. A lease this clone does not hold is not an
 /// error either — `lease_hand_back` already decides that.
 fn hand_back_the_lease(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -21728,7 +21785,10 @@ fn hand_back_the_lease(
 /// [`land::retire_branch`]'s posture and its reason: the landing already
 /// succeeded, so reporting cleanup as failure would make it look broken.
 fn retire_the_branch(
-    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
+    (cache, files): (
+        &crate::run_cache::ParseCache,
+        &dyn crate::fsio::files::Files,
+    ),
     fixture: &crate::rest::Fixture,
     root: &Path,
     url: &str,
@@ -21831,7 +21891,7 @@ fn verdict_reading(
 /// ready". The step that buys CI then did nothing, `Push` updated a branch nobody
 /// had readied, and every later line said "no answer yet". Two inline copies are
 /// how that drifted; one reader cannot.
-fn land_roster(cache: &crate::config::ParseCache) -> checks_green::Roster {
+fn land_roster(cache: &crate::run_cache::ParseCache) -> checks_green::Roster {
     checks_green::Roster {
         required: roster_field(cache.env().var("CI_REQUIRED_CHECKS").as_deref()),
         absent_ok: roster_field(cache.env().var("CI_ABSENT_OK_CHECKS").as_deref()),
@@ -21871,7 +21931,7 @@ fn wait_primer(kept: Option<rest::Answer>, fresh_ready: bool) -> Option<rest::An
 /// read BOTH sides also produces, and `wait read both` would then have
 /// nothing to tell them apart.
 fn run_land_wait(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     reference: &str,
@@ -21952,7 +22012,9 @@ fn run_land_wait(
     let trunk = trunk_watch(reference, &base, &config.repo, config.interval);
     let holding = Heartbeat::for_clone(cache, cache.files(), fixture, root);
     let primed = wait_primer(
-        cache.lap_memo().take_reading(&config.repo, &sha),
+        cache
+            .memo::<crate::land::LapMemo>()
+            .take_reading(&config.repo, &sha),
         fresh_ready,
     );
     let (waited, red) = land::wait_reading(
@@ -22204,7 +22266,7 @@ struct Heartbeat<'clone> {
 
 impl<'clone> Heartbeat<'clone> {
     fn for_clone(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         files: &'clone dyn crate::fsio::files::Files,
         fixture: &'clone crate::rest::Fixture,
         root: &'clone Path,
@@ -22332,7 +22394,7 @@ enum Answered {
 #[derive(Debug, Clone, Copy)]
 struct Asked<'lap> {
     /// The run's parse cache, which a step's config reads go through (AU26).
-    cache: &'lap config::ParseCache,
+    cache: &'lap crate::run_cache::ParseCache,
     /// The run's forge, which a precheck's reads go to (AU19).
     fixture: &'lap crate::rest::Fixture,
     root: &'lap Path,
@@ -22345,7 +22407,7 @@ struct Asked<'lap> {
 impl<'lap> Asked<'lap> {
     const fn new(
         (cache, fixture, root): (
-            &'lap config::ParseCache,
+            &'lap crate::run_cache::ParseCache,
             &'lap crate::rest::Fixture,
             &'lap Path,
         ),
@@ -22410,7 +22472,7 @@ fn asks_before_the_step(
         // THE BET IS SETTLED BEFORE ANYTHING IS SPENT, and before the replay that
         // would otherwise build on somebody else's commits.
         Some(pipeline::Precheck::BetSettled) => {
-            cache.lap_memo().forget_advance();
+            cache.memo::<crate::land::LapMemo>().forget_advance();
             if let Some(code) = settle_the_bet(
                 (cache, fixture),
                 root,
@@ -22525,7 +22587,7 @@ fn asks_before_the_step(
 /// open on these because the cost is a wasted matrix, but the cost here is two
 /// landers writing one trunk (`pipeline::Precheck::LeaseHeld`).
 fn still_holds_lease(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -22539,7 +22601,7 @@ fn still_holds_lease(
 /// complementary questions of. `None` is could-not-look, which both read as
 /// `false`.
 fn lease_reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -22560,7 +22622,7 @@ fn lease_reading(
 /// is: the cost of acting wrongly is another lander's matrix, of not acting a
 /// matrix this landing's own push makes moot.
 fn no_rival_holds_lease(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -22582,7 +22644,7 @@ fn no_rival_holds_lease(
 /// between consecutive check-run completions over the six most recently merged
 /// PRs when it was set. Deliberately generous: this exists to catch NEVER, not
 /// slow, and the cost of catching slow is a landing killed for being healthy.
-fn lease_stall_beats(cache: &crate::config::ParseCache) -> i64 {
+fn lease_stall_beats(cache: &crate::run_cache::ParseCache) -> i64 {
     lease::env_secs(&cache.env(), "LAND_LOCK_STALL_BEATS").unwrap_or(60)
 }
 
@@ -22674,7 +22736,7 @@ fn report_health(
 /// question about THIS clone costs every branch in it.
 /// `clone` is this clone's filesystem and root: where its holder id is kept.
 fn run_lease_status(
-    (cache, root): (&crate::config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     fixture: &crate::rest::Fixture,
     terms: &lease::Terms,
     json: bool,
@@ -22899,7 +22961,7 @@ fn run_lease_peek(
 /// proves it is alive: with a beat left, either the heartbeat renews and the lease
 /// keeps rolling, or it does not and this check would have failed anyway.
 fn run_lease_held(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -22951,7 +23013,7 @@ fn run_lease_held(
 /// caller owns.
 fn run_lease_acquire(
     (cache, files, fixture): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
     ),
@@ -23161,7 +23223,7 @@ fn ask_the_holder_to_stand_down(
 /// clone is still poisoned, and holding it back on one would strand a clone over
 /// a ref that was renamed or pruned.
 fn still_cooling(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     local: &lease::Local,
     observed: &lease::Observed,
@@ -23180,7 +23242,7 @@ fn still_cooling(
 
 /// `lease renew`: extend this clone's lease by one term.
 fn run_lease_renew(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -23252,7 +23314,7 @@ struct LeaseHoldEnv {
 }
 
 impl LeaseHoldEnv {
-    fn read(cache: &crate::config::ParseCache) -> Self {
+    fn read(cache: &crate::run_cache::ParseCache) -> Self {
         Self {
             stall_beats: lease_stall_beats(cache),
             hang_beats: lease::env_secs(&cache.env(), "LAND_LOCK_HANG_BEATS").unwrap_or(3),
@@ -23271,7 +23333,7 @@ impl LeaseHoldEnv {
 }
 
 fn run_lease_hold(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -23428,7 +23490,7 @@ fn run_lease_hold(
 /// [`lease_hold_bail`]'s, on the one bail it chose; `lease release`'s is
 /// [`note_release`]'s.
 fn lease_hand_back(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -23470,7 +23532,7 @@ enum HoldEnd {
 /// reading as a container death.
 fn lease_hold_bail(
     (cache, files, fixture): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
     ),
@@ -23532,7 +23594,7 @@ fn lease_bail_reason(files: &dyn crate::fsio::files::Files, git_dir: &Path, why:
 ///
 /// Silent and best-effort in every direction. A census note that could not be
 /// written is not a reason to fail a release that already succeeded.
-fn note_release(cache: &crate::config::ParseCache, root: &Path) {
+fn note_release(cache: &crate::run_cache::ParseCache, root: &Path) {
     note_declared(
         cache,
         root,
@@ -23541,7 +23603,7 @@ fn note_release(cache: &crate::config::ParseCache, root: &Path) {
 }
 
 /// Spawn the first argv `declared` names, silently and best-effort.
-fn note_declared(cache: &crate::config::ParseCache, root: &Path, declared: &str) {
+fn note_declared(cache: &crate::run_cache::ParseCache, root: &Path, declared: &str) {
     let Some(argv) = land::body_gates(declared).into_iter().next() else {
         return;
     };
@@ -23564,7 +23626,7 @@ fn note_declared(cache: &crate::config::ParseCache, root: &Path, declared: &str)
 /// is [`lease_hold_bail`]'s, and only on the bail it chose — never on an exit
 /// path (CLOUD-491).
 fn lease_renewed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     branch: &str,
@@ -23581,7 +23643,10 @@ fn lease_renewed(
 /// this fires on every exit path, including ones that never acquired, and exiting
 /// non-zero there would turn an orderly cleanup into a reported failure.
 fn run_lease_release(
-    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
+    (cache, files): (
+        &crate::run_cache::ParseCache,
+        &dyn crate::fsio::files::Files,
+    ),
     fixture: &crate::rest::Fixture,
     root: &Path,
     terms: &lease::Terms,
@@ -23725,7 +23790,7 @@ fn run_lease_reserve(
 /// returns; a clone that cannot write to its own `.git` has a problem, but it is
 /// not this one, and failing here would report a held lease as unheld.
 fn lease_receipt(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     branch: &str,
@@ -23741,7 +23806,7 @@ fn lease_receipt(
 
 /// Remove the receipt a release invalidates. See [`lease_receipt`].
 fn lease_receipt_clear(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     branch: &str,
@@ -23755,7 +23820,7 @@ fn lease_receipt_clear(
 /// key on — a detached HEAD has none, and inventing one would key a receipt to a
 /// name no later reader could reconstruct.
 fn lease_receipt_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
 ) -> Option<std::path::PathBuf> {
@@ -23791,7 +23856,7 @@ struct Narrowed {
 /// semver-checks` read it as three major breaks (a removed `Copy`, a unit variant
 /// changing kind).
 fn narrow_to_change(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: Vec<String>,
     err: &mut dyn Write,
@@ -23868,7 +23933,7 @@ fn narrow_to_change(
 /// sweep does. The shard arrives parsed (CLOUD-2541): a bad value is that verb's
 /// usage error, never a second refusal or a silent unsharded run here.
 fn run_registered_runner(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     id: &str,
     registry: &mutate::Registry,
@@ -23961,7 +24026,7 @@ fn run_registered_runner(
 /// `gates`, and the sweep would then enforce a smaller set than the file says
 /// while reporting coverage over it.
 fn mutate_table(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<std::result::Result<Option<crate::config_model::Mutate>, ExitCode>> {
@@ -24004,7 +24069,7 @@ fn mutate_table(
 /// nicety — a gate whose declared suite cannot be resolved or run must never be
 /// reported as "every mutation caught".
 fn run_mutate(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     command: cli::MutateCommand,
@@ -24018,7 +24083,7 @@ fn run_mutate(
     // `./tests/…`, and `CARGO_TARGET_DIR=./target` would put the build inside
     // the tree being mutated. Measured on the first live sweep, which could not
     // run `./tests/bats/bin/bats` at all.
-    let anchor = hook_authority_root();
+    let anchor = batten_core::roots::judging(cache);
     let resolved = anchor.canonicalize().unwrap_or_else(|_| anchor.to_owned());
     let root: &Path = &resolved;
     if command == cli::MutateCommand::Cargo {
@@ -24099,7 +24164,7 @@ impl Drop for SeedHold {
 /// ONE AT A TIME AND NEVER BESIDE A LAP: it holds its own singleton, and a lap
 /// holding the land singleton leaves it owed until that lap ends.
 fn run_reach_seed(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
@@ -24226,7 +24291,7 @@ fn run_reach_seed(
 /// out only after the schema build, 7-20 minutes in.
 fn mutate_cargo_runner(
     run_suite: &crate::mutate::schema::RunSuite,
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     out: &mut dyn Write,
@@ -24258,7 +24323,7 @@ fn mutate_cargo_runner(
 ///
 /// `MUTANT_JUDGE_MEMORY_MB` is not declared, or a stream cannot be written.
 fn judges_on(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     machine: mutate::Machine,
     listed: usize,
     sources: &str,
@@ -24321,7 +24386,7 @@ type MutateCargoEnv = (
 /// The sweep's shard, phase and runner registry, read from its environment;
 /// `None`, with the reason written, where one will not parse (a usage error).
 fn mutate_cargo_env(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     err: &mut dyn Write,
 ) -> Result<Option<MutateCargoEnv>> {
     let shard = match mutate::shard_set(cache.env().var(mutate::SHARD))
@@ -24353,7 +24418,7 @@ fn mutate_cargo_env(
 }
 
 fn run_mutate_cargo(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
@@ -24499,7 +24564,7 @@ fn run_mutate_cargo(
 /// this step's last passing run where one is recorded in `base..head`, the
 /// given base otherwise; a run that exits 0 records head.
 fn run_test_replay(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     json: bool,
@@ -24562,7 +24627,7 @@ fn run_test_replay(
 /// its last passing run where one is in `base..head` (CLOUD-2973), said on
 /// `out` where it is not the baseline; `base` unchanged otherwise.
 fn mutate_incremental(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     (store, head): (&Path, &str),
@@ -24635,7 +24700,7 @@ fn mutate_scope<'d>(
 /// many mutants it keyed. A run with no base reads the whole workspace and
 /// names no base.
 fn mutate_counters(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     err: &mut dyn Write,
     (baseline, chosen): (Option<&str>, Option<&str>),
     keys: usize,
@@ -24650,44 +24715,11 @@ fn mutate_counters(
     step::counters(cache, err, &line);
 }
 
-/// Whether `chunk` holds a nextest pass line, plain or coloured.
-fn names_a_pass(chunk: &[u8]) -> bool {
-    chunk.windows(5).any(|window| window == b" PASS")
-}
-
-/// A step run's reader of its children's output ([`exec::OnWrite`]): wake the
-/// receipt drainer on a chunk holding a nextest pass line, and where the run
-/// is journaled leave each pass pending under ITS state and wake ITS promoter
-/// (CLOUD-2904, AU24: once one reader for the process, over a process-wide
-/// run state). One push runs at a time and a wake during it is drained by its
-/// next pass, so a burst costs no extra push.
-pub(crate) fn step_output_hook(run: Option<&mutate::resume::JournaledRun>) -> exec::OnWrite {
-    let promoter = run.map(|run| std::sync::Arc::clone(&run.promoter));
-    std::sync::Arc::new(move |chunk: &[u8]| {
-        // NO TRAILING SPACE IN THE MATCH (F6): nextest colours its status, so the
-        // word ends in an escape (`PASS\x1b[0m [`) and ` PASS ` never matched: no
-        // pass ever woke the drainer or the promoter.
-        // EVERY CHUNK IS READ for a bare case's pass (CLOUD-2904, promise 2): a
-        // pass line split across two chunks ends in one that names no pass.
-        let left = promoter
-            .as_ref()
-            .map_or(0, |promoter| promoter.pending_from_output(chunk));
-        if left > 0 || names_a_pass(chunk) {
-            // THE PASS IS PROMOTED HERE, in the step's process (F6): a case's
-            // wrapper reading the tree to check it stood was a read of the step's.
-            if let Some(promoter) = &promoter {
-                promoter.wake();
-            }
-            land::receipts::wake();
-        }
-    })
-}
-
 /// The step id `mutate cargo` records its passing range under (CLOUD-2973).
 const MUTANT_CHANGED: &str = "mutant-changed";
 
 /// The mutate store the carry publishes for every branch.
-fn mutate_store(cache: &crate::config::ParseCache, root: &Path) -> Result<PathBuf> {
+fn mutate_store(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<PathBuf> {
     Ok(state::repo_state_dir_in(
         &cache.env(),
         &crate::git::state_checkout(&cache.env(), root),
@@ -24714,7 +24746,7 @@ fn mutate_store(cache: &crate::config::ParseCache, root: &Path) -> Result<PathBu
 ///
 /// `out` cannot be written.
 pub fn after_the_sweep(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     out: &mut dyn Write,
@@ -24737,7 +24769,7 @@ pub fn after_the_sweep(
 ///
 /// The store cannot be read, a pass cannot be written, or `out` cannot be.
 pub fn after_the_sweep_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     (root, base): (&Path, &Path),
     states: &[std::path::PathBuf],
@@ -24785,7 +24817,7 @@ fn said_after_the_sweep(keyed: usize, out: &mut dyn Write) -> Result<usize> {
 /// phase every row is left to the shards, which judge it as before; a phase
 /// that does not parse is a usage error. `None` under the judge phase.
 fn declared_phase_answer(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
@@ -24808,7 +24840,7 @@ fn declared_phase_answer(
 
 fn run_mutate_sweep(
     run_suite: &crate::mutate::schema::RunSuite,
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: Vec<String>,
     command: &[String],
@@ -24936,7 +24968,7 @@ const MUTANT_DECLARED: &str = "mutant-declared";
 /// Admits where no band is declared or free space cannot be read: the
 /// fail-open direction every disk arm takes.
 fn disk_admits(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     step: &str,
     err: &mut dyn Write,
@@ -25060,7 +25092,7 @@ const fn waited_and_gained(freed_bytes: u64, free_after_mb: u64, before_mb: u64)
 /// name: the background build a below-floor step may wait for. This process's
 /// own lock (`land`'s, taken under its pid) is never one.
 fn foreign_singleton(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> Option<String> {
@@ -25075,7 +25107,10 @@ fn foreign_singleton(
 
 /// The declared runner over the narrowed (and possibly sharded) gates.
 fn run_declared_sweep(
-    (run_suite, cache): (&crate::mutate::schema::RunSuite, &crate::config::ParseCache),
+    (run_suite, cache): (
+        &crate::mutate::schema::RunSuite,
+        &crate::run_cache::ParseCache,
+    ),
     root: &Path,
     narrowed: Narrowed,
     registry: &mutate::Registry,
@@ -25195,7 +25230,7 @@ fn run_declared_sweep(
 }
 
 fn run_semver(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     command: SemverCommand,
     mode: Mode,
     out: &mut dyn Write,
@@ -25224,7 +25259,7 @@ fn run_semver(
 /// could not resolve. `crate::semver` states why that fallback exists and why it
 /// applies more of the gate rather than less.
 fn run_semver_check(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     baseline: Option<&str>,
     release_type: Option<&str>,
     package: Option<&str>,
@@ -25232,7 +25267,7 @@ fn run_semver_check(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = &hook_authority_root();
+    let root = &batten_core::roots::judging(cache);
     // The declared trunk when no rev is named (CLOUD-2188), and the same
     // checkout-problem answer as a missing toolchain when none resolves.
     let trunk = if let Some(named) = baseline {
@@ -25323,7 +25358,7 @@ fn run_semver_check(
 /// Run the comparison, taking the lock route only when the rev route could not
 /// RESOLVE — never when it merely refused.
 fn semver_compare(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -25397,7 +25432,7 @@ fn semver_compare(
 /// `subjects_in_range` walks the range once for the sha and `%s`, and
 /// `commit_record` carries `%B` for the footer spelling.
 fn semver_commits(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     baseline: &str,
 ) -> Vec<semver::Commit> {
@@ -25434,7 +25469,7 @@ fn semver_commits(
 /// articulate, and the distinction only matters if somebody later reads a clean
 /// run as evidence the clause fired.
 fn commit_admissions(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     range: Option<&str>,
     message: Option<&str>,
@@ -25511,7 +25546,7 @@ fn commit_admissions(
 /// comparison the caller can complete, and reading a parse failure as one turned
 /// could-not-look into a refusal of the very shape this section rules out.
 fn conserves_arms(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     text: &str,
     source: &str,
 ) -> Option<std::collections::BTreeMap<String, String>> {
@@ -25565,7 +25600,7 @@ fn conserves_arms(
 /// right reading in both directions: a path this commit CREATED has every line
 /// added, and one it deleted has none.
 fn lines_added(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     parent: &str,
     rev: &str,
@@ -25609,7 +25644,7 @@ fn lines_added(
 /// That is the direction a miss must fail in: the alternative refuses the first
 /// commit of every repository.
 fn commit_arm_sequencing(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     range: Option<&str>,
     message: Option<&str>,
@@ -25747,7 +25782,7 @@ fn commit_arm_sequencing(
 /// same on both sides the token set is too, and the answer is the empty map
 /// without either parse.
 fn introduced_arms(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     before: &str,
     after: &str,
 ) -> Option<std::collections::BTreeMap<String, String>> {
@@ -25783,7 +25818,7 @@ fn arm_skeleton(text: &str) -> impl Iterator<Item = &str> {
 
 /// One commit's two sets, resolved.
 fn arm_sequence(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     parent: &str,
     rev: &str,
@@ -25847,7 +25882,7 @@ fn commit_label(sha: &str) -> String {
 /// config does not declare — each a could-not-look, never a clean pass over
 /// commits nobody read.
 fn commit_claims(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     range: &str,
     claims: &crate::config_model::Claims,
@@ -25917,7 +25952,7 @@ struct ReceiptLedger {
 impl ReceiptLedger {
     /// Walk `base..head` once and look every commit's receipt up.
     fn open(
-        cache: &config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         family: &'static str,
         overrides: &Overrides,
         range: (&str, &str),
@@ -26058,7 +26093,7 @@ impl ReceiptLedger {
 /// key came out absent: nothing was ever held. A null is an absent key in
 /// either spelling, so dropping it loses nothing the verdict reads.
 fn receipt_policy_digest(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     overrides: &Overrides,
 ) -> Result<Option<String>> {
     fn pruned(value: batten_facts::json::Value) -> Option<batten_facts::json::Value> {
@@ -26139,7 +26174,7 @@ mod commit_receipt_key_tests {
 }
 
 fn run_commit_check(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     json: bool,
     range: Option<&str>,
     message: Option<&str>,
@@ -26229,7 +26264,7 @@ fn run_commit_check(
 /// that grows every time one verb gains an argument is the shape that ceiling
 /// exists to catch.
 fn run_attribution(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     command: AttributionCommand,
     overrides: &Overrides,
@@ -26268,7 +26303,7 @@ fn run_attribution(
 /// statement about what Batten did to the clone, not a verdict. Outside a
 /// repository this refuses and writes nothing — the retired body's exit 2.
 fn run_attribution_signing(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -26297,7 +26332,7 @@ fn run_attribution_signing(
 /// repository will not read — could-not-look, never a clean pass over a tag
 /// nobody judged.
 fn run_attribution_tagger(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     tag: &str,
     json: bool,
@@ -26317,7 +26352,7 @@ fn run_attribution_tagger(
 }
 
 fn run_attribution_check(
-    (cache, root, overrides): (&config::ParseCache, &Path, &Overrides),
+    (cache, root, overrides): (&crate::run_cache::ParseCache, &Path, &Overrides),
     json: bool,
     range: Option<&str>,
     message: Option<&str>,
@@ -26424,7 +26459,7 @@ fn run_attribution_check(
 }
 
 fn run_attribution_identity(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &Overrides,
@@ -26544,7 +26579,7 @@ struct Recency<'a> {
 /// Resolved HERE and not inside `adjudicate` for that function's standing
 /// reason: it is contractually pure, and this reads a file and two git refs.
 fn receipt_evidence(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     instant: std::time::SystemTime,
@@ -26596,7 +26631,7 @@ fn receipt_evidence(
 }
 
 fn receipt_facts(
-    (cache, policy): (&crate::config::ParseCache, &hook::Policy),
+    (cache, policy): (&crate::run_cache::ParseCache, &hook::Policy),
     envelope: &hook::Envelope,
     sourced: &[(&String, &crate::config_model::ReceiptKey)],
     store: Option<&receipt::SourcedStore>,
@@ -26741,12 +26776,13 @@ fn unsupported_event_note(
 /// narrowing is the fact's whole cost story rather than a detail of the
 /// dispatch. `CouldNotLook` is the unread arm and it allows.
 fn pinned_for(
+    cache: &crate::run_cache::ParseCache,
     env: &batten_ambient::host::HostEnv,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> facts::Look<std::collections::BTreeSet<String>> {
     if policy.reads_pinned(envelope) {
-        pinned::provided(env, hook_authority_root())
+        pinned::provided(env, batten_core::roots::judging(cache))
     } else {
         facts::Look::CouldNotLook
     }
@@ -26756,6 +26792,7 @@ fn pinned_for(
 /// narrowing and asked only before a call: a repository with no mediated
 /// module opens nothing, and a completed call has no push left to gate.
 fn red_head_for(
+    cache: &crate::run_cache::ParseCache,
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
@@ -26767,7 +26804,7 @@ fn red_head_for(
         && policy.reads_pinned(envelope)
         && hook::pushes_git(env, files, envelope)
     {
-        land::red_head_fact(env, files, hook_authority_root())
+        land::red_head_fact(env, files, batten_core::roots::judging(cache))
     } else {
         facts::Look::CouldNotLook
     }
@@ -26782,7 +26819,7 @@ fn red_head_for(
 /// THE ROOT, NOT THE PID: the module judges an absolute target by whether it
 /// lies under the lap's checkout, which a pid cannot tell it.
 fn land_live_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> Option<String> {
@@ -26792,7 +26829,12 @@ fn land_live_for(
         return None;
     }
     let ours = cache.env().var(land::LAP_PID);
-    land_live_in(cache, envelope, hook_authority_root(), ours.as_deref())
+    land_live_in(
+        cache,
+        envelope,
+        batten_core::roots::judging(cache),
+        ours.as_deref(),
+    )
 }
 
 /// The live-lap reading [`land_live_for`] makes, with what it reads from the
@@ -26803,7 +26845,7 @@ fn land_live_for(
 /// a call against a lap with no hook process (CLOUD-2904's trophy).
 #[must_use]
 pub fn land_live_at(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     judging: &Path,
     ours: Option<&str>,
@@ -26816,7 +26858,7 @@ pub fn land_live_at(
 }
 
 fn land_live_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     judging: &Path,
     ours: Option<&str>,
@@ -26893,7 +26935,7 @@ fn lap_held_for(envelope: &hook::Envelope, root: &str) -> Option<Vec<batten_fact
 /// [`hook::CommitStamp::NotJudged`] where no row reads it, the call commits
 /// nothing, or the checkout declares no `[attribution]`.
 fn commit_stamp_for(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> hook::CommitStamp {
@@ -26912,10 +26954,13 @@ fn commit_stamp_for(
     if sites.is_empty() {
         return hook::CommitStamp::NotJudged;
     }
-    let Some(attribution) = resolve::resolve(cache, hook_authority_root(), &Overrides::default())
-        .ok()
-        .and_then(|config| config.attribution.clone())
-    else {
+    let Some(attribution) = resolve::resolve(
+        cache,
+        batten_core::roots::judging(cache),
+        &Overrides::default(),
+    )
+    .ok()
+    .and_then(|config| config.attribution.clone()) else {
         return hook::CommitStamp::NotJudged;
     };
     hook::CommitStamp::Placed(
@@ -26947,7 +26992,7 @@ fn live_lap_outside_its_gate(holder: Option<String>, ours: Option<&str>) -> Opti
 /// another session left in the checkout never answers. `None` with no record,
 /// or no session id on the envelope.
 fn session_parent_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     rules: &hook::Policy,
     envelope: &hook::Envelope,
@@ -26956,7 +27001,7 @@ fn session_parent_for(
         return None;
     }
     let session = envelope.session.as_deref()?;
-    let git_dir = session_setup::git_dir_of(&cache.env(), hook_authority_root())?;
+    let git_dir = session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache))?;
     let record = session_setup::parent_record(&cache.env(), files, &git_dir, session)?;
     let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
     Some(batten_facts::json::json!({ "parent": parent }))
@@ -26975,7 +27020,7 @@ fn session_parent_for(
 /// NO MODULE, NO READ, and NO RECORD, NO WALK: the common call opens nothing,
 /// and once the task said `ok` no program is resolved at all.
 fn install_pending_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     rules: &hook::Policy,
     envelope: &hook::Envelope,
@@ -26984,11 +27029,12 @@ fn install_pending_for(
     if envelope.event != crate::config_model::Event::PreTool || !rules.reads_pinned(envelope) {
         return None;
     }
-    let git_dir = session_setup::git_dir_of(&cache.env(), hook_authority_root())?;
+    let git_dir = session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache))?;
     if !session_setup::started(&cache.env(), files, &git_dir) {
         return None;
     }
-    let dispatching = session_setup::is_dispatch_at(&envelope.command, hook_authority_root());
+    let dispatching =
+        session_setup::is_dispatch_at(&envelope.command, batten_core::roots::judging(cache));
     let setup = session_setup::state(&cache.env(), files, &git_dir);
     let state = setup.token();
     // NOTHING IS PENDING ONCE THE INSTALL PHASE ENDED `ok` (#1276): a handler or
@@ -27040,7 +27086,7 @@ fn install_pending_for(
 /// (`[receipt] state_repo_optional`), no module on the call, or
 /// [`session::STATE_REPO_ENV`] unset, and nothing is probed.
 fn state_repo_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
@@ -27053,7 +27099,7 @@ fn state_repo_for(
         return None;
     }
     let value = cache.env().var(session::STATE_REPO_ENV)?;
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let git_dir = session_setup::git_dir_of(&cache.env(), root)?;
     let origin = git::remotes(&cache.env(), root)
         .unwrap_or_default()
@@ -27134,7 +27180,7 @@ const SHELL_BUILTINS: &[&str] = &[
 
 /// Every vendored environment manager's data directory (CLOUD-2840), as its
 /// preset declares it: the variable where set, else the default under `$HOME`.
-fn install_roots(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
+fn install_roots(cache: &crate::run_cache::ParseCache) -> Vec<PathBuf> {
     let home = cache
         .env()
         .var("HOME")
@@ -27157,7 +27203,7 @@ fn install_roots(cache: &crate::config::ParseCache) -> Vec<PathBuf> {
 
 /// Where `program` resolves as a command word: itself where it names a path,
 /// else the first file of that name on `PATH`, or `None`.
-fn resolve_on_path(cache: &crate::config::ParseCache, program: &str) -> Option<PathBuf> {
+fn resolve_on_path(cache: &crate::run_cache::ParseCache, program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         let path = PathBuf::from(program);
         return path.is_file().then_some(path);
@@ -27222,7 +27268,6 @@ impl CallFacts {
             discards: &self.discards,
             unread_history: &self.unread_history,
             commit_subject: &self.commit_subject,
-            reach: hook_reach(),
             prospective: &self.prospective,
             spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
             budgeted: &self.budgeted,
@@ -27245,7 +27290,7 @@ impl CallFacts {
 }
 
 fn call_facts(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -27274,26 +27319,32 @@ fn call_facts(
         dispatch_revision: dispatch_revision_for(cache, envelope),
         dispatch_archive: dispatch_archive_for(cache, cache.files(), envelope),
         row_rulings: row_rulings_for(cache, cache.files(), envelope),
-        pinned: pinned_for(&cache.env(), policy, envelope),
-        red_head: red_head_for(&cache.env(), cache.files(), policy, envelope),
+        pinned: pinned_for(cache, &cache.env(), policy, envelope),
+        red_head: red_head_for(cache, &cache.env(), cache.files(), policy, envelope),
         commit_subject: commit_subject_for(files, policy, envelope),
         pathspec_status: pathspec_status_for(&cache.env(), policy, envelope),
         shell_introduced: hook::shell_introduced_for(
             cache.files(),
             policy,
             envelope,
-            hook_authority_root(),
+            batten_core::roots::judging(cache),
         ),
-        prospective: prospective_for(cache.files(), policy, envelope),
-        budgeted: budgeted_for(cache.files(), policy, envelope),
+        prospective: prospective_for(cache, cache.files(), policy, envelope),
+        budgeted: budgeted_for(cache, cache.files(), policy, envelope),
         ratcheted: ratcheted_for(
+            cache,
             &cache.env(),
             cache.stores(),
             cache.files(),
             policy,
             envelope,
         ),
-        frontmatter: frontmatter_facts(cache.files(), policy, envelope, hook_authority_root()),
+        frontmatter: frontmatter_facts(
+            cache.files(),
+            policy,
+            envelope,
+            batten_core::roots::judging(cache),
+        ),
         answers: policy::Answers::default(),
     }
 }
@@ -27416,7 +27467,7 @@ fn first_line(
 /// opens nothing. Could-not-look on anything unreadable — no context, no HEAD,
 /// an edit span not found — and it ALLOWS, for `discards`' reason.
 fn unread_history(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> facts::Look<Vec<String>> {
@@ -27425,7 +27476,7 @@ fn unread_history(
     {
         return facts::Look::CouldNotLook;
     }
-    let root = hook_session_home();
+    let root = batten_core::roots::session_home(cache);
     let (Some(context), Ok(git_dir)) = (
         envelope.context(),
         crate::git::store_git_dir(&cache.env(), root),
@@ -27460,7 +27511,7 @@ fn unread_history(
 /// subject. Every other mediated call — which is nearly all of them — opens
 /// nothing here.
 fn destructive_call_facts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> (facts::Look<Vec<String>>, Option<(String, String)>) {
@@ -27473,7 +27524,7 @@ fn destructive_call_facts(
     let discards = hook::destructive_reset_target(&cache.env(), files, envelope).map_or(
         facts::Look::CouldNotLook,
         |target| {
-            git::unpushed_in_range(&cache.env(), hook_authority_root(), &target)
+            git::unpushed_in_range(&cache.env(), batten_core::roots::judging(cache), &target)
                 .map_or(facts::Look::CouldNotLook, facts::Look::Is)
         },
     );
@@ -27488,7 +27539,7 @@ fn destructive_call_facts(
     let singleton = hook::tasks_started(&cache.env(), files, envelope)
         .into_iter()
         .find_map(|task| {
-            crate::git::store_git_dir(&cache.env(), hook_authority_root())
+            crate::git::store_git_dir(&cache.env(), batten_core::roots::judging(cache))
                 .ok()
                 .and_then(|git_dir| task::singleton_holder(&git_dir, &task))
                 .map(|holder| (task, holder))
@@ -27506,7 +27557,7 @@ fn hook_call_memos(harness: crate::config_model::Harness) -> (HookLoads, git::Op
 }
 
 fn run_hook(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     // What the call is read from: the entry's stdin, in the host's dialect; the
     // event its registration named on argv (`--event`, CLOUD-2700), if any; and
     // whether it asked to see its policy input (`--show-input`, CLOUD-2696).
@@ -27584,7 +27635,7 @@ fn run_hook(
 ///
 /// As [`run`] for the `adjudicate` verb, a deny included.
 pub fn adjudicate_payload(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     harness: crate::config_model::Harness,
     // The clock the verb reads, or `--instant`'s epoch second when a case pins it.
@@ -27604,7 +27655,7 @@ pub fn adjudicate_payload(
 ///
 /// As [`adjudicate_payload`].
 pub fn adjudicate_payload_promoted(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     harness: crate::config_model::Harness,
     instant: std::time::SystemTime,
     promoted: bool,
@@ -27718,7 +27769,7 @@ fn mcp_answers(
 /// effects run, re-arming an unlanded claim and recording an operator
 /// directive (CLOUD-2811), before anything touches config.
 fn boundary_prologue(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     mode: Mode,
@@ -27750,7 +27801,7 @@ fn boundary_prologue(
 /// value. Every receipt append a refusal depends on precedes it, and a refusal
 /// whose `refused` line could not be written is not issued.
 fn subagent_report_boundary(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -27836,7 +27887,7 @@ fn subagent_report_boundary(
 /// selected this command: the boundary looked and there is no key question.
 /// `key_facts` answers the other two.
 fn call_keys(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> hook::KeyFacts {
@@ -27852,7 +27903,7 @@ fn call_keys(
 /// exactly the Facts, config load, handlers, actions and `adjudicate` a
 /// harness hook gets. Nothing is rebuilt; there is no second dispatcher.
 fn dispatch_envelope(
-    (cache, overrides): (&config::ParseCache, &Overrides),
+    (cache, overrides): (&crate::run_cache::ParseCache, &Overrides),
     (loads, fixture): (&HookLoads, &crate::rest::Fixture),
     harness: crate::config_model::Harness,
     instant: std::time::SystemTime,
@@ -27867,6 +27918,11 @@ fn dispatch_envelope(
         ran,
         show_input,
     } = input;
+    // PLACED BEFORE ANY READER ASKS (CLOUD-2204, CLOUD-2672): from here on the
+    // run is this call's, and its roots come from the value in hand.
+    let (placed, reach) = place_call(cache, &envelope);
+    loads.reached(reach);
+    let cache = &cache.for_call(placed);
     settle_envelope(cache, loads, fixture, overrides, &mut envelope);
     // The capability table, consulted before anything keys on the event
     // (CLOUD-45). A host that does not declare this event fires nothing and
@@ -28104,6 +28160,7 @@ fn dispatch_envelope(
         receipts: &receipts,
         keys: &keys,
         sourced: &agent_sourced,
+        reach: loads.reach(),
         spill_bound: result_bound(cache, loads),
         manifest: manifest_for(cache, policy, &envelope),
         tasks: &tasks,
@@ -28243,7 +28300,7 @@ fn dispatch_envelope(
 /// the advisory channel, then the rendering. Split from [`dispatch_envelope`]
 /// to keep that function inside the line budget; the order is its own.
 fn answer_decision(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (harness, envelope, raw): (crate::config_model::Harness, &hook::Envelope, &str),
     decision: hook::Decision,
     (policy, facts): (&hook::Policy, &hook::Facts<'_>),
@@ -28320,7 +28377,7 @@ fn answer_decision(
 /// its output. ONLY `silent` arrives: a `retry` repair is a `Deny` carrying
 /// `call retry now`, because the call as made did not happen.
 fn push_repair_record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     decision: &hook::Decision,
     envelope: &hook::Envelope,
     advice: &mut Vec<advisory::Advice>,
@@ -28335,7 +28392,7 @@ fn push_repair_record(
         repair,
         context
             .as_deref()
-            .map(|context| (hook_session_home(), context)),
+            .map(|context| (batten_core::roots::session_home(cache), context)),
     ));
 }
 
@@ -28541,7 +28598,7 @@ fn grant_rewrite(
 /// carry. An ask is one document on stdout as a grant is, so advice left for
 /// the channel beside it would be a second document the host discards.
 fn preapproval_context(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: crate::config_model::Harness,
     decision: &hook::Decision,
     envelope: &hook::Envelope,
@@ -28629,7 +28686,7 @@ fn is_adjudicable(envelope: &hook::Envelope) -> bool {
 /// fallback `emit_channel` itself uses. With no grant, no document and exit 0:
 /// the prompt is the host's and the person's.
 fn answer_permission_event(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     advice: &[advisory::Advice],
@@ -28642,7 +28699,7 @@ fn answer_permission_event(
     if hook::permission_counted(envelope, granted) {
         doctor::record_permission_event(
             cache,
-            hook_session_home(),
+            batten_core::roots::session_home(cache),
             envelope.event.as_str(),
             &hook::permission_subject(&cache.env(), files, envelope),
         );
@@ -28760,7 +28817,7 @@ struct Payload {
 /// not an option — the stream is consumed — and re-serializing the envelope would
 /// hand a handler a document the host never sent.
 fn decode_payload(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     // The host's dialect, and the event the call's registration named on argv.
     (harness, named): (crate::config_model::Harness, Option<&str>),
     payload: Payload,
@@ -28878,7 +28935,10 @@ impl Drop for Spool {
 /// [`hook::Envelope::writes`] is already repository-relative at this boundary
 /// (`relativise_writes`), so the comparison is against the two file names this
 /// crate owns — never a consumer string, which would be non-negotiable rule 1.
-fn recoverable_without_rules(envelope: &hook::Envelope) -> bool {
+fn recoverable_without_rules(
+    cache: &crate::run_cache::ParseCache,
+    envelope: &hook::Envelope,
+) -> bool {
     // NO `command.is_empty()` GUARD, AND ITS ABSENCE IS THE DECISION. A `Bash`
     // envelope is `Operation::Execute` with no write, so it lands on `_ => false`
     // whether or not such a guard runs — and no envelope can carry a command
@@ -28906,7 +28966,7 @@ fn recoverable_without_rules(envelope: &hook::Envelope) -> bool {
         // the repository the hook judged by, where the bare verb cannot run.
         (hook::Operation::Execute, None) => engine::is_repair_at(
             envelope.command.trim(),
-            &git::canonical(hook_authority_root()),
+            &git::canonical(batten_core::roots::judging(cache)),
         ),
         // EVERY OTHER SHAPE REFUSES, `Execute`, `Mcp`, `Subagent` and `Other`
         // among them. An operation this build could not classify is
@@ -28940,11 +29000,11 @@ fn recoverable_without_rules(envelope: &hook::Envelope) -> bool {
 /// this build can honour. Refusing the whole call over that is the same collapse
 /// `run_hook`'s arm exists to stop, reached through a different function.
 fn hook_table(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
 ) -> Option<crate::config_model::HookConfig> {
-    let here = hook_authority_root();
+    let here = batten_core::roots::judging(cache);
     if !cache
         .files()
         .exists(&here.join(crate::config_model::CONFIG_FILE))
@@ -29011,10 +29071,10 @@ fn is_source_excerpt(line: &str) -> bool {
 /// are this crate's own constants, not a consumer's (non-negotiable rule 1), and
 /// rebuilding is named without a command because which command rebuilds is the
 /// consumer's.
-fn unadjudicable_remedy() -> Fix {
+fn unadjudicable_remedy(cache: &crate::run_cache::ParseCache) -> Fix {
     // ROOTED AT THE AUTHORITY JUDGED BY (CLOUD-2218), so the named command runs
     // from wherever the shell stands; the floor admits exactly these strings.
-    let root = git::canonical(hook_authority_root());
+    let root = git::canonical(batten_core::roots::judging(cache));
     Fix::Run(format!(
         "a `Read` still answers and an `Edit` or `Write` of `{}` or `{}` still lands — \
          repair the file with those; where the config is newer than this binary, \
@@ -29038,7 +29098,7 @@ type HookConfig = (hook::Policy, Option<crate::config_model::Prune>);
 /// envelope is adjudicable, which is exactly when a [`Handoff`] was built — the
 /// handoff is the load's input, and a non-adjudicable envelope loads nothing.
 fn config_for_dispatch(
-    (cache, loads): (&config::ParseCache, &HookLoads),
+    (cache, loads): (&crate::run_cache::ParseCache, &HookLoads),
     handoff: Option<Handoff<'_>>,
     overrides: &Overrides,
     harness: crate::config_model::Harness,
@@ -29071,7 +29131,7 @@ fn config_for_dispatch(
 /// declaration that could not be enforced cannot be half-enforced by its
 /// handlers either.
 fn hook_config_or_floor(
-    (cache, loads): (&config::ParseCache, &HookLoads),
+    (cache, loads): (&crate::run_cache::ParseCache, &HookLoads),
     overrides: &Overrides,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -29094,7 +29154,7 @@ fn hook_config_or_floor(
             if let Some(code) = hand_to_checkout_build(cache, handoff, out)? {
                 return Ok(Err(code));
             }
-            if recoverable_without_rules(envelope) {
+            if recoverable_without_rules(cache, envelope) {
                 // THE SAME EMPTY POLICY THE HATCH HANDS BACK, and for the
                 // same reason: there is no rule to apply, so there is
                 // nothing for a gate to do. `declaring_nothing` carries
@@ -29123,7 +29183,7 @@ fn nothing_to_judge(harness: crate::config_model::Harness) -> HookConfig {
 /// [`hook_config_or_floor`] for why a floored call consults no handler, and a
 /// floored call has no loaded config a next text could be judged against.
 fn handle_unless_floored(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (loads, floored): (&HookLoads, bool),
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -29156,7 +29216,7 @@ const CONFIG_WRITE_UNLOADABLE: &str = "config-write-unloadable";
 /// ref or another directory already, or the landed text could not be looked at.
 /// Could-not-look admits because the floor still recovers whatever lands.
 fn config_write_breaks(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     overrides: &Overrides,
     harness: crate::config_model::Harness,
@@ -29167,7 +29227,7 @@ fn config_write_breaks(
     {
         return None;
     }
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let crate::facts::Look::Is(landed) = hook::prospective_facts(cache.files(), root, envelope)
     else {
         return None;
@@ -29253,7 +29313,7 @@ struct Handoff<'a> {
     /// necessarily resolve the same file: the follow reads the working
     /// directory's worktree through [`engine::own_build`], which honours
     /// `CARGO_TARGET_DIR`, while the hand-off below reads
-    /// [`hook_authority_root`] through [`engine::checkout_build`], which does
+    /// [`batten_core::roots::judging`] through [`engine::checkout_build`], which does
     /// not — and a cwd that is a different checkout from the session authority
     /// is precisely the case CLOUD-2204 added the second hand-off for. A
     /// crashed follow into one engine therefore suppressed a hand-off to
@@ -29293,7 +29353,7 @@ impl<'a> Handoff<'a> {
 ///
 /// Only a write of the child's accepted answer to `out`.
 fn follow_to_pinned<'a>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     pinned: Option<&'a FollowTarget>,
     payload: &Payload,
     out: &mut dyn Write,
@@ -29369,7 +29429,7 @@ impl Follow<'_> {
 ///
 /// Only a write of the child's accepted answer to `out`.
 fn hand_off<'a>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     argv: &'a [String],
     raw: &str,
@@ -29433,7 +29493,7 @@ fn hand_off<'a>(
 ///
 /// [`ExitCode::decided`]: exit::ExitCode::decided
 fn hand_to_checkout_build(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     handoff: Handoff<'_>,
     out: &mut dyn Write,
 ) -> Result<Option<ExitCode>> {
@@ -29461,7 +29521,7 @@ fn hand_to_checkout_build(
     if handoff.raw.is_empty() {
         return Ok(None);
     }
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Ok(pin) = engine::declared_file(root.join(crate::config_model::CONFIG_FILE)) else {
         return Ok(None);
     };
@@ -29564,7 +29624,7 @@ fn already_ran(ran: Option<&Path>, build: &Path) -> bool {
 /// answers `engine-cannot-adjudicate` from the engine's own table with no config
 /// (CLOUD-2142).
 fn deny_unadjudicable(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     unreadable: &dyn std::fmt::Display,
@@ -29608,7 +29668,7 @@ fn deny_unadjudicable(
             "this build could not load the rules it is registered to enforce, so nothing judged \
              this call: {pointer}"
         ),
-        unadjudicable_remedy(),
+        unadjudicable_remedy(cache),
     );
     let rendering = Rendering {
         context: None,
@@ -29674,7 +29734,7 @@ fn deny_unadjudicable(
 /// [`crate::hook::Decision::Waived`]'s own argument for not suppressing an
 /// `Ask` either.
 fn settle_repair(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     decision: hook::Decision,
@@ -29692,7 +29752,7 @@ fn settle_repair(
     };
     match crate::repair::run(
         cache,
-        hook_authority_root(),
+        batten_core::roots::judging(cache),
         &fix,
         key.as_deref(),
         applicability,
@@ -29752,7 +29812,7 @@ fn settle_repair(
 /// unparseable record and an absent directory are all "no admission" inside
 /// [`admission::admitted`] — the fail-closed direction for a suppression.
 fn admit_mediated(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     decision: hook::Decision,
     out: &mut dyn Write,
 ) -> Result<hook::Decision> {
@@ -29768,7 +29828,7 @@ fn admit_mediated(
     // the rule's decision read where it names them, else the HEAD
     // ([`call_anchor`], CLOUD-2779), and `call:<head>` for a record spent
     // before that.
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     // NO RECORD, NO ADMISSION: `admitted` answers none for an empty store, so
     // the HEAD and the epoch it would be asked under are not resolved for it.
     // A shortcut with the same answer, so it carries no mutant: the cost gate
@@ -29879,7 +29939,7 @@ fn admit_mediated(
 /// `run_hook` stays one line under `rustfmt`: measured, the four-argument form
 /// wrapped to six lines and put `run_hook` back over `too_many_lines`.
 fn admitted(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     handled: Option<hook::Decision>,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -29901,7 +29961,7 @@ fn admitted(
 
 /// Where the stat-to-digest map the last pre-call snapshot read lives, beside
 /// the snapshots. No call id reaches it: every snapshot is `<id>.json`.
-fn protected_digest_cache(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+fn protected_digest_cache(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     crate::git::found_store_git_dir(&cache.env(), root).map(|dir| {
         dir.join("batten-facts")
             .join("protected-watch")
@@ -29911,7 +29971,7 @@ fn protected_digest_cache(cache: &crate::config::ParseCache, root: &Path) -> Opt
 
 /// Where a shell call's protected-path snapshot lives, keyed by its call id.
 fn protected_snapshot_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     call: &str,
 ) -> Option<PathBuf> {
@@ -29939,7 +29999,7 @@ fn protected_snapshot_path(
 /// failure to write is silent and costs only the comparison — the pre-call
 /// gate has already judged every path the command names.
 fn snapshot_protected(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -29959,7 +30019,7 @@ fn snapshot_protected(
     // measured at up to 7 ms. A file whose stat has not moved since the last
     // snapshot keeps its digest — the trust the stat fingerprint alone used to
     // carry for every file — so the steady state reads this one small file.
-    let digests = protected_digest_cache(cache, hook_authority_root());
+    let digests = protected_digest_cache(cache, batten_core::roots::judging(cache));
     let prior: Option<std::collections::BTreeMap<String, String>> = digests
         .as_deref()
         .and_then(|path| files.source_text(path).ok())
@@ -30013,7 +30073,7 @@ fn snapshot_protected(
 /// a path absent from both included (CLOUD-2923). Empty when `HEAD` cannot be
 /// read, which excuses nothing and prescribes `git restore` for every path.
 fn paths_at_head(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     paths: &[String],
@@ -30051,7 +30111,7 @@ fn paths_at_head(
 /// not history arriving. A snapshot without `head` and `at`, or a tree that
 /// cannot be read, answers empty, which excuses nothing.
 fn moved_in_by_history(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     snapshot: &batten_facts::json::Value,
     paths: &[String],
@@ -30089,7 +30149,7 @@ fn moved_in_by_history(
 /// tree holds the admitted write's own bytes, and the subject's content an
 /// admission binds is what it was issued against.
 fn write_admitted(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     head: Option<&str>,
     path: &str,
@@ -30129,7 +30189,7 @@ fn write_admitted(
 /// channel and names the override route, which is how a deliberate protected
 /// write is recorded rather than laundered through a script.
 fn protected_escape(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     out: &mut dyn Write,
@@ -30143,7 +30203,8 @@ fn protected_escape(
     let Some(call) = envelope.call_id.as_deref() else {
         return Ok(None);
     };
-    let Some(path) = protected_snapshot_path(cache, hook_authority_root(), call) else {
+    let Some(path) = protected_snapshot_path(cache, batten_core::roots::judging(cache), call)
+    else {
         return Ok(None);
     };
     let Ok(text) = cache.files().source_text(&path) else {
@@ -30223,7 +30284,7 @@ fn protected_escape(
 }
 
 fn pull_ripcord(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     decision: hook::Decision,
     out: &mut dyn Write,
@@ -30237,13 +30298,13 @@ fn pull_ripcord(
     // the `matches!` states that rather than leaning on it.
     let bootstrap = matches!(envelope.operation, hook::Operation::Write)
         && ripcord::creates_the_sentinel(envelope.writes.as_deref());
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     // NAMED AND POSITIVE, rather than a negated conjunction inline. The two arms
     // are the whole contract — arming is unconditional, a pull is floored — and a
     // reader checking that the ripcord is not a global allow should be able to see
     // the floor in the predicate rather than reconstruct it through a `!`.
-    let admits =
-        bootstrap || (ripcord::present(cache.files(), root) && recoverable_without_rules(envelope));
+    let admits = bootstrap
+        || (ripcord::present(cache.files(), root) && recoverable_without_rules(cache, envelope));
     if !admits {
         return Ok(decision);
     }
@@ -30269,7 +30330,7 @@ fn pull_ripcord(
 /// reported on the operator's stream instead, where a missing audit trail is
 /// news.
 fn record_ripcord(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     envelope: &hook::Envelope,
     err: &mut dyn Write,
@@ -30330,7 +30391,7 @@ fn record_ripcord(
 ///
 /// Returns the Stop refusal [`stop_nudges`] decided, if any (CLOUD-2441).
 fn fill_turn_advice(
-    (cache, overrides): (&config::ParseCache, &Overrides),
+    (cache, overrides): (&crate::run_cache::ParseCache, &Overrides),
     (loads, policy): (&HookLoads, &hook::Policy),
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
@@ -30385,7 +30446,7 @@ fn fill_turn_advice(
 /// firing again on the same call shape counts an occurrence rather than minting
 /// a second finding.
 fn record_findings(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     found: &[hook::Graded],
     envelope: &hook::Envelope,
     err: &mut dyn Write,
@@ -30399,7 +30460,7 @@ fn record_findings(
             "batten: `{rule}` fired and its finding could not be recorded: {why}"
         );
     };
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Some((dir, head)) = store::resolve(cache, cache.files(), root)
         .ok()
         .and_then(|opened| store::bound_dir(&opened))
@@ -30490,7 +30551,7 @@ fn push_finding(
 /// channel, which is what earns the epoch's legend.
 struct HookSighter<'a> {
     /// The run's parse cache, whose filesystem holds the sighting marks.
-    cache: &'a crate::config::ParseCache,
+    cache: &'a crate::run_cache::ParseCache,
     envelope: &'a hook::Envelope,
     reached: bool,
     sighted: bool,
@@ -30498,7 +30559,7 @@ struct HookSighter<'a> {
 
 impl<'a> HookSighter<'a> {
     fn new(
-        cache: &'a crate::config::ParseCache,
+        cache: &'a crate::run_cache::ParseCache,
         harness: crate::config_model::Harness,
         envelope: &'a hook::Envelope,
     ) -> HookSighter<'a> {
@@ -30516,9 +30577,12 @@ impl<'a> HookSighter<'a> {
 impl advisory::Sighter for HookSighter<'_> {
     fn peek(&self, refusal: &Refusal) -> refusal::Arm {
         match (self.reached, self.envelope.context()) {
-            (true, Some(context)) => {
-                sighting::peek(self.cache, hook_session_home(), &context, refusal)
-            }
+            (true, Some(context)) => sighting::peek(
+                self.cache,
+                batten_core::roots::session_home(self.cache),
+                &context,
+                refusal,
+            ),
             _ => refusal::Arm::Full,
         }
     }
@@ -30541,7 +30605,7 @@ impl advisory::Sighter for HookSighter<'_> {
 /// cut it (CLOUD-2175): the overflow is stored whole in the capture store and
 /// the closing line names its view, as every stored output is named (CLOUD-2284).
 fn closed_emission(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     emission: advisory::Emission,
     ceiling: Option<&crate::config_model::Channel>,
@@ -30552,17 +30616,19 @@ fn closed_emission(
     // NO CALL ROW (CLOUD-2397): an overflow is the hook's own words, read now or
     // not at all, so it is left row-less — kept through the eviction grace for
     // the read the closing line invites, and taken first after it.
-    let pointer = git::repo_root(hook_session_home()).ok().and_then(|root| {
-        let stored = capture::store(
-            cache,
-            files,
-            &root,
-            capture::Stream::Advisory,
-            emission.overflow.as_bytes(),
-        )
-        .ok()?;
-        capture::streams_pointer(cache, files, &root, &[stored])
-    });
+    let pointer = git::repo_root(batten_core::roots::session_home(cache))
+        .ok()
+        .and_then(|root| {
+            let stored = capture::store(
+                cache,
+                files,
+                &root,
+                capture::Stream::Advisory,
+                emission.overflow.as_bytes(),
+            )
+            .ok()?;
+            capture::streams_pointer(cache, files, &root, &[stored])
+        });
     format!(
         "{}\n\n{}",
         emission.text,
@@ -30574,12 +30640,17 @@ fn closed_emission(
 /// context meets in its epoch (CLOUD-2145); unchanged where there is no context
 /// to mark it in, which is the session-less payload every other store skips too.
 fn legend_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     text: String,
 ) -> String {
     match envelope.context() {
-        Some(context) => sighting::with_legend(cache, hook_session_home(), &context, &text),
+        Some(context) => sighting::with_legend(
+            cache,
+            batten_core::roots::session_home(cache),
+            &context,
+            &text,
+        ),
         None => text,
     }
 }
@@ -30644,7 +30715,7 @@ fn compose(
 /// output goes and the reader follows the pointer. Silent on every failure: a
 /// diagnostic that cannot be stored must not change the decision it describes.
 fn show_policy_input(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
@@ -30654,7 +30725,7 @@ fn show_policy_input(
     let Some(input) = hook::policy_input(envelope, facts) else {
         return;
     };
-    let Ok(root) = git::repo_root(hook_session_home()) else {
+    let Ok(root) = git::repo_root(batten_core::roots::session_home(cache)) else {
         return;
     };
     let Ok(bytes) = batten_facts::json::to_vec(&input) else {
@@ -30681,7 +30752,7 @@ fn show_policy_input(
 /// what keeps the rule in one place. A second `||` here would be a copy of that
 /// table that could disagree with it.
 fn collect_batch_advice(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     overrides: &Overrides,
@@ -30708,7 +30779,7 @@ fn collect_batch_advice(
     // `expire_wiring_record` used to give for the repair living elsewhere: in one
     // process, in this order, the record describing what this session LOADED is
     // dropped before a repair can write one describing what it FIXED.
-    expire_wiring_record(&cache.env(), cache.files(), envelope);
+    expire_wiring_record(cache, &cache.env(), cache.files(), envelope);
     expire_sightings(cache, envelope);
     expire_history_reads(cache, cache.files(), envelope);
     expire_session_reads(cache, cache.files(), envelope);
@@ -30736,14 +30807,16 @@ fn collect_batch_advice(
 /// session start is not a call being adjudicated, and a clone with no readable
 /// git directory is one where `claim check` reports the missing stamp itself.
 fn stamp_session(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
-    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), hook_session_home()) else {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&cache.env(), batten_core::roots::session_home(cache))
+    else {
         return;
     };
     // `RECEIPT_DIR` under the PER-WORKTREE directory, which is where
@@ -30795,7 +30868,7 @@ fn adoptable(tag: &str) -> bool {
 }
 
 fn adopt_engine_key(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     root: &Path,
     overrides: &Overrides,
@@ -30862,11 +30935,17 @@ fn adopt_engine_key(
 /// object; a record that outlives its session costs one extra red run of the
 /// consumer's gate, which names the remedy anyway.
 fn expire_wiring_record(
+    cache: &crate::run_cache::ParseCache,
     host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) {
-    expire_wiring_record_at(host_env, files, envelope, hook_session_home());
+    expire_wiring_record_at(
+        host_env,
+        files,
+        envelope,
+        batten_core::roots::session_home(cache),
+    );
 }
 
 /// [`expire_wiring_record`] over an injected session home (CLOUD-2904).
@@ -30892,7 +30971,7 @@ pub fn expire_wiring_record_at(
 /// and no single `additionalContext` carries the whole cycle's prose. **`resume`
 /// and `fork` keep**: the host replays the transcript, so what it delivered is
 /// still in the window. Other contexts in the clone are never touched.
-fn expire_sightings(cache: &crate::config::ParseCache, envelope: &hook::Envelope) {
+fn expire_sightings(cache: &crate::run_cache::ParseCache, envelope: &hook::Envelope) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
@@ -30902,7 +30981,7 @@ fn expire_sightings(cache: &crate::config::ParseCache, envelope: &hook::Envelope
     };
     match envelope.start_source.as_deref() {
         Some("resume" | "fork") => {}
-        _ => sighting::forget_sightings(cache, hook_session_home(), &context),
+        _ => sighting::forget_sightings(cache, batten_core::roots::session_home(cache), &context),
     }
 }
 
@@ -30914,7 +30993,7 @@ fn expire_sightings(cache: &crate::config::ParseCache, envelope: &hook::Envelope
 /// before changing the row. `resume` and `fork` carry the window over and keep
 /// the reads.
 fn expire_history_reads(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) {
@@ -30924,7 +31003,7 @@ fn expire_history_reads(
     }
     let (Some(context), Ok(git_dir)) = (
         envelope.context(),
-        crate::git::store_git_dir(&cache.env(), hook_session_home()),
+        crate::git::store_git_dir(&cache.env(), batten_core::roots::session_home(cache)),
     ) else {
         return;
     };
@@ -30959,7 +31038,7 @@ fn runs_engine(command: &str) -> bool {
 /// What the model reads of a post-tool result: the seen-finding collapse and
 /// the result bound (CLOUD-2223), emitted as ONE document.
 fn rewrite_post_tool(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -31044,7 +31123,7 @@ const PEER_MESSAGE_ORIGIN: &str = "mcp_send_message";
 /// leaf is a marker there, which reads no sender and so is `unverified`. The
 /// parent record is one file, read only when a peer message exists.
 fn annotate_peer_messages(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -31078,9 +31157,9 @@ fn annotate_peer_messages(
         return None;
     }
     let record = envelope.session.as_deref().and_then(|session| {
-        session_setup::git_dir_of(&cache.env(), hook_authority_root()).and_then(|git_dir| {
-            session_setup::parent_record(&cache.env(), files, &git_dir, session)
-        })
+        session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache)).and_then(
+            |git_dir| session_setup::parent_record(&cache.env(), files, &git_dir, session),
+        )
     });
     let parent = record
         .as_ref()
@@ -31108,7 +31187,7 @@ fn annotate_peer_messages(
 /// spilled leaf is put back for them, up to the cap, while [`rewrite_post_tool`]
 /// still points the model at it.
 fn post_tool(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     (harness, envelope, spilled, overrides): (
@@ -31149,7 +31228,7 @@ fn post_tool(
 /// streamed read never held. `None` with no repository to store into, which
 /// leaves the marker as `bound_result` leaves an over-bound leaf: unrewritten.
 fn point_at_spills(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -31170,7 +31249,7 @@ fn point_at_spills(
             _ => {}
         }
     }
-    let root = git::repo_root(hook_session_home()).ok()?;
+    let root = git::repo_root(batten_core::roots::session_home(cache)).ok()?;
     let mut stored = Vec::new();
     for spill in spilled {
         let leaf = capture::store_file(cache, files, &root, capture::Stream::Response, &spill.path)
@@ -31219,7 +31298,7 @@ fn point_at_spills(
 /// bytes alone prove it over (an `o200k` token is at most 128 bytes) is never
 /// read. At or under the default, nothing spilled can be within it.
 fn spills_within_bound(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
@@ -31303,7 +31382,7 @@ fn spills_within(
 /// spilled into a second view, and on PR #1276 a `Read` of a spilled leaf's
 /// `response-<digest>` file did the same. One route, one answer.
 fn reads_a_view(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> bool {
@@ -31322,7 +31401,7 @@ fn reads_a_view(
     if shows_a_capture(&envelope.command) {
         return true;
     }
-    let Ok(root) = git::repo_root(hook_session_home()) else {
+    let Ok(root) = git::repo_root(batten_core::roots::session_home(cache)) else {
         return false;
     };
     let words = envelope
@@ -31362,7 +31441,7 @@ fn shows_a_capture(command: &str) -> bool {
 /// host is measured to honour it ([`hook::encode_tool_output`]) and only when a
 /// line changed. A session-less payload marks nothing.
 fn collapse_seen_output(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
 ) -> Option<batten_facts::json::Value> {
     let context = envelope.context()?;
@@ -31372,7 +31451,7 @@ fn collapse_seen_output(
     if !runs_engine(&envelope.command) {
         return None;
     }
-    let root = hook_session_home();
+    let root = batten_core::roots::session_home(cache);
     let mut rewritten = envelope.result.clone();
     let mut changed = false;
     for stream in ["stdout", "stderr"] {
@@ -31407,7 +31486,7 @@ fn collapse_seen_output(
 /// CHEAP WHEN SMALL: the size is read before config, and only a result over the
 /// inline threshold pays for reading the declared bound.
 fn bound_result(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
@@ -31469,7 +31548,7 @@ fn bound_result(
     // No repository, no store: the bound needs somewhere to put the bytes it
     // takes out of the window, and minting a state root under the cwd is what
     // `capture_response` refuses for the same reason.
-    let root = git::repo_root(hook_session_home()).ok()?;
+    let root = git::repo_root(batten_core::roots::session_home(cache)).ok()?;
     let bytes = batten_facts::json::to_vec(result).ok()?;
     let stored = capture::store(cache, files, &root, capture::Stream::Response, &bytes).ok()?;
     record_stored(
@@ -31496,11 +31575,11 @@ fn bound_result(
 /// Clear the drain's `unchanged` watermark for this session's lineage, so the
 /// first drain of a new cycle lists in full (CLOUD-2075). Silent on every
 /// failure: a missed clear costs one `unchanged` marker, never a verdict.
-fn forget_drain_result(cache: &crate::config::ParseCache, envelope: &hook::Envelope) {
+fn forget_drain_result(cache: &crate::run_cache::ParseCache, envelope: &hook::Envelope) {
     let Some(session) = envelope.session.as_deref() else {
         return;
     };
-    let Ok(repo) = git::repo_root(hook_session_home()) else {
+    let Ok(repo) = git::repo_root(batten_core::roots::session_home(cache)) else {
         return;
     };
     let Ok(resolved) = store::resolve(cache, cache.files(), &repo) else {
@@ -31551,13 +31630,13 @@ fn mediated_payload(raw: &str, tool: &str, params: &batten_facts::json::Value) -
 /// install gate holds its calls until it does. Silent on failure, like every
 /// side effect at this boundary.
 fn prepare_session_setup(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     raw: &str,
     envelope: &hook::Envelope,
     advice: &mut Vec<advisory::Advice>,
 ) {
-    let here = hook_authority_root();
+    let here = batten_core::roots::judging(cache);
     if !files.exists(&here.join(crate::config_model::CONFIG_FILE)) {
         return;
     }
@@ -31588,7 +31667,7 @@ fn prepare_session_setup(
 /// (CLOUD-2840): a `PreToolUse` or a `UserPromptSubmit`, the two moments that
 /// reach the agent before it acts.
 fn surface_session_setup(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
     advice: &mut Vec<advisory::Advice>,
@@ -31599,7 +31678,8 @@ fn surface_session_setup(
     ) {
         return;
     }
-    let Some(git_dir) = session_setup::git_dir_of(&cache.env(), hook_authority_root()) else {
+    let Some(git_dir) = session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache))
+    else {
         return;
     };
     for finding in session_setup::surface(&cache.env(), files, &git_dir) {
@@ -31631,7 +31711,7 @@ fn session_refusal(finding: &session_setup::Finding) -> crate::refusal::Refusal 
 pub(crate) struct SessionSteps<'a> {
     /// The run's parse cache, so the health step's diagnosis reads the run's
     /// authority and never the process default (AU26).
-    pub(crate) cache: &'a config::ParseCache,
+    pub(crate) cache: &'a crate::run_cache::ParseCache,
     pub(crate) root: &'a Path,
     pub(crate) handlers: &'a [crate::config_model::Handler],
     pub(crate) fire: &'a mut dyn FnMut(&str),
@@ -31752,7 +31832,7 @@ impl session_setup::Steps for SessionSteps<'_> {
 /// engine's own travel the identical per-host channel — the point of the door
 /// being that a dispatched program cannot invent a second one.
 fn dispatch_handlers(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     envelope: &hook::Envelope,
     raw: &str,
@@ -31818,7 +31898,7 @@ fn dispatch_handlers(
     }
     let dispatched = handler::dispatch_writing(
         cache,
-        hook_authority_root(),
+        batten_core::roots::judging(cache),
         &hook_config.handlers,
         envelope.event,
         &routed,
@@ -31971,7 +32051,7 @@ fn agent_records(
 /// read, or a `base` git cannot resolve. None of them is "looked and found no
 /// key" — that answer belongs to the caller, which knows whether any row asked
 /// (CLOUD-787).
-fn key_facts(cache: &crate::config::ParseCache, root: &Path, base: &str) -> hook::KeyFacts {
+fn key_facts(cache: &crate::run_cache::ParseCache, root: &Path, base: &str) -> hook::KeyFacts {
     let inner = || -> Option<Vec<String>> {
         let repo = git::repo_root(root).ok()?;
         if git::is_shallow(&cache.env(), &repo).ok()? {
@@ -32009,7 +32089,7 @@ fn key_facts(cache: &crate::config::ParseCache, root: &Path, base: &str) -> hook
     reason = "CLOUD-906: the only consumer is unreachable until CLOUD-892 moves the Stop surface into Rego; the semantics are what is being kept"
 )]
 fn stop_facts(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<stop::StopFacts> {
@@ -32019,7 +32099,7 @@ fn stop_facts(
 /// [`stop_facts`] for the checkout at `here`, so a case reads a fixture's
 /// facts and never the host's (CLOUD-2789).
 fn stop_facts_at(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &Path,
     overrides: &Overrides,
 ) -> Result<stop::StopFacts> {
@@ -32057,7 +32137,7 @@ fn stop_facts_at(
 /// refuses an action on `pre-tool`, so this returns before touching config for
 /// the one event that runs on every mediated tool call.
 fn fire_actions(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     envelope: &hook::Envelope,
     overrides: &Overrides,
@@ -32145,7 +32225,7 @@ fn fire_actions(
 /// path is untouched — advice is the only document there, which is the behaviour
 /// CLOUD-1131 measured and shipped.
 fn emit_channel(
-    (cache, harness): (&crate::config::ParseCache, crate::config_model::Harness),
+    (cache, harness): (&crate::run_cache::ParseCache, crate::config_model::Harness),
     envelope: &hook::Envelope,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -32183,7 +32263,7 @@ fn emit_channel(
 /// trunk does not carry survives a remove, as does every branch when no trunk
 /// resolves: fail closed on a delete.
 fn worktree_answer(
-    (cache, harness): (&crate::config::ParseCache, crate::config_model::Harness),
+    (cache, harness): (&crate::run_cache::ParseCache, crate::config_model::Harness),
     envelope: &hook::Envelope,
     raw: &str,
     decision: &hook::Decision,
@@ -32243,7 +32323,7 @@ fn worktree_answer(
 /// [`worktree_answer`]'s create: the main checkout's root and common dir from
 /// the payload's `cwd`, then [`gitwrite::link_worktree`].
 fn create_worktree(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     cwd: &str,
     name: &str,
 ) -> Result<std::path::PathBuf> {
@@ -32255,7 +32335,7 @@ fn create_worktree(
 
 /// [`worktree_answer`]'s remove: [`gitwrite::unlink_worktree`], then the branch
 /// only when the declared trunk carries it.
-fn remove_worktree(cache: &crate::config::ParseCache, worktree_path: &str) -> Result<()> {
+fn remove_worktree(cache: &crate::run_cache::ParseCache, worktree_path: &str) -> Result<()> {
     let (common, branch) = gitwrite::unlink_worktree(Path::new(worktree_path))?;
     let Some(branch) = branch else {
         return Ok(());
@@ -32307,7 +32387,7 @@ fn emit_advisory(
 /// safe — a snapshot written for a notice nobody read costs one missed reminder,
 /// where a notice read but unrecorded costs an unbounded repeat of it.
 fn report_contract_drift(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     overrides: &Overrides,
     advice: &mut Vec<advisory::Advice>,
@@ -32328,7 +32408,7 @@ fn report_contract_drift(
     ) {
         return;
     }
-    let here = hook_authority_root();
+    let here = batten_core::roots::judging(cache);
     if !cache
         .files()
         .exists(&here.join(crate::config_model::CONFIG_FILE))
@@ -32439,7 +32519,7 @@ fn report_contract_drift(
 /// arbitrary: a task receipt is minted once per session and a transcript is the
 /// session's own record, so neither is a property of the call being judged.
 fn session_facts(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> (
@@ -32447,7 +32527,7 @@ fn session_facts(
     facts::Look<std::collections::BTreeMap<String, usize>>,
 ) {
     (
-        task_facts(&cache.env(), policy, envelope),
+        task_facts(cache, &cache.env(), policy, envelope),
         extracted_facts(
             &cache.env(),
             cache.stores(),
@@ -32463,10 +32543,10 @@ fn session_facts(
 ///
 /// BOUNDED BY CONSTRUCTION, which is what lets it run on the mediated path
 /// CLOUD-856 kept whole-document parses off: the paths are the rows' own list
-/// (no glob, no walk), and each file is read only up to [`FRONTMATTER_CAP`]
-/// bytes. A block not closed inside the cap answers `None`, as does a file
-/// that opens no fence, will not parse, or cannot be read: the body is never
-/// read, so it can never decide anything. No row naming any document is
+/// (no glob, no walk), and each file is read only as far as
+/// [`frontmatter::of`] reads. A block not closed inside the cap answers `None`,
+/// as does a file that opens no fence, will not parse, or cannot be read: the
+/// body is never read, so it can never decide anything. No row naming any document is
 /// could-not-look, the same as an undeclared extractor.
 fn frontmatter_facts(
     files: &dyn crate::fsio::files::Files,
@@ -32481,45 +32561,11 @@ fn frontmatter_facts(
     let blocks = named
         .into_iter()
         .map(|path| {
-            let block = frontmatter_through(files, &root.join(&path));
+            let block = frontmatter::at(files, &root.join(&path));
             (path, block)
         })
         .collect();
     facts::Look::Is(blocks)
-}
-
-/// How far into a named document [`frontmatter_facts`] reads for its block.
-const FRONTMATTER_CAP: u64 = 16 * 1024;
-
-/// `path`'s leading frontmatter block read through `files`, the run's
-/// filesystem, and parsed, read no further than [`FRONTMATTER_CAP`] bytes;
-/// `None` where there is no closed, parsing block inside that prefix.
-pub(crate) fn frontmatter_through(
-    files: &dyn fsio::files::Files,
-    path: &Path,
-) -> Option<batten_facts::json::Value> {
-    frontmatter_from(files.open(path).ok()?)
-}
-
-/// The leading frontmatter block of what `file` streams, read no further than
-/// [`FRONTMATTER_CAP`] bytes.
-pub(crate) fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts::json::Value> {
-    use std::io::Read as _;
-    let mut prefix = Vec::new();
-    file.take(FRONTMATTER_CAP).read_to_end(&mut prefix).ok()?;
-    // A cut inside a multi-byte character is past any block that closed
-    // before it, so the valid prefix is all a closed block can need.
-    let text = match std::str::from_utf8(&prefix) {
-        Ok(text) => text,
-        Err(error) => std::str::from_utf8(prefix.get(..error.valid_up_to())?).ok()?,
-    };
-    // THE FENCE MUST CLOSE INSIDE THE PREFIX: `split_frontmatter` answers
-    // `None` for an unclosed one, so a block cut by the cap never parses.
-    facts::split_frontmatter(text)?;
-    match facts::Format::Markdown.read(text) {
-        facts::Look::Is(node) => Some(node.to_json()),
-        facts::Look::IsNot | facts::Look::CouldNotLook => None,
-    }
 }
 
 /// Count what a declared extractor asks for in this session's transcript
@@ -32610,6 +32656,7 @@ fn extracted_facts(
 /// row that NAMED a manifest reads it, so a repository with mediated modules and
 /// no `[[rule.tasks]]` opens nothing.
 fn task_facts(
+    cache: &crate::run_cache::ParseCache,
     env: &batten_ambient::host::HostEnv,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -32617,17 +32664,24 @@ fn task_facts(
     if envelope.event == crate::config_model::Event::SessionStart {
         // Returned rather than discarded: the session that mints it may as well
         // have it, and a caller that ignores it is not paying for the read twice.
-        let tasks = taskset::refresh(env, hook_authority_root(), &policy.declared_tasks());
-        return (tasks, taskset::cached_bodies(env, hook_authority_root()));
+        let tasks = taskset::refresh(
+            env,
+            batten_core::roots::judging(cache),
+            &policy.declared_tasks(),
+        );
+        return (
+            tasks,
+            taskset::cached_bodies(env, batten_core::roots::judging(cache)),
+        );
     }
     if !policy.reads_tasks(envelope) {
         return (facts::Look::CouldNotLook, facts::Look::CouldNotLook);
     }
-    taskset::cached_with_bodies(env, hook_authority_root())
+    taskset::cached_with_bodies(env, batten_core::roots::judging(cache))
 }
 
 fn manifest_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> hook::ManifestFacts {
@@ -32681,6 +32735,7 @@ fn projected_write(
 /// (CLOUD-2692). A write no row's glob covers reads nothing; any git failure is
 /// could-not-look, which admits, because `check` judges the tree regardless.
 fn ratcheted_for(
+    cache: &crate::run_cache::ParseCache,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
@@ -32694,7 +32749,7 @@ fn ratcheted_for(
     if rows.is_empty() {
         return facts::Look::CouldNotLook;
     }
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Some((current, projected)) = projected_write(files, root, target, envelope) else {
         return facts::Look::CouldNotLook;
     };
@@ -32738,6 +32793,7 @@ fn ratcheted_for(
 }
 
 fn budgeted_for(
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -32749,7 +32805,7 @@ fn budgeted_for(
     if names.is_empty() {
         return facts::Look::CouldNotLook;
     }
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Some((current, projected)) = projected_write(files, root, target, envelope) else {
         return facts::Look::CouldNotLook;
     };
@@ -32802,12 +32858,13 @@ fn read_capped(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::R
 }
 
 fn prospective_for(
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> hook::ProspectiveFacts {
     if policy.reads_prospective(envelope) {
-        hook::prospective_facts(files, hook_authority_root(), envelope)
+        hook::prospective_facts(files, batten_core::roots::judging(cache), envelope)
     } else {
         facts::Look::CouldNotLook
     }
@@ -32894,7 +32951,7 @@ fn push_drained(advice: &mut Vec<advisory::Advice>, refusal: refusal::Refusal) {
 /// This session's wake state when the drain is due, or `None` when the wake
 /// coalesces (recorded here) or has given up.
 fn drain_woken(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     session: &str,
     config: &crate::config_model::DrainConfig,
@@ -32915,7 +32972,7 @@ fn drain_woken(
 }
 
 fn drain_advisories(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     overrides: &Overrides,
     mode: Mode,
@@ -32927,7 +32984,7 @@ fn drain_advisories(
     // and where the repository is — so in a linked worktree with no committed
     // authority of its own the drain returned early while the store it wanted was
     // bound perfectly well one directory up.
-    let here = hook_session_home();
+    let here = batten_core::roots::session_home(cache);
     let config = here.join(crate::config_model::CONFIG_FILE);
     if !cache.files().exists(&config) {
         return Ok(());
@@ -33135,7 +33192,7 @@ fn drain_advisories(
 /// reason work stops: the next attempt denies again with the same `Fix::Run`,
 /// which is the safe direction and one the agent can see.
 fn record_agent_fact(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -33185,7 +33242,7 @@ fn record_agent_fact(
 /// "stop looking". Inlined, the first `return` would have abandoned the rows after
 /// it — which is the same one-of-many defect the `find` it replaced had.
 fn record_one_agent_fact(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -33338,7 +33395,7 @@ fn owner_quote_facts(
 /// No age is asked: the digest comparison catches every edit to the body, and
 /// a state-only edit such as the promotion itself changes nothing judged.
 fn dispatch_row_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> facts::Look<batten_facts::json::Value> {
@@ -33350,7 +33407,7 @@ fn dispatch_row_for(
     else {
         return facts::Look::IsNot;
     };
-    let state = crate::git::store_git_dir(&cache.env(), hook_authority_root())
+    let state = crate::git::store_git_dir(&cache.env(), batten_core::roots::judging(cache))
         .map_or("unread", |git_dir| {
             dispatch_row_state(files, &git_dir.join("batten-receipts"), key)
         });
@@ -33366,7 +33423,7 @@ fn dispatch_row_for(
 /// holds no exit-0 row at that tip. A store that cannot be found is
 /// could-not-look, projected `null`, which the module refuses on.
 fn dispatch_archive_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> facts::Look<batten_facts::json::Value> {
@@ -33376,7 +33433,7 @@ fn dispatch_archive_for(
     {
         return facts::Look::IsNot;
     }
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return facts::Look::CouldNotLook;
     };
@@ -33403,14 +33460,15 @@ fn dispatch_archive_for(
 /// no writer, and an existing goal is never replaced. A failed write records
 /// nothing and the archive gate then refuses, which is the safe side.
 fn record_dispatch_goal(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) {
     if envelope.event != crate::config_model::Event::PostTool || envelope.result.is_null() {
         return;
     }
-    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), hook_authority_root()) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), batten_core::roots::judging(cache))
+    else {
         return;
     };
     let result = facts::payload_in(&envelope.result).unwrap_or_else(|| envelope.result.clone());
@@ -33433,7 +33491,7 @@ fn record_dispatch_goal(
 /// cannot be opened, or a walk that spent [`git::REVISION_WALK_BUDGET`], is
 /// could-not-look, projected `null`: unproven, which a module refuses on.
 fn dispatch_revision_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
 ) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
@@ -33450,7 +33508,7 @@ fn dispatch_revision_for(
     else {
         return facts::Look::IsNot;
     };
-    match git::revision_presence(&cache.env(), hook_authority_root(), revision) {
+    match git::revision_presence(&cache.env(), batten_core::roots::judging(cache), revision) {
         Ok(Some((known, pushed))) => {
             facts::Look::Is(batten_facts::json::json!({ "known": known, "pushed": pushed }))
         }
@@ -33468,7 +33526,7 @@ fn dispatch_revision_for(
 /// (`recorded` when there is no `description`), and `patch` whether the call
 /// carries one. Counts only, never a byte of the body.
 fn row_rulings_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) -> facts::Look<batten_facts::json::Value> {
@@ -33488,17 +33546,18 @@ fn row_rulings_for(
     if !receipt_safe_key(key) {
         return facts::Look::IsNot;
     }
-    let Some(recorded) = crate::git::store_git_dir(&cache.env(), hook_authority_root())
-        .ok()
-        .and_then(|git_dir| {
-            receipt_fields(
-                files,
-                &git_dir
-                    .join("batten-receipts")
-                    .join(format!("issue-read.{key}")),
-            )
-        })
-        .and_then(|fields| fields.get(6).cloned())
+    let Some(recorded) =
+        crate::git::store_git_dir(&cache.env(), batten_core::roots::judging(cache))
+            .ok()
+            .and_then(|git_dir| {
+                receipt_fields(
+                    files,
+                    &git_dir
+                        .join("batten-receipts")
+                        .join(format!("issue-read.{key}")),
+                )
+            })
+            .and_then(|fields| fields.get(6).cloned())
     else {
         return facts::Look::IsNot;
     };
@@ -33592,7 +33651,7 @@ fn dispatch_row_state(
 /// the authoritative record and the row count a derived view of it, so projecting
 /// first would permit a build where the count survived and the bytes did not.
 fn record_post_tool(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
@@ -33652,6 +33711,7 @@ fn record_post_tool(
     // records is the only thing `config lint` accepts as admitting a weakening,
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
     record_asked(
+        cache,
         &cache.clock(),
         &cache.env(),
         cache.files(),
@@ -33677,7 +33737,7 @@ fn record_post_tool(
 /// call mints nothing, and neither does one that named a row this config does
 /// not declare.
 fn record_history_reads(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) {
@@ -33695,7 +33755,7 @@ fn record_history_reads(
     {
         return;
     }
-    let root = hook_session_home();
+    let root = batten_core::roots::session_home(cache);
     let (Some(context), Ok(git_dir)) = (
         envelope.context(),
         crate::git::store_git_dir(&cache.env(), root),
@@ -33757,7 +33817,7 @@ fn record_history_reads(
 /// a draft is what survives a container reclaim. So every unreadable path,
 /// missing program and unresolvable branch yields `None`.
 fn stop_nudges(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     policy: &hook::Policy,
     overrides: &Overrides,
@@ -33795,7 +33855,7 @@ fn stop_nudges(
     // wake and `wake-refused` never written). Bounded by its own receipts —
     // once per state of the wake record — as CLOUD-3003 requires.
     if block.is_none() {
-        *block = turn_wake_block(cache, envelope, hook_session_home());
+        *block = turn_wake_block(cache, envelope, batten_core::roots::session_home(cache));
     }
     rungs
 }
@@ -33803,7 +33863,7 @@ fn stop_nudges(
 /// The ladder on a Stop that is not continued: everything [`stop_nudges`]
 /// says but the filed-row rung.
 fn ladder_rungs(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -33830,7 +33890,7 @@ fn ladder_rungs(
     // make `doctor session` answer could-not-look over a session it watched, which
     // is the distinction CLOUD-1372 spent a rule on. Only the SPEAKING half is
     // suppressed.
-    let root = &hook_session_home();
+    let root = &batten_core::roots::session_home(cache);
     // THE TRANSCRIPT SEAM, and it is a WRITE this routine owes rather than a rule
     // (CLOUD-990). `[transcript].path` names one fixed repo-relative path because
     // the key is the committed authority and is deliberately unlayerable — a
@@ -34000,7 +34060,7 @@ fn ladder_rungs(
 /// says nothing. A refusal holds the Stop only where the host honours one
 /// ([`refused_stop`]); elsewhere the same message is advice.
 fn filed_rows_rung(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -34014,7 +34074,7 @@ fn filed_rows_rung(
     {
         return;
     }
-    let root = &hook_session_home();
+    let root = &batten_core::roots::session_home(cache);
     let Ok(config) = resolve::resolve(cache, root, overrides) else {
         return;
     };
@@ -34159,7 +34219,11 @@ fn filed_rows_message(
 /// declared path, an unreadable source, an unwritable link. A transcript that
 /// cannot be pointed at resolves to `Capability::Absent` downstream, which is
 /// silence rather than a verdict.
-fn refresh_transcript_link(cache: &config::ParseCache, root: &Path, envelope: &hook::Envelope) {
+fn refresh_transcript_link(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    envelope: &hook::Envelope,
+) {
     let Some(source) = envelope.transcript.as_deref() else {
         return;
     };
@@ -34198,7 +34262,11 @@ fn refresh_transcript_link(cache: &config::ParseCache, root: &Path, envelope: &h
 /// only thing that opens it. Silent on every failure, like everything else at
 /// this boundary: a store that cannot be pointed at resolves to could-not-look
 /// downstream, which is an honest absence rather than a clean.
-fn refresh_tasks_link(cache: &config::ParseCache, root: &Path, envelope: &hook::Envelope) {
+fn refresh_tasks_link(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    envelope: &hook::Envelope,
+) {
     let Some(session) = envelope.session.as_deref() else {
         return;
     };
@@ -34325,7 +34393,7 @@ fn refresh_tasks_link(cache: &config::ParseCache, root: &Path, envelope: &hook::
 /// the failure is malformed JSONL that `read_shards` silently drops, plus lost
 /// dispositions where a settled finding reopens. The lock lives in the CHILD
 /// because the parent must not wait to find out whether it won.
-fn record_state(cache: &config::ParseCache, root: &Path, overrides: &Overrides) {
+fn record_state(cache: &crate::run_cache::ParseCache, root: &Path, overrides: &Overrides) {
     // THE TRANSCRIPT DETECTORS RUN HERE, IN THIS PROCESS, BEFORE THE RETURN.
     //
     // `completion` is one of them, and `unlanded_pointer` reads its finding a few
@@ -34446,7 +34514,7 @@ const fn drain_needed(uncommitted: Option<usize>) -> bool {
 /// `skipped` and `errored` are the engine's words for "did not look", and a
 /// question asked on the strength of a scan that never ran is the false green in
 /// nudge form. Only an observed, positive count is a finding.
-fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::Refusal> {
+fn unlanded_pointer(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<refusal::Refusal> {
     // No observed claim may still be a claim nobody could look at (CLOUD-2655).
     let Some(UnlandedClaim { branch, key, count }) = unlanded_claim(cache, root) else {
         return unlanded_unknown_pointer(cache, cache.files(), root);
@@ -34531,7 +34599,7 @@ fn unlanded_pointer(cache: &config::ParseCache, root: &Path) -> Option<refusal::
 /// Stop-path write: a marker that will not clear costs one pointer, never the
 /// prompt.
 fn rearm_unlanded(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -34573,7 +34641,7 @@ const CORRECTIONS: &str = "corrections";
 /// entry. Fail-silent like every hook-path write: a journal that will not take
 /// an entry must never cost the prompt.
 fn record_directive(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     capabilities: &hook::Capabilities,
@@ -34613,7 +34681,7 @@ fn record_directive(
 /// is still in the window, and `startup`/`clear` are a new session whose
 /// operator has not spoken yet.
 fn report_directives(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -34691,14 +34759,18 @@ fn report_directives(
 /// counted: the model saw the pointer, not the lines. A host whose response
 /// names no span counts only a read that asked for no range, as the whole
 /// file; one that asked for a range it does not report is not counted.
-fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &hook::Envelope) {
+fn note_session_read(
+    cache: &crate::run_cache::ParseCache,
+    loads: &HookLoads,
+    envelope: &hook::Envelope,
+) {
     let Some(asked) = envelope.reads.as_deref() else {
         return;
     };
     // THE SESSION'S HOME, on both sides: the post-call writes here, the fact
     // reads here, and `expire_session_reads` clears here, so no read of this
     // session is kept past a compaction in a store nothing clears.
-    let root = hook_session_home();
+    let root = batten_core::roots::session_home(cache);
     let (Some(context), Ok(git_dir)) = (
         envelope.context(),
         crate::git::store_git_dir(&cache.env(), root),
@@ -34716,7 +34788,7 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
     // so a read made with the host standing in a subdirectory joined a
     // repository-relative path onto that subdirectory, found no file, and
     // credited nothing.
-    let absolute = hook_authority_root().join(asked);
+    let absolute = batten_core::roots::judging(cache).join(asked);
     let files = cache.files();
     let Ok(digest) = files.open(&absolute).and_then(crate::digest::sha256_hex_of) else {
         return;
@@ -34755,7 +34827,7 @@ fn note_session_read(cache: &config::ParseCache, loads: &HookLoads, envelope: &h
 /// Credited only where every credited line of the view still equals the
 /// file's line now, so a view of an older text credits nothing.
 fn note_view_read(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     (git_dir, context): (&Path, &str),
@@ -34813,7 +34885,7 @@ fn note_view_read(
 /// startup, `/clear` and compaction (task #49). Resume and fork carry the
 /// context, so they carry the reads.
 fn expire_session_reads(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     envelope: &hook::Envelope,
 ) {
@@ -34823,7 +34895,7 @@ fn expire_session_reads(
     }
     let (Some(context), Ok(git_dir)) = (
         envelope.context(),
-        crate::git::store_git_dir(&cache.env(), hook_session_home()),
+        crate::git::store_git_dir(&cache.env(), batten_core::roots::session_home(cache)),
     ) else {
         return;
     };
@@ -34889,7 +34961,7 @@ const TURN_ANSWER_MISSING: &str = "turn answer missing";
 /// message reads the receipt and passes, so the refusal cannot loop
 /// (CLOUD-889). The pointer names the line, never what is on it.
 fn unanswered_operator_block(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     root: &Path,
@@ -34966,7 +35038,7 @@ const IDLE_REFUSED: &str = "idle-refused";
 /// far; a second Stop over the same turn passes, so a session with nothing
 /// startable can still end (CLOUD-889's loop).
 fn idle_under_lap_block(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     root: &Path,
@@ -35009,7 +35081,7 @@ fn idle_under_lap_block(
 /// (CLOUD-3104): off unless `[hook.stop]` turns it on, and off where the
 /// config cannot be read, as every raise-only flag is.
 fn stop_gate_on(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     pick: fn(&crate::config_model::StopGates) -> bool,
 ) -> bool {
@@ -35044,7 +35116,7 @@ fn lap_is_stale(lapped: Option<&str>, tip: Option<&str>) -> bool {
 /// One refusal per session, lap head and tip; a second Stop over the same
 /// pair passes (CLOUD-889).
 fn stale_lap_block(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
@@ -35096,7 +35168,7 @@ const UNPUSHED_REFUSED: &str = "unpushed-refused";
 /// Whether `head` holds work its pushed `tip` does not: both known, different,
 /// and `head` not already reachable from `tip`. Unknown is never unpushed.
 fn holds_unpushed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     head: Option<&str>,
     tip: Option<&str>,
@@ -35128,7 +35200,7 @@ fn holds_unpushed(
 /// One refusal per session and head; a second Stop over the same head passes
 /// (CLOUD-889).
 fn unpushed_block(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
@@ -35189,7 +35261,7 @@ const SESSION_ID_PATTERN: &str = "session-id";
 /// records; each is recorded before the refusal is issued, so a second Stop
 /// over the same id passes (CLOUD-889). An unwritable receipt refuses nothing.
 fn unread_session_block(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (stores, files, env): (
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
@@ -35224,7 +35296,7 @@ fn unread_session_block(
         .filter(|id| !read.contains(*id))
         .filter(|id| {
             !already_marked(
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 Some(&receipt),
                 &format!("{session} {id}"),
             )
@@ -35268,7 +35340,7 @@ const LAND_DISPATCHED: &str = "land-dispatched";
 /// name, so a consumer whose landing task is spelled otherwise earns no excuse
 /// and is only exposed for the build before its land takes the lock.
 fn note_land_dispatch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -35325,7 +35397,7 @@ const WAKE_REFUSED: &str = "wake-refused";
 /// Record a backgrounded `batten task wake` and its description, after the
 /// call (operator ruling, 8 Dec).
 fn note_turn_wake(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -35412,7 +35484,7 @@ fn wake_verdict(lines: &[&str]) -> WakeVerdict {
 /// A ready wake is marked used. One refusal per session and turn, so a
 /// second Stop passes.
 fn turn_wake_block(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
@@ -35471,7 +35543,7 @@ struct UnlandedClaim {
 }
 
 /// The observed `completion.unlanded` claim on this branch, or nothing.
-fn unlanded_claim(cache: &crate::config::ParseCache, root: &Path) -> Option<UnlandedClaim> {
+fn unlanded_claim(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<UnlandedClaim> {
     let branch = git::current_branch(&cache.env(), root).ok().flatten()?;
     let context = format!("refs/heads/{branch}");
     // THE REPO ROOT, NOT THE HOOK'S ANCHOR, and the two are not the same object.
@@ -35530,7 +35602,10 @@ fn unlanded_claim(cache: &crate::config::ParseCache, root: &Path) -> Option<Unla
 ///
 /// Called only from [`stop_nudges`], past every guard it applies: the event,
 /// `stop_active`, both bypasses and plan mode.
-fn unlanded_stop_block(cache: &config::ParseCache, root: &Path) -> Option<refusal::Refusal> {
+fn unlanded_stop_block(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+) -> Option<refusal::Refusal> {
     let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     let branch = git::current_branch(&cache.env(), root).ok().flatten()?;
     // The dispatch excuse is cleared whenever it is no longer about a land
@@ -35583,7 +35658,10 @@ const WATCHDOG_SPOKEN: &str = "watchdog-spoken";
 /// A blank `program_root` is no table: `task alive` answers could-not-look, and
 /// the reap and the watchdog fall back or abstain, rather than acting on a root
 /// that can corroborate nothing (`task::corroborates` reads one ALIVE).
-fn task_table(cache: &config::ParseCache, root: &Path) -> Result<Option<task::TaskTable>> {
+fn task_table(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+) -> Result<Option<task::TaskTable>> {
     resolve::resolve(cache, root, &Overrides::default()).map(|resolved| {
         resolved
             .task
@@ -35604,7 +35682,7 @@ struct LandMotion {
 /// Read [`LandMotion`] without consuming anything, so it is asked BEFORE the
 /// unlanded refusal spends the dispatch receipt to excuse its own Stop.
 fn land_under_way(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> LandMotion {
@@ -35651,7 +35729,7 @@ fn land_under_way(
 /// boot time or the receipt is written. Everything it cannot read says nothing,
 /// as every failure on this routine does.
 fn watchdog_stop(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     landing: LandMotion,
 ) -> (Option<refusal::Refusal>, Option<refusal::Refusal>) {
@@ -35748,7 +35826,7 @@ fn watchdog_stop(
 /// or is refused it (CLOUD-2370): it meant "started, not yet locked", and left
 /// behind it would excuse this land's own later crash at the Stop watchdog.
 fn forget_dispatch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     git_dir: &Path,
@@ -35811,7 +35889,7 @@ fn filed_records_digest(
 
 /// The rows this branch's own commits close, read as a delta (CLOUD-3141).
 fn closed_by_branch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
     branch: &str,
@@ -35950,7 +36028,7 @@ fn filed_scan(
 /// full text once per context per window now, and a pointer withheld is a
 /// pointer the reader needed, so both stores and their writes are gone.
 fn filed_here_rows(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     overrides: &Overrides,
     root: &Path,
 ) -> Option<(Vec<String>, Vec<String>)> {
@@ -35968,7 +36046,12 @@ fn filed_here_rows(
         .cloned()
         .collect();
     let bundles = policy::load(
-        (&cache.env(), cache.census(), stores, cache.files()),
+        (
+            &cache.env(),
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            stores,
+            cache.files(),
+        ),
         root,
         &policy_rows,
         policy::Vocabulary::from(&config),
@@ -35984,15 +36067,7 @@ fn filed_here_rows(
     if selected.is_empty() {
         return None;
     }
-    let vocabulary = policy::Vocabulary {
-        patterns: &config.patterns,
-        verdicts: &config.verdicts,
-        words: (!config.vocabulary.is_empty()).then_some(&config.vocabulary),
-        recorders: &config.recorders,
-        registers: &config.registers,
-        traversals: &config.traversals,
-        records: &config.records,
-    };
+    let vocabulary = policy::Vocabulary::from(&config);
     // `run_static_over` WITH AN INSTANT, because the four-argument wrapper hands
     // `now: None` to `minted_facts`, which reads it as epoch 0 — so every receipt
     // looks ancient, every `[[rule.minted]]` `max_age` bound refuses, and this
@@ -36087,7 +36162,7 @@ fn filed_here_rows(
 
 /// Whether the newest stored read of `key` says the row is closed.
 fn row_closed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     authority: &Path,
     key: &str,
@@ -36719,7 +36794,7 @@ const BOARD_RECORD: &str = "board-writes";
 /// the channel the dispatch door demotes it to on every such moment. A broken
 /// contract says nothing — this runs where silence is the failure mode.
 fn stop_handler_advice(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
     raw: &str,
@@ -36731,7 +36806,7 @@ fn stop_handler_advice(
     };
     let dispatched = handler::dispatch(
         cache,
-        hook_session_home(),
+        batten_core::roots::session_home(cache),
         &table.handlers,
         crate::config_model::Event::Stop,
         "",
@@ -36766,7 +36841,7 @@ fn stop_handler_advice(
 /// inventory row — so the tool match is load-bearing rather than an economy, and
 /// it is checked inside `append_all` before any program is reached.
 fn write_records(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
@@ -36793,13 +36868,13 @@ fn write_records(
 /// relativised against this session's authority (CLOUD-1133, CLOUD-2204), and
 /// the records owed by backgrounded calls that have since exited (CLOUD-2214).
 fn settle_envelope(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     envelope: &mut hook::Envelope,
 ) {
-    envelope.relativise_writes(seed_hook_authority(cache, envelope));
+    envelope.relativise_writes(batten_core::roots::judging(cache));
     resolve_backgrounded(cache, loads, fixture, overrides, envelope);
 }
 
@@ -36810,13 +36885,14 @@ fn settle_envelope(
 /// second. One `read_dir` of a directory that is nearly always absent is the
 /// whole cost when nothing is pending.
 fn resolve_backgrounded(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     envelope: &hook::Envelope,
 ) {
-    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), hook_authority_root()) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), batten_core::roots::judging(cache))
+    else {
         return;
     };
     let transcript = envelope.transcript.as_deref().map(Path::new);
@@ -36918,7 +36994,7 @@ fn rows_selected<'rows>(
 /// [`write_records`] over a tool, input and result, so a deferred call replays
 /// through the same rows a foreground one is recorded by.
 fn write_records_for(
-    (cache, loads): (&config::ParseCache, &HookLoads),
+    (cache, loads): (&crate::run_cache::ParseCache, &HookLoads),
     fixture: &crate::rest::Fixture,
     overrides: &Overrides,
     raw_tool: &str,
@@ -36971,7 +37047,7 @@ fn write_records_for(
     // because this is a second writer and would have repeated it): `batten hook`
     // is registered once and then mediates calls from wherever the agent happens
     // to be standing.
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
@@ -37076,7 +37152,7 @@ fn mediated_answer(result: &batten_facts::json::Value) -> batten_facts::json::Va
 /// Keep a backgrounded call for [`resolve_backgrounded`] when some row selects
 /// it; a call no row is about leaves nothing behind.
 fn defer_backgrounded(
-    (policy, cache): (&hook::Policy, &config::ParseCache),
+    (policy, cache): (&hook::Policy, &crate::run_cache::ParseCache),
     recorders: &[crate::config_model::RecorderDeclared],
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -37084,7 +37160,7 @@ fn defer_backgrounded(
     result: &batten_facts::json::Value,
     id: &str,
 ) {
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
@@ -37217,7 +37293,7 @@ fn recover_spilled(
 /// in the binary reaches it, and the name says who it is for.
 #[doc(hidden)]
 pub fn mint_receipts_for_test(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     declared: &[crate::config_model::MintDeclared],
     tool: &str,
     input: &batten_facts::json::Value,
@@ -37233,7 +37309,7 @@ pub fn mint_receipts_for_test(
 /// same economy `receipt::verdicts` states one channel over: a caller must not
 /// pay a git invocation for a question it never asks.
 fn mint_suffix(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     mint: &crate::config_model::MintDeclared,
     input: &batten_facts::json::Value,
     result: &batten_facts::json::Value,
@@ -37310,7 +37386,7 @@ fn mint_suffix(
 /// for the harness envelope. Every failure is silent, as the mint boundary has
 /// always been: the gate that reads the receipt simply denies again.
 fn mint_receipts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     declared: &[crate::config_model::MintDeclared],
     tool: &str,
     input: &batten_facts::json::Value,
@@ -37471,6 +37547,7 @@ fn clear_minted(files: &dyn crate::fsio::files::Files, path: &Path) -> std::io::
 /// the input, which the agent wrote. Silent on every failure, as every recorder
 /// on this boundary is: the admission that reads the ledger refuses again.
 fn record_asked(
+    cache: &crate::run_cache::ParseCache,
     clock: &batten_ambient::clock::Clock,
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
@@ -37487,7 +37564,7 @@ fn record_asked(
         harness,
         &envelope.raw_tool,
         &envelope.result,
-        hook_authority_root(),
+        batten_core::roots::judging(cache),
         now,
     );
 }
@@ -37530,7 +37607,7 @@ pub fn record_asked_for_test(
 ) -> usize {
     record_asked_at(
         &batten_ambient::host::HostEnv::default(),
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         harness,
         raw_tool,
         result,
@@ -37540,7 +37617,7 @@ pub fn record_asked_for_test(
 }
 
 fn record_mints(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
     envelope: &hook::Envelope,
@@ -37604,7 +37681,7 @@ fn record_mints(
 /// Every mint a call owes, under `policy`: the one path into `mint_receipts`,
 /// for a foreground call and a replayed background one alike (CLOUD-2677).
 fn mint_with_policy(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -37629,7 +37706,7 @@ fn mint_with_policy(
     // registered once and then mediates calls from wherever the agent happens to
     // be standing. `capture_response` states the same rule one function over and
     // is why the capture store kept working while this wrote nothing.
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     // `write_records`' economy and its three-valued read: a consumer whose
     // `[[pattern]]` table cannot build a grammar has no verdict, so an
     // `{authority:…}` piece records `-` rather than a template failing whole.
@@ -37668,7 +37745,7 @@ fn mint_reads_grammar(declared: &[crate::config_model::MintDeclared], raw_tool: 
 /// Keep a backgrounded call for [`replay_mints`] when some declared mint
 /// selects it; nothing is minted at launch either way (CLOUD-2677).
 fn defer_mints(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -37677,7 +37754,7 @@ fn defer_mints(
     if !mint_owed(policy.declared_mints(), raw_tool, input) {
         return;
     }
-    let root = hook_authority_root();
+    let root = batten_core::roots::judging(cache);
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
@@ -37705,7 +37782,7 @@ fn mint_owed(
 /// The one constructor of a deferred call, so a recorder's deferral and a
 /// mint's write the same entry, HEAD included (CLOUD-2677).
 fn pending_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     raw_tool: &str,
     input: &batten_facts::json::Value,
@@ -37722,13 +37799,14 @@ fn pending_for(
 /// commit it launched on: a moved HEAD means the task checked other bytes, and
 /// the gate asks again (CLOUD-2677).
 fn replay_mints(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
     pending: &background::Pending,
     raw: &batten_facts::json::Value,
 ) {
-    let Ok(Some(head)) = git::resolve_ref(&cache.env(), hook_authority_root(), "HEAD") else {
+    let Ok(Some(head)) = git::resolve_ref(&cache.env(), batten_core::roots::judging(cache), "HEAD")
+    else {
         return;
     };
     if pending.head.as_deref() != Some(head.as_str()) {
@@ -37757,7 +37835,7 @@ fn replay_mints(
 /// for. Here it is called on the mediated path, where the non-negotiable is that
 /// no Batten failure can block a tool call.
 ///
-/// **No repo root, no capture.** [`hook_authority_root`] falls back to the cwd,
+/// **No repo root, no capture.** [`batten_core::roots::judging`] falls back to the cwd,
 /// so capturing unconditionally would scatter state roots across the filesystem
 /// on every post-tool call made anywhere — something nothing in this binary did
 /// before. A call from outside a repository records the reason and stores
@@ -37769,7 +37847,7 @@ fn replay_mints(
 /// what tells the first two apart — one carries a digest, the other a reason id,
 /// and they differ in which keys exist rather than in a count.
 fn capture_response(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
@@ -37783,10 +37861,10 @@ fn capture_response(
     // to wherever the agent happens to be standing would mint a state root there
     // on every post-tool call. The anchor rather than `.` for the second half of
     // the same reason (CLOUD-824): every other repository read in `run_hook`
-    // resolves through `hook_authority_root`, and a capture written under one
+    // resolves through `roots::judging`, and a capture written under one
     // root while its budget is read from another is two authorities for one
     // call.
-    let Ok(root) = git::repo_root(hook_session_home()) else {
+    let Ok(root) = git::repo_root(batten_core::roots::session_home(cache)) else {
         note(capture::STATE_ROOT_UNRESOLVED);
         return;
     };
@@ -37906,7 +37984,7 @@ fn stored_row(
 /// [`capture::Fidelity::Prefix`], and [`capture::find`], which selects only
 /// complete rows, never answers a lookup with one.
 fn record_stored(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -37941,13 +38019,13 @@ fn record_stored(
 /// cwd would mint a state root wherever the agent happens to be standing.
 fn record_absent_response(
     files: &dyn crate::fsio::files::Files,
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
     advice: &mut Vec<advisory::Advice>,
 ) {
-    let Ok(root) = git::repo_root(hook_session_home()) else {
+    let Ok(root) = git::repo_root(batten_core::roots::session_home(cache)) else {
         return;
     };
     record_absence(
@@ -37971,7 +38049,7 @@ fn record_absent_response(
 
 /// Record that a capture did not happen, so "no record" cannot mean "no calls".
 fn record_absence(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     envelope: &hook::Envelope,
@@ -38027,13 +38105,13 @@ fn push_capture_notice(advice: &mut Vec<advisory::Advice>, reason: &str) {
 /// <free_before_mb> <free_after_mb>` to stderr, band declared or not: the trace
 /// is what sizes the band.
 fn collect_before_admitting(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
     pruning: Option<&crate::config_model::Prune>,
     advice: &mut Vec<advisory::Advice>,
     err: &mut dyn Write,
 ) {
-    let authority = hook_authority_root();
+    let authority = batten_core::roots::judging(cache);
     let Ok(repo) = git::repo_root(authority) else {
         return;
     };
@@ -38121,13 +38199,13 @@ fn collect_before_admitting(
 /// that was a third of the call (2026-11-15). The answer is kept in the call's
 /// [`HookLoads`] scope, so it dies with the call like every other memo there.
 fn capture_budget(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
 ) -> Option<crate::config_model::CaptureConfig> {
     if let CaptureRead::Read(kept) = HookLoads::capture(loads) {
         return kept;
     }
-    let answer = capture_budget_at(cache, hook_session_home());
+    let answer = capture_budget_at(cache, batten_core::roots::session_home(cache));
     loads.keep_capture(answer.clone());
     loads
         .capture_parses
@@ -38138,7 +38216,7 @@ fn capture_budget(
 /// The `[capture]` table the authority at `root` declares, read as
 /// [`capture_budget`] reads the home's.
 fn capture_budget_at(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Option<crate::config_model::CaptureConfig> {
     // THROUGH `config::load`, so a warm call decodes the validated parse the
@@ -38163,10 +38241,10 @@ fn capture_budget_at(
 /// rewritten: one result, two answers, decided by where the session began.
 /// Taking the minimum makes the rewrite uniform, and a visit can only tighten
 /// it, never widen it (house-style §8's raise-only direction, for the window).
-fn result_bound(cache: &config::ParseCache, loads: &HookLoads) -> u64 {
-    let home = hook_session_home();
+fn result_bound(cache: &crate::run_cache::ParseCache, loads: &HookLoads) -> u64 {
+    let home = batten_core::roots::session_home(cache);
     let at_home = capture::result_max_tokens(capture_budget(cache, loads).as_ref());
-    let judging = hook_authority_root();
+    let judging = batten_core::roots::judging(cache);
     if git::canonical(judging) == git::canonical(home) {
         return at_home;
     }
@@ -38175,135 +38253,8 @@ fn result_bound(cache: &config::ParseCache, loads: &HookLoads) -> u64 {
     ))
 }
 
-/// The directory `batten hook` reads its authority from (CLOUD-824).
-///
-/// **Never the session's cwd on its own.** `load_policy` reads `./batten.toml`
-/// with no upward walk, so whichever directory this answers *is* which authority
-/// governs a mediated call — and a hook fires wherever the agent happens to be
-/// standing. Until this existed the answer came from a `cd` in a shell launcher
-/// (`.claude/hooks/batten-hook.sh`, deleted by CLOUD-824): a second repo-root
-/// resolver outside the single-implementation gate CLOUD-34 built, and one that
-/// asked the *wrong git question*. It took the WORKTREE's toplevel where
-/// [`git::repo_root`] answers with the repository's shared root, which in a
-/// linked worktree is the **main** checkout. [`git`]'s module doc names both
-/// spellings and is the one module allowed to; what matters here is that they
-/// differ — measured on a constructed pair, two different directories. So from a
-/// linked worktree whose checkout carries no `batten.toml` the launcher landed on
-/// `Policy::declaring_nothing` and every mediated call was allowed, silently.
-/// That is verbatim the state the launcher's own comment called the `cd` "the
-/// whole defence" against.
-///
-/// **[`anchor`], not a bare [`git::repo_root`], and that is the correction the
-/// suite forced.** The first attempt here answered `repo_root` unconditionally,
-/// on the reading that CLOUD-34's "stable across worktrees" makes the shared root
-/// the only honest answer. Ten hook cases went red and were right to: a directory
-/// that carries its own `batten.toml` and happens to sit inside another
-/// repository — every fixture under `target/tmp`, and a nested project in real
-/// life — had its authority ignored in favour of the outer repository's. What
-/// CLOUD-34's invariant governs is per-repository **state**, which lives under
-/// the shared dir and is untouched by this. So the rule is the one the crate
-/// already has: an authority in this directory answers for it, and otherwise the
-/// repository does. Reusing it is also the point — `check` and `hook` disagreeing
-/// about which directory is "here" would be a second authority on the question
-/// this row exists to give one answer to.
-///
-/// The §2 fixture still decides correctly under it, which is what makes the reuse
-/// legitimate rather than convenient: a linked worktree with no `batten.toml`
-/// falls through to the repository's, and so does a subdirectory like
-/// `crates/batten` — the case the launcher's `cd` was actually written for.
-///
-/// **Resolved once per process, and lazily.** Once, because three callers asking
-/// the same question would spend three lookups on the hottest path in the binary.
-/// Lazily, because a pass-through — a read tool, no command, no writes — reaches
-/// no config reader at all, and CLOUD-777's acceptance is that such a call costs
-/// no more than the published `noop` figure. [`anchor`] also stats before it
-/// spawns, so the ordinary case (a session standing at the root) asks git
-/// nothing.
-///
-/// **A directory this cannot resolve is the cwd, not an error.** `batten hook` is
-/// registered once and then mediates every call in whatever directory the agent
-/// is in, most of them outside any repository; refusing there would make Batten
-/// the reason ordinary work stops (CLOUD-70) — the same fail-open posture the
-/// launcher had at this exact point (`|| exit 0`), and [`anchor`]'s own fallback.
-fn hook_authority_root() -> &'static Path {
-    // UNPINNED, THE ANCHOR OF THE DIRECTORY ASKING, NEVER THE FIRST ONE'S
-    // (#1276): a library caller running verbs in two repositories in one
-    // process judged the second against the first's root. One anchor per
-    // working directory, kept for the process.
-    type Anchors = Vec<(PathBuf, &'static Path)>;
-    static ANCHORS: std::sync::Mutex<Anchors> = std::sync::Mutex::new(Vec::new());
-    if let Some(pinned) = seeded().root {
-        return pinned;
-    }
-    let here = std::env::current_dir().unwrap_or_default();
-    let Ok(mut anchors) = ANCHORS.lock() else {
-        return Box::leak(anchor(Path::new(".")).into_boxed_path());
-    };
-    if let Some((_, held)) = anchors.iter().find(|(dir, _)| *dir == here) {
-        return held;
-    }
-    let held: &'static Path = Box::leak(anchor(Path::new(".")).into_boxed_path());
-    anchors.push((here, held));
-    held
-}
-
-/// What [`seed_hook_authority`] placed for the CURRENT call: its judging root,
-/// its session's home and its reach.
-///
-/// RESEEDED BY EVERY CALL, never set once (CLOUD-2904): a set-once cell kept the
-/// first call's roots for the life of the process, so with verbs run in process
-/// a second repository's hook was judged by the first one's authority and home.
-/// Production runs one call per process, so this changes nothing there. Still
-/// process state: the per-call value passed down from the call is owed to task
-/// 58 with the fact DAG.
-#[derive(Clone, Copy, Default)]
-struct Seeded {
-    root: Option<&'static Path>,
-    home: Option<&'static Path>,
-    reach: Option<&'static hook::Reach>,
-}
-
-static SEEDED: std::sync::Mutex<Seeded> = std::sync::Mutex::new(Seeded {
-    root: None,
-    home: None,
-    reach: None,
-});
-
-fn seeded() -> Seeded {
-    SEEDED
-        .lock()
-        .map_or_else(|_| Seeded::default(), |held| *held)
-}
-
-/// One `'static` copy per distinct path, so a reseed never leaks per call.
-fn interned(path: PathBuf) -> &'static Path {
-    static HELD: std::sync::Mutex<Vec<&'static Path>> = std::sync::Mutex::new(Vec::new());
-    let Ok(mut held) = HELD.lock() else {
-        return Box::leak(path.into_boxed_path());
-    };
-    if let Some(found) = held.iter().find(|found| **found == path) {
-        return found;
-    }
-    let leaked: &'static Path = Box::leak(path.into_boxed_path());
-    held.push(leaked);
-    leaked
-}
-
-// CLOUD-2672's ledger split, at the legend read in `render`.
-/// The session's home (CLOUD-2672): the root its ledger lives under, which a
-/// visit to another repository never moves. Falls back to the judging root where
-/// the call resolved no home, so a reader is never left without a store.
-fn hook_session_home() -> &'static Path {
-    seeded().home.unwrap_or_else(hook_authority_root)
-}
-
-/// Where this call stands and what it reaches, as [`seed_hook_authority`]
-/// placed it (CLOUD-2672).
-fn hook_reach() -> &'static hook::Reach {
-    seeded().reach.unwrap_or(&hook::NO_REACH)
-}
-
-/// Pin the call's two roots before any reader asks (CLOUD-2204, CLOUD-2672).
+/// Place a call before any reader asks: its two roots, and where it stands and
+/// what it reaches (CLOUD-2204, CLOUD-2672).
 ///
 /// **The judging root is the call's target.** A call is judged by the first of
 /// its targets (`hook::call_targets`) that places in a repository holding an
@@ -38319,10 +38270,10 @@ fn hook_reach() -> &'static hook::Reach {
 ///
 /// A recorded fact, never a search, so no directory is walked (house-style §8).
 /// A session that never stood in a Batten repository stays fail-open (CLOUD-70).
-fn seed_hook_authority(
-    cache: &crate::config::ParseCache,
+fn place_call(
+    cache: &crate::run_cache::ParseCache,
     envelope: &hook::Envelope,
-) -> &'static Path {
+) -> (crate::run_cache::Placed, hook::Reach) {
     let start = envelope
         .cwd
         .clone()
@@ -38343,31 +38294,18 @@ fn seed_hook_authority(
         // session standing at its root keeps the relative `.` every pointer is
         // rendered against.
         let here = anchor(Path::new("."));
-        interned(if git::canonical(&here) == root {
+        if git::canonical(&here) == root {
             here
         } else {
             root
-        })
+        }
     });
-    let reach: &'static hook::Reach = Box::leak(Box::new(reach_of(
-        cache,
-        &start,
-        placed.as_deref(),
-        home.as_deref(),
-    )));
-    let seed = Seeded {
-        root,
-        home: home.map(interned),
-        reach: Some(reach),
-    };
-    if let Ok(mut held) = SEEDED.lock() {
-        *held = seed;
-    }
-    hook_authority_root()
+    let reach = reach_of(cache, &start, placed.as_deref(), home.as_deref());
+    (crate::run_cache::Placed { root, home }, reach)
 }
 
 /// The root a directory places in, where that root carries the authority.
-fn authority_placed(cache: &crate::config::ParseCache, dir: &Path) -> Option<PathBuf> {
+fn authority_placed(cache: &crate::run_cache::ParseCache, dir: &Path) -> Option<PathBuf> {
     match git::placement(&cache.env(), dir, crate::config_model::CONFIG_FILE) {
         git::Placement::Root(root) if root.join(crate::config_model::CONFIG_FILE).is_file() => {
             Some(root)
@@ -38379,7 +38317,7 @@ fn authority_placed(cache: &crate::config::ParseCache, dir: &Path) -> Option<Pat
 /// The session's home: recorded by the first call whose start directory places
 /// an authority, and moved only within the same repository or off a ghost.
 fn session_home(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     session: Option<&str>,
     start_root: Option<&Path>,
@@ -38403,7 +38341,7 @@ fn session_home(
 }
 
 /// Whether `home` and `root` are checkouts of one repository: one common dir.
-fn same_repository(cache: &crate::config::ParseCache, home: Option<&Path>, root: &Path) -> bool {
+fn same_repository(cache: &crate::run_cache::ParseCache, home: Option<&Path>, root: &Path) -> bool {
     home.is_some_and(|home| {
         matches!(
             (git::common_dir(&cache.env(), home), git::common_dir(&cache.env(), root)),
@@ -38414,7 +38352,7 @@ fn same_repository(cache: &crate::config::ParseCache, home: Option<&Path>, root:
 
 /// Each target's root, in target order, or `None` where one cannot be placed.
 /// A target in no repository has no root and is skipped.
-fn placed_roots(cache: &crate::config::ParseCache, targets: &[PathBuf]) -> Option<Vec<PathBuf>> {
+fn placed_roots(cache: &crate::run_cache::ParseCache, targets: &[PathBuf]) -> Option<Vec<PathBuf>> {
     let mut roots = Vec::new();
     for target in targets {
         match git::placement(&cache.env(), target, crate::config_model::CONFIG_FILE) {
@@ -38438,7 +38376,7 @@ fn target_root(placed: Option<&[PathBuf]>) -> Option<PathBuf> {
 /// read only for a call that leaves the home or cannot be placed, so a call at
 /// home costs no second load.
 fn reach_of(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     start: &Path,
     placed: Option<&[PathBuf]>,
     home: Option<&Path>,
@@ -38480,11 +38418,12 @@ fn reach_of(
 /// so every `PostToolUse` built the whole policy a second time — 19 modules
 /// and all — to read tables it already held.
 fn load_policy_tables(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
 ) -> Result<SharedPolicy> {
-    if let Some(held) = HookLoads::recall_any(loads, hook_authority_root(), overrides) {
+    if let Some(held) = HookLoads::recall_any(loads, batten_core::roots::judging(cache), overrides)
+    {
         return Ok(SharedPolicy(held));
     }
     // UNDER THE CALL'S OWN HARNESS where the scope knows it: the post-tool
@@ -38511,12 +38450,12 @@ impl std::ops::Deref for SharedPolicy {
 /// beyond the load it already pays (CLOUD-2197). Shared behind an `Rc` with the
 /// call's other readers, never cloned per reader.
 fn load_hook_config(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     overrides: &Overrides,
     harness: crate::config_model::Harness,
 ) -> Result<std::sync::Arc<HookConfig>> {
-    let here = hook_authority_root();
+    let here = batten_core::roots::judging(cache);
     // THE FLAG IS CONSULTED BEFORE THE FILE (CLOUD-719). The zero-config
     // short-circuit below is correct in its own right — `batten hook` runs in
     // directories that are not Batten repositories, and refusing there would
@@ -38619,6 +38558,9 @@ struct HookLoads {
     /// How many times this call parsed the authority for the capture bound
     /// ([`capture_budget`]): what a case reads to hold the parse to once.
     capture_parses: std::sync::atomic::AtomicUsize,
+    /// Where the call stands and what it reaches, once [`place_call`] placed it
+    /// (CLOUD-2672).
+    reach: std::sync::OnceLock<hook::Reach>,
 }
 
 impl Drop for HookLoads {
@@ -38650,7 +38592,18 @@ impl HookLoads {
                 harness,
             })),
             capture_parses: std::sync::atomic::AtomicUsize::new(0),
+            reach: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Keep where this call was placed: one call is placed once.
+    fn reached(&self, reach: hook::Reach) {
+        let _ = self.reach.set(reach);
+    }
+
+    /// The call's reach, or that of a call nothing placed.
+    fn reach(&self) -> &hook::Reach {
+        self.reach.get().unwrap_or(&hook::NO_REACH)
     }
 
     /// A memo that keeps nothing: every read loads afresh, for a case calling
@@ -38660,6 +38613,7 @@ impl HookLoads {
         Self {
             memo: None,
             capture_parses: std::sync::atomic::AtomicUsize::new(0),
+            reach: std::sync::OnceLock::new(),
         }
     }
 
@@ -38723,7 +38677,7 @@ impl HookLoads {
     /// holds, else a fresh one, kept for the rest of the call.
     fn resolve(
         &self,
-        cache: &config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         here: &Path,
         overrides: &Overrides,
     ) -> Result<std::sync::Arc<resolve::Resolved>> {
@@ -38783,7 +38737,7 @@ impl HookLoads {
 /// is not a positive whole number, and whatever [`exec::run_with`] returns
 /// otherwise — including the child's own code, as a [`error::Passthrough`].
 fn run_exec(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     request: &cli::ExecRequest,
     overrides: &Overrides,
     err: &mut dyn Write,
@@ -38881,7 +38835,7 @@ fn run_exec(
 /// pathspec, a malformed glob, or a caller outside the root; otherwise whatever
 /// reading the index reports.
 fn exec_tracked_command(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     request: &cli::ExecRequest,
 ) -> Result<Option<Vec<String>>> {
@@ -39019,7 +38973,7 @@ fn exec_lock(request: &cli::ExecRequest) -> Result<Option<exec::Lock>> {
 }
 
 fn load_exec_settings(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<(
@@ -39077,7 +39031,7 @@ struct Rendering<'a> {
 /// The one chooser between a finding's two arms (CLOUD-2075): the source's
 /// declared lifecycle, consulted against the context's store.
 fn arm_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     source: hook::HookSource,
     envelope: &hook::Envelope,
     refusal: &Refusal,
@@ -39092,9 +39046,12 @@ fn arm_for(
         return refusal::Arm::Full;
     }
     match (source.finding_lifecycle(), envelope.context()) {
-        (hook::Lifecycle::Sighted, Some(context)) => {
-            sighting::sight(cache, hook_session_home(), &context, refusal)
-        }
+        (hook::Lifecycle::Sighted, Some(context)) => sighting::sight(
+            cache,
+            batten_core::roots::session_home(cache),
+            &context,
+            refusal,
+        ),
         (hook::Lifecycle::Sighted, None) | (hook::Lifecycle::PrintedFull, _) => refusal::Arm::Full,
     }
 }
@@ -39103,7 +39060,7 @@ fn arm_for(
 const UNADJUDICABLE: &str = "engine-cannot-adjudicate";
 
 fn render(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     decision: hook::Decision,
@@ -39141,7 +39098,7 @@ fn render(
         hook::Decision::Deny(refusal) => {
             // A refusal its rule asked to be counted (CLOUD-2292). A write at
             // the boundary like the one below; the rule decides, not the engine.
-            doctor::record_gap(cache, hook_session_home(), &refusal);
+            doctor::record_gap(cache, batten_core::roots::session_home(cache), &refusal);
             // THE EFFECT IS HERE AND THE RENDERING IS NOT (CLOUD-1386).
             // `render_finding` projects and stays pure; consulting-and-marking
             // the context's store is a write, and a write belongs at the boundary
@@ -39151,7 +39108,9 @@ fn render(
             // earns the epoch's legend unconditionally (CLOUD-2145).
             let legend = envelope
                 .context()
-                .is_some_and(|context| sighting::legend_due(cache, hook_session_home(), &context))
+                .is_some_and(|context| {
+                    sighting::legend_due(cache, batten_core::roots::session_home(cache), &context)
+                })
                 .then_some(sighting::LEGEND);
             let rendered = refusal.render_finding(arm);
             let reason = match legend {
@@ -39482,7 +39441,7 @@ enum Surface {
 /// [`UsageError`] (→ exit `1`) for a judge row with no resolvable command, a
 /// program absent from `PATH`, or a payload the boundary refuses.
 fn run_judges(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     err: &mut dyn Write,
     mode: Mode,
@@ -39603,7 +39562,7 @@ fn run_judges(
 ///
 /// Propagates a write failure on the error channel.
 fn register_advisories(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     raised: &[findings::Advisory],
     err: &mut dyn Write,
@@ -39701,7 +39660,7 @@ fn register_advisories(
 /// Returns whether secret-identity custody orphaned a key generation, which the
 /// caller folds into the run's verdict (CLOUD-311 §2(3)).
 fn register_enforce_findings(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     scan: &rules::Scan,
     mode: Mode,
@@ -39867,7 +39826,7 @@ fn register_enforce_findings(
 /// multiset that `decision::fold` turns into a code, so the honest shape is one
 /// more disposition rather than a record whose fingerprint would be a fiction.
 fn reconcile_secret_custody(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     store_dir: &Path,
     err: &mut dyn Write,
@@ -39977,7 +39936,7 @@ fn reconcile_secret_custody(
 /// is a no-op, which is what makes reading the whole ledger every run cheap and
 /// safe rather than needing an "applied" marker that could itself be lost.
 fn apply_join(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     old: identity::Fingerprint,
     new: identity::Fingerprint,
@@ -40026,7 +39985,7 @@ fn apply_join(
 ///
 /// Returns an error when the store cannot be read or a shard cannot be appended.
 fn journal_evaluations(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     worktree: &Path,
     context: &findings::Context,
@@ -40116,7 +40075,7 @@ struct Recording<'a> {
 /// Propagates a write failure, an undecodable transcript, and an unresolvable
 /// declared `must_land_on`.
 fn register_transcript_detectors(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     recording: &Recording<'_>,
     config: &resolve::Resolved,
@@ -40189,7 +40148,7 @@ fn register_transcript_detectors(
 /// which is a config error the caller owes exit `1`, the reading
 /// [`worktree::status`] already gives a target its author named and got wrong.
 fn register_completion(
-    (cache, repo): (&crate::config::ParseCache, &Path),
+    (cache, repo): (&crate::run_cache::ParseCache, &Path),
     recording: &Recording<'_>,
     config: &resolve::Resolved,
     declared: Option<&str>,
@@ -40330,7 +40289,7 @@ const UNLANDED_STEP: &str = "unlanded-step";
 /// could-not-look on an identity with no record. Fail-silent, like every
 /// Stop-path receipt.
 fn record_unlanded_step(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     repo: &Path,
     config: &resolve::Resolved,
@@ -40382,7 +40341,7 @@ fn owed_step(
 /// Where the claim's commits are relative to its upstream (CLOUD-2656). Read
 /// only in person mode; any failure is could-not-look, never pushed.
 fn push_state(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo: &Path,
     landed_by: crate::config_model::LandedBy,
 ) -> completion::PushState {
@@ -40450,7 +40409,7 @@ fn step_refusal(step: Step, count: u64) -> refusal::Refusal {
 /// per claim and step until the operator speaks, and never a refusal, because
 /// nothing was proven at risk.
 fn unlanded_unknown_pointer(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> Option<refusal::Refusal> {
@@ -40501,7 +40460,7 @@ fn unlanded_unknown_pointer(
 ///
 /// Propagates a write failure.
 fn register_bypass(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     recording: &Recording<'_>,
     declared: Option<&str>,
     stream: &transcript::Stream,
@@ -40821,7 +40780,7 @@ fn anchor(root: &Path) -> PathBuf {
 /// A [`error::UsageError`] (exit `1`) without `--half tree`; an I/O failure
 /// resolving the store as an internal error (exit `3`).
 fn run_inputs_digest(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     flags: &cli::EnforceFlags,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -40836,7 +40795,7 @@ fn run_inputs_digest(
 }
 
 fn apply_baseline(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     findings: Vec<crate::findings::Finding>,
     scan: &rules::Scan,
     (files, root): (&dyn crate::fsio::files::Files, &Path),
@@ -40910,7 +40869,7 @@ fn apply_baseline(
 /// unresolvable HEAD or epoch admits nothing. An unreadable store admits
 /// nothing. A store this cannot read must not be able to suppress.
 fn apply_admissions(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     findings: Vec<crate::findings::Finding>,
     scan: &rules::Scan,
     root: &Path,
@@ -41147,7 +41106,7 @@ impl<'a> CheckScope<'a> {
 /// `batten release verify <tag> [--draft]` (CLOUD-2033 G1): exit 0 only if the
 /// release is fully and correctly published. See [`release_verify`].
 fn run_release_verify(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     tag: &str,
     draft: bool,
     mode: Mode,
@@ -41200,7 +41159,7 @@ fn uncut(slug: &str, tag: &str, get: release::Get<'_>) -> bool {
 /// refusal on the caller's surface (CLOUD-2518), decided by the caller because
 /// only it knows whether the release must already exist there.
 fn release_verdict(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     tag: &str,
     draft: bool,
@@ -41296,7 +41255,7 @@ fn release_verdict(
 /// With `--seal`, exit 2 when [`release_path::seals`] holds — the pre-B2 seal
 /// `final` runs. See [`release_path`].
 fn run_release_path(
-    (cache, overrides): (&config::ParseCache, &Overrides),
+    (cache, overrides): (&crate::run_cache::ParseCache, &Overrides),
     (fixture, root): (&crate::rest::Fixture, &Path),
     sha: &str,
     (post, seal, strict): (bool, Option<&str>, bool),
@@ -41410,7 +41369,7 @@ fn post_release_path(
 /// `sealing` is whether the caller is `--seal`, the one surface an uncut
 /// release is judged on (CLOUD-2518).
 fn release_path_verdict(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &Path,
     sha: &str,
@@ -41498,7 +41457,7 @@ fn release_path_verdict(
 /// release's record written, then that one rule run over it (CLOUD-2033). The
 /// set is the module's, never restated.
 fn release_assets_missing(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     tag: &str,
     mode: Mode,
@@ -41576,7 +41535,7 @@ fn release_assets_missing(
 /// As [`run_rules`], plus the two [`CheckScope`] refusals: both flags at once,
 /// and a `--since` rev that does not resolve.
 fn run_check(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     flags: &cli::CheckFlags,
     mode: Mode,
     overrides: &Overrides,
@@ -41645,7 +41604,7 @@ fn supplied_instant(
 }
 
 type RuleRunner = fn(
-    &config::ParseCache,
+    &crate::run_cache::ParseCache,
     &[crate::config_model::Rule],
     &[crate::config_model::Provision],
     policy::Vocabulary<'_>,
@@ -41668,7 +41627,7 @@ type RuleRunner = fn(
 /// caller takes one channel over. Nothing here reaches a stream: the records are
 /// digests and counts, and even those stay on disk.
 fn perform_requested_sinks(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     surface: Surface,
     root: &Path,
@@ -41905,7 +41864,7 @@ fn select_rules(
 ///
 /// Returns an error when a declared budget entry or the ledger cannot be read.
 fn engine_side_findings(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
 ) -> Result<Vec<crate::findings::Finding>> {
@@ -41930,7 +41889,7 @@ fn engine_side_findings(
 ///
 /// Returns an error when the declared ledger cannot be read.
 fn ledger_findings(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     config: &resolve::Resolved,
 ) -> Result<Vec<crate::findings::Finding>> {
@@ -41995,12 +41954,12 @@ fn announce_config(mode: Mode, err: &mut dyn Write, config: &resolve::Resolved) 
 /// Pointer-only (non-negotiable rule 4): an id, two counts and a duration. Never
 /// a path, never a scanned byte.
 fn report_rule_costs(
-    (census, rule_census): (&policy::Census, &rules::RuleCensus),
+    (census, acquired): (&policy::Census, &rules::RuleCensus),
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<()> {
     report_policy_executions(census, mode, err)?;
-    let costs = rule_census.costs();
+    let costs = acquired.costs();
     if costs.is_empty() {
         return Ok(());
     }
@@ -42103,7 +42062,7 @@ fn report_policy_executions(
               satisfy a line count — doctor::diagnose_harness's reason, one funnel over"
 )]
 fn run_rules(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     out: &mut dyn Write,
     err: &mut dyn Write,
     mode: Mode,
@@ -42188,7 +42147,14 @@ fn run_rules(
         &root,
         opts,
     )?;
-    report_rule_costs((cache.census(), cache.rule_census()), mode, err)?;
+    report_rule_costs(
+        (
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            cache.memo::<crate::rules::RuleCensus>(),
+        ),
+        mode,
+        err,
+    )?;
     if live {
         perform_requested_sinks(cache, cache.files(), surface, &root, &scan);
     }
@@ -42559,7 +42525,7 @@ fn announce_degrade(
 /// it is compared as one that declares nothing: every key the base declares
 /// reports as removed, each under its own key path.
 fn config_delta(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: Option<&trust_pin::Loaded>,
 ) -> Option<Vec<trust::Weakening>> {
@@ -42755,7 +42721,7 @@ pub const LATEST_RELEASE: &str = "latest";
 /// clone is shallow (naming `--unshallow`), when no commit in the first-parent
 /// history records the tag, or, with no lock, when no tag exists at all.
 fn release_baseline(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> Result<(String, String)> {
@@ -42801,7 +42767,7 @@ fn release_baseline(
 
 /// `batten config epoch`: the digest of whichever authority governed the run.
 fn run_config_epoch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     no_cache: bool,
@@ -42838,7 +42804,7 @@ fn run_config_epoch(
 }
 
 fn run_config_deprecations(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     against: &str,
@@ -43082,14 +43048,17 @@ fn report_unresolvable(config: &resolve::Resolved, mode: Mode, err: &mut dyn Wri
 /// detached HEAD, no claim, no config to name a target, no target, no shared
 /// history — and the caller runs unarmed rather than guessing a base.
 fn claimed_fork_point(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &Path,
     overrides: &Overrides,
 ) -> Option<String> {
     // THE AUTHORITY'S ROOT, not the shared repository's (CLOUD-2532): from a
     // linked worktree carrying its own `batten.toml`, `repo_root` is the MAIN
     // checkout, so this never matched and a claimed worktree branch ran unarmed.
-    let root = config::authority_root(here).ok()?.canonicalize().ok()?;
+    let root = batten_core::roots::authority_root(here)
+        .ok()?
+        .canonicalize()
+        .ok()?;
     if here.canonicalize().ok()? != root {
         return None;
     }
@@ -43107,7 +43076,7 @@ fn claimed_fork_point(
 /// `batten config`'s verbs. `config lint`'s exact output is pinned over the
 /// compiled binary, so its suite judges a mutant here (CLOUD-2303).
 fn run_config(
-    (cache, root): (&config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     input: &mut crate::input::Input,
     command: &ConfigCommand,
     overrides: &Overrides,
@@ -43304,7 +43273,7 @@ fn unarmed_lint_verdict(
 }
 
 fn run_codemod(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     command: &cli::CodemodCommand,
     out: &mut dyn Write,
@@ -43389,7 +43358,7 @@ fn run_codemod(
 }
 
 fn run_doctor(
-    (cache, fixture): (&config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     input: &mut crate::input::Input,
     command: &cli::DoctorCommand,
@@ -43425,7 +43394,7 @@ fn run_doctor(
 /// read as a clean diagnosis. The slug is [`repo_slug`]'s, the one answer to
 /// which repository a forge read is about.
 fn run_doctor_forge(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     overrides: &Overrides,
@@ -43502,7 +43471,7 @@ fn run_doctor_toolchain(
 ///
 /// Propagates a write failure on either channel.
 fn run_ci(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     command: &cli::CiCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -43543,7 +43512,7 @@ fn run_ci(
 /// Propagates a failure to open the repository, or a write failure on either
 /// channel.
 fn run_ci_slow_needed_at(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     head: &str,
@@ -43580,7 +43549,7 @@ fn run_ci_slow_needed_at(
 /// Propagates a write failure on either channel. Nothing about the tree is an
 /// error; the widest answer is always available.
 fn run_ci_suites(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     overrides: &Overrides,
@@ -43674,7 +43643,7 @@ fn bats_suites(
 ///
 /// Propagates a write failure on either channel.
 fn run_ci_slow_needed(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     overrides: &Overrides,
@@ -43778,7 +43747,7 @@ fn run_doctor_commit_gate(
 /// [`run_doctor_commit_gate`]'s reason: a `[[startup]]` row needs a command that
 /// answers this question and no other. Rationale on [`cli::DoctorCommand::Config`].
 fn run_doctor_config(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -43821,7 +43790,7 @@ fn run_doctor_config(
 /// reader nothing they can act on. The remedy is a change to the container's
 /// Environment variables field, and the verdict is what says whether to make it.
 fn run_doctor_egress(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
     json: bool,
     out: &mut dyn Write,
@@ -43838,7 +43807,7 @@ fn run_doctor_egress(
 }
 
 fn run_doctor_mediator(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     out: &mut dyn Write,
@@ -43855,7 +43824,7 @@ fn run_doctor_mediator(
 }
 
 fn run_diagnose(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     out: &mut dyn Write,
@@ -43923,7 +43892,7 @@ fn print_labelled(err: &mut dyn Write, findings: &[refusal::Refusal]) -> Result<
 /// `ok` line rather than nothing, so a silent run and a healthy one are
 /// distinguishable.
 fn run_doctor_hooks(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     out: &mut dyn Write,
@@ -43990,7 +43959,7 @@ pub fn doctor_hooks_on(
 /// one, so the arm with nothing to read must not share a code with the arm that
 /// read and found nothing.
 fn run_doctor_session(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     out: &mut dyn Write,
@@ -44085,7 +44054,7 @@ fn session_code(report: &doctor::SessionReport) -> ExitCode {
 /// [`agent::capabilities`] takes the config by reference and touches no
 /// filesystem, so there is no path from this verb to a write or a spawn.
 fn run_show_agent(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     json: bool,
     overrides: &Overrides,
@@ -44330,7 +44299,7 @@ pub fn land_red_refusal_running(
 ///
 /// As [`land_ready_owes`], for an unreadable forge only.
 pub fn land_push_gate(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     now: std::time::SystemTime,
     local_head: Option<&str>,
@@ -44553,7 +44522,7 @@ fn report_owed(err: &mut dyn Write, owed: &refusal::Refusal) -> Result<()> {
 /// gate whose rows cannot be read must not read as owing nothing. And an error
 /// if the envelope this builds will not decode, which is a bug (CLOUD-2437).
 pub fn land_ready_owes(
-    cache: &config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     now: std::time::SystemTime,
 ) -> Result<Option<refusal::Refusal>> {
@@ -44791,7 +44760,7 @@ mod tests {
         assert!(attested(&fresh));
         assert_eq!(
             super::gate_copy_attested(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &stale,
                 tree,
@@ -44800,7 +44769,7 @@ mod tests {
             None
         );
         let copy = super::gate_copy_attested(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &fresh,
             tree,
@@ -44813,7 +44782,7 @@ mod tests {
         std::fs::copy(&stale, &copy).unwrap();
         assert_eq!(
             super::gate_copy_attested(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &stale,
                 tree,
@@ -44832,7 +44801,7 @@ mod tests {
     /// thread moves none of it.
     #[test]
     fn a_verbless_call_declares_no_forge() {
-        let cache = std::sync::Arc::new(crate::config::ParseCache::off());
+        let cache = std::sync::Arc::new(crate::run_cache::ParseCache::off());
         let entry = super::Entry::in_process().with_parse_cache(std::sync::Arc::clone(&cache));
         let argv = ["batten", "--version"].map(std::ffi::OsString::from);
         // The door every in-process caller takes: the parse decides, and only
@@ -44850,7 +44819,7 @@ mod tests {
                 &mut Vec::new(),
             );
         }
-        assert_eq!(cache.declares(), 0);
+        assert_eq!(super::config::declares(&cache), 0);
     }
 
     #[test]
@@ -45047,7 +45016,7 @@ mod tests {
         // No forge is reachable: every read the settle makes finds no answer.
         let forge = crate::rest::routed("bet-settled-row-forge", &[]);
         let fixture = crate::rest::Fixture::at(&forge);
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let asked = super::Asked {
             cache: &cache,
             fixture: &fixture,
@@ -45207,7 +45176,7 @@ mod tests {
     #[test]
     fn a_marker_is_read_from_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let marker = Path::new("/state/spoken");
         assert!(!super::already_marked(&files, Some(marker), "s1 CLOUD-1"));
         files.create_dir_all(Path::new("/state")).unwrap();
@@ -45216,7 +45185,7 @@ mod tests {
         assert!(!super::already_marked(&files, Some(marker), "s1 CLOUD-2"));
         assert!(!super::already_marked(&files, None, "s1 CLOUD-1"));
         assert!(
-            !super::already_marked(&crate::fsio::files::Disk, Some(marker), "s1 CLOUD-1"),
+            !super::already_marked(&crate::fsio::disk::Disk, Some(marker), "s1 CLOUD-1"),
             "the marker is the run's filesystem's alone"
         );
     }
@@ -45272,7 +45241,7 @@ mod tests {
     fn the_mutation_store_is_under_the_runs_state_root() {
         let repo = crate::scratch::scratch("mutate-store-state-root");
         crate::gitwrite::init_on_main(&repo).unwrap();
-        let cache = crate::config::ParseCache::off().with_host_env(
+        let cache = crate::run_cache::ParseCache::off().with_host_env(
             batten_ambient::host::HostEnv::default()
                 .sealed()
                 .set("XDG_DATA_HOME", "/run/data"),
@@ -45297,8 +45266,8 @@ mod tests {
         let env = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("HOME", repo.join("home").display().to_string());
-        let open = crate::config::ParseCache::off().with_host_env(env.clone());
-        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+        let open = crate::run_cache::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::run_cache::ParseCache::off().with_host_env(env.set(
             "GIT_CEILING_DIRECTORIES",
             repo.join("a").display().to_string(),
         ));
@@ -45335,8 +45304,8 @@ mod tests {
         let env = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("HOME", repo.join("home").display().to_string());
-        let open = crate::config::ParseCache::off().with_host_env(env.clone());
-        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+        let open = crate::run_cache::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::run_cache::ParseCache::off().with_host_env(env.set(
             "GIT_CEILING_DIRECTORIES",
             repo.join("a").display().to_string(),
         ));
@@ -45357,9 +45326,9 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).unwrap();
         let mut out = Vec::new();
         super::record_decided_mechanisms(
-            &crate::config::ParseCache::off()
+            &crate::run_cache::ParseCache::off()
                 .with_stores(std::sync::Arc::new(batten_facts::unit_store::OnDisk))
-                .with_files(std::sync::Arc::new(crate::fsio::files::Memory::default())),
+                .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::default())),
             &repo,
             "main",
             &[],
@@ -45433,7 +45402,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            super::built_engine(&crate::config::ParseCache::off(), &root).is_none(),
+            super::built_engine(&crate::run_cache::ParseCache::off(), &root).is_none(),
             "no package `batten` here"
         );
         std::fs::write(
@@ -45444,7 +45413,7 @@ mod tests {
         // `built_engine` builds `--bin batten` (`7ceef41b1`), so the package
         // carries one.
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-        assert!(super::built_engine(&crate::config::ParseCache::off(), &root).is_some());
+        assert!(super::built_engine(&crate::run_cache::ParseCache::off(), &root).is_some());
     }
 
     /// THE OWNER ASK STATES WHAT COUNTS (8 Dec): rule, verdict, path, and the
@@ -45471,7 +45440,7 @@ mod tests {
     /// Fails by: a recorder reading the preview of a persisted output.
     #[test]
     fn a_persisted_output_is_read_whole() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let file = files.scratch("whole-stdout").join("out.txt");
         files
             .replace_at(&file, "Closes CLOUD-1\nCloses CLOUD-3056\n")
@@ -45496,7 +45465,7 @@ mod tests {
     /// Fails by: the plan read from the disk past the run's filesystem.
     #[test]
     fn the_wakes_plan_is_read_through_the_runs_filesystem() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let plan = files.scratch("wake").join("plan.md");
         files
             .replace_at(&plan, "### 1. done [done]\n### 2. next [open]\n")
@@ -45558,7 +45527,7 @@ mod tests {
         ];
         let (mut out, mut err) = (Vec::new(), Vec::new());
         super::answer_permission_event(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &policy,
             &envelope,
             &advice,
@@ -45590,7 +45559,7 @@ mod tests {
             claims: None,
         });
         let (pre, post) = (call("PreToolUse"), call("PostToolUse"));
-        let disk = &crate::fsio::files::Disk;
+        let disk = &crate::fsio::disk::Disk;
         assert_eq!(
             super::commit_subject_for(disk, &declared, &pre),
             super::facts::Look::Is(String::from("feat: x"))
@@ -45693,7 +45662,7 @@ mod tests {
             "premise: nothing reads a pin"
         );
         assert_eq!(
-            super::land_live_for(&crate::config::ParseCache::off(), &policy, &envelope),
+            super::land_live_for(&crate::run_cache::ParseCache::off(), &policy, &envelope),
             None
         );
         batten_base::task::singleton_release(&git_dir, super::LAND_TASK);
@@ -45725,8 +45694,8 @@ mod tests {
         ];
         assert_eq!(
             super::paths_at_head(
-                &crate::config::ParseCache::off(),
-                &crate::fsio::files::Disk,
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
                 &root,
                 &paths
             ),
@@ -45803,7 +45772,7 @@ mod tests {
     fn the_mcp_log_root_is_keyed_by_the_working_directory() {
         // THE RUN'S HOME (CLOUD-2904 AU30): one stated on the run alone is the
         // tree the logs are read under. Fails by: `HOME` read from the process.
-        let cache = config::ParseCache::off()
+        let cache = crate::run_cache::ParseCache::off()
             .with_host_env(batten_ambient::host::HostEnv::default().set("HOME", "/au30-home"));
         let key = std::env::current_dir()
             .expect("a working directory")
@@ -45856,7 +45825,7 @@ mod tests {
         .expect("remote");
         std::fs::write(repo.join("a.txt"), "two").expect("write");
         crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "mine").expect("commit");
-        let ours = super::own_commits(&crate::config::ParseCache::off(), &repo);
+        let ours = super::own_commits(&crate::run_cache::ParseCache::off(), &repo);
         assert_eq!(ours.shas.len(), 1, "only the commit past the trunk is ours");
         assert_eq!(ours.identities.len(), 1, "and it carries its identity");
     }
@@ -45873,7 +45842,7 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "one").expect("write");
         crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "seed").expect("commit");
         let facts = super::stop_facts_at(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repo,
             &crate::Overrides::default(),
         )
@@ -45893,7 +45862,7 @@ mod tests {
         let before = "[[rule]\nid = \"a b c\"\n# one\nreason = \"x\"\n";
         let after = "[[rule]\nid = \"a b c\"\n# two\nreason = \"y\"\n";
         assert_eq!(
-            super::introduced_arms(&crate::config::ParseCache::off(), before, after),
+            super::introduced_arms(&crate::run_cache::ParseCache::off(), before, after),
             Some(std::collections::BTreeMap::new())
         );
     }
@@ -45976,7 +45945,7 @@ mod tests {
             ),
             batten_base::task::Claim::Taken
         );
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let guard = super::LandSingleton {
             cache: &cache,
             git_dir: git_dir.clone(),
@@ -46005,7 +45974,7 @@ mod tests {
         );
         let repo = crate::scratch::scratch("lib-verify-stall");
         crate::gitwrite::init_on_main(&repo).unwrap();
-        let stall = super::verify_stall(&crate::config::ParseCache::off(), &repo, Some(4242))
+        let stall = super::verify_stall(&crate::run_cache::ParseCache::off(), &repo, Some(4242))
             .expect("a registered task is watched");
         assert_eq!(stall.pid, 4242);
         assert_eq!(
@@ -46097,11 +46066,14 @@ mod tests {
             crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), &repo)
                 .expect("the manifest is an engine input");
         let exe = repo.join("engine");
-        let cache = crate::config::ParseCache::off();
-        *cache.lap_memo().engine().lock().unwrap() =
-            Some((exe.clone(), String::from("moved-from")));
+        let cache = crate::run_cache::ParseCache::off();
+        *cache
+            .memo::<crate::land::LapMemo>()
+            .engine()
+            .lock()
+            .unwrap() = Some((exe.clone(), String::from("moved-from")));
         assert_eq!(
-            super::lap_engine(&crate::config::ParseCache::off(), &repo),
+            super::lap_engine(&crate::run_cache::ParseCache::off(), &repo),
             None,
             "another run's lap has no engine of this one's"
         );
@@ -46112,7 +46084,7 @@ mod tests {
         assert_eq!(engine, None, "an unattested engine is never handed over");
         assert_eq!(
             cache
-                .lap_memo()
+                .memo::<crate::land::LapMemo>()
                 .engine()
                 .lock()
                 .unwrap()
@@ -46154,7 +46126,7 @@ mod tests {
     fn an_unattached_state_repo_holds_until_a_probe_answers_200() {
         use crate::land::receipts::Access;
         use std::cell::Cell;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("state-repo-hold");
         let origin = Some("https://github.com/acme/app.git");
         let asked = Cell::new(0);
@@ -46238,7 +46210,7 @@ mod tests {
         std::fs::write(&exe, "built from a\n").unwrap();
         let attested = |_: &std::path::Path| true;
         let copy = super::gate_copy_attested(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &exe,
             "a",
@@ -46264,7 +46236,7 @@ mod tests {
         );
         assert_eq!(crate::engine::stamp_of(&copy).as_deref(), Some("a"));
         let next = super::gate_copy_attested(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &exe,
             "b",
@@ -46325,7 +46297,7 @@ mod tests {
             }),
         };
         let stores = batten_facts::unit_store::InMemory::default();
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         assert!(
             super::clear_outdated(&open, &stores, &files, &ask).is_ok(),
             "the premise: an unfenced run finds the repository it keys on"
@@ -46340,7 +46312,7 @@ mod tests {
     fn every_engine_build_names_the_laps_target() {
         let root = std::path::Path::new("/nowhere/checkout");
         let env = batten_ambient::host::HostEnv::default();
-        let cache = crate::config::ParseCache::off().with_host_env(env.clone());
+        let cache = crate::run_cache::ParseCache::off().with_host_env(env.clone());
         let [(name, value)] = super::engine_target(&cache, root);
         assert_eq!(name, "CARGO_TARGET_DIR");
         assert_eq!(
@@ -46359,7 +46331,7 @@ mod tests {
     #[test]
     fn a_build_with_no_workspace_is_no_engine() {
         let root = crate::scratch::scratch("lap-engine-no-workspace");
-        assert!(super::built_engine(&crate::config::ParseCache::off(), &root).is_none());
+        assert!(super::built_engine(&crate::run_cache::ParseCache::off(), &root).is_none());
     }
 
     /// Fails by: the comparison inverted, so the head no gate passed is readied
@@ -46380,7 +46352,7 @@ mod tests {
     fn a_call_id_is_one_safe_file_name() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let path = super::protected_snapshot_path(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             "toolu_01-Ab/../x",
         )
@@ -46434,7 +46406,7 @@ mod tests {
     fn a_lap_started_by_cargo_is_its_trees_engine() {
         // The repository root, two above the crate: the engine digest reads it.
         let root = &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (exe, digest) = super::lap_engine_at_start(&crate::config::ParseCache::off(), root)
+        let (exe, digest) = super::lap_engine_at_start(&crate::run_cache::ParseCache::off(), root)
             .expect("nextest runs this binary as cargo built it");
         assert_eq!(exe, std::env::current_exe().expect("this process's path"));
         assert_eq!(
@@ -46445,7 +46417,7 @@ mod tests {
         assert!(!digest.is_empty());
         assert_eq!(
             super::lap_engine_at_start(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 std::path::Path::new("/nonexistent-batten-root")
             ),
             None
@@ -46489,11 +46461,17 @@ mod tests {
                 .join("batten-lap-engine")
                 .join(format!("batten-{digest}"));
         let handed = handed.to_str().map(str::to_owned);
-        let cache = crate::config::ParseCache::off();
-        *cache.lap_memo().engine().lock().unwrap() = Some((exe.clone(), digest));
-        cache.lap_memo().answer_attestation(|_, _| true);
+        let cache = crate::run_cache::ParseCache::off();
+        *cache
+            .memo::<crate::land::LapMemo>()
+            .engine()
+            .lock()
+            .unwrap() = Some((exe.clone(), digest));
+        cache
+            .memo::<crate::land::LapMemo>()
+            .answer_attestation(|_, _| true);
         assert!(
-            super::gate_engine(&crate::config::ParseCache::off(), root).is_empty(),
+            super::gate_engine(&crate::run_cache::ParseCache::off(), root).is_empty(),
             "another run's gates get none of this lap's engine"
         );
         assert_eq!(
@@ -46505,7 +46483,11 @@ mod tests {
             super::gate_engine(&cache, root),
             vec![(String::from("BATTEN_BIN"), handed)]
         );
-        *cache.lap_memo().engine().lock().unwrap() = None;
+        *cache
+            .memo::<crate::land::LapMemo>()
+            .engine()
+            .lock()
+            .unwrap() = None;
         assert!(
             super::gate_engine(&cache, root).is_empty(),
             "no lap engine publishes nothing, so the inherited pin stands"
@@ -46738,10 +46720,10 @@ mod tests {
             None,
             "the tracking ref starts absent"
         );
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         super::advance_trunk(
-            &crate::config::ParseCache::off(),
-            cache.lap_memo(),
+            &crate::run_cache::ParseCache::off(),
+            cache.memo::<crate::land::LapMemo>(),
             &crate::rest::Fixture::live().with_answering(answering),
             &repo,
             "main",
@@ -46757,13 +46739,15 @@ mod tests {
             "the fetch moved the tracking ref"
         );
         assert!(
-            !crate::config::ParseCache::off()
-                .lap_memo()
+            !crate::run_cache::ParseCache::off()
+                .memo::<crate::land::LapMemo>()
                 .take_advanced(&tracking),
             "another run is not told"
         );
         assert!(
-            cache.lap_memo().take_advanced(&tracking),
+            cache
+                .memo::<crate::land::LapMemo>()
+                .take_advanced(&tracking),
             "the Replay is told"
         );
     }
@@ -46897,7 +46881,7 @@ mod tests {
 
     #[test]
     fn a_projection_treats_only_a_missing_file_as_a_creation() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::env::temp_dir().join(format!("batten-projected-{}", std::process::id()));
         let _ = files.remove_dir_all(&root);
         files.create_dir_all_at(root.join("dir")).unwrap();
@@ -47030,15 +47014,15 @@ mod tests {
         let answers = program("true").expect("every unix host carries `true`");
         let refuses = program("false").expect("every unix host carries `false`");
         assert!(
-            runs_here(&crate::config::ParseCache::off(), &dir, &answers),
+            runs_here(&crate::run_cache::ParseCache::off(), &dir, &answers),
             "a build that exits 0 is kept"
         );
         assert!(
-            !runs_here(&crate::config::ParseCache::off(), &dir, &refuses),
+            !runs_here(&crate::run_cache::ParseCache::off(), &dir, &refuses),
             "a build that exits 1 is not"
         );
         assert!(
-            !runs_here(&crate::config::ParseCache::off(), &dir, b"not a program"),
+            !runs_here(&crate::run_cache::ParseCache::off(), &dir, b"not a program"),
             "bytes that cannot run are not"
         );
         let left = std::fs::read_dir(&dir).unwrap().count();
@@ -47054,13 +47038,13 @@ mod tests {
         // THE REPOSITORY CARRIES ITS AUTHORITY, so a load that fails is a
         // failure, never a skip (CLOUD-2991).
         load_hook_config(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &loads,
             &overrides,
             crate::config_model::Harness::ClaudeCode,
         )
         .expect("the repository's authority loads");
-        let tables = load_policy_tables(&crate::config::ParseCache::off(), &loads, &overrides)
+        let tables = load_policy_tables(&crate::run_cache::ParseCache::off(), &loads, &overrides)
             .expect("the tables load");
         assert_eq!(
             tables.harness(),
@@ -47076,13 +47060,13 @@ mod tests {
     fn a_tables_reader_first_in_a_call_loads_for_the_calls_harness() {
         let loads = HookLoads::scope_for(crate::config_model::Harness::ClaudeCode);
         let overrides = Overrides::default();
-        let tables = load_policy_tables(&crate::config::ParseCache::off(), &loads, &overrides)
+        let tables = load_policy_tables(&crate::run_cache::ParseCache::off(), &loads, &overrides)
             .expect("the repository's authority loads");
         assert_eq!(tables.harness(), crate::config_model::Harness::ClaudeCode);
         assert!(
             loads
                 .recall(
-                    hook_authority_root(),
+                    batten_core::roots::judging(&crate::run_cache::ParseCache::off()),
                     &overrides,
                     crate::config_model::Harness::ClaudeCode
                 )
@@ -47096,13 +47080,13 @@ mod tests {
     #[test]
     fn a_post_tool_call_reads_the_capture_bound_once() {
         let loads = HookLoads::open(None);
-        let first = capture_budget(&crate::config::ParseCache::off(), &loads);
+        let first = capture_budget(&crate::run_cache::ParseCache::off(), &loads);
         assert_eq!(
-            capture_budget(&crate::config::ParseCache::off(), &loads),
+            capture_budget(&crate::run_cache::ParseCache::off(), &loads),
             first
         );
         assert_eq!(
-            capture_budget(&crate::config::ParseCache::off(), &loads),
+            capture_budget(&crate::run_cache::ParseCache::off(), &loads),
             first
         );
         assert_eq!(
@@ -47121,8 +47105,8 @@ mod tests {
     fn two_calls_in_one_process_each_parse_their_own_capture_bound() {
         let (one, two) = (HookLoads::open(None), HookLoads::open(None));
         let (first, second) = (
-            capture_budget(&crate::config::ParseCache::off(), &one),
-            capture_budget(&crate::config::ParseCache::off(), &two),
+            capture_budget(&crate::run_cache::ParseCache::off(), &one),
+            capture_budget(&crate::run_cache::ParseCache::off(), &two),
         );
         assert_eq!(first, second, "the same authority answers alike");
         let parsed = |loads: &HookLoads| {
@@ -47453,7 +47437,7 @@ mod tests {
     #[test]
     fn an_unresolvable_base_could_not_look_rather_than_finding_no_key() {
         let facts = key_facts(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new("."),
             "refs/heads/definitely-not-a-ref-cloud-787",
         );
@@ -47502,9 +47486,9 @@ mod tests {
         let beat = root.join("beat");
         // THE RECEIPT IS THE RUN'S FILESYSTEM'S (AU31); the beat is the declared
         // child's, which writes the disk.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         lease_renewed(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &root,
             "claude/x",
@@ -47516,13 +47500,13 @@ mod tests {
             "the declared beat ran on the applied renewal"
         );
         let receipt =
-            lease_receipt_path(&crate::config::ParseCache::off(), &root, "claude/x").unwrap();
+            lease_receipt_path(&crate::run_cache::ParseCache::off(), &root, "claude/x").unwrap();
         assert_eq!(files.source_text_at(&receipt).unwrap(), "42\n");
         assert!(!receipt.exists(), "the receipt never reached the disk");
         // And a consumer that declares no beat gets nothing spawned.
         let _ = std::fs::remove_file(&beat);
         lease_renewed(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &root,
             "claude/x",
@@ -47567,7 +47551,7 @@ mod tests {
         let begin = format!("touch {}", started.display());
         let stop = format!("touch {}", stopped.display());
         let ended = land_census_window(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &begin,
             &stop,
@@ -47589,7 +47573,7 @@ mod tests {
         std::fs::remove_file(&started).unwrap();
         std::fs::remove_file(&stopped).unwrap();
         let failed = land_census_window(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &begin,
             &stop,
@@ -47603,7 +47587,7 @@ mod tests {
         // And a consumer that declares neither gets nothing spawned.
         std::fs::remove_file(&started).unwrap();
         std::fs::remove_file(&stopped).unwrap();
-        let _ = land_census_window(&crate::config::ParseCache::off(), &root, "", "", || {
+        let _ = land_census_window(&crate::run_cache::ParseCache::off(), &root, "", "", || {
             Ok(ExitCode::Success)
         });
         assert!(!started.exists() && !stopped.exists());
@@ -47631,8 +47615,8 @@ mod tests {
         let note = format!("touch {}", marker.display());
         lease_hold_bail(
             (
-                &crate::config::ParseCache::off(),
-                &crate::fsio::files::Disk,
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
                 &crate::rest::Fixture::live(),
             ),
             &root,
@@ -47645,8 +47629,8 @@ mod tests {
         assert!(!marker.exists(), "a dead lander is not a chosen stop");
         lease_hold_bail(
             (
-                &crate::config::ParseCache::off(),
-                &crate::fsio::files::Disk,
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
                 &crate::rest::Fixture::live(),
             ),
             &root,
@@ -47671,7 +47655,7 @@ mod tests {
         let root = crate::scratch::scratch("lease-hold-clock");
         crate::gitwrite::init_on_main(&root).unwrap();
         let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
-        let cache = crate::config::ParseCache::off()
+        let cache = crate::run_cache::ParseCache::off()
             .with_host_env(batten_ambient::host::HostEnv::default())
             .with_clock(clock.clone());
         let terms = lease::Terms {
@@ -47682,7 +47666,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run_lease_hold(
             &cache,
-            &crate::fsio::files::Memory::new(),
+            &crate::fsio::memory::Memory::new(),
             &crate::rest::Fixture::live(),
             &root,
             &terms,
@@ -47713,7 +47697,7 @@ mod tests {
     fn a_lost_lease_is_waited_out_on_the_runs_clock() {
         let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
         let env = batten_ambient::host::HostEnv::default().set("LAND_LEASE_WAIT_SECONDS", "4");
-        let cache = crate::config::ParseCache::off()
+        let cache = crate::run_cache::ParseCache::off()
             .with_host_env(env)
             .with_clock(clock.clone());
         wait_out_the_lease(&cache, Path::new("/nowhere"), &mut Vec::new()).unwrap();
@@ -47732,8 +47716,8 @@ mod tests {
         let fixture = crate::rest::Fixture::live().with_clock(clock.clone());
         let root = crate::scratch::scratch("beat-clock");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let files = crate::fsio::files::Memory::new();
-        let cache = crate::config::ParseCache::off()
+        let files = crate::fsio::memory::Memory::new();
+        let cache = crate::run_cache::ParseCache::off()
             .with_host_env(batten_ambient::host::HostEnv::default());
         let mut heartbeat = Heartbeat::for_clone(&cache, &files, &fixture, &root);
         heartbeat.terms = Some(lease::Terms {
@@ -47757,7 +47741,7 @@ mod tests {
     #[test]
     fn a_claims_step_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/repo/.git");
         let path = recorder::record_path(git_dir, UNLANDED_STEP, "work", None);
         files.create_dir_all(path.parent().unwrap()).unwrap();
@@ -47772,7 +47756,7 @@ mod tests {
             "another claim's receipt is not this one's"
         );
         assert_eq!(
-            unlanded_step(&crate::fsio::files::Disk, git_dir, "work"),
+            unlanded_step(&crate::fsio::disk::Disk, git_dir, "work"),
             None,
             "the receipt is the run's filesystem's, not the disk's"
         );
@@ -47806,7 +47790,7 @@ mod tests {
     /// under the cap needs no line end, one at it does.
     #[test]
     fn a_message_files_subject_is_read_within_its_first_64_kib() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("first-line");
         let write = |name: &str, body: &[u8]| {
             let path = dir.join(name);
@@ -47844,7 +47828,7 @@ mod tests {
 
     #[test]
     fn a_read_is_refused_only_past_one_mib() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("read-capped");
         files
             .replace_at(dir.join("at"), vec![b'a'; 1 << 20])
@@ -47861,7 +47845,7 @@ mod tests {
     /// non-`.bats` file listed as a suite.
     #[test]
     fn the_bats_suites_are_listed_from_the_runs_filesystem() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("bats-suites");
         files
             .create_dir_all_at(root.join("tests/held.bats"))
@@ -47882,7 +47866,7 @@ mod tests {
     /// embedded, every other member readable, and an absent target named.
     #[test]
     fn a_set_is_judged_at_the_call_only_when_literal_and_readable() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("set-members");
         files.replace_at(root.join("a.md"), "a").unwrap();
         files.replace_at(root.join("b.md"), "b").unwrap();
@@ -47952,7 +47936,7 @@ mod tests {
     #[test]
     fn an_ended_child_is_dispatched_once_and_remembered() {
         use crate::fsio::files::Files as _;
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
         let authority = std::path::Path::new("/authority");
         files.create_dir_all(authority).unwrap();
         files
@@ -47962,7 +47946,7 @@ mod tests {
             config_in: Some(authority.display().to_string()),
             ..Overrides::default()
         };
-        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         let ring = std::path::PathBuf::from("/common/forge-events/seen");
         let report = |session: &str, state| session_watch::Report {
             session: session.to_owned(),
@@ -48023,7 +48007,7 @@ mod tests {
         let code = {
             let fixture = crate::rest::Fixture::at(&forge);
             spend_the_matrix(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &fixture,
                 &root,
                 "work",
@@ -48102,12 +48086,12 @@ mod tests {
     fn two_paths_in_one_checkout_are_one_repository() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(same_repository(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Some(here),
             &here.join("src")
         ));
         assert!(!same_repository(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             None,
             here
         ));
@@ -48202,7 +48186,7 @@ mod tests {
     /// past; a file whose bytes alone prove it over is never read.
     #[test]
     fn a_spill_is_within_its_bound_exactly_at_it() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let text = "word ".repeat(400);
         let path = files.scratch("spills-within").join("leaf");
         files.replace_at(&path, &text).unwrap();
@@ -48233,7 +48217,7 @@ mod tests {
     /// under any raised bound).
     #[test]
     fn only_a_raised_bound_keeps_a_spill_and_only_when_it_fits() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = files.scratch("spills-admitted").join("leaf");
         files.replace_at(&path, "word").unwrap();
         let spilled = [stream_input::Spilled {
@@ -48272,7 +48256,7 @@ mod tests {
             "the premise: no manifest above {}",
             dir.display()
         );
-        assert!(super::built_engine(&crate::config::ParseCache::off(), &dir).is_none());
+        assert!(super::built_engine(&crate::run_cache::ParseCache::off(), &dir).is_none());
     }
 
     /// Fails by: the process directory answered as an empty path.
@@ -48291,7 +48275,7 @@ mod tests {
     #[test]
     fn a_sweeps_shard_is_read_from_the_runs_environment() {
         let cache_with = |env: batten_ambient::host::HostEnv| {
-            crate::config::ParseCache::off().with_host_env(env)
+            crate::run_cache::ParseCache::off().with_host_env(env)
         };
         let mut err = Vec::new();
         let malformed =
@@ -48325,7 +48309,7 @@ mod tests {
     #[test]
     fn a_lease_heartbeats_settings_are_the_runs() {
         let cache_with = |env: batten_ambient::host::HostEnv| {
-            crate::config::ParseCache::off().with_host_env(env)
+            crate::run_cache::ParseCache::off().with_host_env(env)
         };
         let stated = cache_with(
             batten_ambient::host::HostEnv::default().set("LAND_LOCK_HOLDER_MARKER", "au30 lap"),
@@ -48345,13 +48329,13 @@ mod tests {
         let dir = crate::scratch::scratch("lib-land-remote");
         gix::init(&dir).expect("a scratch repository");
         crate::fsio::files::Files::append(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir.join(".git/config"),
             "[remote \"au30\"]\n\turl = https://example.invalid/au30.git\n",
         )
         .unwrap();
         let cache_with = |env: batten_ambient::host::HostEnv| {
-            crate::config::ParseCache::off().with_host_env(env)
+            crate::run_cache::ParseCache::off().with_host_env(env)
         };
         let named =
             cache_with(batten_ambient::host::HostEnv::default().set("LAND_LOCK_REMOTE", "au30"));
@@ -48367,7 +48351,7 @@ mod tests {
     #[test]
     fn the_releases_repository_is_read_from_the_runs_environment() {
         let cache_with = |env: batten_ambient::host::HostEnv| {
-            crate::config::ParseCache::off().with_host_env(env)
+            crate::run_cache::ParseCache::off().with_host_env(env)
         };
         let named = cache_with(
             batten_ambient::host::HostEnv::default().set("BATTEN_RELEASES", "au30/releases"),
@@ -48389,7 +48373,7 @@ mod tests {
         let env = batten_ambient::host::HostEnv::default()
             .set("CI_REQUIRED_CHECKS", "au30-verify,au30-lap")
             .unset("CI_FANIN_CHECK");
-        let cache = crate::config::ParseCache::off().with_host_env(env);
+        let cache = crate::run_cache::ParseCache::off().with_host_env(env);
         let roster = super::land_roster(&cache);
         assert_eq!(roster.required, ["au30-verify", "au30-lap"]);
         assert_eq!(roster.fanin, None);
@@ -48398,13 +48382,13 @@ mod tests {
     /// Fails by: a server answered as declared where no MCP source is.
     #[test]
     fn no_declared_mcp_source_answers_no_server() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("lib-mcp-answers");
         files
             .replace_at(dir.join("batten.toml"), "version = 1\n")
             .unwrap();
         let resolved = crate::resolve::resolve(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &dir,
             &crate::resolve::Overrides::default(),
         )
@@ -48429,7 +48413,7 @@ mod tests {
         gix::init(&dir).expect("a scratch repository");
         std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
         let site_with = |env: batten_ambient::host::HostEnv| {
-            let cache = crate::config::ParseCache::off().with_host_env(env);
+            let cache = crate::run_cache::ParseCache::off().with_host_env(env);
             super::provision_site(&cache, &dir, &crate::resolve::Overrides::default())
                 .expect("the site resolves")
         };
@@ -48457,7 +48441,7 @@ mod tests {
         let dir = crate::scratch::scratch("lib-provision-hosts");
         std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
         let config = crate::resolve::resolve(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &dir,
             &crate::resolve::Overrides::default(),
         )
@@ -48505,7 +48489,7 @@ mod tests {
         std::env::set_current_dir(&repo).expect("enter the fixture");
         let record = |scan_tree| {
             super::run_state_record(
-                (&crate::config::ParseCache::off(), Path::new(".")),
+                (&crate::run_cache::ParseCache::off(), Path::new(".")),
                 &super::Overrides::default(),
                 super::Mode::default(),
                 &mut std::io::sink(),
@@ -48518,10 +48502,10 @@ mod tests {
         let occurrences = || {
             let store = super::store::commit(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 super::store::resolve(
-                    &crate::config::ParseCache::off(),
-                    &crate::fsio::files::Disk,
+                    &crate::run_cache::ParseCache::off(),
+                    &crate::fsio::disk::Disk,
                     &repo,
                 )
                 .unwrap(),
@@ -48529,7 +48513,7 @@ mod tests {
             .unwrap()
             .dir;
             let records =
-                super::findings::load_all(&crate::config::ParseCache::off(), &store).unwrap();
+                super::findings::load_all(&crate::run_cache::ParseCache::off(), &store).unwrap();
             let todo = records
                 .iter()
                 .find(|record| record.rule == "no-todo")
@@ -48585,7 +48569,7 @@ mod tests {
         let envelope =
             crate::hook::decode(harness, &payload.to_string()).expect("the envelope decodes");
         let (bounded, _) = super::bound_result(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &HookLoads::off(),
             harness,
             &envelope,
@@ -48623,7 +48607,7 @@ mod tests {
             "premise: a preset declares an install root and the environment resolves it"
         );
         assert_eq!(
-            super::install_roots(&crate::config::ParseCache::off()),
+            super::install_roots(&crate::run_cache::ParseCache::off()),
             expected
         );
     }
@@ -48664,13 +48648,13 @@ mod tests {
     #[test]
     fn the_protected_digest_cache_sits_beside_the_snapshots() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let cache = super::protected_digest_cache(&crate::config::ParseCache::off(), root)
+        let cache = super::protected_digest_cache(&crate::run_cache::ParseCache::off(), root)
             .expect("the crate is in a repository");
         // BESIDE THE SNAPSHOTS, wherever the store's git dir is: in a lap's
         // linked worktree that is the owner's, never the worktree's own
         // `git_dir`, which made this red on every lap (8 Dec).
         let snapshot =
-            super::protected_snapshot_path(&crate::config::ParseCache::off(), root, "call")
+            super::protected_snapshot_path(&crate::run_cache::ParseCache::off(), root, "call")
                 .expect("the crate is in a repository");
         assert_eq!(cache.parent(), snapshot.parent());
         assert_eq!(cache.file_name(), Some(std::ffi::OsStr::new("digests")));
@@ -48773,14 +48757,14 @@ mod stale_lap_tests {
     #[test]
     fn a_wakes_plan_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         assert!(
             files
                 .replace(std::path::Path::new("/plan.md"), b"### 1. reuse [open]\n")
                 .is_ok()
         );
         let state = super::wake_state(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             std::path::Path::new("/absent"),
             Some("/plan.md"),
@@ -48819,7 +48803,7 @@ mod stale_lap_tests {
             .map(str::to_owned)
             .collect();
             crate::exec::piped_argv(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &repo,
                 &argv,
                 "",
@@ -48837,7 +48821,7 @@ mod stale_lap_tests {
         let two = git(&["rev-parse", "HEAD"]);
         assert!(
             holds_unpushed(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &repo,
                 Some(&two),
                 Some(&one)
@@ -48846,7 +48830,7 @@ mod stale_lap_tests {
         );
         assert!(
             !holds_unpushed(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &repo,
                 Some(&one),
                 Some(&two)
@@ -48855,7 +48839,7 @@ mod stale_lap_tests {
         );
         assert!(
             !holds_unpushed(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &repo,
                 Some(&two),
                 Some(&two)
@@ -48863,37 +48847,17 @@ mod stale_lap_tests {
             "in step"
         );
         assert!(!holds_unpushed(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repo,
             None,
             Some(&two)
         ));
         assert!(!holds_unpushed(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repo,
             Some(&two),
             None
         ));
-    }
-}
-
-/// The `row-rulings` judgement over a recorded field 7 (CLOUD-2966).
-#[cfg(test)]
-mod pass_line_tests {
-    use super::names_a_pass;
-
-    /// Fails by: a match that needs the space after `PASS`, which nextest's
-    /// coloured status never has, so no pass woke the drainer (F6, 7 Dec).
-    #[test]
-    fn a_pass_line_is_seen_plain_and_coloured() {
-        assert!(names_a_pass(b"        PASS [   0.119s] (1/300) units u0\n"));
-        assert!(names_a_pass(
-            b"\x1b[32;1m        PASS\x1b[0m [   0.119s] (1/300) units u0\n"
-        ));
-        assert!(!names_a_pass(
-            b"        FAIL [   0.119s] (1/300) units u0\n"
-        ));
-        assert!(!names_a_pass(b"    Starting 300 tests across 1 binary\n"));
     }
 }
 
@@ -48990,7 +48954,7 @@ mod mcp_log_root_tests {
             .expect("the suite runs with a HOME");
         let project = std::env::current_dir().expect("a working directory");
         let key = project.to_string_lossy().replace('/', "-");
-        let root = super::mcp_log_root(&crate::config::ParseCache::off())
+        let root = super::mcp_log_root(&crate::run_cache::ParseCache::off())
             .expect("a home and a working directory");
         assert!(root.starts_with(&home), "{}", root.display());
         assert!(root.ends_with(&key), "{}", root.display());

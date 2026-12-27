@@ -123,7 +123,7 @@ fn child_loads_the_module() {
                 &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
-                &batten::fsio::files::Disk,
+                &batten::fsio::disk::Disk,
             ),
             &root,
             &[row("shared probe")],

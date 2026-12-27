@@ -76,7 +76,7 @@ before = """
 fn store_named(x: u8) -> u8 {
     x
 }
-fn run(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn run(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "crate::record::store_named(root)";
     crate::record::store_named(root) && store_named(1) == 1
 }
@@ -88,7 +88,7 @@ after = """
 fn store_named(x: u8) -> u8 {
     x
 }
-fn run(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn run(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "crate::record::store_named(root)";
     crate::record::store_named(&cache.env(), root) && store_named(1) == 1
 }

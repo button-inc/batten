@@ -70,14 +70,14 @@ steps = [
 
 [[fixtures]]
 before = """
-fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn run_land_wait(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let note = "land::clear_red_head(cache.files(), root, branch)";
     land::clear_red_head(cache.files(), root, "main")
 }
 fn red_head_for(files: &dyn Files, root: &Path) -> Look {
     land::red_head_fact(files, root)
 }
-fn call_facts(cache: &crate::config::ParseCache, root: &Path) -> Look {
+fn call_facts(cache: &crate::run_cache::ParseCache, root: &Path) -> Look {
     red_head_for(cache.files(), root)
 }
 fn elsewhere(files: &dyn Files, root: &Path) -> Result<()> {
@@ -85,14 +85,14 @@ fn elsewhere(files: &dyn Files, root: &Path) -> Result<()> {
 }
 """
 after = """
-fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn run_land_wait(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let note = "land::clear_red_head(cache.files(), root, branch)";
     land::clear_red_head(&cache.env(), cache.files(), root, "main")
 }
 fn red_head_for(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) -> Look {
     land::red_head_fact(env, files, root)
 }
-fn call_facts(cache: &crate::config::ParseCache, root: &Path) -> Look {
+fn call_facts(cache: &crate::run_cache::ParseCache, root: &Path) -> Look {
     red_head_for(&cache.env(), cache.files(), root)
 }
 fn elsewhere(files: &dyn Files, root: &Path) -> Result<()> {

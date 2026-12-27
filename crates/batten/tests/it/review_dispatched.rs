@@ -158,7 +158,7 @@ fn row(root: &Path, declared: bool) -> Rule {
 fn verdicts_for(root: &Path, declared: bool) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row(root, declared)],
         &[],
         batten::policy::Vocabulary {
@@ -236,7 +236,7 @@ fn the_mediated_surface_resolves_no_effect_fact_and_withholds_the_rule() {
     let rows = [row(&root, true)];
 
     let hook = rules::run_recorded(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &rows,
         &[],
         vocabulary,
@@ -260,7 +260,7 @@ fn the_mediated_surface_resolves_no_effect_fact_and_withholds_the_rule() {
     );
 
     let check = rules::run_recorded(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &rows,
         &[],
         vocabulary,
@@ -428,7 +428,7 @@ fn an_unchanged_subject_is_a_cache_hit() {
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &common::committed_config_file("review_dispatched"),
     )
     .expect("the committed config loads");
@@ -495,7 +495,7 @@ fn row_with(root: &Path, extra: &batten_facts::json::Value) -> Rule {
 fn verdicts_with(root: &Path, extra: &batten_facts::json::Value) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row_with(root, extra)],
         &[],
         batten::policy::Vocabulary {

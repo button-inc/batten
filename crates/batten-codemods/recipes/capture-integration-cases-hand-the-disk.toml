@@ -10,7 +10,7 @@ steps = [
     "batten::capture::read",
     "batten::capture::record_call_in",
     "batten::capture::evict_to_budget_in",
-  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::disk::Disk", test_arg = "&batten::fsio::disk::Disk" },
 ]
 
 [[fixtures]]
@@ -29,9 +29,9 @@ after = """
 fn store_call(store: &Path, body: &str) -> String {
     let note = "batten::capture::store_in(store)"; // a decoy in a string
     let capture =
-        batten::capture::store_in(&batten::fsio::files::Disk, store, batten::capture::Stream::Response, body.as_bytes())
+        batten::capture::store_in(&batten::fsio::disk::Disk, store, batten::capture::Stream::Response, body.as_bytes())
             .expect("store the response");
-    batten::capture::record_call_in(&batten::fsio::files::Disk, store, &row).expect("record");
+    batten::capture::record_call_in(&batten::fsio::disk::Disk, store, &row).expect("record");
     other::capture::store_in(store, x);
     capture.digest
 }

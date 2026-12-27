@@ -200,7 +200,7 @@ fn format_path(store_dir: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the journal directory cannot be created or written.
-pub fn open(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Access> {
+pub fn open(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Result<Access> {
     let path = format_path(store_dir);
     // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
     let format = match cache.files().open(&path) {
@@ -230,13 +230,13 @@ pub fn open(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Acces
 }
 
 /// Whether this store already holds records written before the journal existed.
-fn legacy_records_exist(cache: &crate::config::ParseCache, store_dir: &Path) -> bool {
+fn legacy_records_exist(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> bool {
     crate::findings::any(cache, store_dir)
 }
 
 /// Write the format record atomically.
 fn write_format(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     format: &Format,
 ) -> Result<()> {
@@ -413,7 +413,7 @@ impl Origin {
 ///
 /// Returns an error when the shard cannot be created, written, or synced.
 pub fn append(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     shard: &str,
     entry: &Entry,
@@ -477,7 +477,7 @@ fn now_nanos(clock: &batten_ambient::clock::Clock) -> u64 {
 ///
 /// Returns an error when the shard cannot be created, written, or synced.
 pub fn append_line(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     shard: &str,
     line: &str,
@@ -509,7 +509,7 @@ pub fn append_line(
 /// Returns an error when the shard cannot be created, read, truncated, written,
 /// or synced.
 pub fn append_line_healing(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     shard: &str,
     line: &str,
@@ -561,7 +561,7 @@ pub enum Fold {
 /// an answer rather than a fault, and a caller that pattern-matches only
 /// [`Fold::Records`] gets a compile error rather than a silent empty list.
 #[must_use]
-pub fn fold_lines(cache: &crate::config::ParseCache, store_dir: &Path) -> Fold {
+pub fn fold_lines(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Fold {
     let files = cache.files();
     let dir = shards_dir(store_dir);
     let names = match files.list(&dir) {
@@ -630,7 +630,7 @@ pub enum Merge {
 }
 
 /// Read every shard's entries, in a deterministic order.
-fn read_shards(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Vec<Entry>> {
+fn read_shards(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Result<Vec<Entry>> {
     let files = cache.files();
     let dir = shards_dir(store_dir);
     let Ok(names) = files.list(&dir) else {
@@ -692,7 +692,7 @@ fn read_shards(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Ve
 ///
 /// Returns an error when the lock file, a shard, a record, or the format cannot
 /// be read or written.
-pub fn merge(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Merge> {
+pub fn merge(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Result<Merge> {
     let dir = journal_dir(store_dir);
     cache
         .files()
@@ -780,7 +780,7 @@ pub fn merge(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Merg
 /// rewritten, then every shard marked as folded. What a store with no marks
 /// takes once, and what [`merge`] falls back to when a shard did not only grow.
 fn replay(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     lock: crate::fsio::files::Held,
     mut format: Format,
@@ -801,7 +801,7 @@ fn replay(
 /// once. Returns how many entries were applied and the entries whose record
 /// does not exist yet, which stay pending.
 fn fold(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     entries: &[Entry],
 ) -> Result<(usize, Vec<Entry>)> {
@@ -852,7 +852,7 @@ fn fold(
 }
 
 /// Every shard's file name and length, sorted by name.
-fn shard_sizes(cache: &crate::config::ParseCache, store_dir: &Path) -> BTreeMap<String, u64> {
+fn shard_sizes(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> BTreeMap<String, u64> {
     let files = cache.files();
     let dir = shards_dir(store_dir);
     let Ok(names) = files.list(&dir) else {
@@ -877,7 +877,7 @@ fn shard_sizes(cache: &crate::config::ParseCache, store_dir: &Path) -> BTreeMap<
 /// Only whole lines are read: a torn tail stays behind the new mark and is read
 /// once its writer finishes it, exactly as [`read_shards`] drops it today.
 fn read_past_marks(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     marks: &BTreeMap<String, u64>,
     shards: &BTreeMap<String, u64>,
@@ -920,14 +920,14 @@ fn pending_path(store_dir: &Path) -> PathBuf {
 }
 
 /// The entries still waiting for their record; absent or unreadable is none.
-fn read_pending(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
+fn read_pending(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Vec<Entry> {
     entries_of(cache, &pending_path(store_dir))
 }
 
 /// Every entry a JSON-lines file holds, folded as it arrives (CLOUD-3134); a
 /// line that does not parse, a torn tail included, is no entry, and an
 /// unreadable file holds none.
-fn entries_of(cache: &crate::config::ParseCache, path: &Path) -> Vec<Entry> {
+fn entries_of(cache: &crate::run_cache::ParseCache, path: &Path) -> Vec<Entry> {
     cache
         .files()
         .open(path)
@@ -944,7 +944,7 @@ fn entries_of(cache: &crate::config::ParseCache, path: &Path) -> Vec<Entry> {
 
 /// Publish the pending entries, removing the file when there are none.
 fn write_pending(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     pending: &[Entry],
 ) -> Result<()> {
@@ -979,7 +979,7 @@ fn merged_path(store_dir: &Path) -> PathBuf {
 
 /// Rewrite the merged log for this generation.
 fn write_merged(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     entries: &[Entry],
 ) -> Result<()> {
@@ -1054,7 +1054,7 @@ impl Drain {
 /// Infallible by construction: an absent log is an empty one (the ordinary
 /// first-drain case), and an unparseable line is skipped the same way a torn
 /// shard line is. There is no failure a caller could act on differently.
-fn read_merged(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
+fn read_merged(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Vec<Entry> {
     entries_of(cache, &merged_path(store_dir))
 }
 
@@ -1067,7 +1067,7 @@ fn read_merged(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry
 /// bytes, no position — which is what keeps the emission policy a pure function
 /// of the log (CLOUD-165) instead of a second holder of drain state.
 #[must_use]
-pub fn all(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
+pub fn all(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Vec<Entry> {
     read_merged(cache, store_dir)
 }
 
@@ -1080,7 +1080,7 @@ pub fn all(cache: &crate::config::ParseCache, store_dir: &Path) -> Vec<Entry> {
 ///
 /// Returns an error when the format or the merged log cannot be read.
 pub fn since(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     cursor: Option<&Cursor>,
 ) -> Result<Drain> {
@@ -1128,7 +1128,7 @@ pub fn since(
 /// # Errors
 ///
 /// Returns an error when the format or the merged log cannot be written.
-pub fn new_generation(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Format> {
+pub fn new_generation(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Result<Format> {
     let mut format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         // A degraded binary must not rotate a generation it cannot write.
@@ -1162,7 +1162,7 @@ pub struct Migrated {
 ///
 /// Returns an error when the store is newer than this binary, or when a record
 /// or the format cannot be read or written.
-pub fn migrate(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Migrated> {
+pub fn migrate(cache: &crate::run_cache::ParseCache, store_dir: &Path) -> Result<Migrated> {
     let format = match open(cache, store_dir)? {
         Access::Writable(format) => format,
         Access::DegradedReadOnly { reason, .. } => {
@@ -1205,7 +1205,7 @@ pub fn migrate(cache: &crate::config::ParseCache, store_dir: &Path) -> Result<Mi
 ///
 /// Returns an error when a shard cannot be removed.
 pub fn gc_shards(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     live: &BTreeSet<String>,
 ) -> Result<usize> {
@@ -1272,14 +1272,14 @@ mod tests {
     }
 
     /// The case's parse cache, over a fresh in-memory filesystem (AU31).
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     /// `path` holding `bytes`, written through the case's filesystem.
     fn write_in(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         path: impl AsRef<Path>,
         bytes: impl AsRef<[u8]>,
     ) -> std::io::Result<()> {
@@ -1288,26 +1288,29 @@ mod tests {
 
     /// The text at `path`, read through the case's filesystem.
     fn text_in(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         path: impl AsRef<Path>,
     ) -> std::io::Result<String> {
         cache.files().source_text(path.as_ref())
     }
 
     /// `path` and its parents made, through the case's filesystem.
-    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+    fn dir_in(cache: &crate::run_cache::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
         cache.files().create_dir_all(path.as_ref())
     }
 
     /// The file at `path` removed, through the case's filesystem.
-    fn remove_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+    fn remove_in(
+        cache: &crate::run_cache::ParseCache,
+        path: impl AsRef<Path>,
+    ) -> std::io::Result<()> {
         cache.files().remove_file(path.as_ref())
     }
 
     /// The names in the directory at `path`, sorted, through the case's
     /// filesystem.
     fn names_in(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         path: impl AsRef<Path>,
     ) -> std::io::Result<Vec<String>> {
         cache.files().list(path.as_ref())

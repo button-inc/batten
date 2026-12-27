@@ -552,7 +552,7 @@ reason = "dispatch the code-review skill"
     // one keeps the clock out of the assertion.
     let now = std::time::UNIX_EPOCH;
 
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let owed = batten::land_ready_owes(&cache, &dir, now)
         .expect("the authority resolves")
         .expect("an unreviewed change owes its review");
@@ -623,7 +623,7 @@ reason = "dispatch the code-review skill"
             head: head.to_owned(),
         },
     };
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let gate = |read: batten::PushRead| {
         batten::land_push_gate(&cache, &dir, now, Some(local), read)
             .expect("the authority resolves")
@@ -737,7 +737,7 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
                 &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
-                &batten::fsio::files::Disk,
+                &batten::fsio::disk::Disk,
             ),
             &common::at_root("."),
             &[row],
@@ -1090,12 +1090,8 @@ fn write_held(cwd: &std::path::Path, path: &std::path::Path, ours: Option<&str>)
         "Write",
         &batten_facts::json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
     );
-    let (live, held) = batten::land_live_at(
-        &batten::loader::config::ParseCache::off(),
-        &envelope,
-        cwd,
-        ours,
-    );
+    let (live, held) =
+        batten::land_live_at(&batten::run_cache::ParseCache::off(), &envelope, cwd, ours);
     module_holds(&envelope, live.as_deref(), held.as_deref())
 }
 
@@ -1142,14 +1138,9 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
                 &batten_facts::json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
             );
             after.event = batten::config_model::Event::PostTool;
-            batten::land_live_at(
-                &batten::loader::config::ParseCache::off(),
-                &after,
-                &lap,
-                None,
-            )
-            .0
-            .is_some()
+            batten::land_live_at(&batten::run_cache::ParseCache::off(), &after, &lap, None)
+                .0
+                .is_some()
         },
     );
     batten::task::singleton_release(&git_dir, "land");
@@ -1901,7 +1892,7 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
         let abandon = batten::lap_tree::Abandon::new(tree);
         let at = &abandon.tree().dir;
         let replayed = land::replay_onto(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             at,
             "refs/remotes/origin/main",
             "work",
@@ -1918,7 +1909,7 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
             String::from("exit 1"),
         ];
         let verified = land::verify(
-            (&batten::loader::config::ParseCache::off(), "work"),
+            (&batten::run_cache::ParseCache::off(), "work"),
             (&batten::mutate::schema::RunSuite::default(), at),
             &red,
             &[],
@@ -1945,7 +1936,7 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
     )
     .expect("provision");
     land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &tree.dir,
         "refs/remotes/origin/main",
         "work",
@@ -1974,7 +1965,7 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
     land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &at,
         "refs/remotes/origin/main",
         "work",
@@ -1994,7 +1985,7 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
         ),
     ];
     let verified = land::verify(
-        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::run_cache::ParseCache::off(), "work"),
         (&batten::mutate::schema::RunSuite::default(), &at),
         &gate,
         &[],
@@ -2054,7 +2045,7 @@ fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
         ),
     ];
     let verified = land::verify(
-        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::run_cache::ParseCache::off(), "work"),
         (&batten::mutate::schema::RunSuite::default(), &at),
         &gate,
         &[],
@@ -2106,7 +2097,7 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     let at = abandon.tree().dir.clone();
     let green = vec![String::from("true")];
     land::verify(
-        (&batten::loader::config::ParseCache::off(), "work"),
+        (&batten::run_cache::ParseCache::off(), "work"),
         (&batten::mutate::schema::RunSuite::default(), &at),
         &green,
         &[],
@@ -2125,7 +2116,7 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     assert_eq!(
         land::last_verified(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &dir,
             "work"
         )
@@ -2365,7 +2356,7 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
             &clock,
             &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &clone,
             "disk",
         );
@@ -2433,7 +2424,7 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
     common::git_in(&dir, &["checkout", "-q", "--", "tracked.txt"]);
     common::git_in(&dir, &["update-ref", "refs/remotes/origin/work", &pushed]);
     let replayed = land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         "refs/remotes/origin/main",
         "work",
@@ -2464,7 +2455,7 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
         .to_owned();
 
     let caught = land::catch_up(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         "refs/remotes/origin/work",
         "work",
@@ -2493,7 +2484,7 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
     assert!(
         land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &dir,
             "work",
             &sibling,

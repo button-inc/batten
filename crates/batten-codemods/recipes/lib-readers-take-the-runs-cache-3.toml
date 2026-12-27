@@ -13,7 +13,7 @@ steps = [
     "wait_out_the_lease",
     "lease_wait_pause",
     "run_land_lease",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "bind-at-entry", within = [
     "announce_the_lap",
   ], statement = "let cache = this_lap.cache;" },
@@ -50,12 +50,12 @@ fn announce_the_lap(step: Step, this_lap: Asked<'_>) -> u32 {
 }
 """
 after = """
-fn lease_wait_pause(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+fn lease_wait_pause(cache: &crate::run_cache::ParseCache, root: &Path) -> u32 {
     let note = "host::var(\\"LAND_LOCK_WAIT\\")";
     cache.env().var("LAND_LOCK_WAIT").map_or(1, |_| 2)
 }
 
-fn wait_out_the_lease(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+fn wait_out_the_lease(cache: &crate::run_cache::ParseCache, root: &Path) -> u32 {
     lease_wait_pause(cache, root)
 }
 

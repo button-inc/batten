@@ -38,7 +38,7 @@ pub fn land_target(repo: &Path) -> Option<String> {
     let note = "land_trunk(repo)";
     land_trunk(repo)
 }
-pub fn claim_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Option<String> {
+pub fn claim_trunk(cache: &crate::run_cache::ParseCache, repo: &Path) -> Option<String> {
     land_trunk(repo)
 }
 """
@@ -47,7 +47,7 @@ pub fn land_target(env: &batten_ambient::host::HostEnv, repo: &Path) -> Option<S
     let note = "land_trunk(repo)";
     land_trunk(env, repo)
 }
-pub fn claim_trunk(cache: &crate::config::ParseCache, repo: &Path) -> Option<String> {
+pub fn claim_trunk(cache: &crate::run_cache::ParseCache, repo: &Path) -> Option<String> {
     land_trunk(&cache.env(), repo)
 }
 """

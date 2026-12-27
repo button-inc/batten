@@ -7,7 +7,7 @@ steps = [
     "run_artifacts",
     "run_artifacts_write",
     "run_lint_brief",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "run_artifacts",
     "run_lint_brief",
@@ -39,7 +39,7 @@ steps = [
 ]
 fixtures = [
   { before = """
-pub fn run(cache: &crate::config::ParseCache, command: Command, out: &mut dyn Write) -> Result<ExitCode> {
+pub fn run(cache: &crate::run_cache::ParseCache, command: Command, out: &mut dyn Write) -> Result<ExitCode> {
     match command {
         Command::Artifacts { command } => run_artifacts(&command, out),
         Command::Brief { path } => run_lint_brief(path.as_deref(), out),
@@ -63,7 +63,7 @@ fn other() {
     std::fs::create_dir_all("kept").ok();
 }
 """, after = """
-pub fn run(cache: &crate::config::ParseCache, command: Command, out: &mut dyn Write) -> Result<ExitCode> {
+pub fn run(cache: &crate::run_cache::ParseCache, command: Command, out: &mut dyn Write) -> Result<ExitCode> {
     match command {
         Command::Artifacts { command } => run_artifacts(cache.files(), &command, out),
         Command::Brief { path } => run_lint_brief(cache.files(), path.as_deref(), out),

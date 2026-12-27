@@ -21,7 +21,7 @@ steps = [
     "authored_log",
     "race::authored_log",
     "crate::race::authored_log",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -46,7 +46,7 @@ pub fn repo_slug(root: &std::path::Path) -> Option<String> {
     Some(name)
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     let slug = crate::race::repo_slug(root);
     let local = repo_slug(root);
     let log = race::authored_log(root, "main");
@@ -58,7 +58,7 @@ fn unlisted() -> Option<String> {
 }
 """
 after = """
-pub fn authored_log(cache: &crate::config::ParseCache, dir: &std::path::Path, base: &str) -> String {
+pub fn authored_log(cache: &crate::run_cache::ParseCache, dir: &std::path::Path, base: &str) -> String {
     authored_log_from(dir, base, cache.env().var(crate::speculation::PUBLISHED_AS))
 }
 
@@ -67,12 +67,12 @@ pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<St
     String::new()
 }
 
-pub fn repo_slug(cache: &crate::config::ParseCache, root: &std::path::Path) -> Option<String> {
+pub fn repo_slug(cache: &crate::run_cache::ParseCache, root: &std::path::Path) -> Option<String> {
     let name = cache.env().var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
     Some(name)
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     let slug = crate::race::repo_slug(cache, root);
     let local = repo_slug(cache, root);
     let log = race::authored_log(cache, root, "main");

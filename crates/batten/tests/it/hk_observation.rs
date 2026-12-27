@@ -134,18 +134,13 @@ fn a_host_with_no_session_writes_nothing() {
     let git_dir = dir.join(".git");
 
     assert_eq!(
-        hk::observe(
-            &batten::loader::config::ParseCache::off(),
-            &dir,
-            &git_dir,
-            None
-        )
-        .expect("the verb runs"),
+        hk::observe(&batten::run_cache::ParseCache::off(), &dir, &git_dir, None)
+            .expect("the verb runs"),
         Look::IsNot
     );
     assert_eq!(
         hk::observe(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &dir,
             &git_dir,
             Some("")
@@ -173,7 +168,7 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     let git_dir = dir.join(".git");
 
     let Ok(Look::Is(first)) = hk::observe(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &git_dir,
         Some("sess"),
@@ -191,7 +186,7 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     .expect("seed the record");
 
     let Ok(Look::Is(second)) = hk::observe(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &git_dir,
         Some("sess"),
@@ -212,7 +207,7 @@ fn a_changed_digest_is_observed_afresh() {
     let git_dir = dir.join(".git");
 
     let Ok(Look::Is(first)) = hk::observe(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &git_dir,
         Some("sess"),
@@ -230,7 +225,7 @@ fn a_changed_digest_is_observed_afresh() {
     .expect("commit a contract");
 
     let Ok(Look::Is(second)) = hk::observe(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &git_dir,
         Some("sess"),
@@ -262,7 +257,7 @@ fn no_record_carries_the_raw_session_or_a_path() {
     let raw = "session-token-7f3a-not-for-disk";
 
     let Ok(Look::Is(record)) = hk::observe(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         &git_dir,
         Some(raw),
@@ -292,7 +287,7 @@ fn no_record_carries_the_raw_session_or_a_path() {
 #[test]
 fn a_record_of_another_predicate_is_could_not_look() {
     use batten::fsio::files::Files as _;
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let git_dir = Path::new("/repo/.git");
 
     let path = hk::observation_path(git_dir, "sess", "digest");

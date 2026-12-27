@@ -8,7 +8,7 @@ steps = [
     "push_state",
     "protected_digest_cache",
     "protected_snapshot_path",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "respell-leading-argument", functions = [
     "git::append_note",
     "crate::git::append_note",
@@ -288,7 +288,7 @@ fn push_state(root: &Path) -> Option<String> {
     let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root).ok().flatten()
 }
-fn run_land(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_land(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     push_state(root)
 }
 fn elsewhere(root: &Path) {
@@ -300,11 +300,11 @@ fn a_branch_is_read() {
 }
 """
 after = """
-fn push_state(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn push_state(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::current_branch(&cache.env(), root).ok().flatten()
 }
-fn run_land(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_land(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     push_state(cache, root)
 }
 fn elsewhere(root: &Path) {
@@ -312,6 +312,6 @@ fn elsewhere(root: &Path) {
 }
 #[test]
 fn a_branch_is_read() {
-    assert!(push_state(&crate::config::ParseCache::off(), Path::new(".")).is_some());
+    assert!(push_state(&crate::run_cache::ParseCache::off(), Path::new(".")).is_some());
 }
 """

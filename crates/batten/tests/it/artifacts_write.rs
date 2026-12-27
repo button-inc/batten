@@ -76,7 +76,7 @@ fn every_schema_surface_is_the_bytes_generate_emits() {
     use batten::fsio::files::Files as _;
 
     let dir = scratch("schema");
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let out = dir.join("out");
     let ran = common::run_in_entry(
         &dir,

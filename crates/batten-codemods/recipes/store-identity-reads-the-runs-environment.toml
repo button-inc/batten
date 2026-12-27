@@ -41,7 +41,7 @@ fn observe(root: &Path) -> Option<String> {
     let note = "git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::remotes(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn resolve(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn resolve(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     observe(root)
 }
 """
@@ -50,7 +50,7 @@ fn observe(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
     let note = "git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::remotes(env, root).ok()
 }
-fn resolve(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn resolve(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     observe(&cache.env(), root)
 }
 """

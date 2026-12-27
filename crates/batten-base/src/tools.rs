@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_record_from_another_version_does_not_answer() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // THE ANTI-STALENESS CASE the row's acceptance names. The record exists,
         // is readable, and says the tree is clean — it was simply taken by a
         // differently-pinned tool, whose answer is not this one's. Mechanical
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_record_over_other_bytes_does_not_answer() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // THE DIGEST HALF, and the one a version key alone cannot give: the tool
         // and the pin are identical, and only the subject moved. Without it a
         // verdict outlives the file it was taken over — clean forever, over bytes
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_input_is_not_an_empty_verdict() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // COULD NOT LOOK at the subject. Reporting it as a verdict would let a
         // gate pass because the file it judges is missing, which is the failure
         // direction that matters.

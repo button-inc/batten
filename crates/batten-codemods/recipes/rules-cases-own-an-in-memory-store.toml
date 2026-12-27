@@ -37,8 +37,8 @@ steps = [
     "a_register_is_built_from_the_paths_it_selects",
     "derived_values_resolve_through_a_chain",
     "a_declared_walk_is_answered_per_seed",
-  ], statement = "let memory = crate::fsio::files::Memory::new();" },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "memory", within = [
+  ], statement = "let memory = crate::fsio::memory::Memory::new();" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "memory", within = [
     "a_suite_qualified_arm_resolves_and_does_not_borrow_a_neighbours",
     "an_acquisition_is_counted_and_a_directory_is_unreadable",
     "only_a_tree_policy_rows_documents_are_acquired_and_costed",
@@ -95,20 +95,20 @@ fn a_register_is_built_from_the_paths_it_selects() {
     let dir = temp_dir("reg");
     write(&dir, "reg.md", KEYS);
     let files = vec![String::from("a.md")];
-    let inputs = RegisterInputs { files: &files, fs: &crate::fsio::files::Disk };
+    let inputs = RegisterInputs { files: &files, fs: &crate::fsio::disk::Disk };
 }
 #[test]
 fn two_rows_over_one_glob_each_get_their_own_form() {
     let dir = temp_dir("two");
     write(&dir, "a.md", "x");
-    let _ = acquire(&crate::fsio::files::Disk, &dir);
+    let _ = acquire(&crate::fsio::disk::Disk, &dir);
 }
 """, after = """
 use std::path::Path;
 
 #[test]
 fn a_register_is_built_from_the_paths_it_selects() {
-    let memory = crate::fsio::files::Memory::new();
+    let memory = crate::fsio::memory::Memory::new();
     let temp_dir = |name: &str| memory.scratch(name);
     let write = |dir: &Path, rel: &str, contents: &str| write_in(&memory, dir, rel, contents);
     let dir = temp_dir("reg");
@@ -120,7 +120,7 @@ fn a_register_is_built_from_the_paths_it_selects() {
 fn two_rows_over_one_glob_each_get_their_own_form() {
     let dir = temp_dir("two");
     write(&dir, "a.md", "x");
-    let _ = acquire(&crate::fsio::files::Disk, &dir);
+    let _ = acquire(&crate::fsio::disk::Disk, &dir);
 }
 """ },
 ]

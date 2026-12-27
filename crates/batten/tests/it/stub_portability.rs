@@ -65,7 +65,7 @@ struct Row {
 /// the patterns, never a second spelling of them here.
 fn rows() -> Vec<Row> {
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &common::committed_config_file("stub_portability"),
     )
     .expect("the committed config loads");

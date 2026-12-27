@@ -13,5 +13,5 @@ steps = [
     "publish_at_landing_entry",
     "receipt_evidence",
     "run_inputs_digest",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

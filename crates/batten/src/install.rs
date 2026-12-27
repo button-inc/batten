@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn a_committed_binary_is_found_by_its_magic() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = Path::new("/repo");
         files.create_dir_all(root).unwrap();
         files

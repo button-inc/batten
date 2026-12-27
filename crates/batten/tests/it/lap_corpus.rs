@@ -30,7 +30,7 @@ fn corpus_over(
 ) -> (i32, String) {
     let mut out = Vec::new();
     let code = corpus::run_lap(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         root,
         ask,
         lap,
@@ -633,13 +633,8 @@ fn the_runner_spawns_the_declared_command() {
         String::from("runner"),
     ];
     let ids = [String::from("A"), String::from("B")];
-    let said = corpus::spawn_runner(
-        &batten::loader::config::ParseCache::off(),
-        &root,
-        &runner,
-        &ids,
-    )
-    .expect("the runner ran");
+    let said = corpus::spawn_runner(&batten::run_cache::ParseCache::off(), &root, &runner, &ids)
+        .expect("the runner ran");
     assert_eq!(said, "case A steps=1\ncase B steps=1\n");
 }
 
@@ -727,7 +722,7 @@ fn ratcheted_repo(name: &str, stage: &str, committed: &str, working: &str) -> st
 #[test]
 fn the_trees_ratchets_are_each_stage_files() -> std::io::Result<()> {
     use batten::fsio::files::Files as _;
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let root = Path::new("/corpus-held");
     for (stage, text) in [("t", "m2 100\n"), ("u", "m1 900\n")] {
         let path = corpus::ratchet_path(root, stage);
@@ -788,7 +783,7 @@ fn a_ratchet_loosened_in_the_tree_is_refused_unless_its_cases_changed() {
         let range = move || Ok(changed.clone());
         let mut out = Vec::new();
         let code = corpus::refused_loosening(
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &reference,
             root,
             cases,

@@ -102,7 +102,9 @@ fn btime_of(line: &str) -> Option<String> {
 /// # Errors
 ///
 /// [`BootUnreadable`] as above.
-pub fn boot_time(cache: &crate::config::ParseCache) -> std::result::Result<String, BootUnreadable> {
+pub fn boot_time(
+    cache: &crate::run_cache::ParseCache,
+) -> std::result::Result<String, BootUnreadable> {
     boot_time_in(cache, None)
 }
 
@@ -113,7 +115,7 @@ pub fn boot_time(cache: &crate::config::ParseCache) -> std::result::Result<Strin
 ///
 /// As [`boot_time`].
 pub fn boot_time_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     scoped: Option<&str>,
 ) -> std::result::Result<String, BootUnreadable> {
     if let Some(value) = scoped {
@@ -212,7 +214,7 @@ fn store(git_dir: &Path, family: &str) -> PathBuf {
 }
 
 /// Every whole record of a family, or `None` when its store cannot be read.
-fn fold(cache: &crate::config::ParseCache, git_dir: &Path, family: &str) -> Option<Vec<String>> {
+fn fold(cache: &crate::run_cache::ParseCache, git_dir: &Path, family: &str) -> Option<Vec<String>> {
     match crate::journal::fold_lines(cache, &store(git_dir, family)) {
         crate::journal::Fold::Nothing => Some(Vec::new()),
         crate::journal::Fold::Records(records) => Some(records),
@@ -237,7 +239,7 @@ pub const SHARD: &str = "census";
 /// record. Each family has one sequential writer — the landing's own notes, and
 /// the session start's boot record — which is what that path requires.
 fn append(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     git_dir: &Path,
     family: &str,
     line: &str,
@@ -269,7 +271,7 @@ fn epoch_seconds(at: std::time::SystemTime) -> u64 {
 /// one word — a reason with a space would fold back as a record with extra
 /// fields, and one with a newline as two records.
 pub fn run_note(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     kind: &str,
     reason: Option<&str>,
 ) -> Result<ExitCode> {
@@ -282,7 +284,7 @@ pub fn run_note(
 ///
 /// As [`run_note`].
 pub fn run_note_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     boot: Option<&str>,
     kind: &str,
     reason: Option<&str>,
@@ -314,7 +316,7 @@ pub fn run_note_in(
 ///
 /// Idempotent by the LAST line rather than by membership: a boot time that
 /// recurs after a different one is a genuine new boundary.
-fn record_boot(cache: &crate::config::ParseCache, git_dir: &Path, boot: &str) -> Option<()> {
+fn record_boot(cache: &crate::run_cache::ParseCache, git_dir: &Path, boot: &str) -> Option<()> {
     let boots = fold(cache, git_dir, BOOTS)?;
     if boots.last().map(String::as_str) != Some(boot) {
         append(cache, git_dir, BOOTS, boot).ok()?;
@@ -329,7 +331,7 @@ fn record_boot(cache: &crate::config::ParseCache, git_dir: &Path, boot: &str) ->
 /// Never: could-not-look is exit 3 on stderr, and a store that cannot be
 /// written is exit 0 for [`run_note`]'s reason.
 pub fn run_record_boot(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     boot: Option<&str>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -359,7 +361,7 @@ enum Reading {
     CannotLook(String),
 }
 
-fn read_boundary(cache: &crate::config::ParseCache, boot: Option<&str>) -> Reading {
+fn read_boundary(cache: &crate::run_cache::ParseCache, boot: Option<&str>) -> Reading {
     let Ok(boot) = boot_time_in(cache, boot) else {
         return Reading::CannotLook(String::from(
             "cannot read this container's boot time — cannot say what the last replacement \
@@ -421,7 +423,7 @@ fn in_flight(epoch: &str, prev: &str, boot: &str) -> String {
 ///
 /// When stdout or stderr cannot be written.
 pub fn run_report(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     boot: Option<&str>,
     once: bool,
     out: &mut dyn Write,
@@ -460,13 +462,13 @@ pub fn run_report(
 
 /// Whether the once-per-boot mark says `boot`'s verdict was already read. An
 /// absent or unreadable mark says nothing, so the report speaks.
-fn marked_for(cache: &crate::config::ParseCache, mark: &Path, boot: &str) -> bool {
+fn marked_for(cache: &crate::run_cache::ParseCache, mark: &Path, boot: &str) -> bool {
     let seen = cache.files().source_text(mark).unwrap_or_default();
     seen.trim_end() == boot
 }
 
 fn run_report_once(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     boot: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -504,7 +506,7 @@ fn run_report_once(
 ///
 /// When stdout or stderr cannot be written.
 pub fn run_tally(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -539,7 +541,7 @@ pub fn run_tally(
 ///
 /// As the chosen arm.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     command: crate::cli::RecordCensusCommand,
     boot: Option<&str>,
     out: &mut dyn Write,
@@ -700,7 +702,7 @@ mod tests {
     /// Fails by: the override read from the process's environment.
     #[test]
     fn a_boot_time_stated_on_the_run_is_its_boot() {
-        let cache = crate::config::ParseCache::off()
+        let cache = crate::run_cache::ParseCache::off()
             .with_host_env(batten_ambient::host::HostEnv::default().set(BOOT_TIME_ENV, "4242"));
         assert_eq!(boot_time(&cache).ok().as_deref(), Some("4242"));
     }
@@ -711,7 +713,7 @@ mod tests {
     fn this_hosts_boot_time_is_digits() {
         // Off Linux there is no `/proc/stat`, and the honest answer is
         // could-not-look rather than a guess.
-        let boot = boot_time(&crate::config::ParseCache::off());
+        let boot = boot_time(&crate::run_cache::ParseCache::off());
         if cfg!(target_os = "linux") {
             let boot = boot.expect("a linux host reads its boot time");
             assert!(
@@ -756,8 +758,8 @@ mod tests {
     /// rather than refused. Each refusal returns before anything is written.
     #[test]
     fn a_malformed_note_is_refused_before_it_is_written() {
-        assert!(run_note(&crate::config::ParseCache::off(), "q", None).is_err());
-        assert!(run_note(&crate::config::ParseCache::off(), "h", Some("two words")).is_err());
+        assert!(run_note(&crate::run_cache::ParseCache::off(), "q", None).is_err());
+        assert!(run_note(&crate::run_cache::ParseCache::off(), "h", Some("two words")).is_err());
     }
 
     #[test]
@@ -787,8 +789,8 @@ mod tests {
     }
 
     /// The case's parse cache, over a fresh in-memory filesystem (AU31).
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 }

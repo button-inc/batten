@@ -18,7 +18,7 @@ before = """
 #[test]
 fn a_connector_is_counted() {
     let note = "mcp::bound(files)";
-    let census = mcp::bound(&batten::fsio::files::Disk, &config(), &dir, "tracker", &[]);
+    let census = mcp::bound(&batten::fsio::disk::Disk, &config(), &dir, "tracker", &[]);
     let other = shape::bound(&dir);
 }
 """
@@ -26,7 +26,7 @@ after = """
 #[test]
 fn a_connector_is_counted() {
     let note = "mcp::bound(files)";
-    let census = mcp::bound(&batten_ambient::host::HostEnv::default(), &batten::fsio::files::Disk, &config(), &dir, "tracker", &[]);
+    let census = mcp::bound(&batten_ambient::host::HostEnv::default(), &batten::fsio::disk::Disk, &config(), &dir, "tracker", &[]);
     let other = shape::bound(&dir);
 }
 """

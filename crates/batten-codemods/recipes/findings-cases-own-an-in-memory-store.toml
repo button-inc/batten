@@ -33,7 +33,7 @@ steps = [
     "record_sequence",
     "gc",
   ], from = [
-    "&crate::config::ParseCache::off()",
+    "&crate::run_cache::ParseCache::off()",
   ], to = "&cache", within = [
     "a_finding_clears_when_the_rule_looked_and_no_longer_finds_it",
     "a_finding_with_no_remediation_is_refused_at_ingest",
@@ -54,7 +54,7 @@ steps = [
     "record",
     "record_sequence",
   ], from = [
-    "(&crate::config::ParseCache::off(), &dir)",
+    "(&crate::run_cache::ParseCache::off(), &dir)",
   ], to = "(&cache, &dir)", within = [
     "a_finding_clears_when_the_rule_looked_and_no_longer_finds_it",
     "a_finding_with_no_remediation_is_refused_at_ingest",

@@ -556,7 +556,7 @@ mod tests {
         };
         let asked =
             "Override `protected-mutation` (verdict `path write refused`) for policy/x.rego?";
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let check = |lines: &[String]| -> Result<bool> {
             crate::fsio::files::FilesAt::create_dir_all_at(&files, root.join(".batten"))?;
             crate::fsio::files::FilesAt::replace_at(
@@ -589,7 +589,7 @@ mod tests {
         assert!(check(&[line(asked, "Admit the edit", 100)])?);
         assert!(
             !owner_admits(
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "protected-mutation",
                 "path write refused",
@@ -758,7 +758,7 @@ mod tests {
         let lone = crate::scratch::scratch("asked-roots-lone");
         std::fs::write(lone.join(crate::config_model::CONFIG_FILE), "").unwrap();
         assert_eq!(
-            ledger_roots(&crate::fsio::files::Disk, &lone),
+            ledger_roots(&crate::fsio::disk::Disk, &lone),
             vec![lone.clone()],
             "a config alone"
         );
@@ -782,11 +782,11 @@ mod tests {
         .unwrap();
         crate::gitwrite::init_on_main(&parent.join("repo-only")).unwrap();
         assert_eq!(
-            ledger_roots(&crate::fsio::files::Disk, &parent),
+            ledger_roots(&crate::fsio::disk::Disk, &parent),
             vec![parent.join("both")]
         );
 
-        assert!(ledger_roots(&crate::fsio::files::Disk, &parent.join("absent")).is_empty());
+        assert!(ledger_roots(&crate::fsio::disk::Disk, &parent.join("absent")).is_empty());
     }
 
     /// Fails by: the count returned instead of the lines written, either way;
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn record_appends_each_answer_and_counts_it() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::PathBuf::from("/asked-record");
         files.create_dir_all(&root).unwrap();
         assert_eq!(
@@ -863,7 +863,7 @@ mod tests {
             top.join("a").display().to_string(),
         );
         let stamped = |env: &batten_ambient::host::HostEnv| {
-            let files = crate::fsio::files::Memory::new();
+            let files = crate::fsio::memory::Memory::new();
             files.create_dir_all(&nested).unwrap();
             assert_eq!(
                 record(env, &files, &nested, &result("Admit it"), 7).unwrap(),
@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(
             added_since(
                 &batten_ambient::host::current().unwrap_or_default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &root,
                 "HEAD"
             )

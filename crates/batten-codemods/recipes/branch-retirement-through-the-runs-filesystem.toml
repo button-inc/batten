@@ -10,7 +10,7 @@ steps = [
     "retire_the_branch",
     "record_a_landing_at_entry",
     "landed_for_real",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "record_a_landing_at_entry",
     "landed_for_real",
@@ -23,7 +23,7 @@ steps = [
   { primitive = "respell-leading-argument", functions = [
     "clear_red_head",
   ], from = [
-    "&crate::fsio::files::Disk",
+    "&crate::fsio::disk::Disk",
   ], to = "files", within = [
     "retire_branch",
   ] },

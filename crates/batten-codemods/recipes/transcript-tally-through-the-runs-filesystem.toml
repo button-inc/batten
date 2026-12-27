@@ -12,10 +12,10 @@ steps = [
     "transcript::tally_appended",
     "tally_under",
     "extracted_facts",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "add-leading-argument", functions = [
     "session_facts",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]

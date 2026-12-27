@@ -5,7 +5,7 @@ roots = ["crates/batten/src/ci_signal.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "forge::window_over",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "add-leading-argument", functions = [
     "count_runs",
     "job_queue",
@@ -13,5 +13,5 @@ steps = [
     "nonverdict",
     "run_divergence",
     "run_nonverdict",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]

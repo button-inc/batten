@@ -218,7 +218,7 @@ fn a_trunk_requiring_linear_history_refuses_a_merge_commit() {
 
     let code = |requires: bool| {
         match batten::land::linearity(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &dir,
             "main",
             "HEAD",
@@ -236,7 +236,7 @@ fn a_trunk_requiring_linear_history_refuses_a_merge_commit() {
     assert_eq!(code(admitting.required_linear_history), 0);
     assert!(matches!(
         batten::land::linearity(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &dir,
             "main",
             "HEAD",

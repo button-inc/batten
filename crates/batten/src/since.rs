@@ -136,7 +136,7 @@ pub fn chosen(
 
 /// Whether this process runs under CI, where the baseline always runs.
 #[must_use]
-pub fn under_ci(cache: &crate::config::ParseCache) -> bool {
+pub fn under_ci(cache: &crate::run_cache::ParseCache) -> bool {
     cache
         .env()
         .var("CI")
@@ -173,7 +173,7 @@ mod tests {
     /// `base..head`.
     #[test]
     fn a_second_run_one_commit_later_judges_from_the_recorded_commit() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (dir, store) = repo("second");
         let base = commit(&dir, "a");
         commit(&dir, "b");
@@ -208,7 +208,7 @@ mod tests {
     /// Fails by: a step with no record judging from anything but the baseline.
     #[test]
     fn no_recorded_commit_takes_the_baseline() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (dir, store) = repo("none");
         let base = commit(&dir, "a");
         let head = commit(&dir, "b");
@@ -231,7 +231,7 @@ mod tests {
     /// rebase replaced) narrowing the range.
     #[test]
     fn a_recorded_commit_that_is_not_an_ancestor_takes_the_baseline() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (dir, store) = repo("stray");
         let base = commit(&dir, "a");
         let stray = commit(&dir, "x");
@@ -256,7 +256,7 @@ mod tests {
     /// narrowing another's.
     #[test]
     fn ci_and_other_steps_take_the_baseline() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (dir, store) = repo("ci");
         let base = commit(&dir, "a");
         let ran = commit(&dir, "b");
@@ -293,7 +293,7 @@ mod tests {
     /// Fails by: the store growing without bound, or keeping the oldest.
     #[test]
     fn a_step_keeps_only_its_newest_records() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let (_, store) = repo("kept");
         for at in 0..(KEPT + 3) {
             record(

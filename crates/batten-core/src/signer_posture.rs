@@ -226,7 +226,8 @@ mod tests {
     const LITERAL: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample";
     const SIGNER: &str = "/usr/bin/ssh-keygen";
 
-    use crate::fsio::files::{Files as _, Memory};
+    use crate::fsio::files::Files as _;
+    use crate::fsio::memory::Memory;
 
     /// A fresh in-memory store per case, holding `/keys`.
     fn keys() -> Memory {
@@ -246,7 +247,7 @@ mod tests {
             "sk-ecdsa-sha2-nistp256@openssh.com AAAAInexample",
         ] {
             assert_eq!(
-                posture(&crate::fsio::files::Disk, literal, SIGNER),
+                posture(&crate::fsio::disk::Disk, literal, SIGNER),
                 Posture::Verifiable,
                 "a literal is already the public half: {literal}"
             );
@@ -256,7 +257,7 @@ mod tests {
     #[test]
     fn a_signer_under_tmp_is_unverifiable_because_the_container_reclaims_it() {
         // ORDER: the key here is perfectly healthy, and the signer still decides.
-        let broken = posture(&crate::fsio::files::Disk, LITERAL, "/tmp/code-sign");
+        let broken = posture(&crate::fsio::disk::Disk, LITERAL, "/tmp/code-sign");
         assert!(matches!(broken, Posture::Broken(_)), "{broken:?}");
         assert!(broken.token().contains("/tmp"), "{}", broken.token());
     }
@@ -322,7 +323,7 @@ mod tests {
     #[test]
     fn an_unset_signing_key_is_not_a_finding() {
         assert_eq!(
-            posture(&crate::fsio::files::Disk, "", SIGNER),
+            posture(&crate::fsio::disk::Disk, "", SIGNER),
             Posture::Verifiable
         );
     }
@@ -332,7 +333,7 @@ mod tests {
     #[test]
     fn a_signer_whose_name_merely_starts_with_tmp_is_not_under_tmp() {
         assert_eq!(
-            posture(&crate::fsio::files::Disk, LITERAL, "/tmpfoo/code-sign"),
+            posture(&crate::fsio::disk::Disk, LITERAL, "/tmpfoo/code-sign"),
             Posture::Verifiable
         );
     }
@@ -342,7 +343,7 @@ mod tests {
     #[test]
     fn a_healthy_signer_is_one_verifiable_line() {
         assert_eq!(
-            super::record(&posture(&crate::fsio::files::Disk, LITERAL, SIGNER)),
+            super::record(&posture(&crate::fsio::disk::Disk, LITERAL, SIGNER)),
             "signer verifiable\n"
         );
     }
@@ -351,7 +352,7 @@ mod tests {
     #[test]
     fn a_broken_signer_is_one_line_naming_why_and_never_the_key() {
         let written = super::record(&posture(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             "/nowhere/at/all/key.pub",
             SIGNER,
         ));
@@ -380,7 +381,7 @@ mod tests {
             .clone()
             .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
         let repaired = batten_ambient::host::with_env(process, || {
-            super::repair(&open, &crate::fsio::files::Disk, &nested)
+            super::repair(&open, &crate::fsio::disk::Disk, &nested)
         });
         assert!(
             matches!(repaired, Ok(super::Repair::Disabled(_))),
@@ -411,7 +412,7 @@ mod tests {
     #[test]
     fn no_reason_echoes_the_key_or_the_signer_path() {
         let secret = "/tmp/SECRET-SIGNER-PATH";
-        let broken = posture(&crate::fsio::files::Disk, "SECRET-KEY-MATERIAL", secret);
+        let broken = posture(&crate::fsio::disk::Disk, "SECRET-KEY-MATERIAL", secret);
         let said = broken.token();
         assert!(!said.contains("SECRET-SIGNER-PATH"), "{said}");
         assert!(!said.contains("SECRET-KEY-MATERIAL"), "{said}");

@@ -18,7 +18,7 @@ steps = [
     "derive_tree",
     "derive_tree_inner",
     "keep_for_conformance",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "manifest_version",
     "manifest_version_for_binary",
@@ -37,7 +37,7 @@ steps = [
   ], from = [
     "files",
     "cache.files()",
-  ], to = "&crate::fsio::files::Disk", within = [
+  ], to = "&crate::fsio::disk::Disk", within = [
     "derive_tree_inner",
     "derive_binary",
     "record_inventory",

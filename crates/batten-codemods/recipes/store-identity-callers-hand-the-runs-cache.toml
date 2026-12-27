@@ -16,7 +16,7 @@ steps = [
     "crate::baseline::path",
     "apply_baseline",
     "run_state_record",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -37,7 +37,7 @@ fn record_findings(cache: &ParseCache, files: &dyn Files, root: &Path) -> Result
     let opened = store::resolve(cache, files, root)?;
     apply_baseline(cache, files, root)
 }
-fn apply_baseline(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Result<()> {
+fn apply_baseline(cache: &crate::run_cache::ParseCache, files: &dyn Files, root: &Path) -> Result<()> {
     let _ = baseline::load(cache, files, root)?;
     Ok(())
 }

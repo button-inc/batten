@@ -7,5 +7,5 @@ steps = [
     "crate::module_graph::run_metrics",
     "crate::module_graph::run_ratchet",
     "crate::module_graph::read",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
 ]

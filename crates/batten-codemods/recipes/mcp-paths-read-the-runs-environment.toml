@@ -31,7 +31,7 @@ fn expand(path: &str) -> Option<String> {
     batten_ambient::host::var(path)
 }
 
-pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, server: &str) -> Option<String> {
+pub fn wiring(cache: &crate::run_cache::ParseCache, files: &dyn Files, server: &str) -> Option<String> {
     let found = located(files, server)?;
     Some(found)
 }
@@ -52,7 +52,7 @@ fn expand(env: &batten_ambient::host::HostEnv, path: &str) -> Option<String> {
     env.var(path)
 }
 
-pub fn wiring(cache: &crate::config::ParseCache, files: &dyn Files, server: &str) -> Option<String> {
+pub fn wiring(cache: &crate::run_cache::ParseCache, files: &dyn Files, server: &str) -> Option<String> {
     let env = &cache.env();
     let found = located(env, files, server)?;
     Some(found)

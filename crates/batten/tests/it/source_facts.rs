@@ -48,7 +48,7 @@ fn scratch(name: &str) -> PathBuf {
 
 fn scan(root: &Path, rows: &[Rule]) -> rules::Scan {
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         rows,
         &[],
         vocabulary(root),

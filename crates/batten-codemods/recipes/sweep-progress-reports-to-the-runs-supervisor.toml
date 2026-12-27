@@ -25,7 +25,7 @@ steps = [
     "stage_took",
     "take_selection_digest",
     "settle_handed",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "respell-leading-argument", functions = [
     "judge_handbacks",
   ], from = [
@@ -68,7 +68,7 @@ steps = [
     "the_siblings_said_are_every_other_judged_mutant",
     "a_cargo_selection_counts_both_runners_and_greens_only_a_compiled_pass",
     "a_stage_says_its_own_seconds_and_starts_the_next",
-  ], statement = "let cache = crate::config::ParseCache::off();" },
+  ], statement = "let cache = crate::run_cache::ParseCache::off();" },
   { primitive = "bind-at-entry", within = [
     "a_moved_checkout_errs_each_unjournaled_handback_and_still_answers",
     "judged_with_no_room",
@@ -77,7 +77,7 @@ steps = [
     "a_poisoned_handback_no_filter_can_isolate_is_unjudged_without_a_run",
     "a_handback_no_case_observes_and_none_poisons_is_still_run",
     "a_still_checkout_judges_a_poisoned_handback_unjudged",
-  ], statement = "let parse = crate::config::ParseCache::off();" },
+  ], statement = "let parse = crate::run_cache::ParseCache::off();" },
 ]
 
 [[fixtures]]
@@ -101,7 +101,7 @@ fn report(out: &mut dyn Write, seconds: u64) {
     crate::mutate::progress!(out, "mutate schema: {seconds} s")?;
 }
 
-fn sweep(cache: &crate::config::ParseCache, out: &mut dyn Write) -> std::io::Result<()> {
+fn sweep(cache: &crate::run_cache::ParseCache, out: &mut dyn Write) -> std::io::Result<()> {
     stage_took(out, "reach")?;
     build_journaled((&[], &mut Map::new(), here), out);
     build((suite, root), out);
@@ -119,26 +119,26 @@ mod tests {
 }
 """
 after = """
-fn stage_took(cache: &crate::config::ParseCache, out: &mut dyn Write, stage: &str) -> std::io::Result<()> {
+fn stage_took(cache: &crate::run_cache::ParseCache, out: &mut dyn Write, stage: &str) -> std::io::Result<()> {
     advance!(cache, out, "mutate schema: {stage} took")?;
     let note = "crate::mutate::progress!(out, \\"x\\")";
     Ok(())
 }
 
-fn build_journaled(cache: &crate::config::ParseCache, (keys, verdicts, cache_path): (&[Key], &mut Map, &Path), out: &mut dyn Write) {
+fn build_journaled(cache: &crate::run_cache::ParseCache, (keys, verdicts, cache_path): (&[Key], &mut Map, &Path), out: &mut dyn Write) {
     verdicts.insert(keys, cache_path);
     advance!(cache, out, "mutate schema: built")?;
 }
 
-fn build((cache, run_suite, root): (&crate::config::ParseCache, &RunSuite, &Sources), out: &mut dyn Write) {
+fn build((cache, run_suite, root): (&crate::run_cache::ParseCache, &RunSuite, &Sources), out: &mut dyn Write) {
     advance!(cache, out, "mutate schema: building")?;
 }
 
-fn report((cache, out): (&crate::config::ParseCache, &mut dyn Write), seconds: u64) {
+fn report((cache, out): (&crate::run_cache::ParseCache, &mut dyn Write), seconds: u64) {
     advance!(cache, out, "mutate schema: {seconds} s")?;
 }
 
-fn sweep(cache: &crate::config::ParseCache, out: &mut dyn Write) -> std::io::Result<()> {
+fn sweep(cache: &crate::run_cache::ParseCache, out: &mut dyn Write) -> std::io::Result<()> {
     stage_took(cache, out, "reach")?;
     build_journaled(cache, (&[], &mut Map::new(), here), out);
     build((cache, suite, root), out);
@@ -150,7 +150,7 @@ fn sweep(cache: &crate::config::ParseCache, out: &mut dyn Write) -> std::io::Res
 mod tests {
     #[test]
     fn a_stage_says_its_own_seconds_and_starts_the_next() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let mut out = Vec::new();
         super::stage_took(&cache, &mut out, "reach").unwrap();
     }

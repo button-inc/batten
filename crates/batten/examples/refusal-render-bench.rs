@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
     // baseline is the crate version plus these declared class ids.
     // The bench is its own process, so the process's parse cache is its run's.
     let config = batten::loader::config::load(
-        batten::loader::config::ParseCache::process(),
+        batten::run_cache::ParseCache::process(),
         Path::new("batten.toml"),
     )?;
     let registry = batten::policy::registry_for(config.verdicts())?;

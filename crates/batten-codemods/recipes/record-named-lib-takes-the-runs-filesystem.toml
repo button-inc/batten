@@ -12,7 +12,7 @@ steps = [
     "record::restore_derived",
     "attestation::run",
     "release::run_record",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "add-leading-argument", functions = [
     "record_freshness",
     "clear_outdated",
@@ -20,7 +20,7 @@ steps = [
     "engine_outdated",
     "run_outdated",
     "engine_update",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "record::store_named",
     "record::clear_named",

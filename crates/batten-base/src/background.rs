@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn an_unanswered_entry_is_kept_for_a_day_and_dropped_after() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = PathBuf::from("/repo/.git");
         let now = 1_000_000;
         defer(&files, &git_dir, "kept", &pending(now - 86_400)).expect("defer the kept entry");
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn an_answered_entry_resolves_to_its_output_and_is_removed() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = PathBuf::from("/repo/.git");
         let now = 1_000_000;
         defer(&files, &git_dir, "b1", &pending(now)).expect("defer");

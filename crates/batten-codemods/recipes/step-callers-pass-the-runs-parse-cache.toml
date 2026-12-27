@@ -15,5 +15,5 @@ steps = [
     "step::run_cover",
     "step::run_graph",
     "step::run_graph_staged",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

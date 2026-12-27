@@ -28,7 +28,7 @@ steps = [
     "invoke",
     "ran_clean",
     "run_one",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -54,10 +54,10 @@ mod tests {
 }
 """
 after = """
-pub(crate) fn spawn_resolving<T>(cache: &crate::config::ParseCache, root: Option<&Path>, program: &str) -> T {
+pub(crate) fn spawn_resolving<T>(cache: &crate::run_cache::ParseCache, root: Option<&Path>, program: &str) -> T {
     todo()
 }
-fn invoke(cache: &crate::config::ParseCache, root: &Path) {
+fn invoke(cache: &crate::run_cache::ParseCache, root: &Path) {
     let note = "spawn_resolving(Some(root), x)"; // a decoy in a string
     // spawn_resolving(None, x) in a comment
     let _ = other.spawn_resolving(Some(root), "x");
@@ -70,7 +70,7 @@ fn caller(cache: &ParseCache, root: &Path) {
 mod tests {
     #[test]
     fn a_case() {
-        super::invoke(&crate::config::ParseCache::off(), Path::new("."));
+        super::invoke(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

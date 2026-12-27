@@ -789,7 +789,7 @@ mod tests {
     #[test]
     fn the_workspace_walk_keeps_sources_and_skips_build_output() {
         use crate::fsio::files::Files as _;
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = std::path::PathBuf::from("/workspace");
         for dir in ["sub", "target", "fixtures", ".hidden"] {
             store.create_dir_all(&root.join(dir)).unwrap();
@@ -825,7 +825,7 @@ mod tests {
     #[test]
     fn a_cut_run_exits_on_whether_the_set_is_closed() {
         use crate::fsio::files::Files as _;
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = std::path::PathBuf::from("/workspace");
         for dir in ["a/src", "b/src"] {
             store.create_dir_all(&root.join(dir)).unwrap();

@@ -21,5 +21,5 @@ steps = [
     "land::record_wait",
     "land::replay_proposing",
     "land::verify_raced",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
 ]

@@ -75,7 +75,7 @@ fn the_whole_policy_set_loads_under_run_on_bytecode() {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &repo,
         &resolved.rules,
@@ -131,7 +131,7 @@ fn row_at_every_load(slot: usize) {
                 &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
-                &batten::fsio::files::Disk,
+                &batten::fsio::disk::Disk,
             ),
             &repo,
             std::slice::from_ref(row),
@@ -312,7 +312,7 @@ fn preset_bundles(slot: usize, label: &str) -> Option<Vec<policy::Bundle>> {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[row],
@@ -335,7 +335,7 @@ fn row_answers_alike(slot: usize, half: usize) {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &repo,
         std::slice::from_ref(row),
@@ -420,7 +420,7 @@ fn localise_parity_splits() {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &repo,
         &resolved.rules,
@@ -506,7 +506,7 @@ fn every_shipped_preset_module_decides_on_bytecode() {
                     &batten_ambient::host::HostEnv::default(),
                     &std::sync::Arc::default(),
                     &batten_facts::unit_store::OnDisk,
-                    &batten::fsio::files::Disk,
+                    &batten::fsio::disk::Disk,
                 ),
                 &root,
                 &[row],
@@ -633,7 +633,7 @@ fn a_verdict_evaluation_is_counted_against_its_evaluator() {
 fn a_runs_census_counts_only_its_own_loads() {
     use batten::fsio::files::FilesAt as _;
 
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let root = files.scratch("census-per-run");
     files.create_dir_all_at(&root).expect("an in-memory root");
     files
@@ -833,7 +833,7 @@ fn row_cases_alike(slot: usize) {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &repo,
         std::slice::from_ref(row),

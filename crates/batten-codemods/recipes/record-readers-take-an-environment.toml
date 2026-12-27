@@ -8,7 +8,7 @@ steps = [
     "run_keyed",
     "run_keyed_show",
     "run_named",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "add-leading-argument", functions = [
     "named_path",
     "store_derived",
@@ -107,7 +107,7 @@ fn named_path(root: &Path) -> Option<String> {
     let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn run_derive(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_derive(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     named_path(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -119,7 +119,7 @@ fn named_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String
     let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::git_dir(env, root).ok()
 }
-fn run_derive(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_derive(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     named_path(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

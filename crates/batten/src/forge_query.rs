@@ -697,7 +697,7 @@ fn members_of(
 /// an error: it removes any stale record, names what could not be asked on
 /// `err`, and answers [`ExitCode::Internal`].
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     id: &str,
     inputs: &[String],
@@ -834,7 +834,7 @@ mod tests {
     // the span it declared, and the closing line counts the members.
     #[test]
     fn a_fan_out_walks_each_recorded_member_and_tags_its_rows() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git = files.scratch("each");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
@@ -1161,7 +1161,7 @@ mod tests {
 
     #[test]
     fn a_whole_walk_records_every_row_reduced_and_closes_the_window() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git = files.scratch("whole");
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
@@ -1199,7 +1199,7 @@ mod tests {
 
     #[test]
     fn a_truncated_walk_records_its_prefix_and_says_it_is_one() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // THE DISCRIMINATING CASE: the prefix is kept AND labelled. A producer
         // that dropped it would leave a module nothing to decide over; one that
         // recorded it as `whole` would report a window as a population.
@@ -1233,7 +1233,7 @@ mod tests {
 
     #[test]
     fn the_since_window_keeps_the_recent_rows_and_the_stop_spares_the_next_page() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // `total_count` says 40 and the budget is ten pages, so without the stop
         // the walk would read on. The first page already holds a row older than
         // the cut-off, and the collection is declared newest-first, so the
@@ -1302,7 +1302,7 @@ mod tests {
 
     #[test]
     fn a_row_exactly_at_the_cut_off_is_kept_and_one_second_older_is_not() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // THE BOUNDARY, PINNED: the window is `[cut-off, now]`, closed at the
         // cut-off. A consumer reading `kept == 0` as "older than the window"
         // (`release grade early`) is therefore due only once the newest row is
@@ -1342,7 +1342,7 @@ mod tests {
 
     #[test]
     fn a_null_instant_is_skipped_and_an_absent_one_is_still_could_not_look() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // CLOUD-2565: the release debounce read `/releases`, whose newest row was
         // the cut's own DRAFT with `published_at: null`, and deadlocked on it.
         let row = Query {
@@ -1393,7 +1393,7 @@ mod tests {
 
     #[test]
     fn an_undated_row_is_could_not_look_rather_than_outside_the_window() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // A misspelled `since.field` would otherwise drop every row and record an
         // empty window over a full collection.
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1442,7 +1442,7 @@ mod tests {
     /// cut-off: one exactly at it, or newer, walks on.
     #[test]
     fn the_stop_waits_for_a_row_strictly_older_than_the_cut_off() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 3, "workflow_runs": [{"id": 1, "created_at": "2026-08-29T10:39:30Z"}, {"id": 2, "created_at": "2026-08-29T10:39:00Z"}]}"#,
@@ -1474,7 +1474,7 @@ mod tests {
 
     #[test]
     fn a_fan_out_counts_the_members_whose_walk_ran_out_of_budget() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let asked = std::cell::RefCell::new(Vec::new());
         let pages = [
             r#"{"total_count": 9, "jobs": [{"name": "a", "started_at": "2026-08-29T10:00:00Z"}, {"name": "b", "started_at": "2026-08-29T10:00:00Z"}]}"#,
@@ -1524,7 +1524,7 @@ mod tests {
     /// A span measured to now needs the clock, and only that span does.
     #[test]
     fn an_age_needs_a_clock_and_a_clock_is_all_it_needs() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let pages = [r#"{"workflow_runs": [{"id": 1, "created_at": "2026-08-27T23:59:00Z"}]}"#];
         let row = Query {
             span: vec![crate::rest::Span {
@@ -1571,7 +1571,7 @@ mod tests {
 
     #[test]
     fn a_refusing_forge_is_could_not_look_and_names_no_body() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let refusing = |_: &str, _: Option<&str>| {
             Some(Answer {
                 status: 403,

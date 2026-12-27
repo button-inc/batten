@@ -50,7 +50,7 @@ pub type ParseBase<'a> = &'a dyn Fn(&str, &str) -> Result<Config>;
 /// config is absent at that ref, or it fails to parse — every one a statement
 /// about the *invocation*, never a policy verdict.
 pub fn load_base(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     reference: &str,
@@ -199,7 +199,7 @@ pub enum OfflineFallback {
 /// exists for this ref and cannot be honoured — see [`Pin::verify`] for why an
 /// unreadable *pin* is loud where an unreadable cache is silent.
 pub fn load(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     reference: &str,
@@ -303,7 +303,7 @@ impl Pin {
     /// with `Path::new(".")`, whose final component is `None`, so
     /// [`crate::state::derive_repo_name`] would refuse it.
     fn path(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         files: &dyn crate::fsio::files::Files,
         dir: &Path,
     ) -> Option<std::path::PathBuf> {
@@ -331,7 +331,7 @@ impl Pin {
     /// Returns a [`crate::UsageError`] (→ exit `1`) when the file exists and
     /// cannot be read or parsed.
     fn read(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         files: &dyn crate::fsio::files::Files,
         dir: &Path,
         reference: &str,
@@ -426,7 +426,7 @@ fn pin_digest(config: &str) -> String {
 /// reason: the verdict is already computed and correct, so refusing to publish
 /// it over a full disk would discard an answer to protect a future one.
 pub fn record_pin(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     loaded: &Loaded,
@@ -496,11 +496,11 @@ mod tests {
 
     /// The base parser over a fresh parse cache, as each case hands it.
     const BASE: ParseBase<'static> =
-        &|text, source| config::parse_base(&config::ParseCache::off(), text, source);
+        &|text, source| config::parse_base(&crate::run_cache::ParseCache::off(), text, source);
 
     fn config(extra: &str) -> Config {
         config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &format!("version = 1\n{extra}"),
             "test",
         )
@@ -511,18 +511,18 @@ mod tests {
     /// verified against its digest, and noted by its ref and short commit.
     #[test]
     fn a_recorded_pin_answers_its_own_ref_and_refuses_tampering() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         crate::testing::contain_state(&crate::scratch::scratch("trust-data"));
         let dir = std::path::PathBuf::from("/trust-pin-roundtrip");
         files
             .create_dir_all(&dir)
             .expect("the checkout exists in memory");
-        let path = Pin::path(&crate::config::ParseCache::off(), &files, &dir)
+        let path = Pin::path(&crate::run_cache::ParseCache::off(), &files, &dir)
             .expect("a state directory resolves");
         assert!(path.ends_with(PIN_FILE), "{}", path.display());
         assert!(
             Pin::read(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &dir,
                 "origin/main"
@@ -539,10 +539,10 @@ mod tests {
                 commit: "0123456789abcdef0123".to_owned(),
             },
         };
-        record_pin(&crate::config::ParseCache::off(), &files, &dir, &loaded);
+        record_pin(&crate::run_cache::ParseCache::off(), &files, &dir, &loaded);
         assert!(
             Pin::read(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &dir,
                 "origin/other"
@@ -551,7 +551,7 @@ mod tests {
             .is_none()
         );
         let pin = Pin::read(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &dir,
             "origin/main",
@@ -578,7 +578,7 @@ mod tests {
         files.create_dir_all(&path).unwrap();
         assert!(
             Pin::read(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &dir,
                 "origin/main"
@@ -592,14 +592,14 @@ mod tests {
     /// it and the pinned config declares the fallback.
     #[test]
     fn an_unreachable_ref_is_served_from_its_pin_only_where_both_permit() {
-        let files = crate::fsio::files::Disk;
+        let files = crate::fsio::disk::Disk;
         crate::testing::contain_state(&crate::scratch::scratch("trust-data"));
         let dir = crate::scratch::scratch("trust-pin-load");
         crate::gitwrite::init_on_main(&dir).unwrap();
         let reference = "origin/nowhere";
         let pin = |extra: &str| {
             record_pin(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &dir,
                 &Loaded {
@@ -614,7 +614,7 @@ mod tests {
         pin("[trust]\noffline_fallback = true\n");
         assert!(matches!(
             load(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &dir,
                 reference,
@@ -625,7 +625,7 @@ mod tests {
             Load::RefUnreachable { .. }
         ));
         let Load::Loaded(served) = load(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &dir,
             reference,
@@ -639,7 +639,7 @@ mod tests {
         pin("");
         assert!(matches!(
             load(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &dir,
                 reference,

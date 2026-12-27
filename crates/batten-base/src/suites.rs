@@ -711,7 +711,7 @@ mod tests {
     #[allow(clippy::expect_used)]
     fn the_corpus_derives_only_from_a_report_over_tracked_suites() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = Path::new("/repo").to_path_buf();
         let live = tracked(&["tests/live.bats"]);
         assert!(derive(&files, &root, &live).is_err(), "no report");
@@ -741,7 +741,7 @@ mod tests {
     #[allow(clippy::expect_used)]
     fn the_nextest_table_derives_from_the_profiles_report() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = Path::new("/repo").to_path_buf();
         assert!(
             derive_nextest(&files, &root, "default").is_err(),

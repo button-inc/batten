@@ -16,9 +16,9 @@ use batten::crate_cut::{Cut, Plan, cut_crate, respell_body};
 fn held(
     files: &BTreeMap<String, String>,
     manifests: &BTreeMap<String, String>,
-) -> (batten::fsio::files::Memory, std::path::PathBuf) {
+) -> (batten::fsio::memory::Memory, std::path::PathBuf) {
     use batten::fsio::files::Files as _;
-    let store = batten::fsio::files::Memory::new();
+    let store = batten::fsio::memory::Memory::new();
     let root = std::path::PathBuf::from("/workspace");
     for (path, text) in files.iter().chain(manifests) {
         let target = root.join(path);

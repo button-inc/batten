@@ -6,8 +6,8 @@ steps = [
   { primitive = "drop-leading-argument", functions = [
     "mint_generation",
   ], only = [
-    "cache: &crate::config::ParseCache",
+    "cache: &crate::run_cache::ParseCache",
     "cache",
-    "&crate::config::ParseCache::off()",
+    "&crate::run_cache::ParseCache::off()",
   ] },
 ]

@@ -7,5 +7,5 @@ steps = [
     "doctor::diagnose_egress",
     "narrow_to_change",
     "run_hk",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

@@ -57,7 +57,7 @@ pattern = \"TODO\"
 /// structs, so a fixture cannot pass against a rule the loader would reject.
 fn rules_of(text: &str) -> Vec<Rule> {
     let config: Config = config::parse(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         text,
         "identity-churn fixture",
     )
@@ -85,7 +85,7 @@ impl Scan {
     fn of(root: &Path, rules: &[Rule]) -> Self {
         let verdicts = common::verdicts_in(root);
         let findings = rules::run_static(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             rules,
             &[],
             batten::policy::Vocabulary {

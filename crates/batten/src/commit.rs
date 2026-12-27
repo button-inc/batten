@@ -665,7 +665,7 @@ mod tests {
     /// that cannot be read answered as an empty subject instead of refused.
     #[test]
     fn a_pending_message_is_its_first_line_and_a_missing_one_is_refused() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         files.create_dir_all(Path::new("/git")).unwrap();
         let message = Path::new("/git/COMMIT_EDITMSG");
         files

@@ -854,7 +854,7 @@ fn run_failing(dir: &Path, code: &str) -> (i32, String) {
     ];
     let mut err = Vec::new();
     let exit = match batten::step::run_step(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &batten::mutate::schema::RunSuite::default(),
         "mystep",
         (&[], None),
@@ -919,7 +919,7 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
     );
     let mut out = Vec::new();
     batten::step::run_check(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         "mystep",
         &[],
         &mut out,

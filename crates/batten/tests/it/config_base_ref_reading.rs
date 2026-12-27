@@ -160,7 +160,7 @@ fn a_consumer_requires_the_trusted_reading_from_the_type() {
     let no_env = |_: &str| None;
 
     let plain = resolve::resolve_with_env(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         &Overrides::default(),
         &no_env,
@@ -178,7 +178,7 @@ fn a_consumer_requires_the_trusted_reading_from_the_type() {
     let mut overrides = Overrides::default();
     overrides.config_from = Some("origin/main".to_owned());
     let trusted = resolve::resolve_with_env(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         &overrides,
         &no_env,

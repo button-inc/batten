@@ -709,7 +709,7 @@ const TARGET_LOCK: &str = ".batten-target-lock";
 /// Returns the merged output and whether it succeeded. A spawn that could not
 /// start at all is `None` — could-not-look, never "the target is absent", which
 /// is the reading that would make a broken toolchain look like a missing target.
-fn rustup(cache: &crate::config::ParseCache, args: &[&str]) -> Option<(bool, String)> {
+fn rustup(cache: &crate::run_cache::ParseCache, args: &[&str]) -> Option<(bool, String)> {
     // THROUGH THE PLACED ADAPTER, not a `Command::new` here (review of #928).
     // `doctor` is not on `policy/spawn-adapters.rego`'s table and must not join
     // it: `exec` already owns the child-process boundary, and `piped_argv` is
@@ -735,13 +735,13 @@ fn rustup(cache: &crate::config::ParseCache, args: &[&str]) -> Option<(bool, Str
 /// A WHOLE-LINE match, for `residue`'s reason one function up: a triple can
 /// prefix another, and a substring test would report an uninstalled target as
 /// installed the moment a longer sibling arrived.
-fn rustup_has(cache: &crate::config::ParseCache, target: &str) -> Option<bool> {
+fn rustup_has(cache: &crate::run_cache::ParseCache, target: &str) -> Option<bool> {
     let (ok, text) = rustup(cache, &["target", "list", "--installed"])?;
     ok.then(|| text.lines().any(|line| line.trim() == target))
 }
 
 /// The toolchain's `lib/rustlib`, from rustc's own sysroot.
-fn rustlib_dir(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+fn rustlib_dir(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     // `Diagnostics::Drop`, where [`rustup`] one function up takes `Keep`. The
     // return value here is a PATH that gets joined and read, so a notice on
     // stderr folded into it would produce a directory nothing can open — and the
@@ -771,7 +771,7 @@ fn rustlib_dir(cache: &crate::config::ParseCache) -> Option<PathBuf> {
 /// from [`RustupTarget::Stale`]. `rustup target remove` is asked first and its
 /// failure ignored on purpose: it is the tidy path, and the whole premise here is
 /// that rustup's bookkeeping disagrees with the disk.
-fn purge(cache: &crate::config::ParseCache, rustlib: &Path, target: &str) {
+fn purge(cache: &crate::run_cache::ParseCache, rustlib: &Path, target: &str) {
     drop(rustup(cache, &["target", "remove", target]));
     drop(std::fs::remove_dir_all(rustlib.join(target)));
     drop(std::fs::remove_file(
@@ -811,7 +811,7 @@ pub const GAP_FAMILY: &str = "counted-refusal";
 /// the hook boundary is: a record that cannot be written must not become the
 /// reason a call is decided differently.
 pub fn record_gap(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     refusal: &crate::refusal::Refusal,
 ) {
@@ -841,7 +841,7 @@ pub fn record_gap(
 /// in a name, never an argument or the host's `reason`. Silent on every
 /// failure, as [`record_gap`] is.
 pub fn record_permission_event(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     event: &str,
     subject: &str,
@@ -892,7 +892,7 @@ struct GapRecord<'a> {
 /// When the git directory cannot be resolved, the store cannot be read (exit
 /// `3`, could-not-look, never an empty list), or a line cannot be written.
 pub fn run_gaps(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -959,7 +959,7 @@ pub fn run_gaps(
 ///
 /// Propagates a write failure on either channel.
 pub fn run_target(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     target: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -1006,7 +1006,7 @@ type RustupRun<'a> = &'a dyn Fn(&[&str]) -> Option<(bool, String)>;
 /// success while the target stays absent is CLOUD-220's measured shape, and no
 /// rustup a test can run produces it on demand; probes handed in can.
 fn install_target(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rustlib: &Path,
     target: &str,
     has: &dyn Fn(&str) -> Option<bool>,
@@ -1092,7 +1092,7 @@ const EGRESS_NEVER_FENCED_HOST: &str = "egress-probe.invalid";
 /// partially fenced.
 #[must_use]
 pub fn diagnose_egress(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     answering: &crate::fetch::Answering,
 ) -> Egress {
     // The route the run states (AU30): its proxy and bypass list.
@@ -1364,7 +1364,7 @@ pub fn diagnose_toolchain(
 /// Reads both files and hashes them; spawns nothing. Length is compared first
 /// only as a short-circuit — two files of different lengths cannot be identical.
 #[must_use]
-pub fn diagnose_mediator(cache: &crate::config::ParseCache, dir: &Path) -> Mediator {
+pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Mediator {
     // The tree builds a mediator iff it carries the crate that produces one.
     // Asking the manifest rather than looking for the artifact keeps "a consumer
     // checkout" and "batten's own checkout before its first build" distinct: the
@@ -1502,7 +1502,7 @@ fn newest_source_under(root: &Path) -> Option<std::time::SystemTime> {
 /// repository failed its own `doctor` (CLOUD-617). Two answers to "is this
 /// program on PATH" is one too many: the probe must agree with the spawn it is
 /// predicting, or it diagnoses a run that would have worked.
-pub(crate) fn on_path(cache: &crate::config::ParseCache, program: &str) -> bool {
+pub(crate) fn on_path(cache: &crate::run_cache::ParseCache, program: &str) -> bool {
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
         return Path::new(program).is_file();
     }
@@ -1590,7 +1590,7 @@ pub const CODEMODS: &str = "codemods";
 /// <name>` applies. A config that does not load names nothing here: the
 /// `config` check already reports it.
 #[must_use]
-pub fn diagnose_codemods(cache: &crate::config::ParseCache, dir: &Path) -> Check {
+pub fn diagnose_codemods(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
     let Ok(root) = git::repo_root(dir) else {
         return Check::passed(CODEMODS);
     };
@@ -1629,7 +1629,7 @@ pub fn diagnose_codemods(cache: &crate::config::ParseCache, dir: &Path) -> Check
 /// One predicate reached from both, on [`diagnose_commit_gate`]'s reason: a
 /// startup row asks it alone, and a second reading could drift from the report.
 #[must_use]
-pub fn diagnose_config(cache: &crate::config::ParseCache, dir: &Path) -> Check {
+pub fn diagnose_config(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
     match config::load(cache, &dir.join(crate::config_model::CONFIG_FILE)) {
         // Loading proves the file parses and the version gates pass; resolving
         // proves the §8 chain (including a `batten.local.toml`) is coherent too.
@@ -1726,7 +1726,7 @@ pub fn diagnose_commit_gate(env: &batten_ambient::host::HostEnv, dir: &Path) -> 
 ///
 /// The reason ids are `Capability`'s own labels rather than new spellings, so a
 /// reader who has seen one in a `-J` document sees the same token here.
-fn transcript_reason(cache: &crate::config::ParseCache, root: &Path) -> Option<Check> {
+fn transcript_reason(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Check> {
     let declared = resolve::resolve(cache, root, &crate::Overrides::default())
         .ok()?
         .transcript?;
@@ -1826,7 +1826,11 @@ fn provided_by_pin(env: &batten_ambient::host::HostEnv, dir: &Path, program: &st
 /// * **The pin**, because nothing a toolchain manager provides is on bare
 ///   `PATH` — nor should it be — and without this arm every pinned program
 ///   reads as missing and the whole check is noise.
-fn command_program_resolves(cache: &crate::config::ParseCache, dir: &Path, program: &str) -> bool {
+fn command_program_resolves(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    program: &str,
+) -> bool {
     crate::rules::is_own_image(program)
         || on_path(cache, program)
         || provided_by_pin(&cache.env(), dir, program)
@@ -1856,7 +1860,11 @@ fn command_program_resolves(cache: &crate::config::ParseCache, dir: &Path, progr
 /// `PATH` it failed a row the dispatch would have run, and pushed rows into a
 /// one-line task wrapper purely to satisfy this probe. The doctor asking is
 /// itself that image.
-fn handler_program_resolves(cache: &crate::config::ParseCache, dir: &Path, program: &str) -> bool {
+fn handler_program_resolves(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    program: &str,
+) -> bool {
     if crate::rules::is_own_image(program) {
         return true;
     }
@@ -1872,7 +1880,7 @@ fn handler_program_resolves(cache: &crate::config::ParseCache, dir: &Path, progr
 /// error, because a diagnostic that aborts on the first problem reports one
 /// symptom when the operator wants the list.
 #[must_use]
-pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
+pub fn diagnose(cache: &crate::run_cache::ParseCache, dir: &Path) -> Report {
     let mut checks = Vec::new();
 
     checks.push(diagnose_config(cache, dir));
@@ -2070,7 +2078,7 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
 /// Empty where the config does not load or the tree cannot be listed: a
 /// suggestion is advice, so a checkout this cannot read is offered nothing
 /// rather than failed.
-fn diagnose_suggestions(cache: &crate::config::ParseCache, dir: &Path) -> Vec<&'static str> {
+fn diagnose_suggestions(cache: &crate::run_cache::ParseCache, dir: &Path) -> Vec<&'static str> {
     let Ok(root) = git::repo_root(dir) else {
         return Vec::new();
     };
@@ -2171,7 +2179,7 @@ fn fix_for(reason: &str, harness: crate::config_model::Harness) -> String {
 
 /// Plain `doctor`'s `hook-wiring` check: fails when any wiring finding remains
 /// after dropping the ones on a merged home surface (CLOUD-2676).
-fn hook_wiring_check(cache: &crate::config::ParseCache, dir: &Path) -> Check {
+fn hook_wiring_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
     let unwired = diagnose_hooks(cache, dir)
         .harnesses
         .into_iter()
@@ -2196,11 +2204,11 @@ const RULE_LOADERS: &str = "rule-loaders";
 /// renders, or is a rendered file no document derives any more; repaired by
 /// `batten wiring register --all`. A checkout whose config does not load is
 /// the `config` check's to report, so it passes here.
-fn rule_loaders_check(cache: &crate::config::ParseCache, dir: &Path) -> Check {
+fn rule_loaders_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
     let Ok(root) = git::repo_root(dir) else {
         return Check::passed(RULE_LOADERS);
     };
-    match crate::rule_loaders::owed_at(cache, &crate::fsio::files::Disk, &root, true) {
+    match crate::rule_loaders::owed_at(cache, &crate::fsio::disk::Disk, &root, true) {
         Ok(owed) if !owed.is_empty() => Check::failed(RULE_LOADERS, "rule-loaders-drift"),
         Ok(_) | Err(_) => Check::passed(RULE_LOADERS),
     }
@@ -2487,9 +2495,9 @@ fn diagnose_harness(
     harness: crate::config_model::Harness,
     exclusive: bool,
 ) -> Option<HarnessWiring> {
-    let cache = crate::config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     diagnose_harness_in(
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         dir,
         harness,
         exclusive,
@@ -2874,9 +2882,9 @@ fn merged_from(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
-    let cache = crate::config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     merged_from_in(
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         home,
         dir,
         harness,
@@ -2923,9 +2931,9 @@ fn merged_under(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
-    let cache = crate::config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     merged_under_in(
-        &crate::fsio::files::Disk,
+        &crate::fsio::disk::Disk,
         home,
         dir,
         harness,
@@ -3063,7 +3071,7 @@ fn merged_under_in(
 /// weakest. The `config` check in bare [`diagnose`] is what reports an
 /// unloadable config; this verb does not re-report it.
 #[must_use]
-pub fn diagnose_hooks(cache: &crate::config::ParseCache, dir: &Path) -> WiringReport {
+pub fn diagnose_hooks(cache: &crate::run_cache::ParseCache, dir: &Path) -> WiringReport {
     diagnose_hooks_in(cache, dir, &|| hook::home_dir(cache), &|key| {
         cache.env().var_os(key)
     })
@@ -3071,7 +3079,7 @@ pub fn diagnose_hooks(cache: &crate::config::ParseCache, dir: &Path) -> WiringRe
 
 /// [`diagnose_hooks`] over an injected home and environment (CLOUD-2904).
 pub fn diagnose_hooks_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     home: &dyn Fn() -> Option<std::path::PathBuf>,
     env: &hook::EnvRead<'_>,
@@ -3358,7 +3366,7 @@ enum TaskEvidence {
 /// **A TEMPLATE WITHOUT `{session}` CANNOT BE MATCHED** to a session, so it
 /// answers [`TaskEvidence::Unknown`].
 fn transcript_evidence(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     transcript: &crate::config_model::TranscriptConfig,
@@ -3447,7 +3455,7 @@ fn transcript_evidence(
 /// and a link that will not read is no pointer at all, which is not the same
 /// fact as a pointer at nothing.
 fn absent_store_is_zero(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     transcript: &crate::config_model::TranscriptConfig,
@@ -3491,7 +3499,7 @@ fn absent_store_is_zero(
 /// CLOUD-1376 records, where the store held `pending` and the answer given was
 /// "safe".
 #[must_use]
-pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> SessionReport {
+pub fn diagnose_session(cache: &crate::run_cache::ParseCache, dir: &Path) -> SessionReport {
     // RESOLVED ONCE, AND BEFORE THE TASK STORE, because it is the answer to a
     // different question and must survive the store's could-not-look. A session
     // whose start chain never ran typically has no readable store EITHER, so
@@ -3615,7 +3623,7 @@ mod tests {
     #[test]
     fn the_task_store_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
         let root = std::path::Path::new("/batten-memory-session");
         let store = root.join(".claude/.tasks");
         files.create_dir_all(&store).expect("an in-memory store");
@@ -3640,13 +3648,13 @@ mod tests {
         files
             .replace(&store.join("note.txt"), b"not a task")
             .expect("a stray file");
-        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         let report = super::diagnose_session(&cache, root);
         assert_eq!(report.open, Some(1), "{report:?}");
         assert_eq!(report.total, Some(2), "{report:?}");
         assert_eq!(report.ids, ["2"]);
-        let on_disk = crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Disk));
+        let on_disk = crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::disk::Disk));
         assert_eq!(
             super::diagnose_session(&on_disk, root).open,
             None,
@@ -3748,7 +3756,7 @@ mod tests {
     /// dispatch would run. A name that is neither still has to be found.
     #[test]
     fn a_handler_naming_the_mediator_resolves_without_path() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let dir = std::env::temp_dir();
         assert!(handler_program_resolves(
             &cache,
@@ -3771,7 +3779,7 @@ mod tests {
     /// any test could see.
     #[test]
     fn a_command_program_resolves_by_image_path_or_pin_and_each_arm_decides() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let dir = std::env::temp_dir();
 
         // THE IMAGE ARM IS NOT DECIDED HERE, and saying so is the point. Under
@@ -3946,7 +3954,7 @@ mod tests {
     #[test]
     fn a_missing_config_is_named_rather_than_lumped_in() {
         let dir = scratch("missing-config");
-        let report = diagnose(&crate::config::ParseCache::off(), &dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         let config = report.checks.iter().find(|c| c.name == CONFIG).unwrap();
         assert!(!config.ok);
         assert_eq!(config.reason, Some("config-missing"));
@@ -3958,7 +3966,7 @@ mod tests {
         // both would send the reader to the wrong place.
         let dir = scratch("invalid-config");
         fs::write(dir.join("batten.toml"), "this is not toml\n").unwrap();
-        let report = diagnose(&crate::config::ParseCache::off(), &dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         let config = report.checks.iter().find(|c| c.name == CONFIG).unwrap();
         assert_eq!(config.reason, Some("config-invalid"));
     }
@@ -3968,7 +3976,7 @@ mod tests {
         // The load-bearing guarantee: a harness reads `2` as deny, and "your
         // checkout is misconfigured" must never say that.
         let dir = scratch("never-a-verdict");
-        let report = diagnose(&crate::config::ParseCache::off(), &dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         assert!(!report.ok);
         assert_ne!(report.code(), ExitCode::Violation);
         assert_eq!(report.code(), ExitCode::Usage);
@@ -3979,7 +3987,7 @@ mod tests {
         // A diagnostic that stops at the first problem reports one symptom when
         // the operator wants the list.
         let dir = scratch("all-checks");
-        let report = diagnose(&crate::config::ParseCache::off(), &dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         // Asserted on the named checks rather than a count, so adding a
         // diagnostic does not turn this into a bookkeeping edit — what matters
         // is that a later check still runs after an earlier one failed.
@@ -3998,7 +4006,7 @@ mod tests {
         // Rule 4 and §6 together: a message would embed an absolute path, which
         // differs per machine and leaks disk layout into a log.
         let dir = scratch("no-paths");
-        for check in diagnose(&crate::config::ParseCache::off(), &dir).checks {
+        for check in diagnose(&crate::run_cache::ParseCache::off(), &dir).checks {
             let Some(reason) = check.reason else { continue };
             assert!(!reason.contains('/'), "{reason} looks like a path");
         }
@@ -4062,7 +4070,7 @@ mod tests {
             crate::config_model::Harness::ClaudeCode,
             &batten_facts::json::to_string_pretty(wiring).unwrap(),
         );
-        diagnose_hooks(&crate::config::ParseCache::off(), &dir)
+        diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -4209,7 +4217,7 @@ mod tests {
                 harness,
                 &batten_facts::json::to_string_pretty(&body).unwrap(),
             );
-            let row = diagnose_hooks(&crate::config::ParseCache::off(), &dir)
+            let row = diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir)
                 .harnesses
                 .into_iter()
                 .find(|row| row.harness == harness.as_str())
@@ -4445,7 +4453,7 @@ mod tests {
         // keeps re-meeting. A harness that declares a surface and has no file on
         // it is unwired.
         let dir = scratch("hooks-absent");
-        let report = diagnose_hooks(&crate::config::ParseCache::off(), &dir);
+        let report = diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir);
         assert!(!report.ok);
         for harness in &report.harnesses {
             assert_eq!(reasons(harness), vec![FILE_MISSING], "{}", harness.harness);
@@ -4460,7 +4468,7 @@ mod tests {
             crate::config_model::Harness::ClaudeCode,
             "not json at all\n",
         );
-        let row = diagnose_hooks(&crate::config::ParseCache::off(), &dir)
+        let row = diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -4474,7 +4482,10 @@ mod tests {
         // it lands rather than silently omitted — the question a hand-kept table
         // answers "no" to. `exit-code` is the one exemption and it is structural:
         // it declares no wiring surface at all.
-        let report = diagnose_hooks(&crate::config::ParseCache::off(), &scratch("hooks-census"));
+        let report = diagnose_hooks(
+            &crate::run_cache::ParseCache::off(),
+            &scratch("hooks-census"),
+        );
         let diagnosed: Vec<&str> = report.harnesses.iter().map(|row| row.harness).collect();
         for harness in crate::config_model::Harness::ALL {
             let expected = harness.wiring().is_some();
@@ -4493,7 +4504,7 @@ mod tests {
         // a harness reads `2` as a deny, and "your wiring is wrong" must never
         // say that.
         let report = diagnose_hooks(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &scratch("hooks-never-a-verdict"),
         );
         assert!(!report.ok);
@@ -4522,7 +4533,7 @@ mod tests {
     #[test]
     fn a_merged_surface_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let harness = crate::config_model::Harness::ClaudeCode;
         let home = Path::new("/batten-memory-home");
         let project = Path::new("/batten-memory-project");
@@ -4549,7 +4560,7 @@ mod tests {
             "{tally:?}"
         );
         let on_disk = merged_under_in(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             home,
             project,
             harness,
@@ -4723,7 +4734,7 @@ mod tests {
             };
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let ran = install_target(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &rustlib,
                 "x-unknown-none",
                 &has,
@@ -4984,7 +4995,7 @@ mod tests {
         let mut rows = vec![claude_row("hooks-no-paths", &wiring)];
         rows.extend(
             diagnose_hooks(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &scratch("hooks-no-paths-absent"),
             )
             .harnesses,
@@ -5046,7 +5057,7 @@ mod tests {
         // keeps this case load-bearing: a sub-verb leaking in is a diff on this
         // line, and has to be argued for here.
         let names: Vec<&str> = diagnose(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &scratch("bare-unchanged"),
         )
         .checks
@@ -5202,7 +5213,7 @@ mod probe_tests {
     #[test]
     fn rustup_answers_through_the_placed_adapter_by_whole_line() {
         let (ok, installed) = rustup(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &["target", "list", "--installed"],
         )
         .expect("rustup runs");
@@ -5213,14 +5224,17 @@ mod probe_tests {
             .find(|line| line.contains('-') && !line.contains(' '))
             .expect("an installed target");
         assert_eq!(
-            rustup_has(&crate::config::ParseCache::off(), triple),
+            rustup_has(&crate::run_cache::ParseCache::off(), triple),
             Some(true)
         );
         assert_eq!(
-            rustup_has(&crate::config::ParseCache::off(), "no-such-target-triple"),
+            rustup_has(
+                &crate::run_cache::ParseCache::off(),
+                "no-such-target-triple"
+            ),
             Some(false)
         );
-        let rustlib = rustlib_dir(&crate::config::ParseCache::off()).expect("the sysroot");
+        let rustlib = rustlib_dir(&crate::run_cache::ParseCache::off()).expect("the sysroot");
         assert!(rustlib.ends_with("lib/rustlib"), "{}", rustlib.display());
         assert!(rustlib.is_dir(), "{}", rustlib.display());
     }
@@ -5236,7 +5250,7 @@ mod probe_tests {
             format!("rustc\nrust-std-{target}\ncargo\n"),
         )
         .expect("components");
-        purge(&crate::config::ParseCache::off(), &rustlib, target);
+        purge(&crate::run_cache::ParseCache::off(), &rustlib, target);
         assert!(!rustlib.join(target).exists());
         assert!(!rustlib.join(format!("manifest-rust-std-{target}")).exists());
         assert_eq!(
@@ -5247,7 +5261,7 @@ mod probe_tests {
 
     fn gaps(root: &Path) -> String {
         let mut out = Vec::new();
-        run_gaps(&crate::config::ParseCache::off(), root, &mut out).expect("the gaps render");
+        run_gaps(&crate::run_cache::ParseCache::off(), root, &mut out).expect("the gaps render");
         String::from_utf8(out).expect("utf-8")
     }
 
@@ -5280,13 +5294,13 @@ mod probe_tests {
             crate::refusal::Fix::None,
         );
         record_gap(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &refusal.clone().counted(false),
         );
         assert_eq!(gaps(&root), "");
         record_gap(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &refusal.counted(true),
         );
@@ -5315,7 +5329,7 @@ mod probe_tests {
         ] {
             let line = batten_facts::json::json!({"rule": rule, "subject": subject, "date": date});
             crate::journal::append_line(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &store,
                 &shard,
                 &line.to_string(),
@@ -5336,7 +5350,7 @@ mod probe_tests {
 
     #[test]
     fn a_tree_that_builds_no_mediator_is_not_asked() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let dir = crate::scratch::scratch("doctor-mediator-na");
         assert_eq!(diagnose_mediator(&cache, &dir), Mediator::NotApplicable);
     }
@@ -5349,7 +5363,7 @@ mod probe_tests {
     /// `target/`, whose repair is a cold release build on every session start.
     #[test]
     fn a_release_pinned_tree_is_not_asked_for_its_build() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let tree = |name: &str, config: Option<&str>| {
             let dir = crate::scratch::scratch(name);
             std::fs::create_dir_all(dir.join("crates/batten")).expect("a crate");
@@ -5441,7 +5455,7 @@ mod probe_tests {
 
     #[test]
     fn a_path_bearing_program_is_checked_where_it_points() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let dir = crate::scratch::scratch("doctor-on-path");
         let program = dir.join("tool");
         std::fs::write(&program, "").expect("a file");
@@ -5454,7 +5468,7 @@ mod probe_tests {
     fn a_config_this_build_resolves_passes_and_a_dropped_row_fails() {
         let clean = repository("doctor-config-clean", Some("version = 1\n"));
         assert_eq!(
-            diagnose_config(&crate::config::ParseCache::off(), &clean).line(),
+            diagnose_config(&crate::run_cache::ParseCache::off(), &clean).line(),
             "config ok"
         );
         let dropped = repository(
@@ -5464,12 +5478,12 @@ mod probe_tests {
             ),
         );
         assert_eq!(
-            diagnose_config(&crate::config::ParseCache::off(), &dropped).line(),
+            diagnose_config(&crate::run_cache::ParseCache::off(), &dropped).line(),
             "config failed config-rows-dropped"
         );
         let missing = repository("doctor-config-missing", None);
         assert_eq!(
-            diagnose_config(&crate::config::ParseCache::off(), &missing).line(),
+            diagnose_config(&crate::run_cache::ParseCache::off(), &missing).line(),
             "config failed config-missing"
         );
     }
@@ -5480,8 +5494,8 @@ mod probe_tests {
     #[test]
     fn a_config_absent_from_the_runs_filesystem_is_missing() {
         let dir = repository("doctor-config-files", Some("version = 1\n"));
-        let cache = crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()));
+        let cache = crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()));
         assert_eq!(
             diagnose_config(&cache, &dir).line(),
             "config failed config-missing"
@@ -5493,7 +5507,7 @@ mod probe_tests {
     #[test]
     fn the_toolchain_manifest_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let manifest = Path::new("/repo/mise.toml");
         assert_eq!(
             diagnose_toolchain(&files, manifest, ""),
@@ -5517,12 +5531,12 @@ mod probe_tests {
             ),
         );
         assert_eq!(
-            transcript_reason(&crate::config::ParseCache::off(), &declared)
+            transcript_reason(&crate::run_cache::ParseCache::off(), &declared)
                 .map(|check| check.line()),
             Some("transcript ok".to_owned())
         );
         let undeclared = repository("doctor-transcript-undeclared", Some("version = 1\n"));
-        assert!(transcript_reason(&crate::config::ParseCache::off(), &undeclared).is_none());
+        assert!(transcript_reason(&crate::run_cache::ParseCache::off(), &undeclared).is_none());
     }
 
     #[test]
@@ -5614,7 +5628,7 @@ mod probe_tests {
     #[test]
     fn an_unreachable_program_fails_its_check_and_names_the_absent_record() {
         let missing = diagnose(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repository(
                 "doctor-diagnose-missing",
                 Some(&command_rule("definitely-not-a-real-program-xyz")),
@@ -5629,7 +5643,7 @@ mod probe_tests {
             "pin-record failed pin-record-absent definitely-not-a-real-program-xyz"
         );
         let present = diagnose(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repository("doctor-diagnose-present", Some(&command_rule("sh -c true"))),
         );
         assert_eq!(
@@ -5647,12 +5661,12 @@ mod probe_tests {
             )
         };
         let resolves = diagnose(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repository("doctor-handler-resolves", Some(&handler("sh"))),
         );
         assert_eq!(check(&resolves, HOOK_HANDLERS).line(), "hook-handlers ok");
         let unresolved = diagnose(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &repository(
                 "doctor-handler-unresolved",
                 Some(&handler("definitely-not-a-real-program-xyz")),

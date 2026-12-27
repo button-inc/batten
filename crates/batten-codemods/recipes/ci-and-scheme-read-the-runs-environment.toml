@@ -21,7 +21,7 @@ steps = [
     "crate::step::scheme",
     "mutate_incremental",
     "mutate::CargoPass::of",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -42,7 +42,7 @@ pub fn scheme() -> u32 {
     SCHEME
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     let ci = crate::step::under_ci();
     let line = format!("scheme {}", scheme());
     let pass = mutate::CargoPass::of(root);
@@ -55,17 +55,17 @@ fn unlisted() -> Option<String> {
 }
 """
 after = """
-pub(crate) fn under_ci(cache: &crate::config::ParseCache) -> bool {
+pub(crate) fn under_ci(cache: &crate::run_cache::ParseCache) -> bool {
     let note = "batten_ambient::host::var(\\"CI\\")"; // a decoy in a string
     under_ci_in(|name| cache.env().var(name).map(std::ffi::OsString::from))
 }
 
-pub fn scheme(cache: &crate::config::ParseCache) -> u32 {
+pub fn scheme(cache: &crate::run_cache::ParseCache) -> u32 {
     let raise = cache.env().var(SCHEME_RAISE_ENV).unwrap_or_default();
     SCHEME
 }
 
-fn holder(cache: &crate::config::ParseCache, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, root: &Path) {
     let ci = crate::step::under_ci(cache);
     let line = format!("scheme {}", scheme(cache));
     let pass = mutate::CargoPass::of(cache, root);

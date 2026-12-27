@@ -14,7 +14,7 @@ steps = [
     "stored_derived",
     "restore_derived",
     "run_named",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "store_named",
     "clear_named",
@@ -34,7 +34,7 @@ steps = [
     "store",
     "claim_of",
   ], from = [
-    "&crate::fsio::files::Disk",
+    "&crate::fsio::disk::Disk",
   ], to = "files", within = [
     "named_path",
     "store_named",

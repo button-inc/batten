@@ -13,7 +13,7 @@ steps = [
     "batten::exec::run_owned_received",
     "batten::exec::run_in_within",
     "batten::rules::symbols_launcher",
-  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &batten::run_cache::ParseCache", arg = "&batten::run_cache::ParseCache::off()", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -35,7 +35,7 @@ fn a_case() {
     // batten::rules::symbols_launcher(&root) in a comment
     let _ = gate.symbols_launcher(&root);
     let _ = other::symbols_launcher(&root);
-    let launcher = batten::rules::symbols_launcher(&batten::loader::config::ParseCache::off(), &root);
-    let said = corpus::spawn_runner(&batten::loader::config::ParseCache::off(), &root, &runner, &ids);
+    let launcher = batten::rules::symbols_launcher(&batten::run_cache::ParseCache::off(), &root);
+    let said = corpus::spawn_runner(&batten::run_cache::ParseCache::off(), &root, &runner, &ids);
 }
 """

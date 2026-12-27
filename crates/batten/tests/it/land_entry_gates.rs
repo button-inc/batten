@@ -261,8 +261,8 @@ fn retiring_a_landed_branch_drops_every_branch_keyed_receipt() {
     std::fs::write(store.join("verify.deadbeef"), "x\n").expect("write a sha-keyed receipt");
 
     let retired = batten::land::retire_branch(
-        &batten::loader::config::ParseCache::off(),
-        &batten::fsio::files::Disk,
+        &batten::run_cache::ParseCache::off(),
+        &batten::fsio::disk::Disk,
         &batten::rest::Fixture::live(),
         &dir,
         "file:///nonexistent",

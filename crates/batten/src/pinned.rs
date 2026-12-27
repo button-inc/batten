@@ -575,7 +575,7 @@ fn record_lapsed(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// [`configs`], so the memo is never older than the record it stands in for.
 ///
 /// HELD ON THE RUN (CLOUD-2904 AU30): `memo` is the run's
-/// ([`crate::config::ParseCache::pins_memo`]), so two runs in one process —
+/// ([`crate::run_cache::ParseCache::memo`]), so two runs in one process —
 /// two in-process cases, a lap and its hook — never answer from each other's
 /// repair.
 fn memoised(
@@ -940,18 +940,18 @@ mod tests {
             asked.set(asked.get() + 1);
             Look::Is(BTreeSet::from(["cargo".to_owned()]))
         };
-        let first = crate::config::ParseCache::off();
-        let second = crate::config::ParseCache::off();
+        let first = crate::run_cache::ParseCache::off();
+        let second = crate::run_cache::ParseCache::off();
 
         let once = memoised(
             &batten_ambient::host::HostEnv::default().sealed(),
-            first.pins_memo(),
+            first.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
             spy,
         );
         let again = memoised(
             &batten_ambient::host::HostEnv::default().sealed(),
-            first.pins_memo(),
+            first.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
             spy,
         );
@@ -960,7 +960,7 @@ mod tests {
 
         let other = memoised(
             &batten_ambient::host::HostEnv::default().sealed(),
-            second.pins_memo(),
+            second.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
             spy,
         );

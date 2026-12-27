@@ -96,7 +96,7 @@ fn write_bundle(root: &Path, source: &str) {
 
 fn scan(root: &Path, rules: &[Rule]) -> rules::Scan {
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         rules,
         &[],
         fixtures(root),
@@ -292,7 +292,7 @@ fn check_still_refuses_a_spawning_kind() {
     // every token dead — registry equality runs in both directions — and the
     // refusal under test would arrive from the wrong gate.
     let err = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[command],
         &[],
         batten::policy::Vocabulary::EMPTY,
@@ -351,7 +351,7 @@ violation contains {"rule": "saw-undeclared", "verdict": "saw undeclared probe"}
 fn an_empty_bundle_root_is_refused_at_load() {
     let root = scratch("empty-bundle");
     let err = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["config.toml"])],
         &[],
         fixtures(&root),
@@ -499,7 +499,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
@@ -558,7 +558,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture z probe"} if 
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
@@ -598,7 +598,7 @@ fn a_document_with_no_parser_is_refused_rather_than_skipped() {
     fs::write(root.join("suite.bats"), "@test \"x\" { true; }\n").expect("fixture");
 
     let err = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -656,7 +656,7 @@ fn an_absent_unsupported_document_is_still_a_parser_fault() {
     // `suite.bats` is deliberately NOT created.
 
     let err = rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -707,7 +707,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
@@ -749,7 +749,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &[tree_row("repo-policy", "policy/", &[])],

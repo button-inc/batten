@@ -27,7 +27,7 @@ pub const SUPPORTED_VERSION: u32 = 1;
 
 /// The committed authority Batten reads: the repo `batten.toml` in the working
 /// directory. No upward walk, no `conf.d` merge (§8).
-pub const CONFIG_FILE: &str = "batten.toml";
+pub const CONFIG_FILE: &str = batten_core::roots::CONFIG_FILE;
 
 /// Where the derived authority schema is published, repo-relative.
 ///

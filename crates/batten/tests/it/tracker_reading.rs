@@ -13,7 +13,7 @@ fn done_pr_record(pull: &str) -> String {
         r#"[{{"id":"A-1","attachments":[{{"url":"https://f.example/o/r/pull/7"}}],"pulls":[{pull}]}}]"#
     );
     batten::tracker_reading::reading(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         "done-pr",
         &BTreeMap::new(),
         &[],

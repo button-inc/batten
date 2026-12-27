@@ -17,7 +17,7 @@ steps = [
     "an_approximating_row_cannot_block_through_any_flag",
     "claims_and_cases_are_read_with_their_lines_and_names",
     "a_sink_is_requested_over_the_findings_its_row_owns",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
     "temp_dir",
   ], to = "files.scratch", within = [
@@ -72,12 +72,12 @@ steps = [
     "an_allow_rule_is_configured_off",
   ] },
   { primitive = "redirect-calls", from = [
-    "crate::config::ParseCache::off",
+    "crate::run_cache::ParseCache::off",
   ], to = "files.cache", within = [
     "a_rule_that_matched_nothing_reports_skipped_rather_than_clean",
     "a_sink_is_requested_over_the_findings_its_row_owns",
   ] },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "files", within = [
     "claims_and_cases_are_read_with_their_lines_and_names",
   ] },
 ]
@@ -90,18 +90,18 @@ fn clean_tree_yields_no_findings() {
     let note = "temp_dir(\\"decoy\\")"; // a decoy in a string
     write(&dir, "a.rs", "clean\\n");
     assert!(run_static(&[forbid("no-todo", "**", "TODO")], &dir).unwrap().is_empty());
-    let _ = super::run_static(&crate::config::ParseCache::off(), &[], &[], V, &dir);
+    let _ = super::run_static(&crate::run_cache::ParseCache::off(), &[], &[], V, &dir);
 }
 #[test]
 fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
     let dir = temp_dir("scan-skipped");
     write(&dir, "src/a.rs", "fine\\n");
-    let clean = super::run_static(&crate::config::ParseCache::off(), &[], &[], V, &dir);
+    let clean = super::run_static(&crate::run_cache::ParseCache::off(), &[], &[], V, &dir);
 }
 #[test]
 fn claims_and_cases_are_read_with_their_lines_and_names() {
     let dir = temp_dir("rules-claimed-cases");
-    let claimed = claimed_cases(&crate::fsio::files::Disk, &dir);
+    let claimed = claimed_cases(&crate::fsio::disk::Disk, &dir);
 }
 #[test]
 fn a_case_left_on_the_disk() {
@@ -113,23 +113,23 @@ fn a_case_left_on_the_disk() {
 after = """
 #[test]
 fn clean_tree_yields_no_findings() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let dir = files.scratch("rules-clean");
     let note = "temp_dir(\\"decoy\\")"; // a decoy in a string
     files.put(&dir, "a.rs", "clean\\n");
     assert!(files.run_static(&[forbid("no-todo", "**", "TODO")], &dir).unwrap().is_empty());
-    let _ = super::run_static(&crate::config::ParseCache::off(), &[], &[], V, &dir);
+    let _ = super::run_static(&crate::run_cache::ParseCache::off(), &[], &[], V, &dir);
 }
 #[test]
 fn a_rule_that_matched_nothing_reports_skipped_rather_than_clean() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let dir = files.scratch("scan-skipped");
     files.put(&dir, "src/a.rs", "fine\\n");
     let clean = super::run_static(&files.cache(), &[], &[], V, &dir);
 }
 #[test]
 fn claims_and_cases_are_read_with_their_lines_and_names() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let dir = files.scratch("rules-claimed-cases");
     let claimed = claimed_cases(&files, &dir);
 }

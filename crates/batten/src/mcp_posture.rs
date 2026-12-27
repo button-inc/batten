@@ -382,7 +382,7 @@ mod tests {
     /// so a launch a second outside it counts, or one on its edge does not.
     #[test]
     fn a_launch_counts_only_inside_the_attempts_window() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         for (at, verdict) in [
             (94, "never-spawned"),
             (95, "spawned-and-unresponsive"),
@@ -405,7 +405,7 @@ mod tests {
     /// launch inside it, or the failure's line misnumbered.
     #[test]
     fn an_exec_failure_names_its_line_and_only_inside_the_window() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let failed = |at: i64| format!("{at}\ts\t{}", crate::mcp::EXEC_FAILED);
         let path = ledger(
             &files,
@@ -437,7 +437,7 @@ mod tests {
     /// with none is judged for a server nobody named.
     #[test]
     fn an_empty_server_name_enables_nothing() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let document =
             crate::rules::parse_node(Format::Json, r#"{"enabledMcpjsonServers": [""]}"#).unwrap();
         let logs = PathBuf::from("/logs");

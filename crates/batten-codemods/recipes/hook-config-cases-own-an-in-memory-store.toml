@@ -7,15 +7,15 @@ steps = [
     "a_read_route_no_declared_source_resolves_is_dropped",
     "a_resolved_policy_keeps_only_the_mediated_rows",
     "a_registered_module_is_protected_iff_the_gate_is_declared",
-  ], statement = "let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));" },
+  ], statement = "let cache_off = || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));" },
   { primitive = "bind-at-entry", within = [
     "a_read_route_no_declared_source_resolves_is_dropped",
     "a_resolved_policy_keeps_only_the_mediated_rows",
     "a_registered_module_is_protected_iff_the_gate_is_declared",
     "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
-    "crate::config::ParseCache::off",
+    "crate::run_cache::ParseCache::off",
   ], to = "cache_off", within = [
     "a_read_route_no_declared_source_resolves_is_dropped",
     "a_resolved_policy_keeps_only_the_mediated_rows",
@@ -29,7 +29,7 @@ steps = [
     "a_resolved_policy_keeps_only_the_mediated_rows",
     "an_edit_at_the_ceiling_is_applied_and_one_byte_over_is_not",
   ] },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "files", within = [
     "a_read_route_no_declared_source_resolves_is_dropped",
     "a_resolved_policy_keeps_only_the_mediated_rows",
     "a_registered_module_is_protected_iff_the_gate_is_declared",
@@ -62,13 +62,13 @@ use std::path::Path;
 fn a_read_route_no_declared_source_resolves_is_dropped() {
     let dir = scratch_root("redirect-unreachable");
     std::fs::write(dir.join("batten.toml"), "version = 1\\n").expect("write authority");
-    let resolved = crate::resolve::resolve(&crate::config::ParseCache::off(), &dir);
-    let _ = Policy::from_resolved(&crate::fsio::files::Disk, &resolved);
+    let resolved = crate::resolve::resolve(&crate::run_cache::ParseCache::off(), &dir);
+    let _ = Policy::from_resolved(&crate::fsio::disk::Disk, &resolved);
 }
 #[test]
 fn a_case_on_the_disk() {
     let dir = scratch_root("disk");
-    let _ = crate::resolve::resolve(&crate::config::ParseCache::off(), &dir);
+    let _ = crate::resolve::resolve(&crate::run_cache::ParseCache::off(), &dir);
 }
 """, after = """
 use crate::fsio::files::FilesAt as _;
@@ -76,8 +76,8 @@ use std::path::Path;
 
 #[test]
 fn a_read_route_no_declared_source_resolves_is_dropped() {
-    let files = crate::fsio::files::Memory::new();
-    let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+    let files = crate::fsio::memory::Memory::new();
+    let cache_off = || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
     let dir = files.scratch("redirect-unreachable");
     files.replace_at(dir.join("batten.toml"), "version = 1\\n").expect("write authority");
     let resolved = crate::resolve::resolve(&cache_off(), &dir);
@@ -86,7 +86,7 @@ fn a_read_route_no_declared_source_resolves_is_dropped() {
 #[test]
 fn a_case_on_the_disk() {
     let dir = scratch_root("disk");
-    let _ = crate::resolve::resolve(&crate::config::ParseCache::off(), &dir);
+    let _ = crate::resolve::resolve(&crate::run_cache::ParseCache::off(), &dir);
 }
 """ },
 ]

@@ -2089,22 +2089,32 @@ pub fn carries_cfg_test(node: &SyntaxNode) -> bool {
     ast::AnyHasAttrs::cast(node.clone()).is_some_and(|item| {
         // READ OFF THE ATTRIBUTE'S STRUCTURE, not its text: the path is
         // `cfg` and the argument token tree holds exactly the one word
-        // `test`, however it is spaced. `cfg(all(test, …))` is not `test`
-        // alone and is not read as it, as before.
+        // `test`, however it is spaced, or an `all(…)` one of whose arms does.
         // `cfg(…)` is its own typed `Meta` kind in this parser
-        // (`CfgMeta`, `cfg` a keyword token), so the predicate is read as
-        // a bare `CfgAtom` naming `test` with no `= "value"`.
+        // (`CfgMeta`, `cfg` a keyword token), so the predicate is read as a
+        // tree of `CfgPredicate`s.
         item.attrs().any(|attr| {
             let Some(ast::Meta::CfgMeta(meta)) = attr.meta() else {
                 return false;
             };
-            let Some(ast::CfgPredicate::CfgAtom(atom)) = meta.cfg_predicate() else {
-                return false;
-            };
-            atom.eq_token().is_none()
-                && atom.ident_token().is_some_and(|word| word.text() == "test")
+            meta.cfg_predicate().as_ref().is_some_and(only_under_test)
         })
     })
+}
+
+/// Whether `predicate` holds only in a test build: `test` itself, or an
+/// `all(…)` with such an arm. An `any(…)` or `not(…)` can hold outside one.
+fn only_under_test(predicate: &ast::CfgPredicate) -> bool {
+    match predicate {
+        ast::CfgPredicate::CfgAtom(atom) => {
+            atom.eq_token().is_none()
+                && atom.ident_token().is_some_and(|word| word.text() == "test")
+        }
+        ast::CfgPredicate::CfgComposite(arms) => {
+            arms.keyword().is_some_and(|word| word.text() == "all")
+                && arms.cfg_predicates().any(|arm| only_under_test(&arm))
+        }
+    }
 }
 
 fn parse(source: &str) -> Result<SourceFile, CouldNotLook> {
@@ -2470,6 +2480,28 @@ mod tests {
         assert_eq!(names(source, &["step"]), ["git"]);
     }
 
+    /// Code under `all(test, …)` exists in a test build alone, so its paths are
+    /// no edges; under `any(…)`, `not(…)` or a value spelled `test` it ships.
+    ///
+    /// Fails by: an `all` naming `test` read as shipped (`batten-fsio`'s
+    /// contract cases drew a cycle through the crate they test), or an `any`,
+    /// a `not`, a `feature = "test"` or an `all` without `test` read as not.
+    #[test]
+    fn only_a_predicate_that_implies_test_hides_a_path() {
+        let gated = |predicate: &str| {
+            let source = format!("#[cfg({predicate})]\nfn f() {{ crate::git::x(); }}\n");
+            names(&source, &["step"]).is_empty()
+        };
+        assert!(gated("test"));
+        assert!(gated("all(test, feature = \"memory\")"));
+        assert!(gated("all(unix, all(feature = \"memory\", test))"));
+        assert!(!gated("any(test, feature = \"memory\")"));
+        assert!(!gated("not(test)"));
+        assert!(!gated("all(unix, not(test))"));
+        assert!(!gated("feature = \"test\""));
+        assert!(!gated("all(unix, feature = \"memory\")"));
+    }
+
     /// Fails by: a `super` chain that stops short of the root read as a root
     /// name, or one that reaches it missed.
     #[test]
@@ -2497,7 +2529,7 @@ mod tests {
             "fn x() { crate::helper(); crate::fsio::read(); }\n",
         )
         .unwrap();
-        let g = read(&crate::fsio::files::Disk, &dir).unwrap();
+        let g = read(&crate::fsio::disk::Disk, &dir).unwrap();
         assert_eq!(g.edges["git"], BTreeSet::from([LIB.to_owned()]));
         assert_eq!(g.edges[LIB], BTreeSet::from([String::from("git")]));
         assert_eq!(g.largest_component(), 2);
@@ -2509,7 +2541,7 @@ mod tests {
     #[test]
     fn the_graph_is_read_through_the_runs_filesystem() -> std::io::Result<()> {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = Path::new("/graph-held/src");
         files.create_dir_all(&root.join("m"))?;
         files.replace(&root.join("lib.rs"), b"mod m;\nmod git;\n")?;
@@ -2534,7 +2566,7 @@ mod tests {
             "fn y() { super::super::git::x(); }\n",
         )
         .unwrap();
-        let g = read(&crate::fsio::files::Disk, &dir).unwrap();
+        let g = read(&crate::fsio::disk::Disk, &dir).unwrap();
         assert_eq!(g.edges["m"], BTreeSet::from([String::from("git")]));
         assert_eq!(g.largest_component(), 2);
     }
@@ -2549,11 +2581,11 @@ mod tests {
     }
 
     fn impls(files: &[(&str, &str)], name: &str) -> ImplCensus {
-        impl_census(&crate::fsio::files::Disk, &crate_root(name, files)).unwrap()
+        impl_census(&crate::fsio::disk::Disk, &crate_root(name, files)).unwrap()
     }
 
     fn shims(files: &[(&str, &str)], name: &str) -> ShimCensus {
-        shim_census(&crate::fsio::files::Disk, &crate_root(name, files)).unwrap()
+        shim_census(&crate::fsio::disk::Disk, &crate_root(name, files)).unwrap()
     }
 
     /// Fails by: an impl beside its own type counted as split.
@@ -2686,7 +2718,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            impl_census(&crate::fsio::files::Disk, &root).unwrap(),
+            impl_census(&crate::fsio::disk::Disk, &root).unwrap(),
             ImplCensus {
                 outside: 0,
                 ambiguous: 1
@@ -2714,14 +2746,14 @@ mod tests {
             ],
         );
         assert_eq!(
-            impl_census(&crate::fsio::files::Disk, &root).unwrap(),
+            impl_census(&crate::fsio::disk::Disk, &root).unwrap(),
             ImplCensus {
                 outside: 0,
                 ambiguous: 1
             }
         );
         assert_eq!(
-            metrics(&crate::fsio::files::Disk, &root).unwrap().impls,
+            metrics(&crate::fsio::disk::Disk, &root).unwrap().impls,
             1,
             "the ambiguous impl is gated"
         );

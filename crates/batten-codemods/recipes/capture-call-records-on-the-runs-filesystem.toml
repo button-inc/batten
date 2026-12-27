@@ -10,7 +10,7 @@ steps = [
     "record_stored",
     "record_absent_response",
     "record_absence",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]

@@ -9,7 +9,7 @@ steps = [
     "run_land",
     "run_pr_unsubscribed",
     "run_record_decide",
-  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::run_cache::ParseCache::process()" },
   { primitive = "respell-leading-argument", functions = [
     "resolve::resolve",
     "resolve::committed",
@@ -17,7 +17,7 @@ steps = [
     "resolve::resolve_with_env",
     "config::load_shared",
   ], from = [
-    "crate::config::ParseCache::process()",
+    "crate::run_cache::ParseCache::process()",
     "config::ParseCache::process()",
   ], to = "cache", within = [
     "ladder_rungs",

@@ -8,5 +8,5 @@ steps = [
     "mint_receipts_for_test",
     "mint_with_policy",
     "claim_check_judged",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

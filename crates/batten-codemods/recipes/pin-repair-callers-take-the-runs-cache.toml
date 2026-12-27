@@ -21,7 +21,7 @@ steps = [
     "semver_compare",
     "run_judges",
     "resolved_for_trace",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -32,7 +32,7 @@ fn semver_compare(root: &Path, toolchain: &str) -> Option<Compared> {
     let _ = other.semver_compare(root, toolchain);
     semver::against_rev(root, toolchain)
 }
-fn run_semver_check(cache: &crate::config::ParseCache, root: &Path) {
+fn run_semver_check(cache: &crate::run_cache::ParseCache, root: &Path) {
     let Some(toolchain) = semver::toolchain(root) else { return };
     let _ = semver_compare(root, &toolchain);
 }
@@ -45,13 +45,13 @@ mod tests {
 }
 """
 after = """
-fn semver_compare(cache: &crate::config::ParseCache, root: &Path, toolchain: &str) -> Option<Compared> {
+fn semver_compare(cache: &crate::run_cache::ParseCache, root: &Path, toolchain: &str) -> Option<Compared> {
     let note = "semver::against_rev(root, toolchain)"; // a decoy in a string
     // semver::toolchain(root) in a comment
     let _ = other.semver_compare(root, toolchain);
     semver::against_rev(cache, root, toolchain)
 }
-fn run_semver_check(cache: &crate::config::ParseCache, root: &Path) {
+fn run_semver_check(cache: &crate::run_cache::ParseCache, root: &Path) {
     let Some(toolchain) = semver::toolchain(cache, root) else { return };
     let _ = semver_compare(cache, root, &toolchain);
 }
@@ -59,7 +59,7 @@ fn run_semver_check(cache: &crate::config::ParseCache, root: &Path) {
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::semver_compare(&crate::config::ParseCache::off(), Path::new("."), "x");
+        let _ = super::semver_compare(&crate::run_cache::ParseCache::off(), Path::new("."), "x");
     }
 }
 """

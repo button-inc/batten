@@ -16,7 +16,7 @@ steps = [
     "hook::disposable_here",
     "user_config_path",
     "hook::user_config_path",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "bind-at-entry", within = [
     "a_check_owes_the_user_surface_only_where_disposable_and_writes_nothing",
     "a_disarm_reports_whether_its_environment_is_disposable",
@@ -25,7 +25,7 @@ steps = [
     "a_repository_beside_the_home_does_not_hide_the_user_surface",
     "a_user_surface_is_owned_only_where_disposable",
     "a_user_surface_that_is_the_committed_one_is_skipped",
-  ], statement = "let cache = crate::config::ParseCache::off();" },
+  ], statement = "let cache = crate::run_cache::ParseCache::off();" },
 ]
 
 [[fixtures]]
@@ -38,7 +38,7 @@ pub fn register_user(files: &dyn Files, home: &Path, check: bool) -> Result<User
     Ok(UserRegistration::new(authoritative, path))
 }
 
-fn holder(cache: &crate::config::ParseCache, home: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, home: &Path) {
     let done = wiring::register_user(cache.files(), home, true);
 }
 
@@ -49,7 +49,7 @@ fn a_user_surface_is_owned_only_where_disposable() {
 }
 """
 after = """
-pub fn register_user(cache: &crate::config::ParseCache, files: &dyn Files, home: &Path, check: bool) -> Result<UserRegistration> {
+pub fn register_user(cache: &crate::run_cache::ParseCache, files: &dyn Files, home: &Path, check: bool) -> Result<UserRegistration> {
     let note = "hook::disposable_here(Some(home))"; // a decoy in a string
     let authoritative = hook::disposable_here(cache, Some(home));
     let path = hook::user_config_path(cache, Harness::ClaudeCode, home, ".claude/settings.json");
@@ -57,13 +57,13 @@ pub fn register_user(cache: &crate::config::ParseCache, files: &dyn Files, home:
     Ok(UserRegistration::new(authoritative, path))
 }
 
-fn holder(cache: &crate::config::ParseCache, home: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, home: &Path) {
     let done = wiring::register_user(cache, cache.files(), home, true);
 }
 
 #[test]
 fn a_user_surface_is_owned_only_where_disposable() {
-    let cache = crate::config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     let done = register_user(&cache, &files, &home, false).unwrap();
     assert_eq!(done.authoritative, hook::disposable_here(&cache, Some(&home)));
 }

@@ -139,7 +139,7 @@ fn store(
 /// config author's business, and an id is unique across the whole table because
 /// `validate_tool_rows` already refuses a duplicate at load.
 fn declared(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &Overrides,
 ) -> Result<Vec<ToolQuery>> {
@@ -160,7 +160,7 @@ fn declared(
 /// could-not-look the reader keeps apart from a clean verdict — or when a piped
 /// line carries no token. An internal error when the store cannot be written.
 pub fn run_tool(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut crate::input::Input,
     id: &str,
     overrides: &Overrides,
@@ -191,7 +191,7 @@ pub fn run_tool(
 /// no line reduces: an empty record would be a PRESENT record carrying no name,
 /// which a module reads as a finding whose cause is the producer.
 pub fn run_tool_picked(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut crate::input::Input,
     id: &str,
     pick: &str,
@@ -278,7 +278,7 @@ fn picked(raw: &str, name: &str, tokens: &str) -> String {
 ///
 /// As [`run_tool`].
 pub(crate) fn store_tool(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     id: &str,
     text: &str,
@@ -341,7 +341,7 @@ pub(crate) fn store_tool(
 /// validator that never ran has no verdict, and recording one would be the
 /// could-not-look-as-a-finding shape this family exists to keep apart.
 pub fn run_validate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     id: &str,
     overrides: &Overrides,
@@ -554,7 +554,7 @@ pub fn forge_body(
 /// recorded and the answer is [`ExitCode::Internal`].
 pub fn run_forge(
     (cache, files, fixture): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
     ),
@@ -640,7 +640,7 @@ fn forge_fetch(
 /// `record forge --fetch`: read the commit's check-runs from the forge and
 /// record their answered conclusions, gated on the fan-in.
 fn run_forge_fetch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     fixture: &crate::rest::Fixture,
     root: &Path,
@@ -777,7 +777,7 @@ fn profile_or_default(named: Option<String>) -> String {
 /// all four are could-not-look and none is an empty corpus. An internal error
 /// when the corpus cannot be written.
 pub fn run_suites(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     write: bool,
@@ -925,7 +925,7 @@ fn flag_ratchet(
 /// resolves to nothing, an unreadable subject, or a malformed verdict line, and
 /// an internal error when the store cannot be written.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     command: crate::cli::RecordCommand,
     overrides: &Overrides,
@@ -1049,7 +1049,7 @@ pub fn run(
 /// no key grammar, or when there is no branch to key on. An internal error when
 /// the store cannot be written.
 pub fn run_closes(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     overrides: &Overrides,
@@ -1151,7 +1151,7 @@ const PLAN_STATUSES: [&str; 4] = ["pending", "in_progress", "completed", "delete
 /// has nothing to record against, exactly as the claim receipt has nothing to key
 /// on there. An internal error when the store cannot be written.
 pub fn run_plan(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
@@ -1794,7 +1794,7 @@ fn graph_on_stdin(
 /// resolution that failed or answered something unparseable writes nothing, so
 /// the module reads an absent record as "the producer did not run".
 fn graph_for(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
@@ -1849,7 +1849,7 @@ fn graph_for(
 /// key on, or a tree that is not a repository; an internal error when the store
 /// cannot be written, or when a requested resolution could not look.
 pub fn run_derive(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut crate::input::Input,
     family: &str,
     inputs: &[String],
@@ -1937,7 +1937,7 @@ const PROBE_STATUS: &str = "status";
 /// cannot be written. NOTHING is written on any error, so a stale record is
 /// never refreshed by a probe that did not run.
 pub fn run_probe(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut crate::input::Input,
     family: &str,
     inputs: &[String],
@@ -2009,7 +2009,7 @@ pub enum Decision {
 /// As [`run_derive`]: a [`UsageError`] for an unknown family, a malformed input
 /// or a tree with no branch to key on; an internal error for an unwritable store.
 pub fn decide_record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -2113,7 +2113,7 @@ pub fn decide_record(
 /// A [`UsageError`] for a missing, unaccepted or malformed input, or an
 /// undeclared pattern row.
 fn turn_reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -2189,7 +2189,7 @@ fn turn_reading(
 /// `document` is the input a family reads from stdin when the caller already
 /// holds it — `record probe`'s captured output — and `None` reads stdin.
 pub fn derive_reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -2320,7 +2320,7 @@ pub fn derive_reading(
 /// `[[pattern]]` row, or stdin that is not a `cargo metadata` document; an
 /// internal error when a `resolve` the engine ran could not look.
 fn evaluator_closure_reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
@@ -2401,7 +2401,7 @@ fn evaluator_closure_reading(
 /// metadata` document; an internal error when a `resolve` the engine ran could
 /// not look.
 fn crate_reach_reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
     family: &str,
@@ -2448,7 +2448,7 @@ fn crate_reach_reading(
 /// stdin that is not a `cargo metadata` document; an internal error when a
 /// `resolve` the engine ran could not look.
 fn macos_link_reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
@@ -2631,7 +2631,7 @@ fn emit_derived(derived: &str, out: &mut dyn std::io::Write) -> Result<ExitCode>
 /// repository has no branch to key on, or when this is not a git repository; an
 /// internal error when the store cannot be written.
 pub fn run_named(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     input: &mut crate::input::Input,
@@ -2831,7 +2831,7 @@ const DECIDE_LOCK: &str = "batten-record-decide.lock";
 /// An internal error when the lock file cannot be opened, the lock call
 /// fails, or this thread already holds it.
 pub(crate) fn hold_decide(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     family: &str,
     err: &mut dyn Write,
@@ -3045,7 +3045,7 @@ pub(crate) fn keyed_group_remove(
 /// A [`UsageError`] when the family or key is not a single path component; an
 /// internal error when the store cannot be written.
 pub fn run_keyed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     input: &mut crate::input::Input,
@@ -3077,7 +3077,7 @@ pub fn run_keyed(
 /// would put a record in the log that no fold can distinguish from a torn one.
 /// An internal error when the shard cannot be written or synced.
 pub fn run_journal(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     input: &mut crate::input::Input,
     family: &str,
@@ -3115,7 +3115,7 @@ pub fn run_journal(
 /// A [`UsageError`] when the family or key is not a single path component; an
 /// internal error when the git directory cannot be resolved.
 pub fn run_keyed_show(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     family: &str,
@@ -3144,7 +3144,7 @@ pub fn run_keyed_show(
 /// A [`UsageError`] when the family is not a single path component; an internal
 /// error when the git directory cannot be resolved.
 pub fn run_journal_show(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     family: &str,
     out: &mut dyn std::io::Write,
@@ -3410,7 +3410,7 @@ mod tests {
     /// as present.
     #[test]
     fn a_keyed_value_round_trips_and_an_absent_one_is_none() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("record-keyed-roundtrip");
         assert_eq!(keyed_read(&files, &git_dir, "fam", "k"), None);
         keyed_write(&files, &git_dir, "fam", "k", "value\n").unwrap();
@@ -3425,7 +3425,7 @@ mod tests {
     #[test]
     fn a_claim_is_read_off_the_branch_receipt() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let git_dir = Path::new("/repo/.git");
         assert_eq!(
             claim_of(&batten_facts::unit_store::OnDisk, &files, git_dir, "work/a"),
@@ -3455,10 +3455,10 @@ mod tests {
         use crate::fsio::files::Files as _;
         let root = crate::scratch::scratch("record-keyed-held");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let mut input = crate::input::Input::new(Some("engine x\n".to_owned()), None, None);
         run_keyed(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &root,
             &mut input,
@@ -3473,14 +3473,14 @@ mod tests {
             "k",
         );
         assert_eq!(files.source_text(&path).unwrap(), "engine x\n");
-        assert!(crate::fsio::files::Disk.source_text(&path).is_err());
+        assert!(crate::fsio::disk::Disk.source_text(&path).is_err());
     }
 
     /// Fails by: a stale record that will not remove reported as removed.
     #[test]
     fn a_stale_record_that_cannot_be_removed_is_an_error() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let dir = Path::new("/store");
         files.create_dir_all(dir).unwrap();
         assert!(remove_stale(&files, &dir.join("absent")).is_ok());
@@ -3509,7 +3509,7 @@ mod tests {
             root.join("a").display().to_string(),
         );
         let stores = batten_facts::unit_store::InMemory::default();
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         assert!(
             named_path(&open, &stores, &files, &nested, "v", "fam").is_ok(),
             "the premise: an unfenced run places the record"
@@ -3527,7 +3527,7 @@ mod tests {
     fn a_derived_reading_is_read_back_from_the_named_store() {
         use crate::fsio::files::Files as _;
         enter_repo("record-named-store", &[("README", "x\n")]);
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         assert_eq!(
             load_named(
                 &batten_ambient::host::current().unwrap_or_default(),
@@ -3569,7 +3569,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            crate::fsio::files::Disk.source_text(&written).is_err(),
+            crate::fsio::disk::Disk.source_text(&written).is_err(),
             "the record is the run's filesystem's alone"
         );
         // A directory where the record should be will not read: that is an
@@ -3605,7 +3605,7 @@ mod tests {
     fn clearing_a_kind_judges_the_records_in_the_filesystem_it_is_handed() {
         use crate::fsio::files::Files as _;
         enter_repo("record-clear-kind", &[("README", "x\n")]);
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let at = |family: &str| {
             named_path(
                 &batten_ambient::host::current().unwrap_or_default(),
@@ -3643,7 +3643,7 @@ mod tests {
     #[test]
     fn a_clean_answer_is_judged_in_the_filesystem_it_is_handed() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let (record, receipt) = (Path::new("/g/tools/k"), Path::new("/g/asked/k"));
         assert!(!already_clean(&files, record, receipt, "argv"));
         files.create_dir_all(Path::new("/g/tools")).unwrap();
@@ -3661,7 +3661,7 @@ mod tests {
     #[test]
     fn decided_mechanisms_are_planned_in_the_filesystem_they_are_handed() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let git_dir = Path::new("/repo/.git");
         let rows = [("CLOUD-1", "## Mechanism (decided)\n\n- one\n- two\n")];
         let added = plan_mechanisms(
@@ -3683,7 +3683,7 @@ mod tests {
         assert_eq!(added, 2);
         assert!(held.contains("CLOUD-1-1 pending"), "{held}");
         assert!(
-            crate::fsio::files::Disk.source_text(&path).is_err(),
+            crate::fsio::disk::Disk.source_text(&path).is_err(),
             "the plan is the run's filesystem's alone"
         );
         assert_eq!(
@@ -3704,7 +3704,7 @@ mod tests {
     #[test]
     fn a_keyed_record_lives_in_the_filesystem_it_is_handed() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let git_dir = Path::new("/repo/.git");
         assert_eq!(keyed_read(&files, git_dir, "fam", "k"), None);
         keyed_write(&files, git_dir, "fam", "k", "v1\n").unwrap();
@@ -3713,7 +3713,7 @@ mod tests {
             Some("v1\n".to_owned())
         );
         assert!(
-            crate::fsio::files::Disk
+            crate::fsio::disk::Disk
                 .source_text(&keyed_path(git_dir, "fam", "k"))
                 .is_err(),
             "the record is the run's filesystem's alone"
@@ -3740,7 +3740,7 @@ mod tests {
         enter_repo("record-derive-unknown", &[("batten.toml", "version = [\n")]);
         assert!(
             refusal(derive_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
@@ -3760,7 +3760,7 @@ mod tests {
         let none = Overrides::default();
         assert!(
             derive_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "evaluator-io-probe",
@@ -3772,7 +3772,7 @@ mod tests {
         );
         assert!(
             derive_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "signing-posture",
@@ -3786,7 +3786,7 @@ mod tests {
         let transcripts = repo.parent().unwrap().join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let corpus = derive_reading(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "transcript-corpus",
@@ -3799,7 +3799,7 @@ mod tests {
         let unwalkable = repo.parent().unwrap().join("no-such-root");
         assert!(
             refusal(derive_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "transcript-corpus",
@@ -3813,7 +3813,7 @@ mod tests {
         for family in [crate::released::FAMILY, "done"] {
             assert!(
                 !refusal(derive_reading(
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     Path::new("."),
                     &mut crate::input::Input::new(Some(String::new()), None, None),
                     family,
@@ -3827,7 +3827,7 @@ mod tests {
         }
         assert!(
             refusal(derive_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
@@ -3879,7 +3879,7 @@ mod tests {
             "workspace_members": ["top 1.0.0", "mid 1.0.0", "low 1.0.0"],
         });
         let reading = derive_reading(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "crate-reach",
@@ -3936,7 +3936,7 @@ mod tests {
             "workspace_members": ["app 1.0.0"],
         });
         let reading = derive_reading(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "macos-link",
@@ -3969,7 +3969,7 @@ mod tests {
         };
         assert!(
             refusal(turn_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "turn",
@@ -3980,7 +3980,7 @@ mod tests {
         );
         assert!(
             refusal(turn_reading(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 Path::new("."),
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "turn",
@@ -3995,7 +3995,7 @@ mod tests {
     /// or printing when asked to write.
     #[test]
     fn the_bats_corpus_is_printed_or_written_as_asked() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let repo = enter_repo(
             "record-suites",
             &[("tests/a.bats", "@test \"a\" { true; }\n")],
@@ -4012,7 +4012,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run_suites(
             &cache,
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             Path::new("."),
             false,
             &mut out,
@@ -4025,7 +4025,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         run_suites(
             &cache,
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             Path::new("."),
             true,
             &mut out,
@@ -4041,7 +4041,7 @@ mod tests {
     /// one `keyed_group_remove` takes, or another group's listed with them.
     #[test]
     fn a_groups_records_are_listed_by_the_name_that_removes_them() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("record-keyed-group");
         keyed_group_write(&files, &git_dir, "fam", "g", "k1", "one").unwrap();
         keyed_group_write(&files, &git_dir, "fam", "g", "k2", "two").unwrap();
@@ -4087,7 +4087,7 @@ mod tests {
             ..Overrides::default()
         };
         let said = decide_record(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new("."),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             TURN_FAMILY,

@@ -383,7 +383,7 @@ pub struct RoundInput<'a> {
     pub files: &'a dyn crate::fsio::files::Files,
     /// The run's parse cache, whose pin memo a command source's spawn repairs
     /// through (AU30).
-    pub cache: &'a crate::config::ParseCache,
+    pub cache: &'a crate::run_cache::ParseCache,
     /// The committed `[mcp]` table, where one is declared.
     pub mcp: Option<&'a crate::config_model::McpConfig>,
     /// The forge remote, where one resolves.
@@ -697,7 +697,7 @@ mod tests {
     #[test]
     fn only_an_absent_ring_or_cursor_reads_as_empty() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = std::path::Path::new("/common/forge-events");
         files.create_dir_all(dir).unwrap();
         assert!(read_ring(&files, &dir.join("absent")).unwrap().is_empty());
@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn a_remembered_key_is_seen_and_the_ring_keeps_only_its_last() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let ring = ring_path(std::path::Path::new("/common"));
         assert!(unseen(&files, &ring, "first").unwrap());
         remember(&files, &ring, "first").unwrap();
@@ -732,7 +732,7 @@ mod tests {
     /// read back as anything but what was written.
     #[test]
     fn a_written_cursor_reads_back() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = cursor_path(std::path::Path::new("/common"), "events");
         assert!(read_cursor(&files, &path).unwrap().is_none());
         let cursor = Cursor {

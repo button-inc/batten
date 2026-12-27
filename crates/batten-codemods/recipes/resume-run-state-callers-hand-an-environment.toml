@@ -75,7 +75,7 @@ before = """
 fn lap_live(x: u8) -> u8 {
     x
 }
-fn run_reach_seed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn run_reach_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "mutate::resume::lap_live(root)";
     mutate::resume::lap_live(root) && lap_live(1) == 1
 }
@@ -87,7 +87,7 @@ after = """
 fn lap_live(x: u8) -> u8 {
     x
 }
-fn run_reach_seed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn run_reach_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "mutate::resume::lap_live(root)";
     mutate::resume::lap_live(&cache.env(), root) && lap_live(1) == 1
 }

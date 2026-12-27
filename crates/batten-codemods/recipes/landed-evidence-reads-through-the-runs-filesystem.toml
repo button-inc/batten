@@ -10,7 +10,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "evidence_file",
     "abandon_evidence",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]

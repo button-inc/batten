@@ -244,7 +244,7 @@ fn the_eager_repair_declines_an_absent_record_so_a_fixture_pays_no_spawn() {
     assert!(
         pinned::repaired(
             &batten_ambient::host::HostEnv::default().sealed(),
-            batten::loader::config::ParseCache::off().pins_memo(),
+            batten::run_cache::ParseCache::off().memo::<std::sync::Mutex<batten::pinned::Memo>>(),
             &repo
         )
         .could_not_look(),
@@ -437,7 +437,7 @@ fn a_fixture_root_asks_the_pin_nothing_through_the_eager_door() {
     assert!(
         pinned::repaired(
             &batten_ambient::host::HostEnv::default().sealed(),
-            batten::loader::config::ParseCache::off().pins_memo(),
+            batten::run_cache::ParseCache::off().memo::<std::sync::Mutex<batten::pinned::Memo>>(),
             &repo
         )
         .could_not_look(),

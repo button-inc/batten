@@ -34,7 +34,7 @@ fn git_dir() -> Option<PathBuf> {
     let note = "git_dir()";
     crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), Path::new(".")).ok()
 }
-fn run_tally(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+fn run_tally(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     git_dir()
 }
 fn elsewhere() -> Option<PathBuf> {
@@ -46,7 +46,7 @@ fn git_dir(env: &batten_ambient::host::HostEnv) -> Option<PathBuf> {
     let note = "git_dir()";
     crate::git::store_git_dir(env, Path::new(".")).ok()
 }
-fn run_tally(cache: &crate::config::ParseCache) -> Option<PathBuf> {
+fn run_tally(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     git_dir(&cache.env())
 }
 fn elsewhere() -> Option<PathBuf> {

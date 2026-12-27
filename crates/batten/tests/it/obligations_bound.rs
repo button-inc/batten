@@ -185,7 +185,7 @@ fn verdicts(root: &Path) -> Vec<String> {
     let declared = recorders();
     let verdicts = common::verdicts_in(root);
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -571,7 +571,7 @@ fn an_absent_closes_record_judges_nothing() {
 #[test]
 fn the_committed_row_is_the_one_these_cases_exercise() {
     let committed: Vec<Rule> = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &common::committed_config_file("obligations-bound"),
     )
     .expect("the committed config loads")

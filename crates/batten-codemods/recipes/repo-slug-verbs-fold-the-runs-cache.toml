@@ -44,16 +44,16 @@ steps = [
 [[fixtures]]
 before = """
 pub fn run_forge(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
 ) -> Result<ExitCode> {
     Ok(ExitCode::Success)
 }
 
-fn run_bake(cache: &crate::config::ParseCache, fixture: &crate::rest::Fixture, root: &Path) {}
+fn run_bake(cache: &crate::run_cache::ParseCache, fixture: &crate::rest::Fixture, root: &Path) {}
 
-fn holder(cache: &crate::config::ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
     let forged = crate::record::run_forge(cache, (files, fixture), root);
     let baked = crate::release_state::run_bake(cache, fixture, root);
     let recorded = release::run_record(cache, stores, files, fixture, root);
@@ -62,15 +62,15 @@ fn holder(cache: &crate::config::ParseCache, files: &dyn Files, fixture: &Fixtur
 """
 after = """
 pub fn run_forge(
-    (cache, files, fixture): (&crate::config::ParseCache, &dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    (cache, files, fixture): (&crate::run_cache::ParseCache, &dyn crate::fsio::files::Files, &crate::rest::Fixture),
     root: &Path,
 ) -> Result<ExitCode> {
     Ok(ExitCode::Success)
 }
 
-fn run_bake((cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture), root: &Path) {}
+fn run_bake((cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture), root: &Path) {}
 
-fn holder(cache: &crate::config::ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
+fn holder(cache: &crate::run_cache::ParseCache, files: &dyn Files, fixture: &Fixture, root: &Path) {
     let forged = crate::record::run_forge((cache, files, fixture), root);
     let baked = crate::release_state::run_bake((cache, fixture), root);
     let recorded = release::run_record(cache, stores, (files, fixture), root);

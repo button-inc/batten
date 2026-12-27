@@ -41,7 +41,7 @@ steps = [
     "task_table",
     "unanswered_operator_block",
     "wiring_reclaim_on",
-  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::run_cache::ParseCache::process()" },
   { primitive = "respell-leading-argument", functions = [
     "resolve::resolve",
     "resolve::committed",
@@ -55,7 +55,7 @@ steps = [
     "config::load_authority_shared",
     "config::parse_shared",
   ], from = [
-    "crate::config::ParseCache::process()",
+    "crate::run_cache::ParseCache::process()",
     "config::ParseCache::process()",
   ], to = "cache", within = [
     "adopt_engine_key",

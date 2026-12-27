@@ -31,7 +31,7 @@ steps = [
 
 [[fixtures]]
 before = """
-fn collect_before_admitting(cache: &crate::config::ParseCache, repo: &Path) -> usize {
+fn collect_before_admitting(cache: &crate::run_cache::ParseCache, repo: &Path) -> usize {
     let note = "collect::worktree_trees(&repo, root)";
     collect::worktree_trees(repo, "target").len()
 }
@@ -40,7 +40,7 @@ fn elsewhere(repo: &Path) -> usize {
 }
 """
 after = """
-fn collect_before_admitting(cache: &crate::config::ParseCache, repo: &Path) -> usize {
+fn collect_before_admitting(cache: &crate::run_cache::ParseCache, repo: &Path) -> usize {
     let note = "collect::worktree_trees(&repo, root)";
     collect::worktree_trees(&cache.env(), repo, "target").len()
 }

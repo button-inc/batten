@@ -6,5 +6,5 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "run_cut",
     "workspace_sources",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]

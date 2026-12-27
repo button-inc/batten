@@ -6,7 +6,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "adjudicate_payload",
     "run_forge_poll",
-  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::run_cache::ParseCache::process()" },
   { primitive = "respell-leading-argument", functions = [
     "resolve::resolve",
     "resolve::committed",
@@ -14,7 +14,7 @@ steps = [
     "resolve::resolve_with_env",
     "config::load_shared",
   ], from = [
-    "crate::config::ParseCache::process()",
+    "crate::run_cache::ParseCache::process()",
     "config::ParseCache::process()",
   ], to = "cache", within = [
     "adjudicate_payload",

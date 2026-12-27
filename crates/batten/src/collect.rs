@@ -173,7 +173,7 @@ pub struct Settings {
 impl Settings {
     /// The settings the run's environment states.
     #[must_use]
-    pub fn of(cache: &crate::config::ParseCache) -> Self {
+    pub fn of(cache: &crate::run_cache::ParseCache) -> Self {
         let env = cache.env();
         Self {
             trace: asks_trace(env.var_os("BATTEN_DISK_TRACE").as_deref()),
@@ -234,7 +234,7 @@ pub enum Kept {
 /// process's path only through `kern.procargs2`, which no safe crate reaches
 /// (see [`processes`]), so there a running program is [`Kept::Named`].
 #[must_use]
-pub fn engine_kept(cache: &crate::config::ParseCache) -> Vec<Kept> {
+pub fn engine_kept(cache: &crate::run_cache::ParseCache) -> Vec<Kept> {
     let table = processes().unwrap_or_default();
     let running = std::env::current_exe().ok();
     let installed = cache
@@ -3609,7 +3609,7 @@ mod tests {
     #[test]
     fn a_collections_settings_are_the_runs() {
         let of = |env: batten_ambient::host::HostEnv| {
-            Settings::of(&crate::config::ParseCache::off().with_host_env(env))
+            Settings::of(&crate::run_cache::ParseCache::off().with_host_env(env))
         };
         let stated = of(batten_ambient::host::HostEnv::default()
             .set("BATTEN_DISK_TRACE", "1")

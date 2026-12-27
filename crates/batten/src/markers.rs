@@ -281,7 +281,7 @@ mod tests {
         let hits_under = |env: &batten_ambient::host::HostEnv| {
             find(
                 env,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &lap.join("sub").join("deep"),
                 &[marker("m", "A")],
             )
@@ -310,7 +310,7 @@ mod tests {
         fs::write(dir.join("code.rs"), "A\n").expect("write text");
         let hits = find(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir,
             &[marker("m", "A")],
         )
@@ -331,7 +331,7 @@ mod tests {
         use crate::fsio::files::Files as _;
         let dir = scratch("markers-through-files");
         fs::write(dir.join("code.rs"), "nothing here\n").expect("write disk copy");
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         files.create_dir_all(&dir).expect("seed the directory");
         files
             .replace(&dir.join("code.rs"), b"A\n")
@@ -425,7 +425,7 @@ mod tests {
         // marker, so the case still says what the walk does with what it can read.
         let found = find(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir,
             &[marker("m", "A")],
         );
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(
             find(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &dir,
                 &[scoped]
             )

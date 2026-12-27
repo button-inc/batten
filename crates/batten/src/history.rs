@@ -638,7 +638,7 @@ id = \"b\"
     /// at.
     #[test]
     fn forgetting_one_context_keeps_anothers_reads() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/git");
         record_read(&files, git_dir, "one", "a", "d", 0).expect("recorded");
         record_read(&files, git_dir, "two", "a", "d", 0).expect("recorded");

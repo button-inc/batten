@@ -250,7 +250,7 @@ fn perf_is_a_noun_that_performs_no_default_action() {
 /// whether the engine will REACH for this path, which is decided before anything
 /// runs it.
 fn stage_base_arm(repo: &std::path::Path, sha: &str) -> std::path::PathBuf {
-    let cache = &batten::loader::config::ParseCache::off();
+    let cache = &batten::run_cache::ParseCache::off();
     let bin = base_binary(&perf_dir(cache, repo), sha);
     std::fs::create_dir_all(
         bin.parent()
@@ -278,7 +278,7 @@ fn stage_base_arm(repo: &std::path::Path, sha: &str) -> std::path::PathBuf {
 /// file stays green.
 #[test]
 fn a_base_arm_from_another_merge_base_is_not_reused() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let repo = repo("perf-pair-base-key");
     let built = "1111111111111111111111111111111111111111";
     let wanted = "2222222222222222222222222222222222222222";
@@ -307,7 +307,7 @@ fn a_base_arm_from_another_merge_base_is_not_reused() {
 /// merge base matches its predecessor's.
 #[test]
 fn a_base_arm_from_this_merge_base_is_reused() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let repo = repo("perf-pair-base-reuse");
     let sha = "3333333333333333333333333333333333333333";
     let staged = stage_base_arm(&repo, sha);
@@ -329,7 +329,7 @@ fn a_base_arm_from_this_merge_base_is_reused() {
 /// cannot execute and report the could-not-look as a measurement.
 #[test]
 fn a_base_directory_with_no_binary_is_not_a_built_arm() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let repo = repo("perf-pair-base-partial");
     let sha = "4444444444444444444444444444444444444444";
     std::fs::create_dir_all(base_target_dir(&perf_dir(&cache, &repo), sha).join(PAIR_PROFILE_DIR))
@@ -348,7 +348,7 @@ fn a_base_directory_with_no_binary_is_not_a_built_arm() {
 /// the guard in `measure` falls through to the build it always did.
 #[test]
 fn a_first_run_with_nothing_cached_builds_the_base_arm() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let repo = repo("perf-pair-base-cold");
     let sha = "5555555555555555555555555555555555555555";
     assert!(
@@ -371,7 +371,7 @@ fn a_first_run_with_nothing_cached_builds_the_base_arm() {
 /// tidy-up from moving it back under the wipe.
 #[test]
 fn the_keyed_base_directory_survives_the_per_run_wipe() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let repo = repo("perf-pair-base-lifetime");
     let sha = "6666666666666666666666666666666666666666";
     let keyed = base_target_dir(&perf_dir(&cache, &repo), sha);
@@ -826,7 +826,7 @@ fn a_pair_over_a_changed_head_measures_both_arms() {
 /// longer filed.
 #[test]
 fn only_a_clean_head_is_kept_as_a_base() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let repo = measurable("perf-pair-keep");
     let (base, head) = committed_head(&repo);
     let head_bin = repo.join("batten-head");

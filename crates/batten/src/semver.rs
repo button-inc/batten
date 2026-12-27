@@ -209,7 +209,7 @@ impl Compared {
 /// Run the comparison against a git rev — the tool's own path.
 #[must_use]
 pub fn against_rev(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -260,7 +260,7 @@ pub fn against_rev(
 /// Run the comparison against a rustdoc JSON built from the baseline's own lock.
 #[must_use]
 pub fn against_rustdoc(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -325,7 +325,7 @@ pub fn against_rustdoc(
 /// belongs to the same delegated analyser as the two below, and `current_dir` is
 /// how the caller's root reaches it, exactly as it does for them.
 #[must_use]
-pub fn toolchain(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+pub fn toolchain(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     if let Some(named) = named_toolchain(cache.env().var("SEMVER_TOOLCHAIN")) {
         return Some(named);
     }
@@ -419,7 +419,7 @@ pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
 /// read any of them as a clean comparison, and a gate that cannot say why it
 /// could not look is the shape this repository refuses to ship.
 pub fn baseline_rustdoc(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -546,7 +546,7 @@ pub fn baseline_rustdoc(
 ///
 /// Could-not-look, one line saying which — never a clean comparison.
 pub fn current_rustdoc(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     toolchain: &str,
     package: &str,
@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn the_toolchain_is_the_active_compiler_s_version() {
         let version = toolchain(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             Path::new(env!("CARGO_MANIFEST_DIR")),
         )
         .expect("the active compiler answers its version");
@@ -1131,7 +1131,7 @@ mod tests {
     fn a_comparison_that_ran_reports_its_code_on_the_rev_route() {
         let at = crate::scratch::scratch("semver-rev");
         let compared = against_rev(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &at,
             NO_TOOLCHAIN,
             "batten",
@@ -1151,7 +1151,7 @@ mod tests {
         let at = crate::scratch::scratch("semver-lock");
         let doc = at.join("baseline.json");
         let compared = against_rustdoc(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &at,
             NO_TOOLCHAIN,
             "batten",
@@ -1169,7 +1169,7 @@ mod tests {
     fn a_current_doc_build_that_fails_is_could_not_look() {
         let at = crate::scratch::scratch("semver-current");
         let refused = current_rustdoc(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &at,
             NO_TOOLCHAIN,
             "batten",
@@ -1194,7 +1194,7 @@ mod tests {
             .expect("a baseline commit");
         let at = crate::scratch::scratch("semver-baseline");
         let refused = baseline_rustdoc(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             NO_TOOLCHAIN,
             "batten",

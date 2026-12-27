@@ -937,16 +937,16 @@ fn a_reduced_read_points_at_a_view_whose_lines_hold_each_field() {
     });
     let bytes = document.to_string().into_bytes();
     let stored = batten::capture::store(
-        &batten::loader::config::ParseCache::off(),
-        &batten::fsio::files::Disk,
+        &batten::run_cache::ParseCache::off(),
+        &batten::fsio::disk::Disk,
         &repo,
         batten::capture::Stream::Response,
         &bytes,
     )
     .expect("store the response");
     let (path, index) = batten::capture::view(
-        &batten::loader::config::ParseCache::off(),
-        &batten::fsio::files::Disk,
+        &batten::run_cache::ParseCache::off(),
+        &batten::fsio::disk::Disk,
         &repo,
         &stored,
         &bytes,
@@ -1141,7 +1141,7 @@ fn a_capture_held_only_by_the_runs_filesystem_is_shown() {
 
     let dir = common::scratch_repo("capture-in-memory");
     common::write(&dir, "batten.toml", "version = 1\n");
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     files
         .create_dir_all_at(&dir)
         .expect("the fixture directory is in the store");
@@ -1152,7 +1152,7 @@ fn a_capture_held_only_by_the_runs_filesystem_is_shown() {
             .expect("the config is in the store");
     }
     let stored = batten::capture::store(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &files,
         &dir,
         batten::capture::Stream::Response,

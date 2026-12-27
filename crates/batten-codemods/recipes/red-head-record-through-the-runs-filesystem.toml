@@ -13,7 +13,7 @@ steps = [
     "land::clear_red_head",
     "run_was_read",
     "red_head_for",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "read_red_head",
     "land::record_red_head",
@@ -30,7 +30,7 @@ steps = [
     "clear_red_head",
   ], from = [
     "files",
-  ], to = "&crate::fsio::files::Disk", within = [
+  ], to = "&crate::fsio::disk::Disk", within = [
     "retire_branch",
   ] },
 ]

@@ -9,7 +9,7 @@ steps = [
     "manifest_binary",
     "package_binaries",
     "expand_member",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]
@@ -38,6 +38,6 @@ fn reach_argv(stage: Stage<'_>) {
 }
 #[test]
 fn a_case() {
-    let _ = default_binary(&crate::fsio::files::Disk, Some("x/Cargo.toml"));
+    let _ = default_binary(&crate::fsio::disk::Disk, Some("x/Cargo.toml"));
 }
 """

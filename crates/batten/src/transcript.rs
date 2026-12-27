@@ -2456,7 +2456,7 @@ mod tests {
 
     #[test]
     fn two_files_carrying_one_session_are_one_session() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = census_root(
             &store,
             "one-session",
@@ -2467,7 +2467,7 @@ mod tests {
 
     #[test]
     fn three_distinct_sessions_are_three() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = census_root(
             &store,
             "three",
@@ -2485,7 +2485,7 @@ mod tests {
     /// method exists to prevent.
     #[test]
     fn excluding_the_asking_session_turns_its_own_transcript_into_zero() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = census_root(&store, "exclude", &[("a.jsonl", authored("self"))]);
         assert_eq!(census(&store, &root, Some("self")), 0);
         assert_eq!(census(&store, &root, None), 1);
@@ -2496,14 +2496,14 @@ mod tests {
     /// session is ever named by the empty string, so it can never match.
     #[test]
     fn an_explicitly_empty_exclusion_excludes_nothing() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = census_root(&store, "empty-exclusion", &[("a.jsonl", authored("eta"))]);
         assert_eq!(census(&store, &root, Some("")), 1);
     }
 
     #[test]
     fn an_empty_root_is_zero_independent_sessions_which_is_an_answer() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = census_root(
             &store,
             "empty",
@@ -2515,7 +2515,7 @@ mod tests {
     /// One unreadable or absent directory is not a failed census of the rest.
     #[test]
     fn an_absent_root_counts_nothing_rather_than_panicking() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         assert_eq!(
             census(&store, std::path::Path::new("/nowhere/at/all"), None),
             0
@@ -2525,7 +2525,7 @@ mod tests {
     /// Nested directories are walked: a host shards transcripts by project.
     #[test]
     fn transcripts_in_subdirectories_are_counted() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let root = census_root(&store, "nested", &[("a.jsonl", authored("outer"))]);
         let inner = root.join("project");
         store.create_dir_all_at(&inner).expect("nested dir");
@@ -2540,7 +2540,7 @@ mod tests {
     /// what comes back is a number.
     #[test]
     fn the_census_carries_no_byte_of_any_transcript() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let secret = format!(
             "{}\n{}",
             r#"{"type":"user","sessionId":"theta","message":{"role":"user","content":"SUPERSECRETSTRING"}}"#,
@@ -2616,7 +2616,7 @@ mod tests {
     /// over — never trusting its entry — when the file shrank or was replaced.
     #[test]
     fn the_incremental_reader_answers_as_a_whole_parse() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch_in(&files, "transcript-tally");
         crate::testing::contain_state(&dir.join("state"));
         let path = dir.join("session.jsonl");
@@ -2724,7 +2724,7 @@ mod tests {
 
     #[test]
     fn the_read_set_folds_forward_over_an_appended_tail() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch_in(&files, "transcript-reads");
         crate::testing::contain_state(&dir.join("state"));
         let path = dir.join("session.jsonl");
@@ -2795,7 +2795,7 @@ mod tests {
     /// served for a different file at the same path.
     #[test]
     fn the_tally_entry_follows_the_file_it_covers() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch_in(&files, "transcript-entry");
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
@@ -2861,7 +2861,7 @@ mod tests {
     /// one entry.
     #[test]
     fn a_first_line_is_compared_past_its_first_kilobyte() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch_in(&files, "transcript-head-probe");
         let cache = dir.join("cache");
         let path = dir.join("session.jsonl");
@@ -3124,7 +3124,7 @@ mod tests {
     /// CLOUD-2315).
     #[test]
     fn a_transcript_is_tallied_where_no_cache_can_be_kept() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = scratch_in(&files, "transcript-no-cache");
         files.create_dir_all_at(&dir).expect("scratch");
         let path = dir.join("session.jsonl");
@@ -3450,7 +3450,7 @@ mod tests {
 
     #[test]
     fn an_absent_or_unconfigured_path_are_different_answers() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let dir = memory_root();
         assert_eq!(
             resolve(&store, &dir, None, Some(Harness::ClaudeCode)),
@@ -3478,7 +3478,7 @@ mod tests {
     /// parsed the bytes with the wrong grammar.
     #[test]
     fn an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let dir = memory_root().join("batten-transcript-unsurveyed");
         store.create_dir_all_at(&dir).expect("fixture dir");
         store
@@ -3504,7 +3504,7 @@ mod tests {
     /// host still parse to the same stream they always did.
     #[test]
     fn a_surveyed_harness_still_parses_the_same_bytes() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let dir = memory_root().join("batten-transcript-surveyed");
         store.create_dir_all_at(&dir).expect("fixture dir");
         store
@@ -3525,7 +3525,7 @@ mod tests {
     /// and report the zero events that yields as a clean session.
     #[test]
     fn an_unnamed_harness_chooses_no_grammar_at_all() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let dir = memory_root().join("batten-transcript-unnamed");
         store.create_dir_all_at(&dir).expect("fixture dir");
         store
@@ -3545,7 +3545,7 @@ mod tests {
     /// one that is merely true would send a reader to the wrong one.
     #[test]
     fn an_unsurveyed_harness_outranks_an_absent_file() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let dir = memory_root();
         assert!(matches!(
             resolve(
@@ -3563,7 +3563,7 @@ mod tests {
     /// as facts, which is the whole reason `resolve` is total instead of raising.
     #[test]
     fn an_undecodable_line_resolves_to_unreadable_with_a_pointer() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let dir = memory_root().join("batten-transcript-unreadable");
         store.create_dir_all_at(&dir).expect("fixture dir");
         store

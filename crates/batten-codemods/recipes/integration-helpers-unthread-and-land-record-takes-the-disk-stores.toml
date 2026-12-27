@@ -46,14 +46,14 @@ fn case() {
 before = """
 fn case() {
     let note = "land::record(files, repo)";
-    other::record(&batten::fsio::files::Disk, &repo);
-    land::record(&batten::fsio::files::Disk, &repo, &branch, &Replay::Current);
+    other::record(&batten::fsio::disk::Disk, &repo);
+    land::record(&batten::fsio::disk::Disk, &repo, &branch, &Replay::Current);
 }
 """
 after = """
 fn case() {
     let note = "land::record(files, repo)";
-    other::record(&batten::fsio::files::Disk, &repo);
-    land::record(&batten_facts::unit_store::OnDisk, &batten::fsio::files::Disk, &repo, &branch, &Replay::Current);
+    other::record(&batten::fsio::disk::Disk, &repo);
+    land::record(&batten_facts::unit_store::OnDisk, &batten::fsio::disk::Disk, &repo, &branch, &Replay::Current);
 }
 """

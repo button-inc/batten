@@ -82,7 +82,7 @@ fn a_connector_whose_tools_all_ask_is_mandatory_approval_not_an_ungranted_one() 
     let dir = repo("bound-mandatory", &wiring_with(&["always_ask"; 4]));
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -108,7 +108,7 @@ fn a_connector_with_a_mix_is_ordinary_however_many_ask() {
     );
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -133,7 +133,7 @@ fn a_wiring_file_that_will_not_parse_is_could_not_look_and_never_a_clean_census(
     assert_eq!(
         mcp::bound(
             &batten_ambient::host::HostEnv::default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &config(),
             &dir,
             "tracker",
@@ -155,7 +155,7 @@ fn a_server_no_source_names_is_not_found_rather_than_empty() {
     assert_eq!(
         mcp::bound(
             &batten_ambient::host::HostEnv::default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &config(),
             &dir,
             "absent",
@@ -175,7 +175,7 @@ fn a_present_but_empty_tools_array_is_a_real_reading_of_zero() {
     let dir = repo("bound-empty", &wiring_with(&[]));
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -208,7 +208,7 @@ fn a_tool_declaring_no_posture_does_not_count_as_asking() {
     let dir = repo("bound-no-posture", &raw);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -238,7 +238,7 @@ fn a_registered_server_with_no_grant_is_a_finding() {
     let file = settings(&dir, "settings.json", &["mcp__other", "Read"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -259,7 +259,7 @@ fn a_server_level_grant_answers_for_the_server() {
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -279,7 +279,7 @@ fn a_per_tool_grant_answers_for_the_server_too() {
     let file = settings(&dir, "settings.json", &["mcp__tracker__tool_0"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -301,7 +301,7 @@ fn a_grant_naming_a_tool_the_server_does_not_declare_is_not_a_grant() {
     let file = settings(&dir, "settings.json", &["mcp__tracker__typo"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -328,7 +328,7 @@ fn a_server_wide_grant_still_covers_every_tool() {
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -349,7 +349,7 @@ fn the_wildcard_spelling_reads_as_a_grant_and_is_not_honoured() {
     let file = settings(&dir, "settings.json", &["mcp__tracker__*"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -373,7 +373,7 @@ fn a_prefix_that_merely_starts_the_same_does_not_grant() {
     let file = settings(&dir, "settings.json", &["mcp__tracker2"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -392,7 +392,7 @@ fn no_readable_settings_file_is_could_not_look_and_never_ungranted() {
     let dir = repo("bound-nosettings", &wiring_with(&["always_allow"]));
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -413,7 +413,7 @@ fn an_unparseable_settings_file_is_could_not_look_too() {
     std::fs::write(&at, "{ not json").expect("the settings file writes");
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -435,7 +435,7 @@ fn a_later_file_can_grant_what_an_earlier_one_does_not() {
     let user_file = settings(&dir, "user.json", &["mcp__tracker"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -455,7 +455,7 @@ fn no_finding_carries_a_tool_name_or_a_key() {
     let dir = repo("bound-pointer", &wiring_with(&["always_ask"]));
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -488,7 +488,7 @@ fn the_census_counts_an_allow_rule_on_a_tool_that_asks_and_names_its_posture() {
     );
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -509,7 +509,7 @@ fn the_census_reads_the_bare_server_rule_as_one_grant() {
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -522,7 +522,7 @@ fn the_census_reads_the_bare_server_rule_as_one_grant() {
     let file = settings(&dir, "settings.json", &["mcp__tracker"]);
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -544,7 +544,7 @@ fn a_wildcard_or_unknown_tool_rule_is_not_counted_unenforceable() {
     );
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config(),
         &dir,
         "tracker",
@@ -583,7 +583,7 @@ box = "upstream.example.test/v1/meta"
     .expect("the source table parses");
     let census = mcp::bound(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &config,
         &dir,
         "box",

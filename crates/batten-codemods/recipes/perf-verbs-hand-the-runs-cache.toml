@@ -6,7 +6,7 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "perf::invocation",
     "perf::compare",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
 ]
 
 [[fixtures]]

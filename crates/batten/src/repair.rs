@@ -147,7 +147,7 @@ fn argv(resolved: &str) -> Vec<String> {
 ///   budget is a row that should not declare one.
 #[must_use]
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     fix: &str,
     key: Option<&str>,
@@ -283,7 +283,7 @@ mod tests {
         // `run` is what spawns, so `run` is what must refuse.
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::fixture_root::fixture_root("an_advice_class_never_runs_a_repair"),
                 "definitely-not-a-program",
                 None,
@@ -299,7 +299,7 @@ mod tests {
         // caller falls back to.
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &crate::fixture_root::fixture_root(
                     "a_program_that_will_not_resolve_is_a_failed_repair"
                 ),
@@ -320,7 +320,7 @@ mod tests {
         );
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 root,
                 "true",
                 None,
@@ -330,7 +330,7 @@ mod tests {
         );
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 root,
                 "true",
                 None,
@@ -340,7 +340,7 @@ mod tests {
         );
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 root,
                 "false",
                 None,

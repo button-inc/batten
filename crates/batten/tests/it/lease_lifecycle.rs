@@ -556,7 +556,7 @@ fn a_red_wait_on_this_clones_own_base_is_what_poisons_it() {
 /// module away.
 #[test]
 fn the_poison_record_names_the_ref_it_resolved_not_only_the_sha() {
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let local = batten::lease::Local::under(
         &files,
         std::path::Path::new("/memory/lease-poison-record/.git"),
@@ -601,7 +601,7 @@ fn the_poison_record_names_the_ref_it_resolved_not_only_the_sha() {
 #[test]
 fn an_empty_or_untabbed_poison_record_reads_as_unpoisoned() {
     use batten::fsio::files::FilesAt as _;
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let local = batten::lease::Local::under(
         &files,
         std::path::Path::new("/memory/lease-poison-malformed/.git"),
@@ -980,7 +980,7 @@ fn a_clones_holder_id_is_minted_and_read_back_in_the_run_filesystem() {
 
     let dir = common::scratch("lease-holder-in-memory");
     gix::init(&dir).expect("init");
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
 
     let env = batten_ambient::host::HostEnv::default().sealed();
     let (local, first) = batten::lease::identity(&env, &files, &dir).expect("an identity");

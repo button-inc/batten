@@ -202,7 +202,7 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
     for run in 0..RUNS {
         let region = stats_alloc::Region::new(crate::ALLOCATOR);
         // A run of its own (AU30): its census is this run's cost alone.
-        let cache = batten::loader::config::ParseCache::off();
+        let cache = batten::run_cache::ParseCache::off();
         let scanned = scan(&cache, &root);
         let allocations = region.change().allocations;
         // A COUNT THAT MOVES BETWEEN RUNS OF ONE ARM IS NOT A COUNT. Asserted, not
@@ -233,7 +233,7 @@ fn arm(name: &str, count: usize) -> (Duration, usize) {
                 .map(|finding| finding.rule.as_str())
                 .collect::<Vec<_>>()
         );
-        let costs = cache.rule_census().costs();
+        let costs = cache.memo::<batten::rules::RuleCensus>().costs();
         let cost = costs
             .iter()
             .find(|cost| cost.rule == "shell retire partial")

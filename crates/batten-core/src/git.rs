@@ -693,7 +693,7 @@ impl StateRoot {
 
 /// The root an authority named `file` governs `start` from: the linked
 /// worktree's own when it carries `file`, else the repository's
-/// ([`crate::config::authority_root`] names `batten.toml`). Here, not in
+/// ([`crate::roots::authority_root`] names `batten.toml`). Here, not in
 /// `config`, because it is git discovery alone, and [`placement`] needs it
 /// without reaching the config model (CLOUD-2789).
 ///
@@ -9724,11 +9724,11 @@ mod tests {
             ("worktree/file.txt", "x"),
         ];
         let disk = crate::scratch::scratch("git-seam-walk");
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         let held = memory.scratch("git-seam-walk");
         for (rel, text) in tree {
             for (root, files) in [
-                (&disk, &crate::fsio::files::Disk as &dyn Files),
+                (&disk, &crate::fsio::disk::Disk as &dyn Files),
                 (&held, &memory as &dyn Files),
             ] {
                 let path = root.join(rel);
@@ -9757,7 +9757,7 @@ mod tests {
         );
         let mut generic = Vec::new();
         super::seam_walk(
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &disk,
             &disk,
             &mut Vec::new(),
@@ -9771,7 +9771,7 @@ mod tests {
                 .expect("the seam walk over the double"),
             want
         );
-        assert!(!memory.is_host() && crate::fsio::files::Disk.is_host());
+        assert!(!memory.is_host() && crate::fsio::disk::Disk.is_host());
     }
 
     /// Fails by: a large walk re-run when nothing it read moved, or its memo

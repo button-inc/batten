@@ -1284,7 +1284,7 @@ fn below_minor_one(version: &str) -> bool {
 /// [`UsageError`] when a §6 clause is present and the workspace version cannot
 /// be read — the one input this predicate needs that the payload does not carry.
 pub fn lint(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     grammar: &Grammar,
     payload: &Payload,
     root: &Path,
@@ -2385,7 +2385,7 @@ const CLOSED_STATUS_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
 /// caller answers could-not-look rather than passing a payload nothing judged.
 #[must_use]
 pub fn adjudicate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     grammar: &Grammar,
     payload: &batten_facts::json::Value,
     root: &Path,
@@ -2544,7 +2544,7 @@ fn body_text(payload: &batten_facts::json::Value) -> Option<String> {
 /// makes a thin payload read LOUDER downstream rather than quieter (CLOUD-691).
 #[must_use]
 pub fn verdict_token(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     grammar: &Grammar,
     payload: &batten_facts::json::Value,
     root: &Path,
@@ -2896,7 +2896,7 @@ mod lint_tests {
 
     fn linted(grammar: &Grammar, body: &str, relations: Option<Value>, root: &Path) -> Report {
         lint(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             grammar,
             &payload(body, relations),
             root,
@@ -2978,7 +2978,7 @@ mod lint_tests {
 
     #[test]
     fn the_workspace_version_is_read_from_the_package_table_alone() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = Path::new("/repo");
         files.create_dir_all(root).expect("the root");
         files
@@ -3474,21 +3474,32 @@ mod lint_tests {
             value
         };
         let ready = value(&format!("{OPENER}\n{SOURCE}\n"), Some(json!({})));
-        let (status, out) =
-            adjudicate(&crate::config::ParseCache::off(), grammar, &ready, root).expect("judged");
+        let (status, out) = adjudicate(&crate::run_cache::ParseCache::off(), grammar, &ready, root)
+            .expect("judged");
         assert_eq!(status, 0);
         assert_eq!(out, "cites-body \ndialect prose\ncites-blockers \n");
         assert_eq!(
-            verdict_token(&crate::config::ParseCache::off(), grammar, &ready, root),
+            verdict_token(&crate::run_cache::ParseCache::off(), grammar, &ready, root),
             Some("ready")
         );
         let unready = value("no block", None);
         assert_eq!(
-            adjudicate(&crate::config::ParseCache::off(), grammar, &unready, root).map(|(s, _)| s),
+            adjudicate(
+                &crate::run_cache::ParseCache::off(),
+                grammar,
+                &unready,
+                root
+            )
+            .map(|(s, _)| s),
             Some(1)
         );
         assert_eq!(
-            verdict_token(&crate::config::ParseCache::off(), grammar, &unready, root),
+            verdict_token(
+                &crate::run_cache::ParseCache::off(),
+                grammar,
+                &unready,
+                root
+            ),
             Some("unready")
         );
         let partial = value(
@@ -3496,23 +3507,34 @@ mod lint_tests {
             None,
         );
         assert_eq!(
-            adjudicate(&crate::config::ParseCache::off(), grammar, &partial, root).map(|(s, _)| s),
+            adjudicate(
+                &crate::run_cache::ParseCache::off(),
+                grammar,
+                &partial,
+                root
+            )
+            .map(|(s, _)| s),
             Some(2)
         );
         assert_eq!(
-            verdict_token(&crate::config::ParseCache::off(), grammar, &partial, root),
+            verdict_token(
+                &crate::run_cache::ParseCache::off(),
+                grammar,
+                &partial,
+                root
+            ),
             None
         );
         // CLOUD-3078: the same unrefined body, closed, is settled.
         let mut closed = unready.clone();
         closed["statusType"] = json!("duplicate");
         assert_eq!(
-            verdict_token(&crate::config::ParseCache::off(), grammar, &closed, root),
+            verdict_token(&crate::run_cache::ParseCache::off(), grammar, &closed, root),
             Some("closed")
         );
         closed["statusType"] = json!("backlog");
         assert_eq!(
-            verdict_token(&crate::config::ParseCache::off(), grammar, &closed, root),
+            verdict_token(&crate::run_cache::ParseCache::off(), grammar, &closed, root),
             Some("unready")
         );
     }

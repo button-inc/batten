@@ -2685,7 +2685,7 @@ impl std::fmt::Display for Execution {
 /// `-vv` prints and `policy_execution` gates. A counter, never a clock.
 ///
 /// THE RUN'S VALUE, NEVER THE PROCESS'S (CLOUD-2904 AU30): a run's loaders hand
-/// every bundle they load the run's census ([`crate::config::ParseCache::census`]),
+/// every bundle they load the run's census ([`crate::run_cache::ParseCache::memo`]),
 /// and a bundle built outside a load counts into one of its own, shared by its
 /// clones, so a case reads the bundles it built and no case beside it moves the
 /// count.
@@ -9083,7 +9083,7 @@ pub(crate) fn suite_input_of(
 /// When the config under `root` does not resolve or a bundle does not load:
 /// could-not-look, never a pass.
 pub fn case(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     config_root: &Path,
     module: &str,
@@ -9142,7 +9142,12 @@ pub fn case(
     // collapse) to the unnarrowed run every `verify` makes: a case is a
     // question about one module, which those cannot change.
     let bundles = load(
-        (&cache.env(), cache.census(), stores, cache.files()),
+        (
+            &cache.env(),
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            stores,
+            cache.files(),
+        ),
         root,
         std::slice::from_ref(rule),
         Vocabulary {
@@ -9163,7 +9168,7 @@ pub fn case(
     let tracked = crate::git::tree_files(&cache.env(), root)?;
     let documents = crate::rules::acquire_declared(
         &cache.env(),
-        &crate::rules::Reads::counting(cache.rule_census()),
+        &crate::rules::Reads::counting(cache.memo::<crate::rules::RuleCensus>()),
         (stores, cache.files()),
         std::slice::from_ref(rule),
         root,
@@ -9202,7 +9207,7 @@ pub fn case(
 ///
 /// The config's or a module's load fault.
 pub(crate) fn policy_rule_verdict(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     module: &str,
     rule: &str,
@@ -9256,7 +9261,12 @@ pub(crate) fn policy_rule_verdict(
     }
     let config = crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default())?;
     let bundles = load(
-        (&cache.env(), cache.census(), stores, cache.files()),
+        (
+            &cache.env(),
+            cache.memo::<std::sync::Arc<crate::policy::Census>>(),
+            stores,
+            cache.files(),
+        ),
         root,
         &config.rules,
         Vocabulary {
@@ -9280,7 +9290,7 @@ pub(crate) fn policy_rule_verdict(
     let tracked = crate::git::tree_files(&cache.env(), root)?;
     let documents = crate::rules::acquire_declared(
         &cache.env(),
-        &crate::rules::Reads::counting(cache.rule_census()),
+        &crate::rules::Reads::counting(cache.memo::<crate::rules::RuleCensus>()),
         (stores, cache.files()),
         std::slice::from_ref(row),
         root,
@@ -9476,7 +9486,7 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
         paths.sort();
         read_sources(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &root,
             &paths,
             None,
@@ -11140,7 +11150,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
 
     #[test]
     fn the_hot_path_reads_a_module_without_its_tests_and_every_other_load_whole() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = files.scratch("policy-read-sources");
         files.create_dir_all_at(root.join("policy")).unwrap();
         let text = "package p\n\ntest_one if {\n\ttrue\n}\n\nkept := 1\n";
@@ -11227,7 +11237,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     #[test]
     fn a_bundle_enables_exactly_its_rego_files_in_sorted_order() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::Path::new("/policy-held");
         let dir = root.join("set");
         files.create_dir_all(&dir.join("nested.rego")).unwrap();
@@ -11276,7 +11286,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     #[test]
     fn a_bundle_held_only_by_the_runs_filesystem_loads_and_reads_its_modules() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::Path::new("/policy-held-sources");
         files.create_dir_all(&root.join("set")).unwrap();
         files
@@ -11327,7 +11337,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let read_under = |env: &batten_ambient::host::HostEnv| {
             read_sources(
                 env,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &nested,
                 &["held.rego".to_owned()],
                 Some("HEAD"),

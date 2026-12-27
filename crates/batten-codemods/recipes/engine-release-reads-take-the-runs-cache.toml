@@ -12,7 +12,7 @@ steps = [
     "land_live_for",
     "super::land_live_for",
     "run_outdated",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "join-tuple-argument", functions = [
     "run_outdated",
   ], first = "cache" },
@@ -47,16 +47,16 @@ fn run_engine(cache: &config::ParseCache, stores: &dyn Stores, files: &dyn Files
 }
 """
 after = """
-fn named_env(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
+fn named_env(cache: &crate::run_cache::ParseCache, name: &str) -> Option<String> {
     let note = "host::var(name)";
     cache.env().var(name).filter(|value| !value.is_empty())
 }
 
-fn releases_repository(cache: &crate::config::ParseCache) -> String {
+fn releases_repository(cache: &crate::run_cache::ParseCache) -> String {
     named_env(cache, "BATTEN_RELEASES").unwrap_or_default()
 }
 
-fn run_outdated((cache, stores, files): (&crate::config::ParseCache, &dyn Stores, &dyn Files), notice: bool) -> String {
+fn run_outdated((cache, stores, files): (&crate::run_cache::ParseCache, &dyn Stores, &dyn Files), notice: bool) -> String {
     let kept = host::var("HOME");
     releases_repository(cache)
 }

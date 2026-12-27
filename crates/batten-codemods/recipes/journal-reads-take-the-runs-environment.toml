@@ -28,7 +28,7 @@ steps = [
     "crate::mutate::resume::failed",
     "super::journal_profile",
     "super::config_text",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -41,7 +41,7 @@ steps = [
     "a_report_name_is_the_default_profiles_non_empty_path",
     "clearing_the_report_removes_the_last_runs_file",
     "the_declared_junit_report_name_is_read",
-  ], statement = "let cache = crate::config::ParseCache::off();" },
+  ], statement = "let cache = crate::run_cache::ParseCache::off();" },
 ]
 
 [[fixtures]]
@@ -56,7 +56,7 @@ pub fn failed(root: &Path) -> Option<Vec<(String, String)>> {
     Some(vec![(journal_profile(), wrapped.wrap(root))])
 }
 
-fn after_failure(cache: &crate::config::ParseCache, root: &Path) {
+fn after_failure(cache: &crate::run_cache::ParseCache, root: &Path) {
     let said = crate::mutate::resume::failed(root);
     let rank = severity::promote(root);
 }
@@ -70,17 +70,17 @@ mod tests {
 }
 """
 after = """
-fn journal_profile(cache: &crate::config::ParseCache) -> String {
+fn journal_profile(cache: &crate::run_cache::ParseCache) -> String {
     profile_or_default(cache.env().var("NEXTEST_PROFILE"))
 }
 
-pub fn failed(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<(String, String)>> {
+pub fn failed(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Vec<(String, String)>> {
     let other = batten_ambient::host::var("KEPT");
     let note = "journal_profile()";
     Some(vec![(journal_profile(cache), wrapped.wrap(root))])
 }
 
-fn after_failure(cache: &crate::config::ParseCache, root: &Path) {
+fn after_failure(cache: &crate::run_cache::ParseCache, root: &Path) {
     let said = crate::mutate::resume::failed(cache, root);
     let rank = severity::promote(root);
 }
@@ -89,7 +89,7 @@ fn after_failure(cache: &crate::config::ParseCache, root: &Path) {
 mod tests {
     #[test]
     fn the_journal_profile_is_the_running_profile() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         assert_eq!(super::journal_profile(&cache), "default");
     }
 }

@@ -168,9 +168,8 @@ fn reading_a_failed_check_run_admits_the_push() {
 #[test]
 fn the_landing_owes_the_same_read_as_a_hand_push() {
     let dir = red_repo("head-push-unread-landing");
-    let owed =
-        batten::land::red_head_owed(&batten::loader::config::ParseCache::off(), &dir, "work/red")
-            .expect("unread debt is owed");
+    let owed = batten::land::red_head_owed(&batten::run_cache::ParseCache::off(), &dir, "work/red")
+        .expect("unread debt is owed");
     assert!(
         owed.iter().any(|subject| subject.contains("windows"))
             && owed
@@ -181,7 +180,7 @@ fn the_landing_owes_the_same_read_as_a_hand_push() {
 
     read_the_log(&dir, 101);
     assert_eq!(
-        batten::land::red_head_owed(&batten::loader::config::ParseCache::off(), &dir, "work/red"),
+        batten::land::red_head_owed(&batten::run_cache::ParseCache::off(), &dir, "work/red"),
         None,
         "a read failure owes the landing nothing"
     );
@@ -191,11 +190,7 @@ fn the_landing_owes_the_same_read_as_a_hand_push() {
     let bare = red_repo("head-push-unread-landing-bare");
     std::fs::write(bare.join("batten.toml"), "version = 1\n").expect("write a bare config");
     assert_eq!(
-        batten::land::red_head_owed(
-            &batten::loader::config::ParseCache::off(),
-            &bare,
-            "work/red"
-        ),
+        batten::land::red_head_owed(&batten::run_cache::ParseCache::off(), &bare, "work/red"),
         None
     );
 }

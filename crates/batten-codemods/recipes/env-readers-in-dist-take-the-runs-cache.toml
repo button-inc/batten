@@ -7,12 +7,12 @@ steps = [
     "stage",
     "build_and_stage",
     "run_cargo_dist",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "bind-at-entry", within = [
     "a_build_that_held_is_staged_and_one_that_failed_is_not",
     "a_cargo_dist_leg_reports_its_artifacts_only_when_each_step_held",
     "a_stage_archives_the_built_binary_or_says_what_is_missing",
-  ], statement = "let cache = crate::config::ParseCache::off();" },
+  ], statement = "let cache = crate::run_cache::ParseCache::off();" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -38,7 +38,7 @@ fn stage(at: &Path) -> Option<String> {
     batten_ambient::host::var("BATTEN_X")
 }
 
-fn holder(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+fn holder(cache: &crate::run_cache::ParseCache, at: &Path) -> Option<String> {
     other::stage(at);
     stage(at)
 }
@@ -48,13 +48,13 @@ fn unlisted() -> Option<String> {
 }
 """
 after = """
-fn stage(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+fn stage(cache: &crate::run_cache::ParseCache, at: &Path) -> Option<String> {
     let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
     // batten_ambient::host::var("X") in a comment
     cache.env().var("BATTEN_X")
 }
 
-fn holder(cache: &crate::config::ParseCache, at: &Path) -> Option<String> {
+fn holder(cache: &crate::run_cache::ParseCache, at: &Path) -> Option<String> {
     other::stage(at);
     stage(cache, at)
 }

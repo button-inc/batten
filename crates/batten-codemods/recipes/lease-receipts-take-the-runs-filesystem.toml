@@ -16,7 +16,7 @@ steps = [
     "lease_hold_bail",
     "hand_back_the_lease",
     "run_land_lease",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "run_lease_acquire",
     "run_lease_renew",
@@ -63,7 +63,7 @@ steps = [
 ]
 fixtures = [
   { before = """
-fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> Result<ExitCode> {
+fn run_lease(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<ExitCode> {
     run_lease_release(root, "b")
 }
 fn run_the_step(asked: Asked<'_>, root: &Path) -> Result<ExitCode> {
@@ -87,7 +87,7 @@ fn other(root: &Path) {
     let _ = std::fs::remove_file(root);
 }
 """, after = """
-fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> Result<ExitCode> {
+fn run_lease(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<ExitCode> {
     run_lease_release(cache.files(), root, "b")
 }
 fn run_the_step(asked: Asked<'_>, root: &Path) -> Result<ExitCode> {

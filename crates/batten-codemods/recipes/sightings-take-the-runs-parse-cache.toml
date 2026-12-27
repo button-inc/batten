@@ -17,5 +17,5 @@ steps = [
     "peek",
     "sight",
     "with_legend",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
 ]

@@ -52,7 +52,7 @@ steps = [
     "dir_in",
     "remove_in",
     "names_in",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "respell-leading-argument", functions = [
     "all",
     "append",
@@ -72,7 +72,7 @@ steps = [
     "crate::findings::load_one",
     "crate::findings::save_one",
   ], from = [
-    "&crate::config::ParseCache::off()",
+    "&crate::run_cache::ParseCache::off()",
   ], to = "&cache", within = [
     "a_cursor_past_the_end_resyncs_rather_than_underflowing",
     "a_fold_reads_whole_lines_of_shards_and_a_healing_append_drops_a_torn_tail",

@@ -67,7 +67,7 @@ steps = [
     "super::evict_to_budget_in",
     "super::evict_to_budget_in_keeping",
     "super::store_file_in",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]
 
 [[fixtures]]
@@ -110,8 +110,8 @@ pub fn read_in(files: &dyn crate::fsio::files::Files, dir: &Path, capture: &Capt
 mod tests {
     #[test]
     fn stored() {
-        let capture = super::store_in(&crate::fsio::files::Disk, &dir, Stream::Stdout, b"x").unwrap();
-        assert!(read_in(&crate::fsio::files::Disk, &dir, &capture).is_ok());
+        let capture = super::store_in(&crate::fsio::disk::Disk, &dir, Stream::Stdout, b"x").unwrap();
+        assert!(read_in(&crate::fsio::disk::Disk, &dir, &capture).is_ok());
     }
 }
 """

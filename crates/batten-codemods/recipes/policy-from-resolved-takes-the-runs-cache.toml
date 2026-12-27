@@ -19,8 +19,8 @@ steps = [
     "Policy::from_resolved",
     "batten::hook::Policy::from_resolved",
   ], from = [
-    "&batten_facts::unit_store::OnDisk, &batten::fsio::files::Disk",
-  ], to = "&batten::loader::config::ParseCache::off()" },
+    "&batten_facts::unit_store::OnDisk, &batten::fsio::disk::Disk",
+  ], to = "&batten::run_cache::ParseCache::off()" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -30,7 +30,7 @@ steps = [
 
 [[fixtures]]
 before = """
-fn holder(cache: &crate::config::ParseCache) {
+fn holder(cache: &crate::run_cache::ParseCache) {
     let note = "hook::Policy::from_resolved(cache.stores(), cache.files(), &r)"; // a string
     let policy = hook::Policy::from_resolved(cache.stores(), cache.files(), &resolved);
     let other = hook::Other::from_resolved(cache.stores(), cache.files(), &resolved);
@@ -47,13 +47,13 @@ fn a_case() {
 fn an_integration_case() {
     let policy = batten::hook::Policy::from_resolved(
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &resolved,
     );
 }
 """
 after = """
-fn holder(cache: &crate::config::ParseCache) {
+fn holder(cache: &crate::run_cache::ParseCache) {
     let note = "hook::Policy::from_resolved(cache.stores(), cache.files(), &r)"; // a string
     let policy = hook::Policy::from_resolved(cache, &resolved);
     let other = hook::Other::from_resolved(cache.stores(), cache.files(), &resolved);
@@ -69,7 +69,7 @@ fn a_case() {
 #[test]
 fn an_integration_case() {
     let policy = batten::hook::Policy::from_resolved(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &resolved,
     );
 }

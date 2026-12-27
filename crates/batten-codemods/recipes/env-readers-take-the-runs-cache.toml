@@ -21,7 +21,7 @@ steps = [
     "crate::step::watched_by_an_outer_step",
     "whole_tree",
     "mutate::whole_tree",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -63,7 +63,7 @@ fn judged_base(root: &Path) -> Option<String> {
     batten_ambient::host::var("BATTEN_BASE")
 }
 
-fn caller(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "judged_base(root)";
     other::judged_base(root);
     judged_base(root)
@@ -74,14 +74,14 @@ fn unlisted() -> Option<String> {
 }
 """
 after = """
-fn judged_base(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn judged_base(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "batten_ambient::host::var(\\"X\\")"; // a decoy in a string
     // batten_ambient::host::var("X") in a comment
     let other = elsewhere::batten_ambient::host::var("X");
     cache.env().var("BATTEN_BASE")
 }
 
-fn caller(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn caller(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "judged_base(root)";
     other::judged_base(root);
     judged_base(cache, root)

@@ -536,7 +536,7 @@ fn stamped_pair(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<(Stri
 ///
 /// Returns an error when the deny list does not compile.
 pub fn commit_stamp(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     site: &crate::hook::CommitSite,
     attribution: &Attribution,
@@ -565,7 +565,7 @@ pub fn commit_stamp(
 /// (`<half>.<field>` over `user.<field>`), then the env prefix, then
 /// `--author` for the author. `None` where a field resolves to nothing.
 fn stamped_half(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     site: &crate::hook::CommitSite,
     half: &str,
 ) -> Option<String> {

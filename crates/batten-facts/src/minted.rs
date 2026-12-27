@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn an_unlistable_store_is_absent_and_a_listable_one_is_present() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = Path::new("/git");
         assert!(
             fields(&files, dir, &[row()], 0).is_empty(),
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn each_receipt_of_the_mint_answers_for_its_subject() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = Path::new("/git");
         let store = store_path(dir);
         files

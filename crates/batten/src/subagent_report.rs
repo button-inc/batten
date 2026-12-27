@@ -438,7 +438,7 @@ impl<'a> Store<'a> {
     /// [`crate::recorder::record_path`] does, on the filesystem of the run's
     /// `cache`. `None` with no branch or no claim.
     #[must_use]
-    pub fn for_checkout(cache: &'a crate::config::ParseCache, dir: &Path) -> Option<Self> {
+    pub fn for_checkout(cache: &'a crate::run_cache::ParseCache, dir: &Path) -> Option<Self> {
         let branch = crate::git::current_branch(&cache.env(), dir)
             .ok()
             .flatten()?;
@@ -871,7 +871,7 @@ mod tests {
     /// receipts' directory is made on the way, never on disk.
     #[test]
     fn the_receipts_round_trip_through_the_runs_filesystem() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = std::path::Path::new("/repo/.git/batten-receipts");
         let store = Store {
             files: &files,

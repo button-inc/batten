@@ -25,7 +25,7 @@ steps = [
     "an_unnamed_harness_chooses_no_grammar_at_all",
     "an_unsurveyed_harness_outranks_an_absent_file",
     "an_undecodable_line_resolves_to_unreadable_with_a_pointer",
-  ], statement = "let store = crate::fsio::files::Memory::new();" },
+  ], statement = "let store = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
     "std::fs::create_dir_all",
   ], to = "store.create_dir_all_at", within = [
@@ -85,7 +85,7 @@ mod tests {
     }
     #[test]
     fn three_distinct_sessions_are_three() {
-        let store = crate::fsio::files::Memory::new();
+        let store = crate::fsio::memory::Memory::new();
         let note = "census(&root, None)"; // a decoy in a string
         let root = census_root(&store, "three", &[]);
         assert_eq!(census(&store, &root, None), 3);

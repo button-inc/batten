@@ -19,12 +19,12 @@ steps = [
     "run_judges",
     "release_baseline",
     "bats_suites",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "add-leading-argument", functions = [
     "notice_enabled",
     "notice_due",
     "change_share",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "redirect-calls", from = [
     "crate::fsio::stream::source_text",
   ], to = "files.source_text_at", within = [
@@ -65,7 +65,7 @@ steps = [
 ]
 fixtures = [
   { before = """
-fn run_engine(cache: &crate::config::ParseCache) {
+fn run_engine(cache: &crate::run_cache::ParseCache) {
     let _ = engine_pin(root());
 }
 fn engine_pin(root: &Path) -> Result<()> {
@@ -91,7 +91,7 @@ fn a_pin_is_rewritten() {
     let _ = engine_pin(Path::new("."));
 }
 """, after = """
-fn run_engine(cache: &crate::config::ParseCache) {
+fn run_engine(cache: &crate::run_cache::ParseCache) {
     let _ = engine_pin(cache.files(), root());
 }
 fn engine_pin(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<()> {
@@ -114,7 +114,7 @@ fn other(root: &Path) -> String {
 }
 #[test]
 fn a_pin_is_rewritten() {
-    let _ = engine_pin(&crate::fsio::files::Disk, Path::new("."));
+    let _ = engine_pin(&crate::fsio::disk::Disk, Path::new("."));
 }
 """ },
 ]

@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn a_receipt_column_is_its_declared_field() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = PathBuf::from("/git");
         let store = dir.join("batten-receipts");
         files.create_dir_all(&store).unwrap();
@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn no_unsafe_key_reaches_the_store() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = PathBuf::from("/git");
         let store = dir.join("batten-receipts");
         files.create_dir_all(&store.join("r.a")).unwrap();

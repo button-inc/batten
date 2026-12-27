@@ -27,23 +27,23 @@ steps = [
 
 [[fixtures]]
 before = """
-fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn run_land_wait(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let note = "land::clear_red_head(&cache.env(), cache.files(), root)";
     land::clear_red_head(&cache.env(), cache.files(), root)?;
     git::head_commit(&cache.env(), root)
 }
-fn elsewhere(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn elsewhere(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     land::clear_red_head(&cache.env(), cache.files(), root)
 }
 """
 after = """
-fn run_land_wait(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn run_land_wait(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     let env = cache.env();
     let note = "land::clear_red_head(&cache.env(), cache.files(), root)";
     land::clear_red_head(&env, cache.files(), root)?;
     git::head_commit(&env, root)
 }
-fn elsewhere(cache: &crate::config::ParseCache, root: &Path) -> Result<()> {
+fn elsewhere(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<()> {
     land::clear_red_head(&cache.env(), cache.files(), root)
 }
 """

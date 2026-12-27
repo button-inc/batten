@@ -19,7 +19,7 @@ steps = [
 [[fixtures]]
 before = """
 fn reconcile_at_entry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
 ) -> Result<()> {
@@ -31,7 +31,7 @@ fn landed_for_real(cache: &ParseCache, kept: &dyn Files, here: &Path) -> bool {
     kept.is_file(here)
 }
 
-fn caller(cache: &crate::config::ParseCache, other: &dyn Files, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, other: &dyn Files, root: &Path) {
     reconcile_at_entry(cache, cache.files(), root);
     reconcile_at_entry(cache, other, root);
     landing.reconcile_at_entry(cache, cache.files(), root);
@@ -41,7 +41,7 @@ fn caller(cache: &crate::config::ParseCache, other: &dyn Files, root: &Path) {
 """
 after = """
 fn reconcile_at_entry(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> Result<()> {
     let files = cache.files();
@@ -53,7 +53,7 @@ fn landed_for_real(cache: &ParseCache, kept: &dyn Files, here: &Path) -> bool {
     kept.is_file(here)
 }
 
-fn caller(cache: &crate::config::ParseCache, other: &dyn Files, root: &Path) {
+fn caller(cache: &crate::run_cache::ParseCache, other: &dyn Files, root: &Path) {
     reconcile_at_entry(cache, root);
     reconcile_at_entry(cache, other, root);
     landing.reconcile_at_entry(cache, cache.files(), root);

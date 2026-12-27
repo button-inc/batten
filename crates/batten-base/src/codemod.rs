@@ -653,6 +653,59 @@ pub fn replace_let_initializer(
     Ok(edited)
 }
 
+/// Respell every expression written `from`, whitespace aside, as `to` (schema
+/// 1.24): a value's private field read from outside its module, each read
+/// respelled as the method that now answers it. A whole expression is matched,
+/// so a longer path or a longer chain's tail is kept while a chain that starts
+/// with it changes at its head; a macro's tokens, a string and a comment are no
+/// expression and are kept. Only inside a function named in `within`, every
+/// function when empty.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn respell_expression(
+    source: &str,
+    edition: Edition,
+    (from, to): (&str, &str),
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let wanted = spelled(from);
+    let mut edits: Vec<std::ops::Range<usize>> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .filter(|found| spelled(&found.syntax().to_string()) == wanted)
+        .filter(|found| {
+            within.is_empty()
+                || found
+                    .syntax()
+                    .ancestors()
+                    .find_map(ast::Fn::cast)
+                    .and_then(|function| ast::HasName::name(&function))
+                    .is_some_and(|function| within.contains(&function.text().to_string().as_str()))
+        })
+        .map(|found| {
+            let range = found.syntax().text_range();
+            usize::from(range.start())..usize::from(range.end())
+        })
+        .collect();
+    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in edits {
+        edited.replace_range(range, to);
+    }
+    Ok(edited)
+}
+
 /// Route each field access `<receiver>.<field>`, for a field in `fields`,
 /// through `via` (schema 1.22): `self.parses` becomes `self.state.parses`,
 /// so a struct's fields can move into one held value without a hand edit per
@@ -3280,7 +3333,15 @@ pub fn rewrite_token_paths_within(
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
-        let before_is_path = index > 0 && tokens[index - 1].text().ends_with(':');
+        // A macro's tokens spell `::` as two `:`; ONE `:` is a field's or a
+        // binding's (`cache: crate::a::B`), and the path after it is whole.
+        let colon = |back: usize| {
+            index
+                .checked_sub(back)
+                .is_some_and(|at| tokens[at].text() == ":")
+        };
+        let before_is_path =
+            index > 0 && (tokens[index - 1].text() == "::" || (colon(1) && colon(2)));
         if before_is_path || !want.starts_with(tokens[index].text()) {
             index += 1;
             continue;

@@ -565,7 +565,7 @@ fn a_commit_to_the_admitted_path_unbinds_and_one_elsewhere_does_not() {
     let dir = doc_fixture("mediated-admission-subject-scope");
     let epoch = || {
         batten::epoch::for_admission(
-            &batten::loader::config::ParseCache::off(),
+            &batten::run_cache::ParseCache::off(),
             &dir,
             None,
             RULE,
@@ -606,7 +606,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
         .expect("a head");
     let epoch = batten::epoch::for_admission(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &dir,
         None,
         RULE,
@@ -619,7 +619,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         Binding {
             rule: RULE.to_owned(),
@@ -643,7 +643,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         &issued,
         &Situation {

@@ -7,7 +7,7 @@ roots = [
 steps = [
   { primitive = "add-leading-argument", functions = [
     "run",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -27,7 +27,7 @@ mod tests {
 }
 """
 after = """
-pub fn run(cache: &crate::config::ParseCache, command: &[String]) -> Result<u8> {
+pub fn run(cache: &crate::run_cache::ParseCache, command: &[String]) -> Result<u8> {
     let note = "run(command)"; // a decoy in a string
     // run(command) in a comment
     let _ = runner.run(command);
@@ -37,7 +37,7 @@ pub fn run(cache: &crate::config::ParseCache, command: &[String]) -> Result<u8> 
 mod tests {
     #[test]
     fn a_case() {
-        let _ = run(&crate::config::ParseCache::off(), &[]);
+        let _ = run(&crate::run_cache::ParseCache::off(), &[]);
     }
 }
 """

@@ -573,7 +573,7 @@ fn the_session_owner_is_read_from_the_runs_environment() {
     let entry = batten::Entry::in_process()
         .with_forge(batten::rest::Fixture::at(forge))
         .with_parse_cache(std::sync::Arc::new(
-            batten::loader::config::ParseCache::process()
+            batten::run_cache::ParseCache::process()
                 .for_one_run()
                 .with_host_env(env),
         ));

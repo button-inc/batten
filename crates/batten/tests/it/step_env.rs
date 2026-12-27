@@ -14,7 +14,7 @@ fn a_keyed_variable_is_read_from_the_runs_environment() {
     let name = "BATTEN_AU30_STEP_ENV_ONLY_ON_THE_RUN";
     let run = |env: batten_ambient::host::HostEnv| {
         let entry = batten::Entry::in_process().with_parse_cache(std::sync::Arc::new(
-            batten::loader::config::ParseCache::process()
+            batten::run_cache::ParseCache::process()
                 .for_one_run()
                 .with_host_env(env),
         ));
@@ -37,7 +37,7 @@ fn the_log_level_is_read_from_the_runs_environment() {
     let dir = crate::common::scratch_repo("log-level-run-env");
     let run = |env: batten_ambient::host::HostEnv| {
         let entry = batten::Entry::in_process().with_parse_cache(std::sync::Arc::new(
-            batten::loader::config::ParseCache::process()
+            batten::run_cache::ParseCache::process()
                 .for_one_run()
                 .with_host_env(env),
         ));
@@ -59,7 +59,7 @@ fn ci_stated_on_the_run_alone_switches_its_step_cache_off() {
     let dir = crate::common::scratch_repo("step-check-run-ci");
     let run = |env: batten_ambient::host::HostEnv| {
         let entry = batten::Entry::in_process().with_parse_cache(std::sync::Arc::new(
-            batten::loader::config::ParseCache::process()
+            batten::run_cache::ParseCache::process()
                 .for_one_run()
                 .with_host_env(env.unset(batten::step::BYPASS)),
         ));
@@ -102,7 +102,7 @@ fn a_count_reaches_the_supervisor_the_run_names() {
     .expect("a checkout");
     clear(&git_dir, TASK);
     let report = |env: HostEnv| {
-        let cache = batten::loader::config::ParseCache::off().with_host_env(env);
+        let cache = batten::run_cache::ParseCache::off().with_host_env(env);
         to_supervisor(&cache, Some("probe"), Field::Ran, 1);
     };
     report(HostEnv::default().unset(TASK_PID));

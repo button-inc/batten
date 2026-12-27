@@ -1128,7 +1128,7 @@ fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&s
     let answered = {
         let fixture = batten::rest::Fixture::at(forge);
         batten::run_claim_race(
-            (&batten::loader::config::ParseCache::off(), &fixture),
+            (&batten::run_cache::ParseCache::off(), &fixture),
             repo,
             published,
             batten::Mode::default(),
@@ -1458,7 +1458,7 @@ fn the_slug_remote_is_the_one_the_run_names() {
     )
     .expect("write config");
     let slug = |env: batten_ambient::host::HostEnv| {
-        let cache = batten::loader::config::ParseCache::off().with_host_env(env);
+        let cache = batten::run_cache::ParseCache::off().with_host_env(env);
         batten::race::repo_slug(&cache, &dir)
     };
     assert_eq!(

@@ -341,7 +341,7 @@ fn in_this_lap(env: &batten_ambient::host::HostEnv) -> bool {
 ///
 /// The state directory, the input digest, or the config cannot be made.
 pub fn journaled(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     tree: &crate::git::WorktreeRoot,
     step_id: &str,
     command: &[String],
@@ -491,7 +491,7 @@ fn archived_digest(state: &Path, program: &str) -> Option<String> {
 ///
 /// The checkout cannot be read, or the compiler cannot be asked.
 fn archived_inputs(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
@@ -645,7 +645,7 @@ pub fn killed_before(state: &Path) -> bool {
 /// supervising lap under `step` (CLOUD-3123). `None` is a FAILED selection,
 /// told apart from one that found nothing.
 pub fn probes_to_supervisor(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     step: &str,
     killed: bool,
     census: Option<&Census>,
@@ -750,7 +750,7 @@ fn counts(state: &Path) -> (usize, usize) {
 /// `err`, and answer a violation where the run's key moved under it
 /// ([`key_moved`]). `None` leaves the step's exit to its cases.
 pub fn settle(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     step: &str,
     tree: &crate::git::WorktreeRoot,
     err: &mut dyn std::io::Write,
@@ -838,7 +838,7 @@ pub fn closing_line(step: &str, held: usize, ran: usize) -> String {
 ///
 /// The journal or the config cannot be written, or the config does not parse.
 pub fn wrap(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
     config_root: &Path,
     state: &Path,
@@ -1072,7 +1072,7 @@ pub fn run_key(
 ///
 /// The checkout cannot be read, or the compiler cannot be asked.
 pub fn build_inputs(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
@@ -1093,7 +1093,7 @@ pub fn build_inputs(
 /// its target in the run's journal before its dependency key, so with the
 /// declared environment out of this key, another value of a declared variable
 /// held every pass (`step_journal::key_a_declared_variable_reruns_every_case`).
-fn run_variables(cache: &crate::config::ParseCache, root: &Path) -> String {
+fn run_variables(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     format!(
         "{}\x1f{}",
         flags_digest(&schema::build_flags(cache)),
@@ -1133,7 +1133,7 @@ pub fn with_config(command: &[String], config: &str) -> Vec<String> {
 ///
 /// The state cannot be written, or the tree cannot be read.
 fn select(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1241,7 +1241,7 @@ pub fn census_said(selected: std::result::Result<&Census, &anyhow::Error>) -> St
 /// 10 Dec): on stderr alone it lived in one capture, and lap 53c156e's
 /// `7956 tested digest moved` was resealed over by that lap's own seed
 /// before anyone attributed it. The record survives restarts and reseals.
-pub fn record_census(cache: &crate::config::ParseCache, root: &Path, step_id: &str, line: &str) {
+pub fn record_census(cache: &crate::run_cache::ParseCache, root: &Path, step_id: &str, line: &str) {
     crate::recorder::record_lap_line(
         &cache.env(),
         cache.stores(),
@@ -1339,7 +1339,7 @@ impl Census {
 ///
 /// The store's tree cannot be indexed, or the compiler cannot be asked.
 pub fn held_cases(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1358,7 +1358,7 @@ pub type HeldCases = std::collections::BTreeMap<(String, String), String>;
 ///
 /// As [`held_cases`].
 pub fn held_census(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1397,7 +1397,7 @@ pub struct Judged {
 /// The state directory cannot be named, a format's index cannot be read, or
 /// `build` fails.
 pub fn held_census_with(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
@@ -1422,7 +1422,7 @@ pub fn held_census_with(
 ///
 /// As [`held_census_with`].
 pub fn held_census_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     base: &Path,
@@ -1443,7 +1443,7 @@ pub fn held_census_in(
 /// As [`held_census_in`].
 pub fn held_census_over(
     (cache, stores): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
     ),
     root: &Path,
@@ -1873,7 +1873,7 @@ pub fn expected(name: &str, binary: &str, tested: &str, build: &str, env: &str) 
 /// the compiler cannot be asked.
 #[must_use]
 pub fn build_digest(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
@@ -1891,7 +1891,7 @@ pub fn build_digest(
 /// compiler cannot be asked.
 #[must_use]
 pub fn case_build_digest(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
@@ -2204,7 +2204,7 @@ impl Lock {
 /// `rustc -vV` as the toolchain ladder resolves the compiler, through the
 /// placed adapter.
 #[must_use]
-pub fn compiler_version(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<u8>> {
+pub fn compiler_version(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Vec<u8>> {
     let argv = ["rustc", "-vV"].map(str::to_owned);
     let (code, said) =
         crate::exec::piped_argv(cache, root, &argv, "", crate::exec::Diagnostics::Drop, &[])?;
@@ -2346,7 +2346,7 @@ pub fn declared_env(tools: &[Vec<String>]) -> Option<DeclaredEnv> {
 /// is journaled, the authority will not load, or the row declares nothing
 /// readable.
 #[must_use]
-pub fn journal_env(cache: &crate::config::ParseCache, root: &Path) -> DeclaredEnv {
+pub fn journal_env(cache: &crate::run_cache::ParseCache, root: &Path) -> DeclaredEnv {
     crate::resolve::committed(cache, root, &crate::resolve::Overrides::default())
         .ok()
         .and_then(|config| {
@@ -2411,7 +2411,7 @@ fn retire_legacy(state: &Path) -> Result<()> {
 ///
 /// The state cannot be read or written.
 pub fn promote(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
@@ -2809,7 +2809,7 @@ pub enum Seeded {
 
 /// Whether this process runs a stage of the lap holding the land singleton in
 /// `git_dir`: [`seeds_inline`] over `BATTEN_LAND_LAP` and that holder.
-pub(crate) fn lap_stage_here(cache: &crate::config::ParseCache, git_dir: &Path) -> bool {
+pub(crate) fn lap_stage_here(cache: &crate::run_cache::ParseCache, git_dir: &Path) -> bool {
     seeds_inline(
         cache
             .env()
@@ -2839,7 +2839,7 @@ fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
 /// AN ECONOMY, NEVER A VERDICT: whatever it decides, the step's exit stands,
 /// and a seed that fails leaves the selection as it was, which re-runs.
 #[must_use]
-pub fn seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+pub fn seed(cache: &crate::run_cache::ParseCache, root: &Path) -> Seeded {
     seed_with(cache, root, |name| {
         cache.env().var(name).map(std::ffi::OsString::from)
     })
@@ -2848,7 +2848,7 @@ pub fn seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
 /// [`seed`], its environment read through `var`: what a case passes as data
 /// where the process's own cannot be set ([`nested`]).
 fn seed_with(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Seeded {
@@ -2916,7 +2916,7 @@ fn nested(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
 }
 
 /// Spawn the seed, or leave it owed while a lap holds the land singleton.
-fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+fn request_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> Seeded {
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Seeded::Covered;
     };
@@ -3001,7 +3001,7 @@ pub fn lap_live(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// A landing lap in the checkout at `root` released the land singleton: spawn
 /// the seed a run during it left owed. `None` when none was owed.
 #[must_use]
-pub fn lap_ended(cache: &crate::config::ParseCache, root: &Path) -> Option<Seeded> {
+pub fn lap_ended(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Seeded> {
     let state = crate::state::repo_state_dir_in(
         &cache.env(),
         &crate::git::state_checkout(&cache.env(), root),
@@ -3071,7 +3071,7 @@ fn prune_others(state: &Path, keep: &Path) -> Result<()> {
 ///
 /// The repository's nextest config does not parse.
 pub fn config_text(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     wrapper: &Path,
     journal: &Path,
@@ -3227,7 +3227,7 @@ fn owned_report(env: &batten_ambient::host::HostEnv, root: &Path) -> String {
 }
 
 /// The nextest profile a journaled run uses: `NEXTEST_PROFILE`, or `default`.
-fn journal_profile(cache: &crate::config::ParseCache) -> String {
+fn journal_profile(cache: &crate::run_cache::ParseCache) -> String {
     profile_or_default(cache.env().var("NEXTEST_PROFILE"))
 }
 
@@ -3241,7 +3241,10 @@ fn profile_or_default(named: Option<String>) -> String {
 
 /// The `JUnit` report name `doc` gives the journal's profile, or `default`'s,
 /// which every profile inherits.
-fn report_name(cache: &crate::config::ParseCache, doc: &toml_edit::DocumentMut) -> Option<String> {
+fn report_name(
+    cache: &crate::run_cache::ParseCache,
+    doc: &toml_edit::DocumentMut,
+) -> Option<String> {
     let profiles = doc.get("profile")?;
     [journal_profile(cache), String::from("default")]
         .iter()
@@ -3259,7 +3262,7 @@ fn report_name(cache: &crate::config::ParseCache, doc: &toml_edit::DocumentMut) 
 /// Where a journaled run in the checkout at `root` leaves its `JUnit` report:
 /// nextest's store (the config's `store.dir`, else `<target>/nextest`), the
 /// profile, then the report's name ([`config_text`]).
-pub(crate) fn report_path(cache: &crate::config::ParseCache, root: &Path) -> Option<PathBuf> {
+pub(crate) fn report_path(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     let text = super::cover::wrapper_experimental(root).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     let store = doc
@@ -3296,7 +3299,7 @@ fn default_store(root: &Path, target: Option<std::ffi::OsString>) -> PathBuf {
 
 /// Remove the last journaled run's report, so a run that writes none (a build
 /// that failed) is never read as the last run's verdicts.
-pub fn clear_report(cache: &crate::config::ParseCache, root: &Path) {
+pub fn clear_report(cache: &crate::run_cache::ParseCache, root: &Path) {
     if let Some(report) = report_path(cache, root) {
         let _ = std::fs::remove_file(report);
     }
@@ -3326,7 +3329,7 @@ fn failed_cases(xml: &str) -> Option<std::collections::BTreeSet<(String, String)
 /// After a failing journaled run in the checkout at `root`: every failed case
 /// by name and binary id, in order. `None` where the report cannot be read.
 #[must_use]
-pub fn failed(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<(String, String)>> {
+pub fn failed(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Vec<(String, String)>> {
     Some(
         failed_cases(&report_text(cache, root)?)?
             .into_iter()
@@ -3335,7 +3338,7 @@ pub fn failed(cache: &crate::config::ParseCache, root: &Path) -> Option<Vec<(Str
 }
 
 /// The last journaled run's `JUnit` report in the checkout at `root`, as text.
-fn report_text(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn report_text(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     crate::fsio::stream::source_text(report_path(cache, root)?).ok()
 }
 
@@ -3385,7 +3388,7 @@ fn passed_cases(xml: &str) -> Option<Vec<((String, String), u64)>> {
 /// reported time and tallied [`SPAWNED`] (CLOUD-2904, promise 1): such a case
 /// runs with no wrapper, so its pass is read from nextest's own report rather
 /// than written by a wrapper process per case. Returns how many it recorded.
-fn pending_from_report(cache: &crate::config::ParseCache, state: &Path, root: &Path) -> usize {
+fn pending_from_report(cache: &crate::run_cache::ParseCache, state: &Path, root: &Path) -> usize {
     report_text(cache, root).map_or(0, |xml| {
         reds_from_xml(state, &xml);
         pending_from_xml(state, &xml)
@@ -3507,7 +3510,7 @@ fn pending_from_xml(state: &Path, xml: &str) -> usize {
 /// every failing case is a suspect does, any other is red until its inputs move.
 #[must_use]
 pub fn flaky_suspects(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
 ) -> Option<(Vec<(String, String)>, usize)> {
@@ -3790,7 +3793,7 @@ fn ran_times(state: &Path) -> std::collections::BTreeMap<String, u64> {
 
 /// M3's and M6's probes for `step`'s run under `state`, read before the
 /// report is rewritten.
-fn bare_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str, state: &Path) {
+fn bare_to_supervisor(cache: &crate::run_cache::ParseCache, root: &Path, step: &str, state: &Path) {
     use crate::lap_counts::{Field, to_supervisor};
     let starts = std::fs::read_dir(state.join(HELD_STARTS)).map_or(0, Iterator::count);
     to_supervisor(
@@ -3824,7 +3827,7 @@ fn bare_to_supervisor(cache: &crate::config::ParseCache, root: &Path, step: &str
 /// the one surface every reader of case times shares (the flag ratchet, the
 /// per-module corpus, any later one), so none needs a change of its own. An
 /// economy: a report that cannot be rewritten keeps the wrapper's times.
-pub fn restore_times(cache: &crate::config::ParseCache, root: &Path, state: &Path) {
+pub fn restore_times(cache: &crate::run_cache::ParseCache, root: &Path, state: &Path) {
     let times = replayed_times(state);
     if times.is_empty() {
         return;
@@ -4040,7 +4043,7 @@ fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
     // census: what it clears is the whole of what is under test.
     let command = ["cargo", "nextest", "run", "--features", "x"].map(String::from);
     let census = select(
-        &crate::config::ParseCache::off(),
+        &crate::run_cache::ParseCache::off(),
         &runs,
         &other,
         &std::collections::BTreeMap::new(),
@@ -4167,7 +4170,7 @@ fn note_ran(package_dir: &Path, state: &Path, program: &str, test: &[String], to
 ///
 /// The tree cannot be read or a pass cannot be written.
 pub fn seed_passes(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
@@ -4429,7 +4432,7 @@ mod tests {
     /// rerun that held a case exited 96).
     #[test]
     fn a_held_run_over_a_profileless_config_writes_one_that_parses() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let root = crate::scratch::scratch("resume-held-profileless");
         let skip = [(String::from("tests::held"), String::from("fix"))];
         let text = super::config_text(
@@ -4887,7 +4890,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::durable::unsynced_in_this_process();
         let census = super::select(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &dir,
             &dir.join("state"),
             &std::collections::BTreeMap::default(),
@@ -5057,7 +5060,7 @@ mod tests {
     /// under another profile (the `mutants` one) can tell the two apart.
     #[test]
     fn the_journal_profile_is_the_running_profile() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let running = batten_ambient::host::var("NEXTEST_PROFILE").unwrap_or_default();
         let want = if running.is_empty() {
             "default"
@@ -5075,7 +5078,7 @@ mod tests {
     #[test]
     fn the_journal_profile_is_read_from_the_runs_environment() {
         let profile = |env: batten_ambient::host::HostEnv| {
-            journal_profile(&crate::config::ParseCache::off().with_host_env(env))
+            journal_profile(&crate::run_cache::ParseCache::off().with_host_env(env))
         };
         let named =
             batten_ambient::host::HostEnv::default().set("NEXTEST_PROFILE", "au30-on-the-run");
@@ -5088,7 +5091,7 @@ mod tests {
     /// name rather than falling back to the built-in `junit.xml`.
     #[test]
     fn a_report_name_is_the_default_profiles_non_empty_path() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let doc = |text: &str| text.parse::<toml_edit::DocumentMut>().unwrap_or_default();
         assert_eq!(
             report_name(&cache, &doc("[profile.default.junit]\npath = \"r.xml\"\n")).as_deref(),
@@ -5104,7 +5107,7 @@ mod tests {
     /// none is read as the last run's verdicts.
     #[test]
     fn clearing_the_report_removes_the_last_runs_file() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let root = crate::scratch::scratch("test-run-clear-report");
         let config = root.join(".config");
         std::fs::create_dir_all(&config).unwrap_or_default();
@@ -5255,7 +5258,7 @@ mod tests {
     /// so its `JUnit` report is looked for under the default name.
     #[test]
     fn the_declared_junit_report_name_is_read() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let doc: toml_edit::DocumentMut = "[profile.default.junit]\npath = \"own.xml\"\n"
             .parse()
             .unwrap();
@@ -5456,7 +5459,7 @@ mod tests {
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
             select(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &state,
                 &state,
                 &ids(now),
@@ -5671,7 +5674,7 @@ mod tests {
             "another compiler release moves the key"
         );
         let release =
-            compiler_version(&crate::config::ParseCache::off(), &root).expect("rustc answers");
+            compiler_version(&crate::run_cache::ParseCache::off(), &root).expect("rustc answers");
         assert!(
             String::from_utf8_lossy(&release).starts_with("rustc "),
             "the key reads the compiler's own release"
@@ -5827,7 +5830,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            journal_env(&crate::config::ParseCache::off(), &root).env,
+            journal_env(&crate::run_cache::ParseCache::off(), &root).env,
             [String::from("JOURNAL_Y")]
         );
     }
@@ -5844,7 +5847,7 @@ mod tests {
             "version = 1\n\n[[step]]\nid = \"plain\"\ninputs = [\".\"]\n",
         )
         .unwrap();
-        let declared = journal_env(&crate::config::ParseCache::off(), &root);
+        let declared = journal_env(&crate::run_cache::ParseCache::off(), &root);
         assert_eq!(declared, DeclaredEnv::fallback());
         assert!(!declared.keys("PATH"));
         assert!(declared.keys("CARGO_HOME"));
@@ -6215,7 +6218,7 @@ mod tests {
     #[ignore = "over the tree: run by the tree-gates step"]
     fn this_checkouts_journal_env_is_its_nextest_rows_declaration_over_the_tree() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let declared = journal_env(&crate::config::ParseCache::off(), &root);
+        let declared = journal_env(&crate::run_cache::ParseCache::off(), &root);
         assert_ne!(declared, DeclaredEnv::default());
         assert!(!declared.env.is_empty(), "{declared:?}");
     }
@@ -6240,7 +6243,7 @@ mod tests {
             "anti-vacuity: no lap holds the singleton"
         );
         assert_eq!(
-            lap_ended(&crate::config::ParseCache::off(), &root),
+            lap_ended(&crate::run_cache::ParseCache::off(), &root),
             None,
             "nothing was owed"
         );
@@ -6264,7 +6267,7 @@ mod tests {
             .join("test-run")
             .join(SEED_PENDING);
         assert!(owed.is_file(), "a live lap leaves the seed owed");
-        let ended = lap_ended(&crate::config::ParseCache::off(), &root);
+        let ended = lap_ended(&crate::run_cache::ParseCache::off(), &root);
         assert!(
             matches!(ended, Some(Seeded::NotOnCi | Seeded::Deferred)),
             "{ended:?}"
@@ -6337,9 +6340,9 @@ mod tests {
             .join(SEED_PENDING);
         let none = |_: &str| None;
         assert_eq!(
-            seed_with(&crate::config::ParseCache::off(), &root, |name: &str| (name
-                == "CI")
-                .then(|| "1".into())),
+            seed_with(&crate::run_cache::ParseCache::off(), &root, |name: &str| {
+                (name == "CI").then(|| "1".into())
+            }),
             Seeded::NotOnCi
         );
         assert!(!owed.exists(), "no seed is owed on CI");
@@ -6355,7 +6358,7 @@ mod tests {
             batten_base::task::Claim::Taken
         );
         assert_eq!(
-            seed_with(&crate::config::ParseCache::off(), &root, none),
+            seed_with(&crate::run_cache::ParseCache::off(), &root, none),
             Seeded::Deferred
         );
         assert!(owed.is_file(), "the seed is owed to the lap's end");
@@ -6472,7 +6475,7 @@ mod tests {
         let command = [String::from("cargo")];
         assert!(
             crate::step::journal_for(
-                &crate::config::ParseCache::off()
+                &crate::run_cache::ParseCache::off()
                     .with_host_env(batten_ambient::host::HostEnv::default().set("CI", "true")),
                 std::path::Path::new("."),
                 "suite",

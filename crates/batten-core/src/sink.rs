@@ -430,7 +430,7 @@ mod tests {
     /// as one that wrote less than it did.
     #[test]
     fn every_record_written_is_counted() -> Result<()> {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/git");
         let requested = [
             request("a", Production::Journal),
@@ -446,7 +446,7 @@ mod tests {
     /// baseline appending instead of replacing, or a write-only kind read back.
     #[test]
     fn what_perform_writes_is_what_store_reads_back() -> Result<()> {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/git");
         let declared = |rule: &str, kind: Production| Declared {
             rule: rule.to_owned(),

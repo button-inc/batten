@@ -23,7 +23,7 @@ steps = [
     "land::advance",
     "verify_raced",
     "land::verify_raced",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "join-tuple-argument", functions = [
     "replay_proposing",
     "land::replay_proposing",
@@ -60,25 +60,25 @@ pub(crate) fn advance(root: &Path, reference: &str) -> Result<String> {
     Ok(tracking)
 }
 
-fn run_land_linear(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+fn run_land_linear(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<String> {
     let other = shape::advance(root, "main");
     land::advance(root, "main")
 }
 """
 after = """
-fn prune(cache: &crate::config::ParseCache, root: &Path, advertised: &[String]) {
+fn prune(cache: &crate::run_cache::ParseCache, root: &Path, advertised: &[String]) {
     let note = "crate::lease::tracking_prefix()";
     let prefix = crate::lease::tracking_prefix(&cache.env());
     let other = engine::stale(root);
 }
 
-pub(crate) fn advance(cache: &crate::config::ParseCache, root: &Path, reference: &str) -> Result<String> {
+pub(crate) fn advance(cache: &crate::run_cache::ParseCache, root: &Path, reference: &str) -> Result<String> {
     let tracking = crate::lease::tracking_ref(&cache.env(), reference);
     prune(cache, root, &[]);
     Ok(tracking)
 }
 
-fn run_land_linear(cache: &crate::config::ParseCache, root: &Path) -> Result<String> {
+fn run_land_linear(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<String> {
     let other = shape::advance(root, "main");
     land::advance(cache, root, "main")
 }

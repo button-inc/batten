@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_record_for_another_sha_does_not_answer() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // THE ANTI-FORGERY CASE, and the property the whole family rests on: a
         // verdict taken against a different commit is not evidence about this
         // one. Without the per-sha key a gate could inherit a green reading from
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn an_absent_record_is_not_an_empty_one() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The two answers a landing gate must never confuse. `verdicts` leaves a
         // sha with no record ABSENT; a record that exists and holds no checks is
         // present and empty.
@@ -516,7 +516,7 @@ mod tests {
         // ONE in-memory store holding both git directories: the validator and
         // body exist only there, so a read or write that bypassed the run's
         // filesystem finds nothing and the own-store `304` answers nothing.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let first = PathBuf::from("/first/.git");
         let second = PathBuf::from("/second/.git");
         let url = "repos/o/r/check-runs?page=1";

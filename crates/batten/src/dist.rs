@@ -353,7 +353,7 @@ type Runner<'a> = &'a dyn Fn(&Path, &[String], Diagnostics) -> Option<(i32, Stri
 /// `Ok(true)` ran and exited 0; `Ok(false)` did not, and `err` says why.
 #[cfg(test)]
 fn ran(dir: &Path, argv: &[String], err: &mut dyn Write) -> Result<bool> {
-    let cache = crate::config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     ran_with(dir, argv, err, &|dir, argv, diagnostics| {
         piped(&cache, dir, argv, diagnostics)
     })
@@ -433,7 +433,7 @@ pub fn builder_for(
 /// that fails or writes no binary, an archiver that fails — is `Internal`
 /// (exit `3`) with its pointer on `err`, and never a partial answer on `out`.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     target: &str,
     stem: bool,
     build_tool: Option<&str>,
@@ -471,7 +471,7 @@ pub fn run(
 
 /// The [`Runner`] every real build goes through.
 fn piped(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     argv: &[String],
     diagnostics: Diagnostics,
@@ -482,7 +482,7 @@ fn piped(
 /// [`run`] past its reads: the stem, or the build `tool` (cargo-dist's when
 /// `by_dist`) through `run`, then the archive.
 fn build_and_stage(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     target: &str,
     package: &Package,
     (tool, by_dist): (Option<BuildTool>, bool),
@@ -511,7 +511,10 @@ fn build_and_stage(
 /// The one releasable package of the workspace this verb stands in.
 ///
 /// `Ok(None)` is could-not-look, its pointer already on `err`.
-fn read_package(cache: &crate::config::ParseCache, err: &mut dyn Write) -> Result<Option<Package>> {
+fn read_package(
+    cache: &crate::run_cache::ParseCache,
+    err: &mut dyn Write,
+) -> Result<Option<Package>> {
     let here = std::env::current_dir()?;
     let metadata_argv: Vec<String> = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
         .into_iter()
@@ -546,7 +549,7 @@ fn read_package(cache: &crate::config::ParseCache, err: &mut dyn Write) -> Resul
 /// the archive root. `Ok(Some((archive, binary)))`, or `Ok(None)` with the
 /// pointer on `err`.
 fn stage(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     package: &Package,
     target: &str,
     stem: &str,
@@ -666,7 +669,7 @@ fn archiver_argv(
 /// * the MSI template is written ([`CARGO_DIST_MSI_TEMPLATE`]).
 #[cfg(test)]
 fn dist_preflight(root: &Path, outputs: &[&Path], err: &mut dyn Write) -> Result<bool> {
-    let cache = crate::config::ParseCache::off();
+    let cache = crate::run_cache::ParseCache::off();
     preflight_with(root, outputs, err, &|dir, argv, diagnostics| {
         piped(&cache, dir, argv, diagnostics)
     })
@@ -702,7 +705,7 @@ fn preflight_with(
 /// binary it built archived under the versioned `stem` too, because every
 /// shipped engine fetches that name (`engine::release_asset`).
 fn run_cargo_dist(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     target: &str,
     package: &Package,
     stem: &str,
@@ -865,7 +868,7 @@ mod tests {
 
     #[test]
     fn a_stage_archives_the_built_binary_or_says_what_is_missing() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let package = scratch_package("dist-stage", true);
         let stem = archive_stem("batten", "1.0.0", TARGET);
         let staged = |script: Script| {
@@ -933,7 +936,7 @@ mod tests {
 
     #[test]
     fn a_cargo_dist_leg_reports_its_artifacts_only_when_each_step_held() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let package = scratch_package("dist-cargo-dist", true);
         let stem = archive_stem("batten", "1.0.0", TARGET);
         let leg = |script: Script| {
@@ -963,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_build_that_held_is_staged_and_one_that_failed_is_not() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let package = scratch_package("dist-build", true);
         let build = |script: Script, tool: Option<BuildTool>| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1062,7 +1065,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 target,
                 true,
                 Some(CARGO_DIST),
@@ -1080,7 +1083,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert!(
             run(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 target,
                 false,
                 Some("no-such-builder"),

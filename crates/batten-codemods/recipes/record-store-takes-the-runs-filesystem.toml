@@ -12,7 +12,7 @@ steps = [
     "flag_ratchet",
     "run_plan",
     "run_keyed",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "store",
     "claim_of",

@@ -334,7 +334,7 @@ pub fn holds(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// by branch. Empty anywhere else.
 #[must_use]
 pub fn stage_env(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     branch: &str,
 ) -> Vec<(String, String)> {
@@ -409,7 +409,7 @@ pub fn lap_scratch(env: &batten_ambient::host::HostEnv, owner: &Path) -> PathBuf
 /// `CARGO_BUILD_BUILD_DIR` here, so the dependency graph is compiled once per
 /// container and the disk holds one copy of it.
 #[must_use]
-pub fn build_root(cache: &crate::config::ParseCache, repo: &Path) -> PathBuf {
+pub fn build_root(cache: &crate::run_cache::ParseCache, repo: &Path) -> PathBuf {
     cache
         .env()
         .var("CARGO_TARGET_DIR")
@@ -452,7 +452,7 @@ pub const MISE_TRUSTED: &str = "MISE_TRUSTED_CONFIG_PATHS";
 /// to the system rustc (CLOUD-3001: `lint:clippy` on rustc 1.97 where the tree
 /// declares 1.100.1). The tree is the owner's own commit, so the owner's trust
 /// carries; whatever the variable already held is kept.
-fn trusted_paths(cache: &crate::config::ParseCache, root: &Path) -> String {
+fn trusted_paths(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     let tree = root.display().to_string();
     match cache.env().var(MISE_TRUSTED) {
         Some(held) if !held.is_empty() => format!("{held}:{tree}"),
@@ -529,7 +529,7 @@ mod tests {
         let root = |target: &str| {
             let env = batten_ambient::host::HostEnv::default().set("CARGO_TARGET_DIR", target);
             build_root(
-                &crate::config::ParseCache::off().with_host_env(env),
+                &crate::run_cache::ParseCache::off().with_host_env(env),
                 Path::new("/au30-repo"),
             )
         };
@@ -703,7 +703,7 @@ mod tests {
 
     #[test]
     fn a_lap_worktree_names_the_branch_it_laps_for() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let top = crate::scratch::scratch("lap-branch");
         gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
@@ -795,7 +795,7 @@ mod tests {
     /// is edited, left dirty or given a file the lapped commit never had.
     #[test]
     fn a_lap_answers_from_its_commit_whatever_the_owner_holds() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let top = crate::scratch::scratch("lap-poisoned-owner");
         gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
         let seeded = [
@@ -828,7 +828,7 @@ mod tests {
         let clean =
             crate::mutate::schema::resource_ids(&batten_ambient::host::HostEnv::default(), &tree())
                 .unwrap_or_else(|err| panic!("{err}"));
-        let composed = crate::committed_stages(&crate::config::ParseCache::off(), &top, "HEAD")
+        let composed = crate::committed_stages(&crate::run_cache::ParseCache::off(), &top, "HEAD")
             .unwrap_or_else(|err| panic!("{err}"));
 
         // THE OWNER, POISONED: an edited tracked file, a file the commit never
@@ -856,7 +856,7 @@ mod tests {
             "the lap's content ids do not see the owner's edits"
         );
         assert_eq!(
-            crate::committed_stages(&crate::config::ParseCache::off(), &top, "HEAD")
+            crate::committed_stages(&crate::run_cache::ParseCache::off(), &top, "HEAD")
                 .unwrap_or_else(|err| panic!("{err}")),
             composed,
             "land composes the lap from the committed authority, not the owner's edit"
@@ -866,7 +866,7 @@ mod tests {
         gitwrite::commit_paths(&top, &["batten.toml".to_owned()], "past the lapped commit")
             .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            crate::committed_stages(&crate::config::ParseCache::off(), &top, &marker.commit)
+            crate::committed_stages(&crate::run_cache::ParseCache::off(), &top, &marker.commit)
                 .unwrap_or_else(|err| panic!("{err}")),
             composed,
             "a carried start composes from the commit it laps, not HEAD"

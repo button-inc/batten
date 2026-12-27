@@ -161,7 +161,11 @@ enum Dispatch {
 /// review unjudged rather than refusing a branch over an environment nobody can
 /// see. `serde_json` rather than a substring scan, so a `"ready": false` beside
 /// a `"nextSteps"` mentioning the word cannot read as true.
-fn ready(cache: &crate::config::ParseCache, root: &Path, row: &crate::facts::ReviewQuery) -> bool {
+fn ready(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    row: &crate::facts::ReviewQuery,
+) -> bool {
     let Some((code, stdout)) =
         crate::exec::piped(cache, root, Path::new(&row.runner), &row.probe, "")
     else {
@@ -228,7 +232,7 @@ pub fn prompt(id: &str) -> Option<(&'static str, String)> {
 /// fact may refuse on. A file present with no findings means it ran and pointed
 /// at nothing.
 #[must_use]
-pub fn read(cache: &crate::config::ParseCache, path: &Path) -> Look<Vec<Finding>> {
+pub fn read(cache: &crate::run_cache::ParseCache, path: &Path) -> Look<Vec<Finding>> {
     let Ok(text) = cache.files().source_text(path) else {
         return Look::IsNot;
     };
@@ -267,7 +271,7 @@ pub fn read(cache: &crate::config::ParseCache, path: &Path) -> Look<Vec<Finding>
 /// never happened.
 #[must_use]
 pub fn resolve(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     declared: &[crate::facts::ReviewQuery],
 ) -> Look<BTreeMap<String, Record>> {
@@ -348,7 +352,7 @@ pub fn resolve(
 /// never inferred from a stream that failed to parse**, and here the stakes are
 /// the whole gate rather than one finding.
 fn dispatch(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     row: &crate::facts::ReviewQuery,
     path: &Path,
@@ -505,7 +509,7 @@ fn pointers_in(stdout: &str) -> Option<String> {
 /// file, once under an id no row carried.
 #[must_use]
 pub fn for_body(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     row: &crate::facts::ReviewQuery,
     body: &str,
@@ -559,7 +563,7 @@ mod tests {
             dir.join("a").display().to_string(),
         );
         let run = |env: batten_ambient::host::HostEnv| {
-            let cache = crate::config::ParseCache::off().with_host_env(env);
+            let cache = crate::run_cache::ParseCache::off().with_host_env(env);
             resolve(&cache, &nested, std::slice::from_ref(&row))
         };
         assert!(

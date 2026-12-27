@@ -5,5 +5,5 @@ roots = ["crates/batten/src/rules.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "super::run_static",
-  ], param = "cache: &crate::config::ParseCache", arg = "&crate::config::ParseCache::off()", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "&crate::run_cache::ParseCache::off()", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

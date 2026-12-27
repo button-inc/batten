@@ -15,5 +15,5 @@ steps = [
     "crate::recorder::recorded_stores",
     "crate::recorder::recorder_blocked",
     "crate::recorder::recorder_records",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
 ]

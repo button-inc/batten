@@ -25,8 +25,8 @@ steps = [
     "a_same_day_re_mint_is_still_a_lost_generation",
     "an_open_rotation_window_is_not_a_loss",
     "a_join_names_the_same_identity_the_store_holds",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "files", within = [
     "a_mint_is_owner_only_and_a_second_load_reuses_it",
     "a_malformed_key_is_refused_rather_than_re_minted",
     "losing_the_create_race_reads_the_winners_key",
@@ -87,14 +87,14 @@ before = """
 fn a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not() {
     let note = "fs::remove_file(&path)"; // a decoy in a string
     let path = scratch("deleted");
-    load_or_mint_at(&crate::fsio::files::Disk, &path, date()).unwrap();
+    load_or_mint_at(&crate::fsio::disk::Disk, &path, date()).unwrap();
     fs::remove_file(&path).unwrap();
     other::fs::remove_file(&path);
 }
 """
 after = """
 fn a_deleted_key_is_a_lost_generation_and_a_fresh_one_is_not() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let note = "fs::remove_file(&path)"; // a decoy in a string
     let path = scratch("deleted");
     load_or_mint_at(&files, &path, date()).unwrap();

@@ -12,5 +12,5 @@ steps = [
     "record_wait",
     "crate::recorder::append_lap",
     "crate::recorder::record_wait_entry",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]

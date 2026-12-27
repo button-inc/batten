@@ -8,8 +8,8 @@ steps = [
     "pull_rows",
   ], from = [
     "cache",
-    "&crate::config::ParseCache::process()",
-  ], to = "crate::config::ParseCache::process()", within = [
+    "&crate::run_cache::ParseCache::process()",
+  ], to = "crate::run_cache::ParseCache::process()", within = [
     "drain",
     "refresh",
   ] },
@@ -27,5 +27,5 @@ steps = [
     "pull_mutate",
     "publish_with",
     "pull_at_start",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

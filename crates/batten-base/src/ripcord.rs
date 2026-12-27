@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn the_sentinel_is_present_only_where_the_file_is() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = Path::new("/repo");
         files.create_dir_all(root).expect("seed the tree");
         assert!(!present(&files, root));

@@ -8,8 +8,8 @@ steps = [
     "a_column_renders_its_tokens_after_every_set_operation",
     "already_recorded_needs_every_named_column_on_one_line",
     "append_all_writes_each_earned_line_against_the_snapshot_and_counts_them",
-  ], statement = "let cache = crate::config::ParseCache::off();" },
+  ], statement = "let cache = crate::run_cache::ParseCache::off();" },
   { primitive = "add-leading-argument", functions = [
     "context_over",
-  ], param = "cache: &'a crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &'a crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
 ]

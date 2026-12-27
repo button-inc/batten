@@ -127,7 +127,7 @@ mod reclaim {
                         check,
                     },
             }) => batten::wiring_reclaim_on(
-                (&batten::loader::config::ParseCache::off(), repo),
+                (&batten::run_cache::ParseCache::off(), repo),
                 Some(home),
                 env,
                 Reclaim {
@@ -143,7 +143,7 @@ mod reclaim {
                 command: cli::DoctorCommand::Hooks { json },
             }) => batten::doctor_hooks_on(
                 &batten::doctor::diagnose_hooks_in(
-                    &batten::loader::config::ParseCache::off(),
+                    &batten::run_cache::ParseCache::off(),
                     repo,
                     &|| Some(home.to_path_buf()),
                     env,
@@ -228,12 +228,12 @@ mod reclaim {
             .expect("a SessionStart envelope");
             batten::expire_wiring_record_at(
                 &batten_ambient::host::HostEnv::default(),
-                &batten::fsio::files::Disk,
+                &batten::fsio::disk::Disk,
                 &envelope,
                 &self.repo,
             );
             let rows: Vec<_> = batten::loader::resolve::resolve(
-                &batten::loader::config::ParseCache::off(),
+                &batten::run_cache::ParseCache::off(),
                 &self.repo,
                 &Overrides::default(),
             )
@@ -252,7 +252,7 @@ mod reclaim {
                 })
             };
             let _ = batten::startup::repair_with(
-                &batten::loader::config::ParseCache::off(),
+                &batten::run_cache::ParseCache::off(),
                 &self.repo,
                 &rows,
                 &mut runner,

@@ -51,7 +51,7 @@ steps = [
 
 [[fixtures]]
 before = """
-fn run_commit_check(cache: &crate::config::ParseCache, dir: &Path) -> Option<String> {
+fn run_commit_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Option<String> {
     let note = "commit::read_range(dir)";
     commit::read_range(dir)
 }
@@ -60,7 +60,7 @@ fn elsewhere(dir: &Path) -> Option<String> {
 }
 """
 after = """
-fn run_commit_check(cache: &crate::config::ParseCache, dir: &Path) -> Option<String> {
+fn run_commit_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Option<String> {
     let note = "commit::read_range(dir)";
     commit::read_range(&cache.env(), dir)
 }

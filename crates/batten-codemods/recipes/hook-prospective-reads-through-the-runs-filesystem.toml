@@ -10,7 +10,7 @@ steps = [
     "prospective_for",
     "hook::prospective_facts",
     "hook::shell_introduced_for",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "prospective_facts",
     "shell_introduced",

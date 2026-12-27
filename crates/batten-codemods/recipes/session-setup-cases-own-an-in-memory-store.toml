@@ -29,7 +29,7 @@ steps = [
     "a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash",
     "a_finished_task_with_no_outcome_says_nothing",
     "an_outcome_beside_a_spent_crash_marker_is_still_surfaced",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
     "crate::scratch::scratch",
   ], to = "files.scratch", within = [
@@ -41,7 +41,7 @@ steps = [
     "a_finished_task_with_no_outcome_says_nothing",
     "an_outcome_beside_a_spent_crash_marker_is_still_surfaced",
   ] },
-  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "files", within = [
+  { primitive = "rewrite-token-paths", from = "crate::fsio::disk::Disk", to = "files", within = [
     "the_install_outcome_is_this_sessions",
     "the_state_is_this_sessions_and_survives_the_reap",
     "the_repair_is_the_task_only_where_one_is_owed",
@@ -83,7 +83,7 @@ fn the_install_outcome_is_this_sessions() {
     let git_dir = crate::scratch::scratch("installed");
     left(&git_dir, "s1");
     std::fs::write(git_dir.join("installed"), "s1\\tok").unwrap_or_default();
-    assert!(installed(&crate::fsio::files::Disk, &git_dir));
+    assert!(installed(&crate::fsio::disk::Disk, &git_dir));
 }
 #[test]
 fn a_linked_worktrees_git_dir_keys_its_own_record() {
@@ -101,7 +101,7 @@ fn left(files: &dyn crate::fsio::files::Files, git_dir: &Path, session: &str) {
 }
 #[test]
 fn the_install_outcome_is_this_sessions() {
-    let files = crate::fsio::files::Memory::new();
+    let files = crate::fsio::memory::Memory::new();
     let git_dir = files.scratch("installed");
     left(&files, &git_dir, "s1");
     files.replace_at(git_dir.join("installed"), "s1\\tok").unwrap_or_default();

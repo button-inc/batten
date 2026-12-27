@@ -806,7 +806,7 @@ fn entries(body: &[u8]) -> Result<Vec<lease::TreeEntry>> {
 /// Read what `remote` holds at `name`, fetching into `repo`'s transport, with
 /// `claim` the one claim receipt the ref may carry.
 fn held(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -823,7 +823,7 @@ fn held(
 /// `producer/` sibling, so pairing them, as [`held_by`] does, read a held slot
 /// as empty and the next publish's swap dropped every row it held (CLOUD-1544).
 fn held_slot(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -884,7 +884,7 @@ fn held_slot(
 /// [`held_slot`], with only the entries that carry their `producer/` sibling:
 /// what a receipt set or the mutate ref holds.
 fn held_by(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -984,7 +984,7 @@ pub struct Moved {
 /// A transport failure (could-not-look, exit `3`), or [`CAS_TRIES`] swaps lost
 /// in a row.
 pub fn publish(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1016,7 +1016,7 @@ pub fn publish(
 ///
 /// As [`publish`].
 pub fn publish_mutate(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1058,7 +1058,7 @@ pub fn publish_mutate(
 ///
 /// As [`publish`], or an `additions` that fails.
 fn publish_with(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1106,7 +1106,7 @@ fn publish_with(
 /// One union and swap onto `name`: `Ok(Ok(moved))` when it applied or there
 /// was nothing to move, `Ok(Err(reason))` when the swap was refused.
 fn attempt(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     local: BTreeMap<String, Vec<u8>>,
@@ -1202,7 +1202,7 @@ fn attempt(
 /// content-keyed, so a path the slot already holds takes this checkout's bytes,
 /// as the union did. A lost swap is `Err`, and the caller tries the next slot.
 fn publish_slot(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run: &State,
     (remote, repo, name, store): (&str, &Path, &str, &str),
@@ -1279,7 +1279,7 @@ fn take_listed_absent(run: &State, remote: &str, name: &str) -> bool {
 /// [`publish_slot`] over the slot tip `observed` (`ZERO` for none): the
 /// patch, the commit and the swap that expects `observed`.
 fn publish_over(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
@@ -1485,7 +1485,7 @@ pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
 /// a hash of its command line, so concurrent writers spread over the slots
 /// and one process takes the same slot on every run.
 #[must_use]
-pub fn first_slot(cache: &crate::config::ParseCache) -> u8 {
+pub fn first_slot(cache: &crate::run_cache::ParseCache) -> u8 {
     cache
         .env()
         .var(SLOT_ENV)
@@ -1583,7 +1583,7 @@ fn unexported_entries(
 ///
 /// A remote that cannot be read, or one that refused every slot.
 pub fn publish_rows(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -1654,7 +1654,7 @@ fn mark_pushed(run: &State, units: &batten_facts::unit_store::Units, marks: &[Ma
 }
 
 fn publish_batch(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     run: &State,
     remote: &str,
     repo: &Path,
@@ -1790,7 +1790,7 @@ fn pushed_receipt(key: &[u8]) {
 ///
 /// A transport failure on every slot: a store that could not be reached.
 fn publish_entries(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     run: &State,
     (remote, repo, store): (&str, &Path, &str),
@@ -2286,7 +2286,7 @@ fn drain(run: &State) {
         let push = |only: Option<&Batch>| {
             let seconds = i64::try_from(drain.fixture.clock().unix_seconds()).unwrap_or(i64::MAX);
             match publish_batch(
-                (crate::config::ParseCache::process(), &drain.fixture),
+                (crate::run_cache::ParseCache::process(), &drain.fixture),
                 run,
                 &drain.remote,
                 &drain.repo,
@@ -2336,7 +2336,7 @@ fn drain(run: &State) {
 pub fn refresh() -> usize {
     armed().map_or(0, |drain| {
         pull_rows(
-            crate::config::ParseCache::process(),
+            crate::run_cache::ParseCache::process(),
             &drain.fixture,
             &drain.remote,
             &drain.repo,
@@ -2384,7 +2384,7 @@ pub fn pushed_line() -> Option<String> {
 /// the rows imported, the listing counted in `record_listings`.
 #[must_use]
 pub fn pull_at_start(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
 ) -> Option<usize> {
@@ -2498,7 +2498,7 @@ fn moved_slots(
 ///
 /// A remote that cannot be listed or a slot that cannot be fetched.
 pub fn pull_rows(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -2807,7 +2807,7 @@ const RETAIN_PASSES: usize = 64;
 ///
 /// A remote that cannot be read or written.
 pub fn retain_shared(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo): (&str, &Path),
     budget: u64,
@@ -2891,7 +2891,7 @@ pub fn retain_shared(
 /// Swap slot `name` from what `theirs` read to exactly `set`: the one write
 /// that removes rows, where [`attempt`] only ever unions. Whether it applied.
 fn replace_slot(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
@@ -3086,7 +3086,7 @@ fn destination(
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
 pub fn pull(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -3205,7 +3205,7 @@ fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMa
         let Ok(step) = step.file_name().into_string() else {
             continue;
         };
-        for commit in crate::since::recorded(&crate::fsio::files::Disk, mutate, &step) {
+        for commit in crate::since::recorded(&crate::fsio::disk::Disk, mutate, &step) {
             let path = format!("{SINCE}/{step}.{commit}");
             if !theirs.contains_key(&path) {
                 let at = crate::fsio::stream::source_bytes(
@@ -3232,11 +3232,10 @@ fn since_pull(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> usize {
             .unwrap_or(0);
         // THE MUTATE CARRY STILL READS THE DISK DIRECTLY (its own slice);
         // the since store takes the disk here until that slice lands.
-        if !crate::since::recorded(&crate::fsio::files::Disk, mutate, step)
+        if !crate::since::recorded(&crate::fsio::disk::Disk, mutate, step)
             .iter()
             .any(|held| held == commit)
-            && crate::since::record(&crate::fsio::files::Disk, mutate, step, commit, seconds)
-                .is_ok()
+            && crate::since::record(&crate::fsio::disk::Disk, mutate, step, commit, seconds).is_ok()
         {
             count += 1;
         }
@@ -3599,7 +3598,7 @@ fn in_flight_additions(
 ///
 /// As [`publish`].
 pub fn publish_reach_in_flight(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     (remote, repo, name): (&str, &Path, &str),
     reach: &Path,
@@ -3805,7 +3804,7 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
 
 /// Read `remote`'s mutate ref `name`, through [`admissible_mutate`].
 fn held_mutate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -4001,7 +4000,7 @@ fn newer_verdicts(local: &str, theirs: &str) -> String {
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
 pub fn pull_mutate(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     remote: &str,
     repo: &Path,
@@ -4088,7 +4087,7 @@ mod tests {
             } else {
                 open.clone()
             };
-            let cache = crate::config::ParseCache::off()
+            let cache = crate::run_cache::ParseCache::off()
                 .with_host_env(env)
                 .with_stores(std::sync::Arc::new(
                     batten_facts::unit_store::InMemory::default(),
@@ -4135,7 +4134,7 @@ mod tests {
     #[test]
     fn a_writers_first_slot_is_its_runs_own() {
         let run = |slot: &str| {
-            crate::config::ParseCache::off()
+            crate::run_cache::ParseCache::off()
                 .with_host_env(batten_ambient::host::HostEnv::default().set(super::SLOT_ENV, slot))
         };
         assert_eq!(super::first_slot(&run("3")), 3);
@@ -4155,7 +4154,7 @@ mod tests {
             steps: std::path::PathBuf::from("/g/units.redb"),
             mutate: std::path::PathBuf::from("/s/mutate"),
         };
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         assert_eq!(
             super::destination(&files, "statement/fp.head1.json", &stores, "head1"),
             Some(
@@ -4184,7 +4183,7 @@ mod tests {
             steps: std::path::PathBuf::from("/g/units.redb"),
             mutate: std::path::PathBuf::from("/s/mutate"),
         };
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let compat = format!("{}/claim.main", super::COMPAT);
         let spent_override = format!("{}/a.json", super::OVERRIDE);
         assert!(super::destination(&files, &compat, &stores, "h").is_some());
@@ -4241,7 +4240,7 @@ mod tests {
         // the disk does not hold.
         // The step table is a redb file `local_set` opens (and creates), so its
         // root is a scratch directory; the receipts live only in memory there.
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let dir = crate::scratch::scratch("receipts-override-chain");
         let receipts = dir.join("receipts");
         let overrides = receipts.join("overrides");
@@ -4279,7 +4278,7 @@ mod tests {
             mutate: dir.join("mutate"),
         };
         assert!(
-            super::local_set(&crate::fsio::files::Disk, &stores, "main").is_empty(),
+            super::local_set(&crate::fsio::disk::Disk, &stores, "main").is_empty(),
             "the disk holds none of it"
         );
         let set = super::local_set(&files, &stores, "main");

@@ -229,7 +229,7 @@ fn evidence_held_only_by_the_runs_filesystem_decides_the_sweep() {
     use batten::fsio::files::FilesAt as _;
 
     let dir = scratch("landed-in-memory");
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     files
         .create_dir_all_at(&dir)
         .expect("the fixture directory is in the store");

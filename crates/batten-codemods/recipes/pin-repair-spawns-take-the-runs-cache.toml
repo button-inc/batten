@@ -9,7 +9,7 @@ steps = [
     "resolved_argv",
     "piped_child",
     "spawn_child",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -32,7 +32,7 @@ mod tests {
 }
 """
 after = """
-fn resolved_argv(cache: &crate::config::ParseCache, root: &Path, program: &str) -> Vec<String> {
+fn resolved_argv(cache: &crate::run_cache::ParseCache, root: &Path, program: &str) -> Vec<String> {
     let note = "rules::spawn_resolving(Some(root), program)"; // a decoy in a string
     crate::rules::spawn_resolving(cache, Some(root), program, |p, extra| Ok(vec![]))
 }
@@ -45,7 +45,7 @@ async fn run_one(root: &Path) {
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::resolved_argv(&crate::config::ParseCache::off(), Path::new("."), "x");
+        let _ = super::resolved_argv(&crate::run_cache::ParseCache::off(), Path::new("."), "x");
     }
 }
 """

@@ -617,7 +617,7 @@ impl Lap {
                 .zip(crate::git::found_store_git_dir(env, root))
                 .map_or_else(Default::default, |(pid, git_dir)| {
                     let entries = crate::record::keyed_group_entries(
-                        &crate::fsio::files::Disk,
+                        &crate::fsio::disk::Disk,
                         &git_dir,
                         batten_facts::lap_probe::FAMILY,
                         pid.trim(),
@@ -646,7 +646,7 @@ pub type Fixtures<'a> = &'a dyn Fn(&[String]) -> Option<String>;
 ///
 /// Output cannot be written.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
@@ -663,7 +663,7 @@ pub fn run(
 ///
 /// Output cannot be written, or the reference cannot be read.
 pub fn run_from(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     ask: &Ask<'_>,
     lap: &Lap,
@@ -758,7 +758,7 @@ pub fn run_lap(
 /// from [`OUT_ENV`]'s file. `None` where it did not exit 0.
 #[must_use]
 pub fn spawn_runner(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     runner: &[String],
     ids: &[String],

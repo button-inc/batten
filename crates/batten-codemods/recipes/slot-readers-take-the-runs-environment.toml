@@ -91,7 +91,7 @@ fn at_rev(root: &Path) -> Option<String> {
     let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
-fn gate(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn gate(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     at_rev(root)
 }
 fn elsewhere(root: &Path) -> Option<String> {
@@ -103,7 +103,7 @@ fn at_rev(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
     let note = "crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root)";
     crate::git::show(env, root).ok()
 }
-fn gate(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn gate(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     at_rev(&cache.env(), root)
 }
 fn elsewhere(root: &Path) -> Option<String> {

@@ -23,7 +23,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> ExitCode {
     // The process's own parse cache: the binary is the run's root, and a
     // launched tool, a wrapped rustc and a verb are each one run.
-    let cache = batten::loader::config::ParseCache::process();
+    let cache = batten::run_cache::ParseCache::process();
     // BEFORE THE OUTPUT MODE, LET ALONE THE PARSER (CLOUD-1455). When the kernel
     // runs a provisioned tool's launcher it re-enters this binary, and everything
     // after the launcher's path is the tool's argv — so reading `-v` or `--quiet`

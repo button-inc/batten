@@ -88,7 +88,7 @@ impl Advice {
     /// due. It takes the repair, never text, so no call site words the line.
     #[must_use]
     pub fn repaired(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         tier: AdvisoryTier,
         repair: &impl Rendered,
         legend: Option<(&std::path::Path, &str)>,

@@ -9,7 +9,7 @@ steps = [
   { primitive = "respell-leading-argument", functions = [
     "rules::run_static",
   ], from = [
-    "&batten::loader::config::ParseCache::off()",
+    "&batten::run_cache::ParseCache::off()",
   ], to = "&cache", within = [
     "every_rule_gets_one_census_row_in_declaration_order",
     "a_rule_reports_one_read_per_file_its_glob_selected",
@@ -35,7 +35,7 @@ steps = [
     "a_row_refused_before_any_io_reports_nothing_read",
     "rows_declaring_one_path_read_it_once",
     "one_row_declaring_n_paths_acquires_n_documents",
-  ], statement = "let cache = batten::loader::config::ParseCache::off();" },
+  ], statement = "let cache = batten::run_cache::ParseCache::off();" },
 ]
 
 [[fixtures]]
@@ -46,7 +46,7 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
     // rules::rule_costs() in a comment
     let other = metrics::rule_costs();
     rules::run_static(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &[row("a")],
         &root,
     )
@@ -56,13 +56,13 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
 
 #[test]
 fn an_unlisted_case() {
-    rules::run_static(&batten::loader::config::ParseCache::off(), &[], &root);
+    rules::run_static(&batten::run_cache::ParseCache::off(), &[], &root);
 }
 """
 after = """
 #[test]
 fn every_rule_gets_one_census_row_in_declaration_order() {
-    let cache = batten::loader::config::ParseCache::off();
+    let cache = batten::run_cache::ParseCache::off();
     let note = "rules::rule_costs()"; // a decoy in a string
     // rules::rule_costs() in a comment
     let other = metrics::rule_costs();
@@ -77,6 +77,6 @@ fn every_rule_gets_one_census_row_in_declaration_order() {
 
 #[test]
 fn an_unlisted_case() {
-    rules::run_static(&batten::loader::config::ParseCache::off(), &[], &root);
+    rules::run_static(&batten::run_cache::ParseCache::off(), &[], &root);
 }
 """

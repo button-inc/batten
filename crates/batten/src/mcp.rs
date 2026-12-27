@@ -133,7 +133,7 @@ impl CredentialExt for Credential {
 /// non-text key, a command that will not start or exits non-zero, output that
 /// is not a JSON object, and an object without the header or with it empty.
 fn helped(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     row: &Credential,
     id: &str,
     key: &str,
@@ -260,7 +260,7 @@ impl Secret {
 /// the source id and nothing else** — never the path it expanded to, which is a
 /// machine's home directory, and never a byte of the value.
 fn credential(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     source: &Source,
     entry: &Node,
@@ -663,7 +663,7 @@ fn by_endpoint<'a>(map: &'a Node, needle: &str) -> Matched<'a> {
 /// Never. The three could-not-look answers are values rather than errors, because
 /// the caller reports them differently and an error would collapse them into one.
 pub fn wiring(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     config: &McpConfig,
     repo_root: &Path,
@@ -1952,7 +1952,7 @@ mod tests {
     /// A scratch repository with a ledger holding `lines`, for the record's
     /// composition in process (CLOUD-2904): no `mcp spawn`, no exec.
     fn ledger_bench(
-        files: &crate::fsio::files::Memory,
+        files: &crate::fsio::memory::Memory,
         name: &str,
         lines: &str,
     ) -> std::path::PathBuf {
@@ -1973,7 +1973,7 @@ mod tests {
     /// being a number. (Was `mcp_spawn::the_record_carries_five_fields`.)
     #[test]
     fn the_record_carries_five_fields() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let root = ledger_bench(&files, "mcp-record-fields", "");
         let (ledger, line) = spawn_record(
             &batten_ambient::host::HostEnv::default(),
@@ -1998,7 +1998,7 @@ mod tests {
     /// counts_the_earlier_one_as_a_sibling`.)
     #[test]
     fn a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let now = 2_000_000_000;
         let root = ledger_bench(&files, "mcp-sibling-inside", "");
         let (_, first) = spawn_record(
@@ -2038,7 +2038,7 @@ mod tests {
     /// reached.)
     #[test]
     fn only_a_launch_inside_the_window_is_a_sibling() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let now = 2_000_000_000;
         let root = ledger_bench(
             &files,
@@ -2064,12 +2064,12 @@ mod tests {
     fn the_sibling_count_reads_the_ledger_through_the_runs_filesystem() -> std::io::Result<()> {
         use crate::fsio::files::Files as _;
         let now = 2_000_000_000;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let ledger = Path::new("/mcp-ledger/.git").join(SPAWN_LEDGER);
         files.create_dir_all(Path::new("/mcp-ledger/.git"))?;
         files.append(&ledger, &format!("{}\tserena\t1\t0.0\t0\n", now - 1))?;
         assert_eq!(siblings_within(&files, &ledger, now), 1);
-        assert_eq!(siblings_within(&crate::fsio::files::Disk, &ledger, now), 0);
+        assert_eq!(siblings_within(&crate::fsio::disk::Disk, &ledger, now), 0);
         Ok(())
     }
 
@@ -2443,13 +2443,13 @@ mod tests {
 
     #[test]
     fn a_source_declaring_no_credential_resolves_to_none() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The byte-identical arm. Without it, adding this key would change what
         // every source that does not use it sends — the silent behaviour change
         // CLOUD-1261's acceptance refuses by name.
         assert_eq!(
             credential(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &source_with(None),
                 &no_entry(),
@@ -2486,7 +2486,7 @@ mod tests {
 
     #[test]
     fn an_unset_variable_is_an_error_rather_than_an_unauthenticated_call() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The case that matters: falling through to a header-less dispatch would
         // produce a 401 that reads as the server's fault, sending whoever debugs
         // it to the wrong system entirely.
@@ -2499,7 +2499,7 @@ mod tests {
             "this case needs {name} unset to mean anything"
         );
         let err = credential(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &source_with(Some(declared(Some(name), None, ""))),
             &no_entry(),
@@ -2728,13 +2728,13 @@ mod tests {
 
     #[test]
     fn an_undeclared_source_set_and_an_unmatched_server_answer_differently() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // Non-negotiable: "nowhere to look" and "looked and did not find" are
         // different facts about the world.
         let empty = McpConfig::default();
         assert_eq!(
             wiring(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &empty,
                 &crate::fixture_root::fixture_root(
@@ -2757,7 +2757,7 @@ mod tests {
         });
         assert_eq!(
             wiring(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &declared,
                 &crate::fixture_root::fixture_root(
@@ -2862,7 +2862,7 @@ mod tests {
     /// `PATH`, the one variable every host this suite runs on sets non-empty,
     /// asserted rather than assumed: the workspace forbids the `unsafe` that
     /// `set_var` requires, so the cases below read a variable that is there.
-    fn path_var(cache: &crate::config::ParseCache) -> String {
+    fn path_var(cache: &crate::run_cache::ParseCache) -> String {
         let value = cache.env().var("PATH").unwrap_or_default();
         assert!(!value.trim().is_empty(), "these cases need PATH set");
         value
@@ -2890,11 +2890,11 @@ mod tests {
     /// Fails by: a set variable read as unset, on either credential route.
     #[test]
     fn a_set_credential_variable_resolves_on_either_route() {
-        let cache = crate::config::ParseCache::off();
-        let files = crate::fsio::files::Memory::new();
+        let cache = crate::run_cache::ParseCache::off();
+        let files = crate::fsio::memory::Memory::new();
         let path = path_var(&cache);
         let (header, secret) = credential(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &source_with(Some(declared(Some("PATH"), None, ""))),
             &no_entry(),
@@ -2906,7 +2906,7 @@ mod tests {
         assert_eq!(secret.spend(), path.trim());
         // A variable naming no readable file is "will not read", never "unset".
         let err = credential(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &source_with(Some(declared(None, Some("PATH"), ""))),
             &no_entry(),
@@ -2922,7 +2922,7 @@ mod tests {
     /// compared with its case, which HTTP ignores.
     #[test]
     fn a_helper_s_printed_header_is_the_credential_sent() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         if !cfg!(unix) {
             return;
         }
@@ -2932,7 +2932,7 @@ mod tests {
             r#"printf '{"AUTHORIZATION":null,"Authorization":"Bearer tok"}'"#,
         ] {
             let (header, secret) = credential(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &source_with(Some(helper_row("Authorization"))),
                 &helped_entry(printed),
@@ -2948,7 +2948,7 @@ mod tests {
     /// Fails by: a scheme the row declares not folded onto the printed value.
     #[test]
     fn a_helper_value_takes_the_row_s_scheme() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         if !cfg!(unix) {
             return;
         }
@@ -2956,7 +2956,7 @@ mod tests {
         row.scheme = "Token".to_owned();
         let entry = helped_entry(r#"printf '{"X-Token":"abc"}'"#);
         let (_, secret) = credential(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &source_with(Some(row)),
             &entry,
@@ -2971,7 +2971,7 @@ mod tests {
     /// carrying what the helper printed.
     #[test]
     fn a_helper_that_cannot_answer_is_refused_naming_only_the_key() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         if !cfg!(unix) {
             return;
         }
@@ -2996,7 +2996,7 @@ mod tests {
             ),
         ] {
             let err = credential(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &source,
                 &entry,
@@ -3042,7 +3042,7 @@ mod tests {
     /// lost or misplaced, or an empty literal emitted before a leading one.
     #[test]
     fn a_set_placeholder_expands_between_its_literals() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let path = path_var(&cache);
         assert_eq!(
             expand(&batten_ambient::host::HostEnv::default(), "a${PATH}b").unwrap(),
@@ -3128,7 +3128,7 @@ mod tests {
     /// Fails by: a wiring's scalar headers dropped.
     #[test]
     fn a_wiring_carries_its_scalar_headers() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("wiring-headers");
         files
             .replace_at(
@@ -3143,7 +3143,7 @@ mod tests {
         let mut config = McpConfig::default();
         config.sources.push(source_with(None));
         let wired = wiring(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &config,
             &dir,
@@ -3161,7 +3161,7 @@ mod tests {
     fn a_server_answers_without_its_helper_being_run() {
         assert!(!answers(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &McpConfig::default(),
             &crate::fixture_root::fixture_root("a_server_answers_without_its_helper_being_run"),
             "srv"
@@ -3184,7 +3184,7 @@ mod tests {
         assert!(
             answers(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &config,
                 &dir,
                 "srv"
@@ -3194,7 +3194,7 @@ mod tests {
         assert!(
             !answers(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &config,
                 &dir,
                 "elsewhere"
@@ -3205,8 +3205,8 @@ mod tests {
         if cfg!(unix) {
             assert!(matches!(
                 wiring(
-                    &crate::config::ParseCache::off(),
-                    &crate::fsio::files::Disk,
+                    &crate::run_cache::ParseCache::off(),
+                    &crate::fsio::disk::Disk,
                     &config,
                     &dir,
                     "srv"
@@ -3220,7 +3220,7 @@ mod tests {
     /// Fails by: a set root variable read as unset.
     #[test]
     fn a_set_root_resolves_the_path_beneath_it() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let path = path_var(&cache);
         let mut source = source_with(None);
         source.root = Some("PATH".to_owned());
@@ -3257,7 +3257,7 @@ mod tests {
     /// the server does not declare reads as a grant.
     #[test]
     fn a_census_checks_a_per_tool_grant_against_the_declared_names() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let settings =
             |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
         let dir = files.scratch("bound-names");
@@ -3299,7 +3299,7 @@ mod tests {
     /// counted; or the bare rule counted with nothing asking.
     #[test]
     fn an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let settings =
             |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
         let dir = files.scratch("unenforceable");
@@ -3350,7 +3350,7 @@ mod tests {
     /// could-not-look read as an answer.
     #[test]
     fn a_grant_is_the_bare_rule_or_a_declared_tool_by_name() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let settings =
             |dir: &Path, name: &str, allow: &[&str]| settings_in(&files, dir, name, allow);
         let dir = files.scratch("granted");

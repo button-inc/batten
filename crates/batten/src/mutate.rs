@@ -187,7 +187,7 @@ const TASK_PREFIX: &str = "task-";
 /// census reports as a name resolving to no subject — a could-not-look, never a
 /// quiet pass. Read from the environment for `suite_bound`'s reason: the runner's
 /// own knobs arrive there, and this is one.
-fn task_manifest(cache: &crate::config::ParseCache) -> Option<String> {
+fn task_manifest(cache: &crate::run_cache::ParseCache) -> Option<String> {
     cache
         .env()
         .var("MUTANT_TASKS")
@@ -200,7 +200,7 @@ fn task_manifest(cache: &crate::config::ParseCache) -> Option<String> {
 /// are declared when no environment overrides them, so a bare `mutate census`
 /// censuses what a lap under the task runner does. Read through the run's
 /// parse cache, which remembers the parse for the run.
-fn declared_mutate(cache: &crate::config::ParseCache) -> Option<crate::config_model::Mutate> {
+fn declared_mutate(cache: &crate::run_cache::ParseCache) -> Option<crate::config_model::Mutate> {
     crate::resolve::committed(cache, Path::new("."), &crate::resolve::Overrides::default())
         .ok()?
         .mutate()
@@ -213,7 +213,7 @@ fn declared_mutate(cache: &crate::config::ParseCache) -> Option<crate::config_mo
 /// has. Read from the environment for `task_manifest`'s reason: the sweep's
 /// scope is declared there. ONE BASE PER LAP: no variable of the sweep's own.
 #[must_use]
-pub fn changed_since(cache: &crate::config::ParseCache) -> Option<String> {
+pub fn changed_since(cache: &crate::run_cache::ParseCache) -> Option<String> {
     if whole_tree(cache) {
         return None;
     }
@@ -235,7 +235,7 @@ pub const WHOLE_TREE: &str = "MUTANT_WHOLE_TREE";
 /// listed a diff left code no change touches with no mutation judged against
 /// its suite at all. A whole-tree run lists `--workspace` and carries no base.
 #[must_use]
-pub fn whole_tree(cache: &crate::config::ParseCache) -> bool {
+pub fn whole_tree(cache: &crate::run_cache::ParseCache) -> bool {
     cache
         .env()
         .var(WHOLE_TREE)
@@ -310,7 +310,7 @@ fn task_names(lines: &[String]) -> Vec<String> {
 /// read as the named task's block alone — for a `task-` gate, so its reads cannot
 /// reach another task's rows (CLOUD-1909).
 fn declaring_lines(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     name: &str,
     source: &str,
@@ -321,7 +321,7 @@ fn declaring_lines(
 /// [`declaring_lines`] over a source's lines already read: the task block a
 /// `task-` gate owns, else every line.
 fn declaring_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     name: &str,
     source: &str,
     lines: Vec<String>,
@@ -354,7 +354,7 @@ const UNDECLARED: &str = "undeclared";
 /// `MUTANT_TASKS` is, beside the rest of the sweep's scope. Unset, there is no
 /// preset arm: the crate names no directory of a consumer's (rule 1,
 /// CLOUD-2711).
-fn presets_dir(cache: &crate::config::ParseCache) -> Option<String> {
+fn presets_dir(cache: &crate::run_cache::ParseCache) -> Option<String> {
     cache
         .env()
         .var("MUTANT_PRESETS")
@@ -980,7 +980,7 @@ fn rows_in(lines: &[String], source: &str) -> Vec<std::result::Result<Row, (Stri
 /// cannot reach, so a runner blind to that directory is blind to the class the
 /// sweep exists to find.
 #[must_use]
-pub fn sources_for(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Vec<String> {
+pub fn sources_for(cache: &crate::run_cache::ParseCache, root: &Path, name: &str) -> Vec<String> {
     let task = format!("mise-tasks/{name}.sh");
     if root.join(&task).is_file() {
         return vec![task];
@@ -1048,14 +1048,14 @@ fn is_source_path(name: &str) -> bool {
 /// `no-such-gate` rather than skipping, because a name in the set that resolves
 /// to nothing is exactly the drift the census exists to find.
 #[must_use]
-pub fn resolve(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<Gate> {
+pub fn resolve(cache: &crate::run_cache::ParseCache, root: &Path, name: &str) -> Option<Gate> {
     gate_of(cache, root, name, &sources_for(cache, root, name))
 }
 
 /// The gate `name` is over `sources`, or `None` for no source: [`resolve`]'s
 /// reading, apart from where the sources were found.
 fn gate_of(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     name: &str,
     sources: &[String],
@@ -1146,7 +1146,7 @@ fn gate_of(
 /// whose tracked paths cannot be listed for a glob, is a usage error
 /// (→ exit `1`).
 pub fn enforced_set(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
@@ -1203,7 +1203,7 @@ pub fn selected_gates(names: Vec<String>, wanted: &[String]) -> Result<Vec<Strin
 /// The committed table's gates, each glob expanded to the names its matches
 /// already have as subjects, in tracked-path order.
 fn committed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
@@ -1256,7 +1256,7 @@ fn committed(
 /// **CHECKED BY RESOLVING IT BACK**, so a name is only offered where
 /// [`sources_for`] would take it to this very file: a module whose stem a shell
 /// task also carries resolves to the task, and gets its path instead.
-fn subject_name(cache: &crate::config::ParseCache, root: &Path, path: &str) -> String {
+fn subject_name(cache: &crate::run_cache::ParseCache, root: &Path, path: &str) -> String {
     let presets = presets_dir(cache).map(|presets| format!("{presets}/"));
     let candidates = [
         path.strip_prefix("mise-tasks/")
@@ -1311,7 +1311,7 @@ fn subject_name(cache: &crate::config::ParseCache, root: &Path, path: &str) -> S
 /// does in `ci suites`.
 #[must_use]
 pub fn touched(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &[String],
     changed: &std::collections::BTreeSet<String>,
@@ -1332,7 +1332,7 @@ pub fn touched(
 /// file one of its rows' cases lives in ([`case_files`], #1276) whose code
 /// changed ([`touched`]'s arms).
 fn changed_by(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     gate: &Gate,
     name: &str,
@@ -1365,9 +1365,14 @@ fn changed_by(
     let by_case = || {
         gate.rows.iter().any(|row| {
             gate.suite_for(row).is_some_and(|suite| {
-                case_files(cache.sweep_memo(), root, suite, &row.want)
-                    .iter()
-                    .any(|path| code_changed.contains(path))
+                case_files(
+                    cache.memo::<crate::mutate::SweepMemo>(),
+                    root,
+                    suite,
+                    &row.want,
+                )
+                .iter()
+                .any(|path| code_changed.contains(path))
             })
         })
     };
@@ -1388,7 +1393,7 @@ fn changed_by(
 /// read is an empty file, and widens the same way.
 #[must_use]
 pub fn enrolled_since(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     names: &[String],
@@ -1632,7 +1637,7 @@ impl Registry {
     /// # Errors
     ///
     /// [`Registry::parse`]'s.
-    pub fn from_env(cache: &crate::config::ParseCache) -> Result<Self> {
+    pub fn from_env(cache: &crate::run_cache::ParseCache) -> Result<Self> {
         Self::parse(&cache.env().var(RUNNERS).unwrap_or_default())
     }
 
@@ -1716,7 +1721,7 @@ pub fn owned_changes(
 /// beside it and reported as its own [`NEXTEST`] finding (CLOUD-2466 item 4).
 #[must_use]
 pub fn unresolvable(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     registry: &Registry,
 ) -> Vec<Finding> {
@@ -1780,7 +1785,7 @@ pub fn absent(runner: RunnerKind) -> Finding {
 
 /// Whether `program` names something runnable from `root`: a path (any name
 /// with a separator) that is a file, or a bare name found on `PATH`.
-fn resolves(cache: &crate::config::ParseCache, root: &Path, program: &str) -> bool {
+fn resolves(cache: &crate::run_cache::ParseCache, root: &Path, program: &str) -> bool {
     if program.contains('/') {
         return root.join(program).is_file();
     }
@@ -2791,7 +2796,7 @@ static CAPTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 /// here is a real defect rather than a slow build.
 const HOUSEKEEPING_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn suite_bound(cache: &crate::config::ParseCache, suite: &Suite) -> std::time::Duration {
+fn suite_bound(cache: &crate::run_cache::ParseCache, suite: &Suite) -> std::time::Duration {
     let declared = match suite {
         Suite::Cargo { .. } => 900,
         Suite::Tofu { .. }
@@ -3163,7 +3168,7 @@ impl Overlay {
     /// The overlay the environment declares for the tree at `root`, or `None`
     /// where any of the three variables is unset or blank.
     #[must_use]
-    pub fn declared(cache: &crate::config::ParseCache, root: &Path) -> Option<Self> {
+    pub fn declared(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Self> {
         Self::declared_with(
             root,
             |name| overlay_var(cache, name),
@@ -3276,24 +3281,24 @@ impl Overlay {
 #[cfg(test)]
 fn with_overlay_vars<T>(
     vars: &[(&'static str, &'static str)],
-    body: impl FnOnce(&crate::config::ParseCache) -> T,
+    body: impl FnOnce(&crate::run_cache::ParseCache) -> T,
 ) -> T {
     let env = vars.iter().fold(
         batten_ambient::host::HostEnv::default().sealed(),
         |env, &(name, value)| env.set(name, value),
     );
-    body(&crate::config::ParseCache::off().with_host_env(env))
+    body(&crate::run_cache::ParseCache::off().with_host_env(env))
 }
 
 /// One overlay variable: the thread's scoped set where a test declared one,
 /// else the environment.
-fn overlay_var(cache: &crate::config::ParseCache, name: &str) -> Option<String> {
+fn overlay_var(cache: &crate::run_cache::ParseCache, name: &str) -> Option<String> {
     cache.env().var(name)
 }
 
 /// The `--features` every cargo invocation of a sweep carries, so the build it
 /// pays once is the one every row runs.
-fn overlay_features(cache: &crate::config::ParseCache, root: &Path) -> Vec<String> {
+fn overlay_features(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<String> {
     Overlay::declared(cache, root)
         .as_ref()
         .map_or_else(Vec::new, Overlay::feature_args)
@@ -3306,7 +3311,7 @@ fn overlay_features(cache: &crate::config::ParseCache, root: &Path) -> Vec<Strin
 /// [`spawn_as`] scrubs every OTHER inherited `NEXTEST_*` variable from a child
 /// this env reaches, because it names nextest's profile ([`scrubbed`]).
 fn nextest_env(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     staged: &Path,
 ) -> Vec<(String, String)> {
@@ -3523,7 +3528,7 @@ fn spawn_arm(
 /// gates it never reached.
 fn run_row_suite(
     run_suite: &crate::mutate::schema::RunSuite,
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     staged: &Staged,
     root: &Path,
     suite: &Suite,
@@ -3651,7 +3656,7 @@ fn run_row_suite(
 /// [`run_row_suite`] after the spawn, a function of the run alone, so the bound's
 /// branch is reached in process (CLOUD-2904).
 fn selection_of(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     ran: &Ran,
     suite: &Suite,
     want: &str,
@@ -4566,7 +4571,7 @@ const fn owes_build(cargo: bool, reused: bool, dirty: bool) -> bool {
 /// the committed config registers as a policy row. Such a row never runs its
 /// suite, so its key and its touch set leave the suite out (#1276). A config
 /// that does not resolve registers nothing, and the suite stays in both.
-fn judged_by_module(cache: &crate::config::ParseCache, root: &Path, row: &Row) -> bool {
+fn judged_by_module(cache: &crate::run_cache::ParseCache, root: &Path, row: &Row) -> bool {
     declares_own_case(root, row) && registered_modules(cache, root).contains(&row.source)
 }
 
@@ -4579,7 +4584,7 @@ type CaseIndex = Vec<(String, Vec<String>)>;
 /// What one run's mutation sweep reads once per root and asks for every row
 /// (CLOUD-2904 AU30): the registered policy modules, the engine source digest
 /// and each directory's case index. Carried by the run's parse cache
-/// ([`crate::config::ParseCache::sweep_memo`]), never a process slot: kept for
+/// ([`crate::run_cache::ParseCache::memo`]), never a process slot: kept for
 /// the process, a second run over the same root after the tree changed keyed
 /// its rows by the first run's tree.
 #[derive(Debug, Default)]
@@ -4607,10 +4612,10 @@ impl SweepMemo {
 /// The modules the committed config registers as policy rows, read once per
 /// run per root: every row of a sweep asks.
 fn registered_modules(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
 ) -> std::collections::BTreeSet<String> {
-    let index = &cache.sweep_memo().modules;
+    let index = &cache.memo::<crate::mutate::SweepMemo>().modules;
     // KEYED BY THE ABSOLUTE ROOT: a sweep passes `.`, and two in one process
     // from two directories shared one entry (#1276).
     let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
@@ -4637,7 +4642,7 @@ fn registered_modules(
 /// Judge one row.
 fn judge_row(
     run_suite: &crate::mutate::schema::RunSuite,
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     staged: &mut Staged,
     gate: &Gate,
@@ -4840,7 +4845,7 @@ fn declares_own_case(root: &Path, row: &Row) -> bool {
 /// another way), so the row falls to its declared suite rather than reading as
 /// naming no case.
 fn judge_by_module(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     staged: &mut Staged,
     row: &Row,
@@ -4892,7 +4897,7 @@ fn first_line(error: &anyhow::Error) -> String {
 
 /// The could-not-look a run's reach names, or `None` where it reported cases.
 fn unreported(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     run: &Selection,
     suite: &Suite,
     row: &Row,
@@ -4945,7 +4950,7 @@ fn record_dir(env: &batten_ambient::host::HostEnv, root: &Path) -> PathBuf {
 /// non-comment remainder [`crate::git::without_comments`] reads, so a comment
 /// edit to the suite keeps the row it already saw caught. The source is keyed
 /// whole: its rows are comments in it.
-fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Row) -> String {
+fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: &Row) -> String {
     use sha2::Digest as _;
     /// The hasher as a pump sink.
     struct Fed<'h>(&'h mut sha2::Sha256);
@@ -4974,7 +4979,9 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
     // changed, `mutant-sweep` stayed red, and `mutant-changed` (the reach run)
     // never ran behind it. The tree's source digest until a case's own reach
     // record can narrow it; a digest that cannot be taken keys nothing reused.
-    material.update(engine_source(&cache.env(), cache.sweep_memo(), root).as_bytes());
+    material.update(
+        engine_source(&cache.env(), cache.memo::<crate::mutate::SweepMemo>(), root).as_bytes(),
+    );
     material.update([0]);
     if let Some(suite) = gate
         .suite_for(row)
@@ -4985,7 +4992,12 @@ fn row_key(cache: &crate::config::ParseCache, root: &Path, gate: &Gate, row: &Ro
         material.update(crate::git::without_comments(path, &text).into_bytes());
         // AND EVERY FILE ITS CASE CAN LIVE IN (#1276): a case weakened in a
         // sibling module must not keep the catch recorded against the suite.
-        for path in case_files(cache.sweep_memo(), root, suite, &row.want) {
+        for path in case_files(
+            cache.memo::<crate::mutate::SweepMemo>(),
+            root,
+            suite,
+            &row.want,
+        ) {
             let text = crate::fsio::stream::source_text(root.join(&path)).unwrap_or_default();
             material.update([0]);
             material.update(path.as_bytes());
@@ -5340,7 +5352,7 @@ impl ChangePass {
     /// cached `target/`) would otherwise answer a confirmation from a record.
     #[must_use]
     pub fn of(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         root: &Path,
         change: Option<&(String, std::collections::BTreeSet<String>)>,
         names: &[String],
@@ -5372,7 +5384,7 @@ impl ChangePass {
     /// IT DID WHEN THE SWEEP BEGAN: an edit made while it ran (a backgrounded
     /// lap is half an hour) was never judged, so its key is not this one. Best
     /// effort, as [`record_caught`] is: a key not recorded is a change run again.
-    pub fn record(&self, cache: &crate::config::ParseCache) {
+    pub fn record(&self, cache: &crate::run_cache::ParseCache) {
         if self.inputs.key(cache).as_deref() != Some(self.key.as_str()) {
             return;
         }
@@ -5408,7 +5420,7 @@ impl ChangeInputs {
     ///
     /// So a base that moved a suite's code under an unchanged patch is a key
     /// that moved.
-    fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
+    fn key(&self, cache: &crate::run_cache::ParseCache) -> Option<String> {
         // `env` only places the record; the key reads the run it is handed.
         let Self {
             env: _,
@@ -5501,7 +5513,11 @@ impl CargoPass {
     /// whole workspace where it is `None`; `None` under [`crate::step::bypassed`]
     /// or where a part of the key cannot be read, and the run goes on as before.
     #[must_use]
-    pub fn of(cache: &crate::config::ParseCache, root: &Path, diff: Option<&Path>) -> Option<Self> {
+    pub fn of(
+        cache: &crate::run_cache::ParseCache,
+        root: &Path,
+        diff: Option<&Path>,
+    ) -> Option<Self> {
         if crate::step::bypassed(cache) {
             return None;
         }
@@ -5719,7 +5735,7 @@ fn covers(paths: &[String], source: &str) -> bool {
 /// row would read SURVIVED over a mutation its case never saw. Such a row is
 /// mutated in place, and the embeds check then rebuilds.
 fn row_overlay(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     row: &Row,
     prebuilt: Option<&Prebuilt>,
@@ -5869,7 +5885,7 @@ fn test_crates(metadata: &Path) -> std::collections::BTreeSet<String> {
 /// row the registry declares, not recorded caught, that runs under a cargo
 /// suite.
 fn build_owed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &[String],
     registry: &Registry,
@@ -5896,7 +5912,10 @@ fn build_owed(
 /// SAID ON `progress` WHEN IT BUILDS: the build is minutes, so a sweep that
 /// paid it says so, and a sweep that skipped it is told apart by its silence.
 fn build_if_owed(
-    (run_suite, cache): (&crate::mutate::schema::RunSuite, &crate::config::ParseCache),
+    (run_suite, cache): (
+        &crate::mutate::schema::RunSuite,
+        &crate::run_cache::ParseCache,
+    ),
     root: &Path,
     names: &[String],
     registry: &Registry,
@@ -5962,7 +5981,7 @@ fn with_embedded(prebuilt: Prebuilt, target: &Path, staged: &Path) -> Prebuilt {
 /// A tree that cannot be staged is could-not-look (→ exit `3`).
 pub fn sweep(
     run_suite: &crate::mutate::schema::RunSuite,
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &[String],
     work: PathBuf,
@@ -5990,7 +6009,7 @@ pub fn sweep(
 /// [`sweep`]'s.
 pub fn sweep_owned(
     run_suite: &crate::mutate::schema::RunSuite,
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &[String],
     work: PathBuf,
@@ -6136,7 +6155,7 @@ fn recorded_and_caught(
 /// each the slice reports that cannot: no such gate, or one [`gate_stopped`]
 /// stops before any row.
 fn gates_of_shard<'a>(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &'a [String],
     shard: Option<(usize, usize)>,
@@ -6178,7 +6197,10 @@ fn gates_of_shard<'a>(
 ///
 /// [`sweep`]'s.
 pub fn sweep_shard(
-    (run_suite, cache): (&crate::mutate::schema::RunSuite, &crate::config::ParseCache),
+    (run_suite, cache): (
+        &crate::mutate::schema::RunSuite,
+        &crate::run_cache::ParseCache,
+    ),
     root: &Path,
     names: &[String],
     work: PathBuf,
@@ -6393,7 +6415,7 @@ fn is_gate(lines: &[String]) -> bool {
 /// With a committed `[mutate]` table, a DECLARATION ARM joins them (CLOUD-2010).
 #[must_use]
 pub fn subjects(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     table: Option<&crate::config_model::Mutate>,
 ) -> BTreeMap<String, String> {
@@ -6523,7 +6545,7 @@ fn exemption_is_filed(row: &str) -> bool {
 /// (non-negotiable rule 4).
 #[must_use]
 pub fn census(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     names: &[String],
     table: Option<&crate::config_model::Mutate>,
@@ -6619,7 +6641,7 @@ pub fn census(
 /// CLOUD-2255). Neither can ever apply, both are decidable from the text, and
 /// the sweep named each only after an hour of building.
 fn inert_rows(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     subjects: &BTreeMap<String, String>,
 ) -> Vec<(String, CensusVerdict)> {
@@ -6695,7 +6717,7 @@ impl JobCost {
     ///
     /// Either variable absent or not a whole number of megabytes: a job count
     /// sized against a guessed cost is the hardcoding this replaces.
-    pub fn declared(cache: &crate::config::ParseCache) -> Result<Self> {
+    pub fn declared(cache: &crate::run_cache::ParseCache) -> Result<Self> {
         Ok(Self {
             disk_mb: Self::declared_disk_mb(cache)?,
             memory_mb: declared_mb(cache, "MUTANT_JOB_MEMORY_MB")?,
@@ -6709,7 +6731,7 @@ impl JobCost {
     /// # Errors
     ///
     /// `MUTANT_JOB_DISK_MB` absent or not a whole number: a usage error.
-    pub fn declared_disk_mb(cache: &crate::config::ParseCache) -> Result<u64> {
+    pub fn declared_disk_mb(cache: &crate::run_cache::ParseCache) -> Result<u64> {
         declared_mb(cache, "MUTANT_JOB_DISK_MB")
     }
 
@@ -6720,7 +6742,7 @@ impl JobCost {
     /// # Errors
     ///
     /// `MUTANT_JUDGE_MEMORY_MB` absent or not a whole number: a usage error.
-    pub fn declared_judge_mb(cache: &crate::config::ParseCache) -> Result<u64> {
+    pub fn declared_judge_mb(cache: &crate::run_cache::ParseCache) -> Result<u64> {
         declared_mb(cache, "MUTANT_JUDGE_MEMORY_MB")
     }
 }
@@ -6729,7 +6751,7 @@ impl JobCost {
 /// a usage error when absent or not a whole number, as the sibling variables
 /// of `mutate cargo` are. Read through [`overlay_var`], the module's one
 /// environment seam, so a unit case can declare it without `set_var`.
-fn declared_mb(cache: &crate::config::ParseCache, name: &str) -> Result<u64> {
+fn declared_mb(cache: &crate::run_cache::ParseCache, name: &str) -> Result<u64> {
     let raw = overlay_var(cache, name)
         .ok_or_else(|| crate::error::UsageError::raise(format!("`{name}` is not declared")))?;
     raw.trim().parse().map_err(|_| {
@@ -7248,7 +7270,7 @@ mod tests {
     #[test]
     fn the_runner_registry_is_the_runs_own() {
         let run = |env: batten_ambient::host::HostEnv| {
-            crate::config::ParseCache::off().with_host_env(env)
+            crate::run_cache::ParseCache::off().with_host_env(env)
         };
         let declared =
             run(batten_ambient::host::HostEnv::default().set(RUNNERS, "cargo-mutants=src/*.rs"));
@@ -7525,7 +7547,7 @@ mod tests {
         let module = format!("{}fixture/a.rego", crate::policy::PRESET_ROOT);
         let verdict = |rule, mutated| {
             policy_selection(&crate::policy::policy_rule_verdict(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &module,
                 rule,
@@ -7583,7 +7605,7 @@ mod tests {
         crate::task::unregister(&git_dir, TASK);
         crate::task::register(&git_dir, "probe", TASK, "mutant:changed", 1);
         let say = |env: HostEnv, line: &str| {
-            let cache = crate::config::ParseCache::off().with_host_env(env);
+            let cache = crate::run_cache::ParseCache::off().with_host_env(env);
             let mut out = Vec::new();
             advance!(&cache, &mut out, "mutate sweep: {line}").unwrap();
             out
@@ -8456,7 +8478,12 @@ mod tests {
             })
             .expect("parses");
         assert_eq!(
-            unresolvable(&crate::config::ParseCache::off(), Path::new("/"), &missing).len(),
+            unresolvable(
+                &crate::run_cache::ParseCache::off(),
+                Path::new("/"),
+                &missing
+            )
+            .len(),
             1
         );
     }
@@ -8841,7 +8868,7 @@ mod tests {
     /// each flip rebuilds the workspace crates.
     #[test]
     fn every_runner_builds_the_one_lap_profile_in_its_own_directory() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let suite = suite_env(
             &batten_ambient::host::current().unwrap_or_default(),
             Path::new("/repo"),
@@ -9000,7 +9027,7 @@ mod tests {
             .join("\n"),
         )
         .unwrap_or_else(|e| panic!("write: {e}"));
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "probe") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "probe") else {
             panic!("the module resolves to a gate");
         };
         let _ = std::fs::remove_dir_all(&root);
@@ -9239,12 +9266,16 @@ mod tests {
         assert!(!is_source_path("nested/../predicate.pkl"));
         let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(
-            sources_for(&crate::config::ParseCache::off(), crate_root, "Cargo.toml"),
+            sources_for(
+                &crate::run_cache::ParseCache::off(),
+                crate_root,
+                "Cargo.toml"
+            ),
             vec![String::from("Cargo.toml")]
         );
         assert!(
             sources_for(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 crate_root,
                 "absent-file.toml"
             )
@@ -9326,8 +9357,12 @@ mod tests {
         let sources: Vec<String> = ["a.rego", "b.rego", "c.rego"]
             .map(|file| format!("{presets}/probe/{file}"))
             .to_vec();
-        let Some(gate) = gate_of(&crate::config::ParseCache::off(), &root, "probe", &sources)
-        else {
+        let Some(gate) = gate_of(
+            &crate::run_cache::ParseCache::off(),
+            &root,
+            "probe",
+            &sources,
+        ) else {
             panic!("the preset's modules make a gate");
         };
         let _ = std::fs::remove_dir_all(&root);
@@ -9731,7 +9766,7 @@ mod tests {
         let changed = std::collections::BTreeSet::from([config.to_owned()]);
         assert_eq!(
             enrolled_since(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 "HEAD",
                 &names,
@@ -10117,7 +10152,7 @@ mod tests {
         put(&root, "policy/limit.rego", "package limit\n");
         assert_eq!(
             subject_name(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 "policy/limit.rego"
             ),
@@ -10125,7 +10160,7 @@ mod tests {
         );
         assert_eq!(
             subject_name(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 "mise-tasks/absent.sh"
             ),
@@ -10143,7 +10178,7 @@ mod tests {
         let env = batten_ambient::host::HostEnv::default()
             .set("MUTANT_TASKS", "au30/tasks.toml")
             .set("MUTANT_PRESETS", "au30/presets/");
-        let cache = crate::config::ParseCache::off().with_host_env(env);
+        let cache = crate::run_cache::ParseCache::off().with_host_env(env);
         assert_eq!(task_manifest(&cache).as_deref(), Some("au30/tasks.toml"));
         assert_eq!(presets_dir(&cache).as_deref(), Some("au30/presets"));
     }
@@ -10154,17 +10189,17 @@ mod tests {
         let root = fixture("resolves");
         put(&root, "bin/tool.sh", "#!/bin/sh\n");
         assert!(resolves(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             "bin/tool.sh"
         ));
         assert!(!resolves(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             "bin/absent.sh"
         ));
         assert!(!resolves(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             "batten-no-program-is-called-this"
         ));
@@ -10288,19 +10323,19 @@ mod tests {
         let names = [String::from("probe")];
         let none = std::collections::HashSet::new();
         let elsewhere = Registry::parse("cargo-mutants=policy/*.rego").expect("parses");
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "probe") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "probe") else {
             panic!("the module resolves to a gate");
         };
         let caught: std::collections::HashSet<String> = gate
             .rows
             .iter()
-            .map(|row| row_key(&crate::config::ParseCache::off(), &root, &gate, row))
+            .map(|row| row_key(&crate::run_cache::ParseCache::off(), &root, &gate, row))
             .collect();
         // THE DECISION, NEVER THE BUILD (CLOUD-2904): asked through
         // `build_if_owed`, the owed case built the cargo suites, 74 ms.
         assert!(
             !build_owed(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &names,
                 &elsewhere,
@@ -10310,7 +10345,7 @@ mod tests {
         );
         assert!(
             !build_owed(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &names,
                 &Registry::default(),
@@ -10319,7 +10354,7 @@ mod tests {
             "every row recorded caught"
         );
         assert!(build_owed(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &names,
             &Registry::default(),
@@ -10336,12 +10371,12 @@ mod tests {
         let rego = format!("#{ROW}one|s/x/y/|case_a\n#{ROW}two|s/a/b/|case_b\n");
         put(&root, "policy/probe.rego", &rego);
         let keys = |root: &Path| -> Vec<String> {
-            let Some(gate) = resolve(&crate::config::ParseCache::off(), root, "probe") else {
+            let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), root, "probe") else {
                 panic!("the module resolves to a gate");
             };
             gate.rows
                 .iter()
-                .map(|row| row_key(&crate::config::ParseCache::off(), root, &gate, row))
+                .map(|row| row_key(&crate::run_cache::ParseCache::off(), root, &gate, row))
                 .collect()
         };
         let before = keys(&root);
@@ -10390,14 +10425,14 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "probe") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "probe") else {
             panic!("the module resolves to a gate");
         };
         let work = fixture("sweep-shard-work");
         let keys: Vec<String> = gate
             .rows
             .iter()
-            .map(|row| row_key(&crate::config::ParseCache::off(), &root, &gate, row))
+            .map(|row| row_key(&crate::run_cache::ParseCache::off(), &root, &gate, row))
             .collect();
         fs::write(work.join(CAUGHT_RECORD), keys.join("\n")).expect("record every row caught");
         let names = [
@@ -10416,7 +10451,7 @@ mod tests {
             let sweep = sweep_shard(
                 (
                     &crate::mutate::schema::RunSuite::real(),
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                 ),
                 &root,
                 &names,
@@ -10470,7 +10505,7 @@ mod tests {
         let sweep = sweep_shard(
             (
                 &crate::mutate::schema::RunSuite::real(),
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
             ),
             &root,
             &[String::from("aa-missing")],
@@ -10712,7 +10747,7 @@ mod tests {
         let changed = std::collections::BTreeSet::from([String::from(config)]);
         assert_eq!(
             enrolled_since(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 "HEAD",
                 &names,
@@ -10846,7 +10881,7 @@ mod tests {
     /// run or a compile error as green, or a libtest-only run read as silent.
     #[test]
     fn a_cargo_selection_counts_both_runners_and_greens_only_a_compiled_pass() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let suite = Suite::Cargo {
             path: String::from("tests/toy.rs"),
         };
@@ -10992,17 +11027,12 @@ mod tests {
         // THE SWEEP'S OWN READING OF THE KILLED RUN: `run_suite`'s half after
         // the spawn, over the run the bound just ended, reaches `TimedOut`
         // whatever the suite printed before.
-        let selection = selection_of(
-            &crate::config::ParseCache::off(),
-            &ran,
-            &suite,
-            &row.want,
-            &dir,
-            &dir.join("junit.xml"),
-        );
+        let run = crate::run_cache::ParseCache::off();
+        let report = dir.join("junit.xml");
+        let selection = selection_of(&run, &ran, &suite, &row.want, &dir, &report);
         assert_eq!(selection.reach, Reach::TimedOut, "{selection:?}");
-        let verdict = unreported(&crate::config::ParseCache::off(), &selection, &suite, &row)
-            .expect("a timed-out run reports no case");
+        let verdict =
+            unreported(&run, &selection, &suite, &row).expect("a timed-out run reports no case");
         assert!(
             matches!(verdict, Verdict::SuiteTimedOut { .. }),
             "{verdict}"
@@ -11265,7 +11295,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11279,8 +11309,13 @@ mod tests {
         )
         .expect("stage");
         assert_eq!(
-            judge_by_module(&crate::config::ParseCache::off(), &root, &mut staged, row)
-                .expect("the module judges"),
+            judge_by_module(
+                &crate::run_cache::ParseCache::off(),
+                &root,
+                &mut staged,
+                row
+            )
+            .expect("the module judges"),
             Some(Verdict::Caught)
         );
     }
@@ -11326,7 +11361,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11339,10 +11374,13 @@ mod tests {
         )
         .expect("stage");
         put(&root, "batten.toml", "version = [\n");
-        let Some(Verdict::SuiteDidNotRun { cause, .. }) =
-            judge_by_module(&crate::config::ParseCache::off(), &root, &mut staged, row)
-                .expect("the module judges")
-        else {
+        let Some(Verdict::SuiteDidNotRun { cause, .. }) = judge_by_module(
+            &crate::run_cache::ParseCache::off(),
+            &root,
+            &mut staged,
+            row,
+        )
+        .expect("the module judges") else {
             panic!("a config that does not resolve is could-not-look");
         };
         assert!(!cause.is_empty(), "the verdict says why");
@@ -11444,7 +11482,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11455,21 +11493,21 @@ mod tests {
             Some(suite),
             "the row declares the suite this case is about"
         );
-        let key = row_key(&crate::config::ParseCache::off(), &root, &gate, row);
+        let key = row_key(&crate::run_cache::ParseCache::off(), &root, &gate, row);
         put(
             &root,
             suite,
             "package batten\n\ntest_other if {\n\tfalse\n}\n",
         );
         assert_eq!(
-            row_key(&crate::config::ParseCache::off(), &root, &gate, row),
+            row_key(&crate::run_cache::ParseCache::off(), &root, &gate, row),
             key,
             "the suite is not keyed"
         );
         let code_changed = std::collections::BTreeSet::from([String::from(suite)]);
         assert!(
             !changed_by(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &gate,
                 "limit",
@@ -11514,7 +11552,7 @@ mod tests {
             "fixture",
         )
         .expect("commit");
-        let Some(gate) = resolve(&crate::config::ParseCache::off(), &root, "limit") else {
+        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "limit") else {
             panic!("the module resolves to a gate");
         };
         let [row] = gate.rows.as_slice() else {
@@ -11525,7 +11563,7 @@ mod tests {
             "premise: the case is its own"
         );
         assert!(!judged_by_module(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             row
         ));
@@ -11654,7 +11692,7 @@ mod enrolled_tests {
         let changed = std::iter::once(config.to_owned()).collect();
         assert_eq!(
             enrolled_since(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &dir,
                 "HEAD",
                 &names,
@@ -11678,7 +11716,7 @@ mod enrolled_tests {
         crate::gitwrite::commit_paths(&dir, &[config.to_owned()], "base").unwrap();
         std::fs::write(dir.join(config), "gates = [\"mise-tasks/*.sh\"]\n").unwrap();
         assert!(
-            resolve(&crate::config::ParseCache::off(), &dir, "toy").is_some(),
+            resolve(&crate::run_cache::ParseCache::off(), &dir, "toy").is_some(),
             "premise: the task resolves to a gate over its source"
         );
         // `other` is never written and the new glob selects no source of it:
@@ -11687,7 +11725,7 @@ mod enrolled_tests {
         let changed = std::iter::once(config.to_owned()).collect();
         assert_eq!(
             enrolled_since(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &dir,
                 "HEAD",
                 &names,
@@ -11712,7 +11750,7 @@ mod enrolled_tests {
         let changed = std::iter::once(config.to_owned()).collect();
         assert!(
             enrolled_since(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &dir,
                 "HEAD",
                 &names,

@@ -15,7 +15,7 @@ steps = [
     "run_lease_acquire",
     "for_clone",
     "Heartbeat::for_clone",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "join-tuple-argument", functions = [
     "run_lease_acquire",
   ], first = "cache" },
@@ -40,24 +40,24 @@ fn lease_reading(files: &dyn Files, root: &Path) -> Option<String> {
     Some(terms.reference)
 }
 
-fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+fn run_lease(cache: &crate::run_cache::ParseCache, root: &Path) -> u32 {
     let beats = lease_stall_beats();
     lease_reading(cache.files(), root).map_or(beats, |_| 0)
 }
 """
 after = """
-fn lease_stall_beats(cache: &crate::config::ParseCache) -> i64 {
+fn lease_stall_beats(cache: &crate::run_cache::ParseCache) -> i64 {
     let note = "lease::env_secs(name)";
     lease::env_secs(&cache.env(), "LAND_LOCK_STALL_BEATS").unwrap_or(60)
 }
 
-fn lease_reading(cache: &crate::config::ParseCache, files: &dyn Files, root: &Path) -> Option<String> {
+fn lease_reading(cache: &crate::run_cache::ParseCache, files: &dyn Files, root: &Path) -> Option<String> {
     let terms = lease::terms(&cache.env(), root).ok()?;
     let other = shape::lease::terms(root);
     Some(terms.reference)
 }
 
-fn run_lease(cache: &crate::config::ParseCache, root: &Path) -> u32 {
+fn run_lease(cache: &crate::run_cache::ParseCache, root: &Path) -> u32 {
     let beats = lease_stall_beats(cache);
     lease_reading(cache, cache.files(), root).map_or(beats, |_| 0)
 }

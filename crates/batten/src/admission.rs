@@ -1444,7 +1444,7 @@ mod tests {
         // The repository directory anchors the store's address (`store_dir`
         // canonicalizes it); the store itself is the case's own, in memory (AU31).
         std::fs::create_dir_all(&root).unwrap();
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let spent = |binding: Binding| Record {
             state: State::Spent,
             ..Record::issue(binding)
@@ -1489,7 +1489,7 @@ mod tests {
             admitted_path(
                 (
                     &batten_ambient::host::current().unwrap_or_default(),
-                    &crate::fsio::files::Disk
+                    &crate::fsio::disk::Disk
                 ),
                 &root,
                 rule,
@@ -1560,7 +1560,7 @@ mod tests {
         // The repository directory anchors the store's address (`store_dir`
         // canonicalizes it); the store itself is the case's own, in memory (AU31).
         std::fs::create_dir_all(&repo).unwrap();
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         assert!(
             !holds_any(
                 &batten_ambient::host::current().unwrap_or_default(),
@@ -1592,7 +1592,7 @@ mod tests {
         assert!(
             !holds_any(
                 &batten_ambient::host::current().unwrap_or_default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo
             ),
             "the record is the run's filesystem's, not the disk's"
@@ -1677,7 +1677,7 @@ mod tests {
             chain_terminates(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo,
                 &child(&root.admission)
             ),
@@ -1687,7 +1687,7 @@ mod tests {
             !chain_terminates(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo,
                 &child("never-spent-head")
             ),
@@ -1697,7 +1697,7 @@ mod tests {
             !chain_terminates(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo,
                 &child(&tampered.admission)
             ),
@@ -1731,14 +1731,14 @@ mod tests {
         let mut edited = behind("edited.rs", State::Spent);
         store(
             &batten_ambient::host::current().unwrap_or_default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &repo,
             &spent,
         )
         .unwrap();
         store(
             &batten_ambient::host::current().unwrap_or_default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &repo,
             &issued,
         )
@@ -1749,7 +1749,7 @@ mod tests {
             .insert("lost".to_owned(), "edited after".to_owned());
         store(
             &batten_ambient::host::current().unwrap_or_default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &repo,
             &edited,
         )
@@ -1764,7 +1764,7 @@ mod tests {
             chain_terminates(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo,
                 &child(&spent.admission)
             ),
@@ -1774,7 +1774,7 @@ mod tests {
             !chain_terminates(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo,
                 &child(&issued.admission)
             ),
@@ -1784,7 +1784,7 @@ mod tests {
             !chain_terminates(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &repo,
                 &child(&edited.admission)
             ),

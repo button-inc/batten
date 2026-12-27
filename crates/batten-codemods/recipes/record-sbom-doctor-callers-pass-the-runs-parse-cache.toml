@@ -16,5 +16,5 @@ steps = [
     "record::decide_record",
     "record::run",
     "sbom::run",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]

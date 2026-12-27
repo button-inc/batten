@@ -10,7 +10,7 @@ steps = [
     "record::clear_kind",
     "record::stored_derived",
     "record::restore_derived",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "crate::record::store_named",
     "crate::record::load_named",

@@ -471,7 +471,7 @@ mod tests {
     fn an_undeclared_surface_is_could_not_look_rather_than_empty() {
         let looked = surface(
             &batten_ambient::host::current().unwrap_or_default(),
-            &crate::fsio::files::Memory::new(),
+            &crate::fsio::memory::Memory::new(),
             Path::new("/undeclared"),
             &[],
         )
@@ -494,14 +494,14 @@ mod tests {
         let tracked = [String::from("a")];
         let Look::Is(on_disk) = surface(
             &batten_ambient::host::current().unwrap_or_default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &dir,
             &tracked,
         )
         .unwrap() else {
             panic!("the disk is looked at");
         };
-        let memory = crate::fsio::files::Memory::new();
+        let memory = crate::fsio::memory::Memory::new();
         memory.create_dir_all(&dir).unwrap();
         memory.replace(&dir.join("a"), b"not a\n").unwrap();
         let Look::Is(in_memory) = surface(
@@ -666,7 +666,7 @@ mod tests {
     /// could-not-look; or another session's snapshot read as this one's.
     #[test]
     fn a_recorded_manifest_is_what_the_next_read_returns() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/git");
         let shown = manifest(&[("guide.md", "aa"), ("gate.config", "bb")]);
         assert_eq!(previous(&files, git_dir, Some("s-1")), Look::CouldNotLook);

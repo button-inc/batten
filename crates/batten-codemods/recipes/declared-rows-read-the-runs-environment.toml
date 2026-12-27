@@ -21,7 +21,7 @@ steps = [
     "resolve",
     "gates_of_shard",
     "enrolled_since",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "redirect-calls", from = [
     "batten_ambient::host::var",
   ], to = "cache.env().var", within = [
@@ -44,7 +44,7 @@ pub fn resolve(root: &Path, name: &str) -> Option<Gate> {
     task_manifest().and(gate)
 }
 
-fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
+fn key(&self, cache: &crate::run_cache::ParseCache) -> Option<String> {
     resolve(self.root, self.name).map(|gate| gate.name)
 }
 
@@ -57,18 +57,18 @@ mod tests {
 }
 """
 after = """
-fn task_manifest(cache: &crate::config::ParseCache) -> Option<String> {
+fn task_manifest(cache: &crate::run_cache::ParseCache) -> Option<String> {
     cache.env().var("MUTANT_TASKS")
 }
 
-pub fn resolve(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<Gate> {
+pub fn resolve(cache: &crate::run_cache::ParseCache, root: &Path, name: &str) -> Option<Gate> {
     let note = "task_manifest()";
     let other = batten_ambient::host::var("KEPT");
     let gate = crate::policy::resolve(root, name);
     task_manifest(cache).and(gate)
 }
 
-fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
+fn key(&self, cache: &crate::run_cache::ParseCache) -> Option<String> {
     resolve(cache, self.root, self.name).map(|gate| gate.name)
 }
 
@@ -76,7 +76,7 @@ fn key(&self, cache: &crate::config::ParseCache) -> Option<String> {
 mod tests {
     #[test]
     fn a_gate_resolves() {
-        assert!(resolve(&crate::config::ParseCache::off(), Path::new("."), "x").is_none());
+        assert!(resolve(&crate::run_cache::ParseCache::off(), Path::new("."), "x").is_none());
     }
 }
 """

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "9ce4b649508cccf256bc617723c94cb819ab855ba06cd505d6b52b5e441aa915" }
+engine = { source = "489e1892e3e8a2f89f70fdcceff8da143bf1acae567c7a4e2dabfeace4375d16" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23651,8 +23651,12 @@ name = "session-setup-cases-read-the-doors-environment"
 file = "crates/batten-codemods/recipes/session-setup-cases-read-the-doors-environment.toml"
 
 [[codemod]]
-name = "parse-cache-state-is-shared-by-its-clones"
-file = "crates/batten-codemods/recipes/parse-cache-state-is-shared-by-its-clones.toml"
+name = "the-seam-names-neither-side"
+file = "crates/batten-codemods/recipes/the-seam-names-neither-side.toml"
+
+[[codemod]]
+name = "the-runs-value-lives-below-its-readers"
+file = "crates/batten-codemods/recipes/the-runs-value-lives-below-its-readers.toml"
 
 [[codemod]]
 name = "git-discovery-takes-the-runs-environment"
@@ -24165,3 +24169,15 @@ file = "crates/batten-codemods/recipes/run-reports-are-handed-the-run.toml"
 [[codemod]]
 name = "writers-take-the-runs-streams"
 file = "crates/batten-codemods/recipes/writers-take-the-runs-streams.toml"
+
+[[codemod]]
+name = "hook-roots-are-the-calls-own"
+file = "crates/batten-codemods/recipes/hook-roots-are-the-calls-own.toml"
+
+[[codemod]]
+name = "a-modules-memo-is-asked-for-by-type"
+file = "crates/batten-codemods/recipes/a-modules-memo-is-asked-for-by-type.toml"
+
+[[codemod]]
+name = "a-case-asks-the-rule-census-by-type"
+file = "crates/batten-codemods/recipes/a-case-asks-the-rule-census-by-type.toml"

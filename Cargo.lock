@@ -5438,7 +5438,6 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.10",
  "tar",
- "tokio",
  "toml_datetime",
  "toml_parser",
  "toml_writer",

@@ -68,13 +68,13 @@ fn module_policy(dir: &Path) -> Policy {
     )
     .expect("write config");
     let resolved = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         dir,
         &batten::loader::resolve::Overrides::default(),
     )
     .expect("the config resolves");
     Policy::from_resolved(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &resolved,
         Harness::ExitCode,
         dir,
@@ -83,7 +83,7 @@ fn module_policy(dir: &Path) -> Policy {
             resolved.mcp.as_ref().is_some_and(|mcp| {
                 batten::mcp::answers(
                     &batten_ambient::host::HostEnv::default(),
-                    &batten::fsio::files::Disk,
+                    &batten::fsio::disk::Disk,
                     mcp,
                     dir,
                     server,

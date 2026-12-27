@@ -145,7 +145,7 @@ fn refusal(root: &Path, admission: &str, expected: &Situation<'_>) -> Refused {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         root,
         admission,
         expected,
@@ -182,7 +182,7 @@ fn a_subject_copied_from_the_refusal_line_binds_as_the_refusal_does() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding(
             &admission::subject_as_bound("verify commit"),
@@ -195,7 +195,7 @@ fn a_subject_copied_from_the_refusal_line_binds_as_the_refusal_does() {
     let spent = admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
         &situation("verify,commit", "call:head1", "epoch1"),
@@ -215,7 +215,7 @@ fn an_admission_bound_to_another_subject_is_refused() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs,b.rs", "head1", "epoch1", "the notes wait"),
     )
@@ -236,7 +236,7 @@ fn an_admission_bound_to_another_anchor_is_refused() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait for a head"),
     )
@@ -258,7 +258,7 @@ fn an_admission_does_not_survive_the_config_generation_it_was_taken_under() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait for an epoch"),
     )
@@ -281,7 +281,7 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait"),
     )
@@ -290,7 +290,7 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     let spent = admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
         &situation,
@@ -306,7 +306,7 @@ fn a_spent_admission_is_refused_and_the_same_words_reproduce_it() {
     let again = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait"),
     )
@@ -328,7 +328,7 @@ fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the row carries it"),
     )
@@ -336,7 +336,7 @@ fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
         &situation,
@@ -356,7 +356,7 @@ fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
     let again = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the row carries it"),
     )
@@ -374,7 +374,7 @@ fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     let first = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait"),
     )
@@ -382,7 +382,7 @@ fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &first,
         &situation,
@@ -393,7 +393,7 @@ fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     let second = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the release window closes today"),
     )
@@ -402,7 +402,7 @@ fn genuinely_different_answers_are_a_different_address_and_are_issuable() {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &second,
         &situation,
@@ -421,7 +421,7 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, edited later"),
     )
@@ -528,7 +528,7 @@ fn a_prev_that_resolves_to_nothing_is_refused_rather_than_treated_as_a_terminus(
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         orphan,
     )
@@ -565,7 +565,7 @@ fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, raced"),
     )
@@ -579,7 +579,7 @@ fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
             admission::consume(
                 &batten_ambient::host::current().unwrap_or_default(),
                 &batten_facts::unit_store::OnDisk,
-                &batten::fsio::files::Disk,
+                &batten::fsio::disk::Disk,
                 &root,
                 &issued,
                 &Situation {
@@ -618,7 +618,7 @@ fn a_crash_between_issuance_and_consumption_leaves_the_record_consumable() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the notes wait, interrupted"),
     )
@@ -628,7 +628,7 @@ fn a_crash_between_issuance_and_consumption_leaves_the_record_consumable() {
     let record = admission::load(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
     )
@@ -637,7 +637,7 @@ fn a_crash_between_issuance_and_consumption_leaves_the_record_consumable() {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
         &situation("a.rs", "call:head1", "epoch1"),
@@ -698,7 +698,7 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
     let first = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "the first link"),
     )
@@ -708,7 +708,7 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
     let second = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         later,
     )
@@ -716,7 +716,7 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
     admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("b.rs", "head1", "epoch1", "another subject"),
     )
@@ -728,7 +728,7 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
     let head = |rule: &str, subject: &str| {
         admission::chain_head(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &root,
             rule,
             subject,
@@ -748,7 +748,7 @@ fn a_block_admits_only_the_situation_all_five_terms_name() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "head1", "epoch1", "every term binds the block"),
     )
@@ -756,7 +756,7 @@ fn a_block_admits_only_the_situation_all_five_terms_name() {
     admission::consume(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
         &situation("a.rs", "call:head1", "epoch1"),
@@ -767,7 +767,7 @@ fn a_block_admits_only_the_situation_all_five_terms_name() {
         &admission::load(
             &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &root,
             &issued,
         )
@@ -924,7 +924,7 @@ fn a_correctly_answered_override_completes_end_to_end() {
     let record = admission::load(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         &issued,
     )
@@ -953,7 +953,7 @@ fn an_admission_for_one_class_is_not_presentable_against_another() {
     let issued = admission::issue(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &root,
         binding("a.rs", "HEAD1", "E1", "the class term"),
     )
@@ -1390,7 +1390,7 @@ fn spend_block_for(root: &Path, subject: &str, reason: &str) -> (String, String)
     let record = admission::load(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         root,
         &address,
     )

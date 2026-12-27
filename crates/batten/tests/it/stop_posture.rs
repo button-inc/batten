@@ -1926,7 +1926,7 @@ fn claimed_path(dir: &Path, family: &str) -> PathBuf {
     let git_dir = dir.join(".git");
     let claim = batten::claim::claimed_token(
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &git_dir.join("batten-receipts"),
         "main",
     )
@@ -2383,7 +2383,7 @@ fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
     fs::write(receipts.join("claim.work"), "CLOUD-3003\n").expect("write claim");
     let claim = batten::claim::claimed_token(
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &receipts,
         "work",
     )

@@ -85,7 +85,7 @@ pub fn is_family(family: &str) -> bool {
 /// is missing, an undeclared `[[pattern]]` row, or any input the family cannot
 /// look at — the refusals are each family's own, named below.
 pub fn reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     family: &str,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
@@ -596,7 +596,7 @@ fn without_code_spans(text: &str) -> String {
 /// **Empty where there is no branch**, which is `claim keys`' own fail-open: an
 /// unresolvable claim subtracts nothing, so every owner a paragraph names stands.
 fn claimed(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     body: &str,
@@ -624,7 +624,7 @@ fn claimed(
 /// Inputs: `shape`, the `[[pattern]]` row naming the deferral phrases, and
 /// `base`, the trunk the authored log is read against.
 fn deferral(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
     root: &Path,
@@ -697,7 +697,7 @@ fn marker_lines<'a>(hold: &Regex, body: &'a str) -> Vec<&'a str> {
 /// subtraction is not circular. Inputs: `hold`, the `[[pattern]]` row naming the
 /// line-anchored marker, and `base`. An empty body is could-not-look.
 fn closing_key(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     inputs: &BTreeMap<String, String>,
     patterns: &[NamedPattern],
     root: &Path,

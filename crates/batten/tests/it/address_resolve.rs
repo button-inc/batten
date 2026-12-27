@@ -32,7 +32,7 @@ fn identical_bytes_resolve_and_come_back_byte_for_byte() {
     // carries a NUL and a high byte that no lossy UTF-8 conversion survives.
     let (dir, address) = stored("resolve-ok", BYTES);
     let (outcome, provenance) =
-        resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+        resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
 
     assert_eq!(outcome, Resolution::Resolved(BYTES.to_vec()));
     assert_eq!(provenance, Provenance::Store);
@@ -46,7 +46,7 @@ fn a_tampered_blob_is_a_mismatch_and_never_resolved() {
     let (dir, address) = stored("resolve-tampered", BYTES);
     std::fs::write(dir.join(address.render()), b"not what was addressed").expect("tamper");
 
-    let (outcome, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (outcome, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
     assert_eq!(outcome, Resolution::Mismatch);
 }
 
@@ -57,7 +57,7 @@ fn a_truncated_blob_is_a_mismatch_rather_than_a_short_read() {
     let (dir, address) = stored("resolve-partial", BYTES);
     std::fs::write(dir.join(address.render()), &BYTES[..BYTES.len() / 2]).expect("truncate");
 
-    let (outcome, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (outcome, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
     assert_eq!(outcome, Resolution::Mismatch);
 }
 
@@ -67,7 +67,7 @@ fn a_truncated_blob_is_a_mismatch_rather_than_a_short_read() {
 #[test]
 fn an_address_resolves_through_the_runs_filesystem() -> std::io::Result<()> {
     use batten::fsio::files::Files as _;
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let dir = Path::new("/address-store");
     files.create_dir_all(dir)?;
     let address = ContentAddress::of(DOMAIN, BYTES);
@@ -88,7 +88,7 @@ fn an_absent_address_is_missing() {
     let dir = Fixture::new("resolve-missing").git().build();
     let address = ContentAddress::of(DOMAIN, BYTES);
 
-    let (outcome, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (outcome, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
     assert_eq!(outcome, Resolution::Missing);
 }
 
@@ -100,7 +100,7 @@ fn an_entry_that_is_not_a_blob_is_corrupt_rather_than_missing() {
     let address = ContentAddress::of(DOMAIN, BYTES);
     std::fs::create_dir(dir.join(address.render())).expect("a directory at the address");
 
-    let (outcome, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (outcome, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
     assert_eq!(outcome, Resolution::Corrupt);
 }
 
@@ -116,7 +116,7 @@ fn an_unreadable_store_directory_is_missing_rather_than_a_verdict_about_content(
     let address = ContentAddress::of(DOMAIN, BYTES);
 
     let (outcome, _) = resolve_address(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         missing_dir,
         DOMAIN,
         &address,
@@ -138,7 +138,7 @@ fn the_wrong_domain_does_not_resolve_the_right_bytes() {
     let (dir, address) = stored("resolve-domain", BYTES);
 
     let (outcome, _) = resolve_address(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         AddressDomain::Payload,
         &address,
@@ -157,7 +157,7 @@ fn an_inline_fallback_answers_where_the_store_cannot_and_says_so() {
     let address = ContentAddress::of(DOMAIN, BYTES);
 
     let (outcome, provenance) = resolve_address(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         DOMAIN,
         &address,
@@ -180,7 +180,7 @@ fn an_inline_copy_is_verified_by_the_same_rehash() {
     let address = ContentAddress::of(DOMAIN, BYTES);
 
     let (outcome, provenance) = resolve_address(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         DOMAIN,
         &address,
@@ -196,7 +196,7 @@ fn the_store_is_preferred_and_the_fallback_is_not_consulted_when_it_answers() {
     let (dir, address) = stored("resolve-prefer-store", BYTES);
 
     let (outcome, provenance) = resolve_address(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         DOMAIN,
         &address,
@@ -215,7 +215,7 @@ fn a_mismatched_store_can_still_be_rescued_by_a_verified_inline_copy() {
     std::fs::write(dir.join(address.render()), b"corrupted on disk").expect("tamper");
 
     let (outcome, provenance) = resolve_address(
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &dir,
         DOMAIN,
         &address,
@@ -248,7 +248,7 @@ fn a_reserialised_json_document_does_not_resolve_to_the_original_address() {
     );
 
     std::fs::write(dir.join(address.render()), &reserialised).expect("write the round trip");
-    let (outcome, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (outcome, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
     assert_eq!(
         outcome,
         Resolution::Mismatch,
@@ -267,7 +267,7 @@ fn a_lossy_utf8_conversion_does_not_resolve_to_the_original_address() {
     assert_ne!(lossy.as_bytes(), raw, "the fixture is genuinely lossy");
 
     std::fs::write(dir.join(address.render()), lossy.as_bytes()).expect("write the lossy form");
-    let (outcome, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (outcome, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
     assert_eq!(outcome, Resolution::Mismatch);
 }
 
@@ -276,7 +276,7 @@ fn every_outcome_renders_a_token_and_never_a_byte() {
     // Pointer-only diagnostics (§5). The token set is closed and none of it is
     // content, so a diagnostic cannot leak a payload by naming its outcome.
     let (dir, address) = stored("resolve-tokens", BYTES);
-    let (resolved, _) = resolve_address(&batten::fsio::files::Disk, &dir, DOMAIN, &address, None);
+    let (resolved, _) = resolve_address(&batten::fsio::disk::Disk, &dir, DOMAIN, &address, None);
 
     assert_eq!(resolved.as_str(), "resolved");
     assert_eq!(Resolution::Missing.as_str(), "missing");

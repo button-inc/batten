@@ -48,7 +48,7 @@
 use std::path::Path;
 
 fn main() -> std::process::ExitCode {
-    let cache = batten::loader::config::ParseCache::process();
+    let cache = batten::run_cache::ParseCache::process();
     // `.` rather than a resolved toplevel: the task layer runs a task from the
     // repository root, and `acquire` canonicalises before it resolves anything
     // against it. A second repository-root resolver is the defect CLOUD-824

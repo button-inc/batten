@@ -280,7 +280,7 @@ steps = [
 
 [[fixtures]]
 before = """
-fn run_on_stop(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_on_stop(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root).ok()
 }
@@ -289,7 +289,7 @@ fn elsewhere(root: &Path) {
 }
 """
 after = """
-fn run_on_stop(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run_on_stop(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "git::head_commit(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::head_commit(&cache.env(), root).ok()
 }

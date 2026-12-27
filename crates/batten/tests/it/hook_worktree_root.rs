@@ -343,6 +343,23 @@ fn a_session_that_never_stood_in_a_repository_stays_fail_open() {
 }
 
 #[test]
+fn each_call_is_judged_by_its_own_repository_whatever_was_judged_before_it() {
+    // Fails by: the first call's root kept for the process, so a call in a
+    // second repository is judged by the first one's rules (CLOUD-2904 AU30).
+    let ruled = Fixture::new("hook-root-ruled")
+        .file("batten.toml", ONE_DENY)
+        .git()
+        .build();
+    let plain = Fixture::new("hook-root-plain")
+        .file("batten.toml", "version = 1\n")
+        .git()
+        .build();
+    assert!(denied(&hook_from(&ruled)));
+    assert!(!denied(&hook_from(&plain)));
+    assert!(denied(&hook_from(&ruled)));
+}
+
+#[test]
 fn a_recorded_root_that_lost_its_authority_is_not_used() {
     // A deleted or moved checkout is never answered for by its ghost.
     let (main, _linked) = repo_with_bare_worktree("hook-root-ghost");
@@ -359,7 +376,7 @@ fn a_recorded_root_that_lost_its_authority_is_not_used() {
 #[test]
 fn a_repository_holding_no_authority_never_homes_the_session() {
     // The home is written by the first call whose START directory places an
-    // authority (`seed_hook_authority`), and a repository with no `batten.toml`
+    // authority (`place_call`), and a repository with no `batten.toml`
     // places its root without one. Were that root recorded, the session would
     // be judged by whatever config the repository gains later (CLOUD-2789).
     let parent = common::scratch_outside_tree("hook-root", "authorityless-start");

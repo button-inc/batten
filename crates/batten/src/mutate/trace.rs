@@ -991,7 +991,7 @@ mod tests {
     // `strace` or a run already under a tracer still asserts it (CLOUD-2789).
     #[test]
     fn a_linux_host_untraced_with_strace_on_path_has_a_tracer() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let on_path = batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
             .and_then(|path| {
@@ -1013,7 +1013,7 @@ mod tests {
     /// lane that runs these cases untraced with `strace` present, so each takes
     /// the arm that expects a tracer there; a host that cannot is a
     /// misprovisioned lane, never a pass on the `None` arm (CLOUD-2789).
-    fn traceable_where_required(cache: &crate::config::ParseCache, traceable: bool) {
+    fn traceable_where_required(cache: &crate::run_cache::ParseCache, traceable: bool) {
         assert!(
             traceable || cache.env().var("BATTEN_TEST_TRACED_REQUIRED").is_none(),
             "this lane must trace: Linux, `strace` on PATH, no tracer attached"
@@ -1113,7 +1113,7 @@ mod tests {
     /// every file (CLOUD-2789). Off Linux, or already traced, it is `None`.
     #[test]
     fn an_untraced_process_is_offered_the_strace_on_its_path() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let refused = super::traced_already();
         let on_path = batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
@@ -1164,7 +1164,7 @@ mod tests {
     // reach case is put under `strace`: no spawn of the case's own.
     #[test]
     fn a_process_a_tracer_holds_reads_as_traced() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let strace = batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
             .and_then(|path| {

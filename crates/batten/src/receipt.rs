@@ -511,7 +511,7 @@ struct RepoFacts {
     repo_root: String,
 }
 
-fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFacts> {
+fn repo_facts(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<RepoFacts> {
     let git_dir = crate::git::store_git_dir(&cache.env(), root)
         .map_err(|_| {
             UsageError::raise("not a git repository, so there is no HEAD to key a receipt to")
@@ -561,7 +561,7 @@ fn repo_facts(cache: &crate::config::ParseCache, root: &Path) -> Result<RepoFact
 
 /// The canonical receipt path for a check: `<state>/receipts/<fingerprint>.json`.
 fn receipt_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo_root: &str,
     check: &str,
 ) -> Result<std::path::PathBuf> {
@@ -609,7 +609,7 @@ fn load_slot(
 /// the speculation's base when a lap published one (`BATTEN_SPEC_BASE`), else
 /// the tracking ref. A published base that will not resolve is not a base, so
 /// the tracking ref answers.
-fn judged_base(cache: &crate::config::ParseCache, root: &Path, facts: &RepoFacts) -> String {
+fn judged_base(cache: &crate::run_cache::ParseCache, root: &Path, facts: &RepoFacts) -> String {
     cache
         .env()
         .var(crate::speculation::PUBLISHED_AS)
@@ -634,7 +634,7 @@ pub const PUBLISHED_DIR: &str = "published";
 
 /// Where a published receipt for `check` is materialised.
 fn published_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo_root: &str,
     check: &str,
 ) -> Result<std::path::PathBuf> {
@@ -649,7 +649,7 @@ fn published_path(
 }
 
 /// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
-fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
+fn head_bound(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<Bound> {
     let policy = git::show(&cache.env(), root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
@@ -673,7 +673,7 @@ fn head_bound(cache: &crate::config::ParseCache, root: &Path) -> Result<Bound> {
 /// The mediated path reads this half only: it computes no config epoch, so the
 /// published fallback below stays off the hot path.
 fn local_head_validity(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     facts: &RepoFacts,
@@ -712,7 +712,7 @@ fn local_head_validity(
 /// receipt THIS checkout minted, and a published one must not paper over a
 /// stale or refuted local reading.
 fn head_validity(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     facts: &RepoFacts,
     check: &str,
 ) -> Result<Validity> {
@@ -859,7 +859,7 @@ impl SourcedStore {
 /// An empty `checks` answers an empty store having done no git work at all,
 /// which is the narrowing every other fact on this path applies.
 pub(crate) fn sourced_store(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
@@ -871,7 +871,7 @@ pub(crate) fn sourced_store(
 /// branch or a detached HEAD rather than whichever the suite's own checkout
 /// happens to be (CLOUD-2475).
 fn sourced_store_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
@@ -938,7 +938,7 @@ fn sourced_store_in(
 /// check — this envelope carries no subject to project — so the third arm is
 /// unreachable through a loaded config and is written out rather than wildcarded.
 fn sourced_subject(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &Path,
     key: ReceiptKey,
     named: Option<&str>,
@@ -977,7 +977,7 @@ fn sourced_subject(
 /// record* and allows — a hook that cannot write a fact must not become the
 /// reason work stops.
 pub fn record_sourced(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     name: &str,
@@ -991,7 +991,7 @@ pub fn record_sourced(
 /// [`record_sourced`] filed in the checkout at `here`, so a case writes into its
 /// own fixture repository and never into the suite's checkout (CLOUD-2904).
 fn record_sourced_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     here: &Path,
     name: &str,
@@ -1050,7 +1050,11 @@ fn record_sourced_in(
 /// fixture that happens to run at the root. Every other arm here already reads
 /// [`RepoFacts`]; this one now does too, so a single reading of "where is the
 /// repository" serves them all.
-fn delta_subject(cache: &crate::config::ParseCache, repo_root: &str, base: &str) -> Option<String> {
+fn delta_subject(
+    cache: &crate::run_cache::ParseCache,
+    repo_root: &str,
+    base: &str,
+) -> Option<String> {
     git::branch_patch_id(&cache.env(), Path::new(repo_root), base)
         .ok()
         .flatten()
@@ -1067,7 +1071,7 @@ fn delta_subject(cache: &crate::config::ParseCache, repo_root: &str, base: &str)
 /// would resolve itself (CLOUD-1547): the caller has it, and re-deriving it here
 /// would be a second reading of the one identity the mint filed under.
 fn receipt_file(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     facts: &RepoFacts,
     check: &str,
     key: ReceiptKey,
@@ -1116,7 +1120,7 @@ fn older_than(
 /// precedent, so the decision this feeds stays a pure function of facts somebody
 /// else resolved.
 pub(crate) fn verdicts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     checks: &BTreeMap<String, ReceiptKey>,
     subject: Option<&str>,
     key_bases: &BTreeMap<String, String>,
@@ -1300,7 +1304,7 @@ pub(crate) fn verdicts(
 /// the branch-keyed question in shell as a presence test — strictly weaker than
 /// this, and green on the exact restart CLOUD-516 was filed for.
 fn branch_facts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     main: &str,
 ) -> Option<(String, usize)> {
@@ -1322,7 +1326,11 @@ fn branch_facts(
 /// legal precisely because selecting which commits to count is a different act
 /// from concluding one commit contains another. This counts; it concludes
 /// nothing about whether the branch landed.
-fn own_commit_count(cache: &crate::config::ParseCache, root: &Path, main: &str) -> Option<usize> {
+fn own_commit_count(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    main: &str,
+) -> Option<usize> {
     git::commit_count(&cache.env(), root, &format!("{main}..HEAD")).ok()
 }
 
@@ -1449,7 +1457,10 @@ fn named_validity(
 /// miss, from the common git dir, where the checkout holding the branch minted
 /// it (CLOUD-3013).
 fn branch_validity(
-    (cache, files): (&crate::config::ParseCache, &dyn crate::fsio::files::Files),
+    (cache, files): (
+        &crate::run_cache::ParseCache,
+        &dyn crate::fsio::files::Files,
+    ),
     root: &Path,
     git_dir: &str,
     check: &str,
@@ -1486,7 +1497,7 @@ fn branch_validity(
 /// from drawing that conclusion. This counts; it concludes nothing about
 /// landing.
 fn moved_forward(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     head: &str,
@@ -1688,7 +1699,7 @@ fn judgeable_in(dir: &Path, path: &str) -> bool {
 /// statement — is `false`, which runs the gate. That is the only safe direction
 /// for a reader whose `true` SKIPS work.
 #[must_use]
-pub fn head_receipt_valid(cache: &crate::config::ParseCache, check: &str) -> bool {
+pub fn head_receipt_valid(cache: &crate::run_cache::ParseCache, check: &str) -> bool {
     if validate_check_name(check).is_err() {
         return false;
     }
@@ -1890,7 +1901,7 @@ fn tree_is_head(
 /// A transcript this verb cannot read is NOT among them (CLOUD-819): see
 /// [`record_agent_context`].
 pub fn run_record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     check: &str,
     mode: Mode,
@@ -2030,7 +2041,7 @@ pub fn run_record(
 /// transcript as a clean one is the false green this whole module exists to
 /// avoid. The narrowing is to this verb, whose subject is a receipt.
 fn record_agent_context(
-    (cache, root): (&crate::config::ParseCache, &Path),
+    (cache, root): (&crate::run_cache::ParseCache, &Path),
     check: &str,
     facts: &RepoFacts,
     subject: &[Subject],
@@ -2040,7 +2051,7 @@ fn record_agent_context(
 ) -> Result<()> {
     // THE AUTHORITY FOR `root`, never `./batten.toml`: a record at another root
     // read the config of whichever checkout the process stood in.
-    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let authority = batten_core::roots::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let config = crate::config::load(cache, &authority.join(crate::config_model::CONFIG_FILE))?;
     let declared = config
         .transcript()
@@ -2143,7 +2154,7 @@ fn record_agent_context(
 /// The agent-context statement's path: the receipt's own, with a second
 /// extension, so the pair sits together and neither can overwrite the other.
 fn agent_path(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     repo_root: &str,
     check: &str,
 ) -> Result<std::path::PathBuf> {
@@ -2207,7 +2218,7 @@ struct StatusReport<'a> {
 /// verdict, for [`branch_facts`]'s reason: a rebase detaches, and answering
 /// "not valid" there would make every rebase look like an unclaimed branch.
 pub fn run_status(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     check: &str,
     key: ReceiptKey,
     base: Option<&str>,
@@ -2342,7 +2353,7 @@ pub fn run_status(
 /// one check: the verb's document is ONE verdict, and several documents on one
 /// stream are not one document.
 pub fn run_status_any(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     checks: &[String],
     key: ReceiptKey,
     base: Option<&str>,
@@ -2426,7 +2437,7 @@ pub(crate) const VERIFIED_BY: [&str; 2] = ["verify", "linear-check"];
 /// # Errors
 ///
 /// Propagates [`crate::config::load_site`] where the file is there and unreadable.
-fn verified_by(cache: &crate::config::ParseCache, root: &Path) -> Result<Vec<String>> {
+fn verified_by(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<Vec<String>> {
     let site = crate::config::authority_site(root, None);
     let declared = if cache
         .files()
@@ -2480,7 +2491,7 @@ fn verified_by(cache: &crate::config::ParseCache, root: &Path) -> Result<Vec<Str
 /// As [`run_status`]: a checkout that cannot be judged is a [`UsageError`], and
 /// an unwritable stream is an internal error.
 pub fn run_verified(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -2641,7 +2652,7 @@ mod tests {
     #[test]
     fn a_field_bound_refutes_only_a_field_that_says_something_else() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = std::path::PathBuf::from("/field-bound");
         files
             .create_dir_all(&dir)
@@ -2746,7 +2757,7 @@ mod tests {
     #[test]
     fn a_receipt_path_is_the_check_s_fingerprint_under_the_receipt_store() {
         let path = receipt_path(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "/home/user/repo",
             "verify",
         )
@@ -2791,7 +2802,7 @@ mod tests {
     #[test]
     fn a_store_finds_each_check_s_record_under_its_subject() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = std::path::PathBuf::from("/repo/.git");
         let store = SourcedStore {
             git_dir: git_dir.clone(),
@@ -2834,7 +2845,7 @@ mod tests {
             git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
         assert_eq!(
             sourced_subject(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 ReceiptKey::Head,
                 None
@@ -2843,7 +2854,7 @@ mod tests {
         );
         assert_eq!(
             sourced_subject(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 ReceiptKey::Named,
                 Some("CLOUD-1")
@@ -2853,7 +2864,7 @@ mod tests {
         );
         assert_eq!(
             sourced_subject(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 ReceiptKey::Named,
                 Some("a/b")
@@ -2862,7 +2873,7 @@ mod tests {
         );
         assert_eq!(
             sourced_subject(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 ReceiptKey::Delta,
                 None
@@ -2871,10 +2882,11 @@ mod tests {
         );
 
         let (open, closed) = (String::from("open"), String::from("closed"));
-        let empty = sourced_store_in(&crate::config::ParseCache::off(), &root, &[], None).unwrap();
+        let empty =
+            sourced_store_in(&crate::run_cache::ParseCache::off(), &root, &[], None).unwrap();
         assert!(empty.subjects.is_empty());
         let by_head = sourced_store_in(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &[(&open, &ReceiptKey::Head)],
             None,
@@ -2882,7 +2894,7 @@ mod tests {
         .unwrap();
         assert_eq!(by_head.subjects.get("open"), Some(&head));
         let by_name = sourced_store_in(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &[(&closed, &ReceiptKey::Named)],
             Some("CLOUD-1"),
@@ -2894,7 +2906,7 @@ mod tests {
         );
         assert!(
             sourced_store_in(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &[(&closed, &ReceiptKey::Named)],
                 Some("../x")
@@ -2903,7 +2915,7 @@ mod tests {
         );
         assert!(
             sourced_store_in(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &[(&closed, &ReceiptKey::Delta)],
                 None
@@ -2923,14 +2935,14 @@ mod tests {
         let (open, closed) = (String::from("open"), String::from("closed"));
         let checks = [(&open, &ReceiptKey::Branch), (&closed, &ReceiptKey::Head)];
         let store =
-            sourced_store_in(&crate::config::ParseCache::off(), &dir, &checks, None).unwrap();
+            sourced_store_in(&crate::run_cache::ParseCache::off(), &dir, &checks, None).unwrap();
         let head =
             git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
         assert_eq!(store.subjects.get("open").map(String::as_str), Some("main"));
         assert_eq!(store.subjects.get("closed"), Some(&head));
         assert_eq!(store.subjects.len(), 2);
         let by_head = sourced_store_in(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &dir,
             &[(&closed, &ReceiptKey::Head)],
             None,
@@ -2938,10 +2950,12 @@ mod tests {
         .unwrap();
         assert_eq!(by_head.subjects.get("closed"), Some(&head));
         std::fs::write(dir.join(".git/HEAD"), format!("{head}\n")).unwrap();
-        assert!(sourced_store_in(&crate::config::ParseCache::off(), &dir, &checks, None).is_none());
+        assert!(
+            sourced_store_in(&crate::run_cache::ParseCache::off(), &dir, &checks, None).is_none()
+        );
         assert_eq!(
             sourced_store_in(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &dir,
                 &[(&closed, &ReceiptKey::Head)],
                 None
@@ -2966,7 +2980,7 @@ mod tests {
             batten_ambient::clock::Clock::host().unix_seconds()
         );
         let store = sourced_store_in(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &[(&name, &ReceiptKey::Named)],
             Some("CLOUD-1"),
@@ -2975,9 +2989,9 @@ mod tests {
         // THE RECORD IS WRITTEN AND READ THROUGH THE RUN'S FILESYSTEM: an
         // in-memory store the disk does not hold, so only the seam can carry
         // the write to the read.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         record_sourced_in(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &files,
             &root,
             &name,
@@ -2996,7 +3010,7 @@ mod tests {
         );
         assert!(
             record_sourced_in(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 &root,
                 &name,
@@ -3144,7 +3158,7 @@ mod tests {
     #[test]
     fn loading_rejects_junk_and_foreign_types() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = std::path::Path::new("/receipt-statements");
         files.create_dir_all(dir).unwrap();
         let junk = dir.join("junk.json");
@@ -3256,7 +3270,7 @@ mod tests {
     /// receipt already gets.
     #[test]
     fn a_receipt_predating_the_epoch_field_is_missing() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = files.scratch("receipt-pre-epoch").join("legacy.json");
 
         // The exact shape `run_record` wrote before this field landed.
@@ -3372,7 +3386,7 @@ mod tests {
 
     #[test]
     fn the_branch_receipt_filename_matches_the_minter() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The reader↔writer contract (CLOUD-444). The writer creates this file and
         // this module reads it; if the two spellings drift, the gate reports a
         // missing receipt for one that exists — a deny on a claim that was
@@ -3450,7 +3464,7 @@ mod tests {
         use crate::fsio::files::Files as _;
         // THE CLAIM IS HELD ONLY BY THE RUN'S FILESYSTEM: a fresh in-memory
         // store per case, so only the seam can hand the claim to the judge.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = std::path::Path::new("/receipt-branch").join(case);
         let receipts = dir.join("batten-receipts");
         files.create_dir_all(&receipts).expect("create the store");
@@ -3499,7 +3513,10 @@ mod tests {
         assert_ne!(own, common);
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &crate::fsio::files::Disk),
+                (
+                    &crate::run_cache::ParseCache::off(),
+                    &crate::fsio::disk::Disk
+                ),
                 &lap,
                 own.to_str().expect("utf-8"),
                 "claim",
@@ -3517,7 +3534,10 @@ mod tests {
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), body).expect("mint");
         branch_validity(
-            (&crate::config::ParseCache::off(), &crate::fsio::files::Disk),
+            (
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
+            ),
             &crate::fixture_root::fixture_root("receipt-branch-validity"),
             dir.to_str().expect("utf-8 scratch path"),
             "claim",
@@ -3635,13 +3655,13 @@ mod tests {
 
     #[test]
     fn an_absent_receipt_is_missing_not_void() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // The two verdicts carry different remedies — mint one, versus mint one
         // again — so collapsing them would cost the reader the distinction.
         let dir = tempdir("absent");
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 dir.to_str().expect("utf-8 scratch path"),
                 "claim",
@@ -3695,7 +3715,7 @@ mod tests {
 
     #[test]
     fn a_re_minted_receipt_clears_the_refusal_that_prescribed_re_minting() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // CLOUD-1057's Acceptance, at the verdict rather than at the parse: the loop
         // this closes was a merged branch (`own == 0`) told its receipt was stale,
         // running the step the refusal named, and being told the same thing again
@@ -3717,7 +3737,7 @@ mod tests {
             .expect("mint twice");
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3740,7 +3760,7 @@ mod tests {
             .expect("mint twice, both before the restart");
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "issue-search",
@@ -3768,7 +3788,7 @@ mod tests {
         // over the BYTES it actually produces instead of over the source that
         // produces them, which is strictly stronger: a rename of the key inside
         // `mint` would pass a grep for the old literal and fail here.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let receipts = files.scratch("base-contract").join("batten-receipts");
         let issues = [crate::claim::Issue {
             id: "CLOUD-1".to_owned(),
@@ -3830,7 +3850,7 @@ mod tests {
 
     #[test]
     fn a_branch_keyed_receipt_answers_for_its_own_branch_and_check_only() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         // WAS `a_branch_keyed_verdict_is_existence_and_nothing_else`, and the old
         // name was the defect stated as a contract: it wrote a receipt with no
         // base and asserted Valid, which is exactly the state CLOUD-516 measured
@@ -3840,7 +3860,7 @@ mod tests {
         let git_dir = dir.to_str().expect("utf-8 scratch path");
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3859,7 +3879,7 @@ mod tests {
             .expect("mint");
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3873,7 +3893,7 @@ mod tests {
         // keying exists for, and the one thing CLOUD-516 did not change.
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3886,7 +3906,7 @@ mod tests {
         // A receipt for another branch does not vouch for this one.
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3899,7 +3919,7 @@ mod tests {
         // Nor does another check's receipt on the same branch.
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "verify",
@@ -3917,7 +3937,7 @@ mod tests {
             .expect("create a directory");
         assert_eq!(
             branch_validity(
-                (&crate::config::ParseCache::off(), &files),
+                (&crate::run_cache::ParseCache::off(), &files),
                 &crate::fixture_root::fixture_root("receipt-branch-validity"),
                 git_dir,
                 "claim",
@@ -3974,8 +3994,8 @@ mod tests {
         use crate::fsio::files::Files as _;
         // THE CONFIG IS HELD ONLY BY THE RUN'S FILESYSTEM: a fresh in-memory
         // store the cache reads through, on no disk.
-        let files = std::sync::Arc::new(crate::fsio::files::Memory::new());
-        let cache = crate::config::ParseCache::off().with_files(files.clone());
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         let dir = std::path::PathBuf::from("/verified-by");
         files.create_dir_all(&dir).expect("the store's directory");
 
@@ -4001,7 +4021,7 @@ mod tests {
     #[test]
     fn a_receipt_is_older_than_its_bound_only_strictly_past_it() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let path = Path::new("/receipt");
         files.replace(path, b"x").unwrap();
         let written = files.modified(path).unwrap();
@@ -4029,7 +4049,7 @@ mod tests {
         let store = Path::new("/repo/.git/batten-receipts");
         assert_eq!(
             receipt_file(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Head,
@@ -4037,11 +4057,11 @@ mod tests {
                 None,
                 None
             ),
-            receipt_path(&crate::config::ParseCache::off(), "/repo", "fmt").ok()
+            receipt_path(&crate::run_cache::ParseCache::off(), "/repo", "fmt").ok()
         );
         assert_eq!(
             receipt_file(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Branch,
@@ -4053,7 +4073,7 @@ mod tests {
         );
         assert_eq!(
             receipt_file(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Named,
@@ -4065,7 +4085,7 @@ mod tests {
         );
         assert_eq!(
             receipt_file(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Delta,
@@ -4077,7 +4097,7 @@ mod tests {
         );
         assert_eq!(
             receipt_file(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &facts,
                 "fmt",
                 ReceiptKey::Named,
@@ -4127,8 +4147,8 @@ mod tests {
         let nested = root.join("a").join("b");
         std::fs::create_dir_all(&nested).expect("a nested directory");
         let env = batten_ambient::host::HostEnv::default().sealed();
-        let open = crate::config::ParseCache::off().with_host_env(env.clone());
-        let fenced = crate::config::ParseCache::off().with_host_env(env.set(
+        let open = crate::run_cache::ParseCache::off().with_host_env(env.clone());
+        let fenced = crate::run_cache::ParseCache::off().with_host_env(env.set(
             "GIT_CEILING_DIRECTORIES",
             root.join("a").display().to_string(),
         ));
@@ -4150,15 +4170,15 @@ mod tests {
         let root = crate::fixture_root::fixture_root("a_range_from_head_to_itself_counts_nothing");
         crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
         assert_eq!(
-            own_commit_count(&crate::config::ParseCache::off(), &root, "HEAD"),
+            own_commit_count(&crate::run_cache::ParseCache::off(), &root, "HEAD"),
             Some(0)
         );
         assert_eq!(
-            moved_forward(&crate::config::ParseCache::off(), &root, "HEAD", "HEAD"),
+            moved_forward(&crate::run_cache::ParseCache::off(), &root, "HEAD", "HEAD"),
             Some(0)
         );
         assert_eq!(
-            branch_facts(&crate::config::ParseCache::off(), &root, "HEAD"),
+            branch_facts(&crate::run_cache::ParseCache::off(), &root, "HEAD"),
             git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &root)
                 .unwrap()
                 .map(|branch| (branch, 0))
@@ -4168,11 +4188,11 @@ mod tests {
     #[test]
     fn a_check_with_no_receipt_is_never_a_valid_head() {
         assert!(!head_receipt_valid(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "batten-unit-never-minted"
         ));
         assert!(!head_receipt_valid(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "not a check name"
         ));
     }
@@ -4196,13 +4216,13 @@ mod tests {
         let base = head();
         let text = root.to_str().unwrap();
         assert_eq!(
-            delta_subject(&crate::config::ParseCache::off(), text, &base),
+            delta_subject(&crate::run_cache::ParseCache::off(), text, &base),
             None,
             "nothing changed"
         );
         std::fs::write(root.join("a.txt"), "a\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "change").unwrap();
-        let identity = delta_subject(&crate::config::ParseCache::off(), text, &base)
+        let identity = delta_subject(&crate::run_cache::ParseCache::off(), text, &base)
             .expect("a change has an identity");
         assert_eq!(
             Some(identity),

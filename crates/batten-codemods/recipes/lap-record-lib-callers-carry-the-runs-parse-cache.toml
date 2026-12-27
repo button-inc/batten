@@ -20,5 +20,5 @@ steps = [
     "run_on_stop",
     "run_record_decide",
     "settle_the_bet",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]

@@ -7,5 +7,5 @@ steps = [
     "batten::loader::resolve::resolve",
     "batten::loader::resolve::resolve_with_env",
     "resolve::resolve_with_env",
-  ], param = "cache: &batten::loader::config::ParseCache", arg = "&batten::loader::config::ParseCache::off()", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &batten::run_cache::ParseCache", arg = "&batten::run_cache::ParseCache::off()", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]

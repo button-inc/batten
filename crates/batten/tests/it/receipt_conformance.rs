@@ -967,7 +967,7 @@ pub(crate) fn wired_in_process_on(
         ..batten::lap_env::LapEnv::default()
     };
     // THE LAP AND ITS ENVIRONMENT ARE THE RUN'S (AU30), carried by its cache.
-    let cache = batten::loader::config::ParseCache::process()
+    let cache = batten::run_cache::ParseCache::process()
         .for_one_run()
         .with_host_env(hosted.clone())
         .with_lap_env(lap);
@@ -1376,7 +1376,7 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = batten::land_verify_in(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &batten::rest::Fixture::live(),
         &batten::mutate::schema::RunSuite::real(),
         dir,

@@ -10,7 +10,7 @@ steps = [
     "Pin::read",
     "Pin::path",
     "Self::path",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -23,7 +23,7 @@ pub fn record_pin(files: &dyn Files, dir: &Path, loaded: &Loaded) {
 }
 """
 after = """
-pub fn record_pin(cache: &crate::config::ParseCache, files: &dyn Files, dir: &Path, loaded: &Loaded) {
+pub fn record_pin(cache: &crate::run_cache::ParseCache, files: &dyn Files, dir: &Path, loaded: &Loaded) {
     let note = "Pin::path(files, dir)";
     let Some(path) = Pin::path(cache, files, dir) else {
         return;

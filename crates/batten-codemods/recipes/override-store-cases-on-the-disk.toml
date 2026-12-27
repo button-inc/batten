@@ -12,7 +12,7 @@ steps = [
     "admission::holds_any",
     "admission::admitted",
     "admission::admitted_path",
-  ], param = "files: &dyn batten::fsio::files::Files", arg = "files", test_arg = "&batten::fsio::files::Disk" },
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "files", test_arg = "&batten::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "admission::load",
     "admission::issued_at",
@@ -24,7 +24,7 @@ steps = [
     "admission::admitted_path",
   ], from = [
     "files",
-  ], to = "&batten::fsio::files::Disk" },
+  ], to = "&batten::fsio::disk::Disk" },
 ]
 fixtures = [
   { before = """
@@ -35,7 +35,7 @@ fn spend(root: &Path, admission: &str) -> Result<()> {
 """, after = """
 fn spend(root: &Path, admission: &str) -> Result<()> {
     let s = "admission::consume(root)";
-    admission::consume(&batten::fsio::files::Disk, root, admission, expected)
+    admission::consume(&batten::fsio::disk::Disk, root, admission, expected)
 }
 """ },
 ]

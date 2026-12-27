@@ -221,7 +221,7 @@ pub const SIGNALLED: i32 = -1;
 /// `command`-kind precedent: a program a config names and `PATH` does not have is
 /// a config error about the invocation, never a policy verdict about the repo.
 pub fn invoke(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     rule: &str,
     argv: &[String],
     payload: &[u8],
@@ -1027,7 +1027,7 @@ mod tests {
     fn a_program_that_is_not_on_path_is_a_usage_error_naming_it() {
         let judge = runner("batten-judge-stub-that-does-not-exist", None);
         let argv = argv("r", Some(&judge)).unwrap();
-        let err = invoke(&crate::config::ParseCache::off(), "r", &argv, b"{}")
+        let err = invoke(&crate::run_cache::ParseCache::off(), "r", &argv, b"{}")
             .expect_err("an absent program refuses");
         assert!(
             err.to_string()
@@ -1047,7 +1047,7 @@ mod tests {
             "read -r line; case \"$line\" in *PAYLOAD-SENTINEL*) exit 2;; *) exit 9;; esac";
         let argv = vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()];
         assert_eq!(
-            invoke(&crate::config::ParseCache::off(), "r", &argv, payload).unwrap(),
+            invoke(&crate::run_cache::ParseCache::off(), "r", &argv, payload).unwrap(),
             Verdict::Raised,
             "the judge saw the payload on stdin, and its 2 is the verdict"
         );
@@ -1060,7 +1060,7 @@ mod tests {
         ] {
             let argv = vec!["sh".to_owned(), "-c".to_owned(), format!("exit {code}")];
             assert_eq!(
-                invoke(&crate::config::ParseCache::off(), "r", &argv, payload).unwrap(),
+                invoke(&crate::run_cache::ParseCache::off(), "r", &argv, payload).unwrap(),
                 want
             );
         }

@@ -12,7 +12,7 @@ steps = [
     "super::lap_engine_at_start",
     "has_land_remote",
     "in_a_lap",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "redirect-calls", from = [
     "host::var",
   ], to = "cache.env().var", within = [
@@ -40,7 +40,7 @@ fn run_land_lock(cache: &config::ParseCache, root: &Path) -> Option<String> {
 }
 """
 after = """
-fn land_remote(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn land_remote(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     let note = "host::var(\\"LAND_LOCK_REMOTE\\")";
     cache.env().var("LAND_LOCK_REMOTE")
 }

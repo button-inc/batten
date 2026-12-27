@@ -68,7 +68,7 @@ use crate::facts::{CaptureQuery, Format};
 /// Returns the response's text, so the caller parses it through the crate's one
 /// [`crate::rules::parse_node`] call site rather than through a second mapping.
 fn find_by_key_at(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     key: &str,
@@ -126,7 +126,7 @@ const RESPONSES: &str = "response";
 /// unreadable one stay apart for a reason a caller cannot accidentally cause.
 #[must_use]
 pub fn reduce(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     declared: &[CaptureQuery],
@@ -303,16 +303,16 @@ mod tests {
             "an unresolved spelling must name the store its resolved one does"
         );
         let stored = crate::capture::store(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
+            &crate::run_cache::ParseCache::off(),
+            &crate::fsio::disk::Disk,
             &root,
             Stream::Response,
             br#"{"id": "CLOUD-1", "state": "todo"}"#,
         )
         .unwrap();
         crate::capture::record_call(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
+            &crate::run_cache::ParseCache::off(),
+            &crate::fsio::disk::Disk,
             &root,
             &CallRow {
                 order: 0,
@@ -333,8 +333,8 @@ mod tests {
         // record in handle order, so containment is what selects it.
         let first_is_a_decoy = || {
             crate::capture::list(
-                &crate::config::ParseCache::off(),
-                &crate::fsio::files::Disk,
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
                 &root,
             )
             .unwrap()
@@ -347,8 +347,8 @@ mod tests {
                 break;
             }
             crate::capture::store(
-                &crate::config::ParseCache::off(),
-                &crate::fsio::files::Disk,
+                &crate::run_cache::ParseCache::off(),
+                &crate::fsio::disk::Disk,
                 &root,
                 Stream::Response,
                 format!(r#"{{"pad": {pad}, "state": "wrong"}}"#).as_bytes(),
@@ -367,8 +367,8 @@ mod tests {
             reduce: Reduction::Token,
         };
         let found = super::reduce(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
+            &crate::run_cache::ParseCache::off(),
+            &crate::fsio::disk::Disk,
             &given,
             &[
                 row("by-path", "CLOUD-1", Some("id")),

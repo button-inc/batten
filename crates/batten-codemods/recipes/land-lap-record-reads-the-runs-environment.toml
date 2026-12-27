@@ -116,7 +116,7 @@ fn red_head_path(root: &Path, branch: &str) -> Option<PathBuf> {
     let git_dir = crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()?;
     Some(git_dir.join(branch))
 }
-fn red_head_owed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn red_head_owed(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     red_head_path(root, "main").is_some()
 }
 fn push_head(fixture: &crate::rest::Fixture, root: &Path) -> Option<String> {
@@ -132,7 +132,7 @@ fn red_head_path(env: &batten_ambient::host::HostEnv, root: &Path, branch: &str)
     let git_dir = crate::git::store_git_dir(env, root).ok()?;
     Some(git_dir.join(branch))
 }
-fn red_head_owed(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn red_head_owed(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     red_head_path(&cache.env(), root, "main").is_some()
 }
 fn push_head(fixture: &crate::rest::Fixture, root: &Path) -> Option<String> {

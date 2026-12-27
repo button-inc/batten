@@ -45,7 +45,7 @@ pub const UNSTABLE: &str = "reach unstable";
 
 /// Whether [`TWICE`] asks for the whole suite to be recorded twice.
 #[must_use]
-pub fn twice(cache: &crate::config::ParseCache) -> bool {
+pub fn twice(cache: &crate::run_cache::ParseCache) -> bool {
     asks_twice(super::overlay_var(cache, TWICE).as_deref())
 }
 

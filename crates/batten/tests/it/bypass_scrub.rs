@@ -58,7 +58,7 @@ fn a_rule_declaring_bypass_env_is_refused_at_load() {
     // and records it as unresolvable by id, so a row a variable could have
     // switched off never reaches the policy.
     let config = batten::loader::config::load(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root.join("batten.toml"),
     )
     .expect("the file itself still reads");

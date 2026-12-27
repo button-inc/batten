@@ -263,7 +263,7 @@ impl SessionRecord {
 /// future-schema record is not partially trusted. Absent routes to "this session
 /// is its own root, with no cursor", which re-syncs — the safe direction, since a
 /// half-read cursor would skip findings.
-fn read_record(cache: &crate::config::ParseCache, path: &Path) -> Option<SessionRecord> {
+fn read_record(cache: &crate::run_cache::ParseCache, path: &Path) -> Option<SessionRecord> {
     let text = cache.files().source_text(path).ok()?;
     let record: SessionRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == SESSION_SCHEMA).then_some(record)
@@ -271,7 +271,7 @@ fn read_record(cache: &crate::config::ParseCache, path: &Path) -> Option<Session
 
 /// Write one record atomically, so a concurrent worktree never reads a torn file.
 fn write_record(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     record: &SessionRecord,
 ) -> Result<()> {
@@ -305,7 +305,7 @@ fn write_record(
 /// Infallible today; the signature matches the rest of the store's readers so a
 /// caller handles them the same way.
 pub fn load(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     session: &str,
 ) -> Result<Option<SessionRecord>> {
@@ -341,7 +341,7 @@ pub enum Observed {
 ///
 /// Returns an error when the record cannot be written or published.
 pub fn observe(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     declared: &Declared,
 ) -> Result<Observed> {
@@ -412,7 +412,7 @@ impl Root {
 /// # Errors
 ///
 /// Infallible today; the signature matches the rest of the store's readers.
-pub fn root(cache: &crate::config::ParseCache, store_dir: &Path, session: &str) -> Result<Root> {
+pub fn root(cache: &crate::run_cache::ParseCache, store_dir: &Path, session: &str) -> Result<Root> {
     let mut key = session.to_owned();
     for depth in 0..MAX_LINEAGE {
         let Some(record) = read_record(cache, &record_path(store_dir, &key)) else {
@@ -457,7 +457,7 @@ pub fn root(cache: &crate::config::ParseCache, store_dir: &Path, session: &str) 
 ///
 /// Propagates [`root`]'s.
 pub fn sequence_session(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     session: &str,
 ) -> Result<String> {
@@ -474,7 +474,7 @@ pub fn sequence_session(
 ///
 /// Infallible today; the signature matches the rest of the store's readers.
 pub fn load_cursor(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     root: &Root,
     holder: &str,
@@ -495,7 +495,7 @@ pub fn load_cursor(
 ///
 /// Returns an error when the record cannot be written or published.
 pub fn save_cursor(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     root: &Root,
     holder: &str,
@@ -517,7 +517,7 @@ pub fn save_cursor(
 ///
 /// Infallible today; the signature matches the rest of the store's readers.
 pub fn load_watermark(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     root: &Root,
 ) -> Result<Option<Watermark>> {
@@ -535,7 +535,7 @@ pub fn load_watermark(
 ///
 /// Returns an error when the record cannot be written or published.
 pub fn save_watermark(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     root: &Root,
     watermark: &Watermark,
@@ -554,7 +554,7 @@ pub fn save_watermark(
 ///
 /// Returns an error when the record cannot be written or published.
 pub fn forget_result(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     store_dir: &Path,
     root: &Root,
 ) -> Result<()> {
@@ -579,14 +579,14 @@ mod tests {
     }
 
     /// The case's parse cache, over a fresh in-memory filesystem (AU31).
-    fn held_cache() -> crate::config::ParseCache {
-        crate::config::ParseCache::off()
-            .with_files(std::sync::Arc::new(crate::fsio::files::Memory::new()))
+    fn held_cache() -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()))
     }
 
     /// `path` holding `bytes`, written through the case's filesystem.
     fn write_in(
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         path: impl AsRef<Path>,
         bytes: impl AsRef<[u8]>,
     ) -> std::io::Result<()> {
@@ -594,7 +594,7 @@ mod tests {
     }
 
     /// `path` and its parents made, through the case's filesystem.
-    fn dir_in(cache: &crate::config::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
+    fn dir_in(cache: &crate::run_cache::ParseCache, path: impl AsRef<Path>) -> std::io::Result<()> {
         cache.files().create_dir_all(path.as_ref())
     }
 
@@ -607,7 +607,7 @@ mod tests {
 
     /// Record a chain `keys[0]` <- `keys[1]` <- … , each forked from the one
     /// before it, as separate `observe` calls the way separate processes would.
-    fn chain(cache: &crate::config::ParseCache, dir: &Path, keys: &[&str]) {
+    fn chain(cache: &crate::run_cache::ParseCache, dir: &Path, keys: &[&str]) {
         for pair in keys.windows(2) {
             observe(cache, dir, &declared_of(pair[1], Some(pair[0]))).unwrap();
         }

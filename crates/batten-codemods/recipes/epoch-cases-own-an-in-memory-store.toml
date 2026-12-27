@@ -8,7 +8,7 @@ steps = [
     "repo",
     "admission_epoch",
     "epoch",
-  ], param = "files: &crate::fsio::files::Memory", arg = "files", test_arg = "&files" },
+  ], param = "files: &crate::fsio::memory::Memory", arg = "files", test_arg = "&files" },
   { primitive = "bind-at-entry", within = [
     "admission_epoch",
     "epoch",
@@ -18,7 +18,7 @@ steps = [
     "a_line_ending_difference_does_not_change_the_epoch",
     "an_unreadable_tracked_path_is_refused_by_name",
     "the_epoch_is_lowercase_hex_of_the_expected_width",
-  ], statement = "let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));" },
+  ], statement = "let cache_off = || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));" },
   { primitive = "bind-at-entry", within = [
     "an_admission_binds_no_engine_version",
     "an_unrelated_change_keeps_an_admission_bound",
@@ -33,9 +33,9 @@ steps = [
     "its_own_row_or_module_moves_the_epoch",
     "a_moduleless_row_naming_the_config_keeps_its_projection",
     "an_unnamed_read_or_a_declared_document_still_moves_the_epoch",
-  ], statement = "let files = crate::fsio::files::Memory::new();" },
+  ], statement = "let files = crate::fsio::memory::Memory::new();" },
   { primitive = "redirect-calls", from = [
-    "crate::config::ParseCache::off",
+    "crate::run_cache::ParseCache::off",
   ], to = "cache_off", within = [
     "admission_epoch",
     "epoch",
@@ -97,24 +97,24 @@ fn repo_on_disk(name: &str, text: &str) -> PathBuf {
     dir
 }
 fn epoch(dir: &Path) -> String {
-    for_rule(&crate::config::ParseCache::off(), dir).unwrap()
+    for_rule(&crate::run_cache::ParseCache::off(), dir).unwrap()
 }
 #[test]
 fn changing_a_tracked_file_changes_the_epoch() {
     let dir = repo("changes", "version = 1\\n");
-    let before = compute(&crate::config::ParseCache::off(), &dir).unwrap();
+    let before = compute(&crate::run_cache::ParseCache::off(), &dir).unwrap();
     fs::write(dir.join("batten.toml"), "version = 2\\n").unwrap();
     assert_ne!(epoch(&dir), before);
 }
 #[test]
 fn the_cached_epoch_is_the_uncached_one() {
     let dir = repo_on_disk("cached", "version = 1\\n");
-    let _ = describe(&crate::config::ParseCache::off(), &dir);
+    let _ = describe(&crate::run_cache::ParseCache::off(), &dir);
 }
 """, after = """
 use crate::fsio::files::Files as _;
 use crate::fsio::files::FilesAt as _;
-fn repo(files: &crate::fsio::files::Memory, name: &str, text: &str) -> PathBuf {
+fn repo(files: &crate::fsio::memory::Memory, name: &str, text: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(name);
     let _ = files.remove_dir_all(&dir);
     files.create_dir_all_at(&dir).unwrap();
@@ -126,14 +126,14 @@ fn repo_on_disk(name: &str, text: &str) -> PathBuf {
     fs::write(dir.join("batten.toml"), text).unwrap();
     dir
 }
-fn epoch(files: &crate::fsio::files::Memory, dir: &Path) -> String {
-    let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+fn epoch(files: &crate::fsio::memory::Memory, dir: &Path) -> String {
+    let cache_off = || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
     for_rule(&cache_off(), dir).unwrap()
 }
 #[test]
 fn changing_a_tracked_file_changes_the_epoch() {
-    let files = crate::fsio::files::Memory::new();
-    let cache_off = || <crate::config::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
+    let files = crate::fsio::memory::Memory::new();
+    let cache_off = || <crate::run_cache::ParseCache>::off().with_files(std::sync::Arc::new(files.clone()));
     let dir = repo(&files, "changes", "version = 1\\n");
     let before = compute(&cache_off(), &dir).unwrap();
     files.replace_at(dir.join("batten.toml"), "version = 2\\n").unwrap();
@@ -142,7 +142,7 @@ fn changing_a_tracked_file_changes_the_epoch() {
 #[test]
 fn the_cached_epoch_is_the_uncached_one() {
     let dir = repo_on_disk("cached", "version = 1\\n");
-    let _ = describe(&crate::config::ParseCache::off(), &dir);
+    let _ = describe(&crate::run_cache::ParseCache::off(), &dir);
 }
 """ },
 ]

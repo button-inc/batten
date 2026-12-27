@@ -339,12 +339,12 @@ pub fn land_trunk(
 /// # Errors
 ///
 /// Propagates a present `batten.toml` that will not load, and [`land_trunk`]'s.
-pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<Option<Trunk>> {
+pub fn declared_trunk(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<Option<Trunk>> {
     // THE AUTHORITY FOR `root`, not `root` itself (CLOUD-2532): a caller standing
     // in a worktree subdirectory passes `.`, which carries no `batten.toml`, and
     // `must_land_on` must come from the worktree's file rather than read as
     // undeclared. The git reads below stay on `root`.
-    let authority = crate::config::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
+    let authority = batten_core::roots::authority_root(root).unwrap_or_else(|_| root.to_path_buf());
     let site = crate::config::authority_site(&authority, None);
     let declared = if cache
         .files()
@@ -372,7 +372,7 @@ pub fn declared_trunk(cache: &crate::config::ParseCache, root: &Path) -> Result<
 /// A present `batten.toml` that does not parse as TOML, or whose `must_land_on`
 /// is not a string, and [`land_trunk`]'s.
 pub fn claim_trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     authority: &Path,
     repo: &Path,
 ) -> Result<Option<Trunk>> {
@@ -416,7 +416,7 @@ pub fn claim_trunk(
 ///
 /// As [`declared_trunk`], and [`crate::resolve::committed`]'s for a ref.
 pub fn committed_trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     overrides: &crate::resolve::Overrides,
 ) -> Result<Option<Trunk>> {

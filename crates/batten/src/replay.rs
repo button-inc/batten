@@ -798,7 +798,7 @@ fn respell_cut(
 /// A base that does not resolve, a tree that cannot be materialised, or a
 /// ledger that cannot be read — each could-not-look rather than a pass.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     json: bool,
@@ -822,7 +822,7 @@ pub type Runner<'a> =
 ///
 /// As [`run`].
 pub fn run_with(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     (json, structural): (bool, bool),
@@ -844,7 +844,7 @@ fn file_moves(successor_of: &BTreeMap<String, Option<String>>) -> BTreeMap<Strin
 
 /// [`run`], its union runs `runners`' where given.
 fn run_over(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     (json, structural): (bool, bool),
@@ -982,7 +982,7 @@ fn run_over(
 ///
 /// The ledger or the state directory cannot be read, or `out` written.
 fn admit(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     base: &str,
     findings: &[Finding],
@@ -1085,7 +1085,7 @@ fn published(
 /// nothing is built. `base` is the merge base's content ([`base_lines`]) and
 /// `after` HEAD's Rust by path.
 fn replay(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     worktree: &crate::git::WorktreeRoot,
     base: &str,
     after: &BTreeMap<String, String>,
@@ -1417,7 +1417,7 @@ impl<'a> Journal<'a> {
     /// The journal under `state` for the base content `base` and HEAD's tree id
     /// `tree`, with each test of `splices` whose dependency key is known.
     fn open(
-        cache: &'a crate::config::ParseCache,
+        cache: &'a crate::run_cache::ParseCache,
         worktree: &crate::git::WorktreeRoot,
         state: &Path,
         base: &str,
@@ -1541,7 +1541,7 @@ impl<'a> Journal<'a> {
     /// variables are the run's (CLOUD-2904 AU30).
     fn union(
         &self,
-        cache: &crate::config::ParseCache,
+        cache: &crate::run_cache::ParseCache,
         splices: &BTreeMap<String, (String, Vec<Modified>)>,
     ) -> Option<String> {
         let build = self.build.as_deref()?;
@@ -1600,7 +1600,7 @@ fn union_key(
 /// key. A working tree that is not HEAD keys nothing: the store is read off
 /// the checkout, and the replay runs HEAD.
 fn dependency_keys(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     resources: &BTreeMap<String, String>,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
@@ -1948,7 +1948,7 @@ fn controlled(
 /// key reports its pass without running; a wrapper that cannot be set up runs
 /// the union as before, since the journal is an economy.
 fn run_union(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     tree: &Path,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
     published: &[(String, Option<String>)],
@@ -2586,7 +2586,7 @@ mod tests {
         let said = |json: bool| {
             let mut out = Vec::new();
             admit(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 "HEAD",
                 &[],
@@ -3535,7 +3535,7 @@ mod tests {
         }
         assert!(
             journal("replay-union-key")
-                .union(&crate::config::ParseCache::off(), &splices)
+                .union(&crate::run_cache::ParseCache::off(), &splices)
                 .is_some(),
             "a readable build keys the union"
         );
@@ -3544,7 +3544,7 @@ mod tests {
             ..journal("replay-union-unbuilt")
         };
         assert_eq!(
-            unbuilt.union(&crate::config::ParseCache::off(), &splices),
+            unbuilt.union(&crate::run_cache::ParseCache::off(), &splices),
             None,
             "no build, no journal"
         );
@@ -3786,7 +3786,7 @@ mod tests {
         let said = |structural: bool| {
             let mut out = Vec::new();
             admit(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 "HEAD",
                 &[],
@@ -4062,7 +4062,7 @@ mod dependency_key_tests {
         let format = schema::Format {
             dirs: [(String::from("fix"), String::new())].into(),
             probed: [String::from("src/lib.rs")].into(),
-            flags: schema::build_flags(&crate::config::ParseCache::off()),
+            flags: schema::build_flags(&crate::run_cache::ParseCache::off()),
             ..schema::Format::default()
         };
         let base = crate::state::repo_state_dir(&root)
@@ -4148,7 +4148,7 @@ mod dependency_key_tests {
         )
         .unwrap();
         let keys = dependency_keys(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &resources,
             &splices(BASE),
@@ -4161,7 +4161,7 @@ mod dependency_key_tests {
         let wider = BASE.replace("super::helper(), 1", "super::helper(), other()");
         assert!(
             dependency_keys(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &resources,
                 &splices(&wider)
@@ -4172,7 +4172,7 @@ mod dependency_key_tests {
         std::fs::write(root.join("src/lib.rs"), format!("{HEAD}// edited\n")).unwrap();
         assert!(
             dependency_keys(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &root,
                 &resources,
                 &splices(BASE)
@@ -4280,7 +4280,7 @@ mod structural_tests {
         let _ = std::fs::remove_dir_all(&staged);
         let mut out = Vec::new();
         let code = run(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &root,
             &base,
             true,

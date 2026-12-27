@@ -6,7 +6,7 @@ steps = [
   { primitive = "drop-leading-argument", functions = [
     "frame",
   ], only = [
-    "cache: &crate::config::ParseCache",
+    "cache: &crate::run_cache::ParseCache",
     "cache",
   ] },
 ]

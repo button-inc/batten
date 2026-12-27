@@ -9,7 +9,7 @@ steps = [
     "unlanded_unknown_pointer",
     "record_unlanded_step",
     "rearm_unlanded",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "unlanded_step",
     "claim_step",

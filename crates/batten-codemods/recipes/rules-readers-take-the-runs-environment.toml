@@ -424,7 +424,7 @@ fn tool_facts(root: &Path) -> Option<String> {
     let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root).ok().flatten()
 }
-fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     tool_facts(root)
 }
 fn run_rule_counted(inputs: &RunInputs<'_>, root: &Path) -> Option<String> {
@@ -443,7 +443,7 @@ fn tool_facts(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String
     let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
     git::current_branch(env, root).ok().flatten()
 }
-fn run(cache: &crate::config::ParseCache, root: &Path) -> Option<String> {
+fn run(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
     tool_facts(&cache.env(), root)
 }
 fn run_rule_counted(inputs: &RunInputs<'_>, root: &Path) -> Option<String> {

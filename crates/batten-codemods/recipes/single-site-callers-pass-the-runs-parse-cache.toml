@@ -15,5 +15,5 @@ steps = [
     "resume::journal_env",
     "wiring::link_git_hooks",
     "worktree::committed_trunk",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]

@@ -188,7 +188,7 @@ pub struct Declared<'a> {
     pub grammar: &'a Grammar,
     /// The run's parse cache, whose filesystem the Ready lint reads review
     /// records through.
-    pub cache: &'a crate::config::ParseCache,
+    pub cache: &'a crate::run_cache::ParseCache,
     /// The checkout whose tree is read — the workspace version for the Ready
     /// gate's §6 arrows, the tracked paths for the citations.
     pub root: &'a Path,
@@ -779,7 +779,7 @@ impl Readiness {
 /// leaves `in-review-no-pr` deciding exactly as it would without the clause —
 /// could-not-look must not manufacture an exemption.
 fn readiness(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     grammar: &Grammar,
     value: &Value,
     root: &Path,
@@ -857,7 +857,7 @@ pub struct Reading {
 /// ```
 #[must_use]
 pub fn read_graph(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     set: &[Value],
     grammar: &Grammar,
     vocabulary: &Vocabulary,
@@ -1866,7 +1866,7 @@ mod tests {
         };
         assert_eq!(
             refs.hits(
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &dir
             )
@@ -2035,7 +2035,7 @@ mod tests {
             if !relations {
                 value.as_object_mut().map(|o| o.remove("relations"));
             }
-            readiness(&crate::config::ParseCache::off(), grammar, &value, root).0
+            readiness(&crate::run_cache::ParseCache::off(), grammar, &value, root).0
         };
         let deferral = "\nThe rest is deferred to CLOUD-2.\n";
         let verdict = judge(REFINED, false);
@@ -2088,7 +2088,7 @@ mod tests {
             board: Some(&board),
             patterns: &patterns,
             grammar,
-            cache: &crate::config::ParseCache::off(),
+            cache: &crate::run_cache::ParseCache::off(),
             root: Path::new(ROOT),
         };
         let mut unassigned = row("CLOUD-1", "In Progress", REFINED);
@@ -2111,7 +2111,7 @@ mod tests {
             board: Some(&board),
             patterns: &patterns,
             grammar,
-            cache: &crate::config::ParseCache::off(),
+            cache: &crate::run_cache::ParseCache::off(),
             root: Path::new(ROOT),
         };
         let mut done = row("CLOUD-1", "Done", REFINED);
@@ -2175,7 +2175,7 @@ mod tests {
             "CLOUD-1",
             &block,
             (
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &dir,
             ),

@@ -18,7 +18,7 @@ steps = [
     "held_census_with",
     "after_the_sweep_in",
     "sweep_format",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "pair-arguments", functions = [
     "held_census_over",
     "mutate::resume::held_census_over",
@@ -46,23 +46,23 @@ fn held_census_in(root: &Path) -> String {
     digest(&build_flags())
 }
 
-fn select(cache: &crate::config::ParseCache, root: &Path) -> String {
+fn select(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     held_census_in(root)
 }
 """
 after = """
-pub fn build_flags(cache: &crate::config::ParseCache) -> BTreeMap<String, String> {
+pub fn build_flags(cache: &crate::run_cache::ParseCache) -> BTreeMap<String, String> {
     let note = "batten_ambient::host::vars_os()";
     build_flags_in(cache.env().vars_os())
 }
 
-fn held_census_in(cache: &crate::config::ParseCache, root: &Path) -> String {
+fn held_census_in(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     let kept = batten_ambient::host::vars_os();
     let other = shape::build_flags();
     digest(&build_flags(cache))
 }
 
-fn select(cache: &crate::config::ParseCache, root: &Path) -> String {
+fn select(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
     held_census_in(cache, root)
 }
 """

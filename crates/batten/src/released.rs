@@ -146,7 +146,7 @@ fn rule_for(line: &str, id: &str) -> Option<String> {
 ///
 /// A [`UsageError`] for each could-not-look this module's header names.
 pub fn reading(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     inputs: &BTreeMap<String, String>,
     board: Option<&Board>,
     patterns: &[NamedPattern],
@@ -249,7 +249,7 @@ impl std::fmt::Debug for Release<'_> {
 pub fn judge(
     release: &Release<'_>,
     hold: &Regex,
-    (cache, grammar): (&crate::config::ParseCache, &Grammar),
+    (cache, grammar): (&crate::run_cache::ParseCache, &Grammar),
     board: Option<&Board>,
     patterns: &[NamedPattern],
     root: &Path,
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn with_no_stdin_the_record_is_what_the_tag_shipped_once_each() -> anyhow::Result<()> {
         let grammar = crate::ready::Grammar::resolve(&crate::ready::committed_patterns())?;
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let hold = regex::Regex::new("^never$")?;
         let commits = std::collections::BTreeSet::new();
         let none = |_: &str| None;

@@ -985,7 +985,7 @@ mod tests {
     /// each makes the gate admit a program the install has not provided.
     #[test]
     fn the_install_outcome_is_this_sessions() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-installed");
         left(
             &batten_ambient::host::HostEnv::default().sealed(),
@@ -1054,7 +1054,7 @@ mod tests {
     /// that began and vanished read as anything but a crash.
     #[test]
     fn the_state_is_this_sessions_and_survives_the_reap() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-state");
         assert_eq!(
             state(
@@ -1149,7 +1149,7 @@ mod tests {
     /// plain repair and the gate holds the session for good.
     #[test]
     fn the_repair_is_the_task_only_where_one_is_owed() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-owes");
         assert!(
             !owes_task(
@@ -1253,7 +1253,7 @@ mod tests {
     /// session dispatched it, so a second dispatch is asked for over it.
     #[test]
     fn a_live_task_is_running() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-live");
         let own = std::process::id().to_string();
         task::register(&git_dir, TASK, &own, "handlers", 100);
@@ -1343,7 +1343,7 @@ mod tests {
     /// Fails by: `started` answering true where setup was never prepared.
     #[test]
     fn a_task_is_started_only_once_its_directory_exists() -> std::io::Result<()> {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-started");
         assert!(!started(
             &batten_ambient::host::HostEnv::default().sealed(),
@@ -1369,7 +1369,7 @@ mod tests {
     /// registry it leaves holds no record.
     #[test]
     fn prepare_owes_a_dispatch_per_session() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-prepare");
         assert!(
             prepare(
@@ -1448,7 +1448,7 @@ mod tests {
     /// that died before writing one is never surfaced.
     #[test]
     fn a_task_gone_without_an_outcome_is_surfaced_once_as_a_crash() -> std::io::Result<()> {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-crashed");
         files.create_dir_all_at(dir(
             &batten_ambient::host::HostEnv::default().sealed(),
@@ -1490,7 +1490,7 @@ mod tests {
     /// reported as a crash (and its marker spent).
     #[test]
     fn a_finished_task_with_no_outcome_says_nothing() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         for phase in [task::OK, task::FAILED] {
             let git_dir = files.scratch(&format!("session-setup-ended-{phase}"));
             left(
@@ -1553,7 +1553,7 @@ mod tests {
     /// surfaced (the early return read as `outcome.exists() && …`, CLOUD-2789).
     #[test]
     fn an_outcome_beside_a_spent_crash_marker_is_still_surfaced() -> std::io::Result<()> {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-outcome-after-crash");
         left(
             &batten_ambient::host::HostEnv::default().sealed(),
@@ -1615,7 +1615,7 @@ mod tests {
                 .any(|f| matches!(f, Finding::Workspace { name, .. } if name == id))
         };
         let mut no_actions = |_: &str| {};
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let mut steps = crate::SessionSteps {
             cache: &cache,
             root: &root,
@@ -1655,11 +1655,11 @@ mod tests {
                 run(
                     &batten_ambient::host::HostEnv::default().sealed(),
                     &batten_ambient::clock::Clock::default(),
-                    &crate::fsio::files::Disk,
+                    &crate::fsio::disk::Disk,
                     git_dir,
                     rows,
                     &mut crate::SessionSteps {
-                        cache: &crate::config::ParseCache::off(),
+                        cache: &crate::run_cache::ParseCache::off(),
                         root,
                         handlers: &[],
                         fire: &mut no_actions,
@@ -1683,7 +1683,7 @@ mod tests {
         use crate::fsio::files::Files as _;
         // THE STORE IS THE CASE'S OWN, in memory (AU31): nothing reaches the
         // disk, so a record another case or the host wrote cannot be read.
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/repo/.git");
         let child = batten_facts::json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
         assert!(record_parent(
@@ -1715,7 +1715,7 @@ mod tests {
         assert_eq!(
             parent_record(
                 &batten_ambient::host::HostEnv::default().sealed(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 git_dir,
                 "s1"
             ),
@@ -1743,7 +1743,7 @@ mod tests {
             Some(batten_facts::dispatch::Parent::Orphan)
         );
 
-        let fresh = crate::fsio::files::Memory::new();
+        let fresh = crate::fsio::memory::Memory::new();
         let unread = batten_facts::json::json!({"content": [{"type": "text", "text": "x"}]});
         assert!(!record_parent(
             &batten_ambient::host::HostEnv::default().sealed(),

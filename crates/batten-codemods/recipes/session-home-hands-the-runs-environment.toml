@@ -5,7 +5,7 @@ roots = ["crates/batten/src/lib.rs"]
 steps = [
   { primitive = "add-leading-argument", functions = [
     "session_home",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
   { primitive = "add-leading-argument", functions = [
     "state::recorded_session_authority",
     "state::record_session_authority",
@@ -29,7 +29,7 @@ fn seed(cache: &ParseCache, files: &dyn Files, session: Option<&str>) -> Option<
     let note = "session_home(files, session)";
     session_home(cache, files, session)
 }
-fn session_home(cache: &crate::config::ParseCache, files: &dyn Files, session: Option<&str>) -> Option<PathBuf> {
+fn session_home(cache: &crate::run_cache::ParseCache, files: &dyn Files, session: Option<&str>) -> Option<PathBuf> {
     let home = state::recorded_session_authority(&cache.env(), files, session?, "batten.toml");
     let _ = x::state::record_session_authority(files, session?, &root);
     home

@@ -746,7 +746,7 @@ pub fn read_flight(
 /// The forge slug of the clone at `here`, or the could-not-look line printed
 /// and `None`.
 fn slug_or_say(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &std::path::Path,
     verb: &str,
     err: &mut dyn std::io::Write,
@@ -764,7 +764,7 @@ fn slug_or_say(
 /// The trunk's tracking ref and short name in the clone at `here`, or the
 /// could-not-look pointer.
 fn trunk(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &std::path::Path,
 ) -> Result<(String, String), String> {
     match crate::worktree::declared_trunk(cache, here) {
@@ -781,7 +781,7 @@ fn trunk(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_discard(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -797,7 +797,7 @@ pub fn run_discard(
 /// The deletions are [`perform_discard`]'s, the one loop `cut` shares, rather
 /// than a second copy of it (CLOUD-2509).
 fn run_discard_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     tag: &str,
@@ -850,7 +850,7 @@ fn run_discard_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_in_flight(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     workflows: &[String],
@@ -883,7 +883,7 @@ pub fn run_in_flight(
 
 /// `land`'s step (a) facts, read from the forge and the local clone.
 fn land_facts(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     slug: &str,
@@ -941,7 +941,7 @@ fn land_facts(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_land_state(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -986,7 +986,7 @@ fn read_release(slug: &str, tag: &str, get: Get<'_>) -> Result<Read, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_guard(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -1050,7 +1050,7 @@ fn sha_in(answer: Option<crate::rest::Answer>, what: &str, key: &str) -> Result<
 
 /// Whether vX is unusable, read from the forge and the local trunk.
 fn judge_unusable(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     here: &std::path::Path,
     slug: &str,
     tag: &str,
@@ -1146,7 +1146,7 @@ fn commit_onto(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bump_unusable(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     root: &Path,
     tag: &str,
@@ -1317,7 +1317,7 @@ enum Discarded {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_cut(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     tag: &str,
     sha: &str,
@@ -1330,7 +1330,7 @@ pub fn run_cut(
 
 /// [`run_cut`] in the clone at `here`.
 fn run_cut_in(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::Fixture,
     here: &std::path::Path,
     (tag, sha): (&str, &str),
@@ -1543,7 +1543,7 @@ pub const BOOTSTRAP_FILE: &str = "install.sh";
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bake(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     root: &Path,
     tag: &str,
     onto: (Option<&str>, Option<&str>),
@@ -1556,7 +1556,7 @@ pub fn run_bake(
 
 /// [`run_bake`] in the clone at `here`.
 fn run_bake_in(
-    (cache, fixture): (&crate::config::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
     here: &std::path::Path,
     tag: &str,
     (sha, branch): (Option<&str>, Option<&str>),
@@ -1638,7 +1638,7 @@ fn run_bake_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_pin(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     at: Option<&str>,
@@ -1728,7 +1728,7 @@ mod tests {
 
     /// The slug `GH_REPO` declares, which outranks any remote, so a runner
     /// that sets it is answered too.
-    fn declared_repo(cache: &crate::config::ParseCache) -> Option<String> {
+    fn declared_repo(cache: &crate::run_cache::ParseCache) -> Option<String> {
         cache
             .env()
             .var("GH_REPO")
@@ -1804,7 +1804,7 @@ mod tests {
 
     #[test]
     fn the_slug_and_the_trunk_are_the_clone_s_own() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let (dir, _) = clone_of("release-state-clone", &[&[("a", "1")]], 0);
         let mut err = Vec::new();
         assert_eq!(
@@ -1813,7 +1813,7 @@ mod tests {
         );
         assert!(err.is_empty());
         assert_eq!(
-            trunk(&crate::config::ParseCache::off(), &dir),
+            trunk(&crate::run_cache::ParseCache::off(), &dir),
             Ok((
                 String::from("refs/remotes/origin/main"),
                 String::from("main")
@@ -1828,7 +1828,7 @@ mod tests {
                 .contains("release x: could not look"),
             declared.is_none()
         );
-        assert!(trunk(&crate::config::ParseCache::off(), &bare).is_err());
+        assert!(trunk(&crate::run_cache::ParseCache::off(), &bare).is_err());
     }
 
     /// A draft `v1` (id 5), its release deleted with `release` and its tag
@@ -1900,7 +1900,7 @@ mod tests {
 
     #[test]
     fn the_discard_verb_reports_each_outcome() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let (dir, _) = clone_of("release-discard-clone", &[&[("a", "1")]], 0);
         let run = |fixture: &std::path::Path| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1998,7 +1998,7 @@ mod tests {
         let facts = {
             let fixture = crate::rest::Fixture::at(&published);
             land_facts(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &fixture,
                 &dir,
                 "o/r",
@@ -2024,7 +2024,7 @@ mod tests {
         let moved = {
             let fixture = crate::rest::Fixture::at(&draft);
             land_facts(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &fixture,
                 &dir,
                 "o/r",
@@ -2039,7 +2039,7 @@ mod tests {
         let at_target = {
             let fixture = crate::rest::Fixture::at(&draft);
             land_facts(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &fixture,
                 &dir,
                 "o/r",
@@ -2070,7 +2070,7 @@ mod tests {
             {
                 let fixture = crate::rest::Fixture::at(&fixture);
                 judge_unusable(
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &dir,
                     "o/r",
                     "v1",
@@ -2143,7 +2143,7 @@ mod tests {
             let code = {
                 let fixture = crate::rest::Fixture::at(&fixture);
                 run_cut_in(
-                    &crate::config::ParseCache::off(),
+                    &crate::run_cache::ParseCache::off(),
                     &fixture,
                     &dir,
                     ("v1.0.0", &shas[0]),
@@ -2217,7 +2217,7 @@ mod tests {
         let code = {
             let fixture = crate::rest::Fixture::at(&fixture);
             run_cut_in(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &fixture,
                 &dir,
                 ("v1.0.0", &shas[1]),
@@ -2249,7 +2249,7 @@ mod tests {
 
     #[test]
     fn a_bake_writes_the_lock_and_an_executable_bootstrap_or_commits_them() {
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let (dir, shas) = clone_of("release-bake", &[&[("a", "1")]], 0);
         let fixture = published_with_sums("bake-write", &[]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -2379,7 +2379,7 @@ mod tests {
     #[test]
     fn the_pin_is_read_from_the_run_s_root() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         for (root, pin) in [("/one", "v0.0.221"), ("/two", "v0.0.222")] {
             files.create_dir_all(Path::new(root)).unwrap();
             let config = format!("version = 1\nengine = {{ release = \"{pin}\" }}\n");
@@ -2390,7 +2390,7 @@ mod tests {
         for (root, pin) in [("/one", "v0.0.221"), ("/two", "v0.0.222")] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = run_pin(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &files,
                 Path::new(root),
                 None,

@@ -6,5 +6,5 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "batten::claim::claimed_token",
     "batten::claim::mint",
-  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::files::Disk", test_arg = "&batten::fsio::files::Disk" },
+  ], param = "files: &dyn batten::fsio::files::Files", arg = "&batten::fsio::disk::Disk", test_arg = "&batten::fsio::disk::Disk" },
 ]

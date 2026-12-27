@@ -303,7 +303,7 @@ fn an_appended_row_lands_after_the_plain_tables() {
 #[test]
 fn apply_file_writes_only_a_change_and_nothing_on_a_refusal() {
     use batten::fsio::files::Files as _;
-    let files = batten::fsio::files::Memory::new();
+    let files = batten::fsio::memory::Memory::new();
     let file = std::path::PathBuf::from("/repo/Cargo.toml");
     files.create_dir_all(std::path::Path::new("/repo")).unwrap();
     files.replace(&file, FIXTURE.as_bytes()).unwrap();

@@ -40,7 +40,7 @@ fn spawn_detached(program: &Path, args: &[String], env: &[(&str, &str)], dir: Op
 pub(crate) fn detached_in(program: &Path, args: &[String], env: &[(&str, &str)], dir: &Path) -> Option<u32> {
     spawn_detached(program, args, env, Some(dir))
 }
-fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+fn request_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> Seeded {
     crate::exec::detached(&exe, &[], &[(SEED_ENV, "1")]);
     Seeded::Spawned
 }
@@ -67,7 +67,7 @@ fn spawn_detached(host: &batten_ambient::host::HostEnv, program: &Path, args: &[
 pub(crate) fn detached_in(host: &batten_ambient::host::HostEnv, program: &Path, args: &[String], env: &[(&str, &str)], dir: &Path) -> Option<u32> {
     spawn_detached(host, program, args, env, Some(dir))
 }
-fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+fn request_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> Seeded {
     crate::exec::detached(&cache.env(), &exe, &[], &[(SEED_ENV, "1")]);
     Seeded::Spawned
 }

@@ -334,7 +334,7 @@ fn mode_of(request: &Options) -> Result<Mode> {
 /// internal error when a write fails. Could-not-look is exit 3 with a pointer on
 /// `err`, and removes the record the invocation would have written.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     request: &Options,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -397,7 +397,7 @@ fn stale_record<'a>(mode: &Mode, declared: &'a Declared) -> Option<&'a str> {
 
 /// The pointer lines one mode prints, after doing its work.
 fn answer(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     mode: &Mode,
     declared: &Declared,
     request: &Options,
@@ -1088,7 +1088,7 @@ pub fn actions_cdx(document: &mut Value, actions: &BTreeMap<String, Action>) {
 /// inventory tools are the consumer's declared programs, which is that entry
 /// point's class. Diagnostics are dropped because stdout is PARSED as JSON.
 fn spawn(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     program: &str,
     args: &[&str],
     root: &Path,
@@ -1133,7 +1133,7 @@ fn write_json(path: &Path, document: &Value) -> Result<()> {
 /// The cargo pass: fetch the pinned sources, read the metadata, and read each
 /// sourced package's holder line out of the registry cache.
 fn cargo_entities(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     own_supplier: &str,
@@ -1217,7 +1217,7 @@ fn cargo_entities(
 /// Derive the tree's two documents at `spdx` and `cdx`, returning the cargo
 /// metadata the enrichment read.
 fn derive_tree(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
@@ -1236,7 +1236,7 @@ fn derive_tree(
 
 /// [`derive_tree`]'s work, with the cleanup left to the caller.
 fn derive_tree_inner(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
     root: &Path,
@@ -1287,8 +1287,8 @@ fn derive_tree_inner(
         return unseen("syft could not scan the tree, so no inventory was produced");
     }
     let (Some(spdx_doc), Some(cdx_doc)) = (
-        read_json(&crate::fsio::files::Disk, spdx),
-        read_json(&crate::fsio::files::Disk, cdx),
+        read_json(&crate::fsio::disk::Disk, spdx),
+        read_json(&crate::fsio::disk::Disk, cdx),
     ) else {
         return unseen("syft wrote a document that does not parse, so no inventory was produced");
     };
@@ -1333,7 +1333,7 @@ impl Drop for Scratch {
 /// `crate\t<name> <version>` line per recovered `rust-crate` artifact.
 fn derive_binary(
     (cache, stores): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
     ),
     files: &dyn crate::fsio::files::Files,
@@ -1370,7 +1370,7 @@ fn derive_binary(
         ));
     }
     let Some(recovered) =
-        read_json(&crate::fsio::files::Disk, &scan).map(|scan| recovered_crates(&scan))
+        read_json(&crate::fsio::disk::Disk, &scan).map(|scan| recovered_crates(&scan))
     else {
         let _ = std::fs::remove_file(asset);
         return unseen("could not read the scan's artifact list, so the inventory is unverified");
@@ -1626,7 +1626,7 @@ fn keep_for_conformance(
 /// Derive the tree twice into scratch, reduce, and record under the declared
 /// tool row (retiring `[tasks.record-sbom]`).
 fn record_inventory(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     declared: &Declared,
     root: &Path,
     overrides: &Overrides,
@@ -1646,11 +1646,11 @@ fn record_inventory(
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
         let metadata = derive_tree(cache, cache.files(), declared, root, &spdx, &cdx)?;
         if run == "one" {
-            keep_for_conformance(&cache.env(), &crate::fsio::files::Disk, root, &spdx);
+            keep_for_conformance(&cache.env(), &crate::fsio::disk::Disk, root, &spdx);
         }
         let (Some(spdx), Some(cdx)) = (
-            read_json(&crate::fsio::files::Disk, &spdx),
-            read_json(&crate::fsio::files::Disk, &cdx),
+            read_json(&crate::fsio::disk::Disk, &spdx),
+            read_json(&crate::fsio::disk::Disk, &cdx),
         ) else {
             return unseen("the derived documents do not read back, so there is nothing to record");
         };
@@ -1691,7 +1691,7 @@ fn report_counts(report: &Value) -> String {
 /// Derive the SPDX document into scratch and record the declared checker's exit
 /// code per standard (retiring `[tasks.ntia-record]`).
 fn record_conformance(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     declared: &Declared,
@@ -1731,7 +1731,7 @@ fn record_conformance(
             derived
         }
     };
-    let version = read_json(&crate::fsio::files::Disk, &spdx)
+    let version = read_json(&crate::fsio::disk::Disk, &spdx)
         .and_then(|document| {
             document
                 .get("spdxVersion")
@@ -1761,7 +1761,7 @@ fn record_conformance(
         let counts = if code == 0 {
             "-".to_owned()
         } else {
-            read_json(&crate::fsio::files::Disk, &report)
+            read_json(&crate::fsio::disk::Disk, &report)
                 .map_or_else(|| "-".to_owned(), |report| report_counts(&report))
         };
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");
@@ -1781,7 +1781,12 @@ fn record_conformance(
 ///
 /// Through [`crate::exec::piped_argv`] for [`spawn`]'s reason; its report goes
 /// to a file and never to a stream (rule 4), so the captured output is dropped.
-fn spawn_code(cache: &crate::config::ParseCache, program: &str, args: &[&str], root: &Path) -> i32 {
+fn spawn_code(
+    cache: &crate::run_cache::ParseCache,
+    program: &str,
+    args: &[&str],
+    root: &Path,
+) -> i32 {
     let command: Vec<String> = std::iter::once(program)
         .chain(args.iter().copied())
         .map(str::to_owned)
@@ -1979,7 +1984,7 @@ mod tests {
         // THE WALK READS THE FILESYSTEM IT IS HANDED: an in-memory crate the
         // disk does not hold, with a nested file the walk must descend to and a
         // binary one the scan must skip.
-        let files = crate::fsio::files::Memory::default();
+        let files = crate::fsio::memory::Memory::default();
         let dir = Path::new("/registry/zed-1.0.0");
         files.create_dir_all(&dir.join("src")).unwrap();
         files
@@ -1998,16 +2003,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(copyright_of(&files, dir), "Copyright 2020 Zed");
-        assert_eq!(copyright_of(&crate::fsio::files::Disk, dir), "");
+        assert_eq!(copyright_of(&crate::fsio::disk::Disk, dir), "");
     }
 
     #[test]
     fn a_workspace_with_no_licence_file_states_none() {
         let dir = crate::scratch::scratch("sbom-no-licence");
-        assert_eq!(workspace_copyright(&crate::fsio::files::Disk, &dir), NONE);
+        assert_eq!(workspace_copyright(&crate::fsio::disk::Disk, &dir), NONE);
         std::fs::write(dir.join("LICENSE"), "Copyright 2024 Holder\n").unwrap();
         assert_eq!(
-            workspace_copyright(&crate::fsio::files::Disk, &dir),
+            workspace_copyright(&crate::fsio::disk::Disk, &dir),
             "Copyright 2024 Holder"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2017,9 +2022,9 @@ mod tests {
     fn an_empty_version_or_author_is_not_one() {
         let dir = crate::scratch::scratch("sbom-empty-fields");
         std::fs::write(dir.join("Cargo.toml"), "version = \"\"\nauthors = [\"\"]\n").unwrap();
-        assert!(manifest_version(&crate::fsio::files::Disk, &dir).is_err());
+        assert!(manifest_version(&crate::fsio::disk::Disk, &dir).is_err());
         assert_eq!(
-            workspace_supplier(&crate::fsio::files::Disk, &dir),
+            workspace_supplier(&crate::fsio::disk::Disk, &dir),
             NOASSERTION
         );
         std::fs::write(
@@ -2028,11 +2033,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            manifest_version(&crate::fsio::files::Disk, &dir).unwrap(),
+            manifest_version(&crate::fsio::disk::Disk, &dir).unwrap(),
             "1.2.3"
         );
         assert_eq!(
-            workspace_supplier(&crate::fsio::files::Disk, &dir),
+            workspace_supplier(&crate::fsio::disk::Disk, &dir),
             "Organization: Holder"
         );
         let _ = std::fs::remove_dir_all(&dir);

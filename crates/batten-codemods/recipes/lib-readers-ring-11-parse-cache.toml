@@ -9,5 +9,5 @@ steps = [
     "load_policy_tables",
     "run_land_verify_verb",
     "stop_handler_advice",
-  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::config::ParseCache::process()" },
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "crate::run_cache::ParseCache::process()" },
 ]

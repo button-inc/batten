@@ -199,7 +199,7 @@ fn a_conflicted_lap_is_refused_and_a_clean_one_is_not() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Conflicted {
@@ -227,7 +227,7 @@ fn a_conflicted_lap_is_refused_and_a_clean_one_is_not() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -284,7 +284,7 @@ fn a_real_conflict_writes_the_record_the_module_refuses_on() {
     // repository. The fetch is not what this case is about — the rebase, the
     // mapping and the record are, and they are one function.
     let outcome = land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         "refs/heads/trunk",
         &branch,
@@ -364,7 +364,7 @@ fn a_generated_path_is_regenerated_after_a_replay_not_merged() {
     common::git_in(&repo, &["checkout", "-q", &branch]);
 
     let outcome = land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         "refs/heads/trunk",
         &branch,
@@ -396,7 +396,7 @@ fn a_generated_path_with_no_command_refuses_the_replay() {
     let (repo, branch) = generated_fixture("land-generated-undeclared", false);
     commit_files(&repo, &[("b", "b2\n")], "branch side");
     let refused = land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         "refs/heads/trunk",
         &branch,
@@ -425,7 +425,7 @@ fn a_regeneration_that_changes_nothing_commits_nothing() {
     common::git_in(&repo, &["checkout", "-q", &branch]);
 
     let outcome = land::replay_onto(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &repo,
         "refs/heads/trunk",
         &branch,
@@ -463,7 +463,7 @@ fn an_already_current_lap_is_clean() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Current,
@@ -493,7 +493,7 @@ fn a_lap_that_read_both_answers_is_refused_and_one_answer_is_not() {
     land::record_wait(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &[
@@ -530,7 +530,7 @@ fn a_lap_whose_loser_was_voided_is_clean() {
     land::record_wait(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &[
@@ -571,7 +571,7 @@ fn a_conflict_with_no_path_still_refuses() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Conflicted {
@@ -978,7 +978,7 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
     // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
     // there is no group of its own to cancel.
     let env = batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV);
-    let cache = batten::loader::config::ParseCache::off().with_host_env(env.clone());
+    let cache = batten::run_cache::ParseCache::off().with_host_env(env.clone());
     assert!(
         !batten::exec::cancel_owned_group(&env, &repo),
         "the premise: no gate is registered yet, so nothing is there to signal"
@@ -1065,11 +1065,8 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         || {
             batten::land::verify_raced(
                 (
-                    &batten::loader::config::ParseCache::off(),
-                    (
-                        &batten_facts::unit_store::OnDisk,
-                        &batten::fsio::files::Disk,
-                    ),
+                    &batten::run_cache::ParseCache::off(),
+                    (&batten_facts::unit_store::OnDisk, &batten::fsio::disk::Disk),
                 ),
                 (
                     &batten::mutate::schema::RunSuite::default(),
@@ -2134,7 +2131,7 @@ fn a_sibling_commit_on_the_branch_is_never_admitted() {
     assert!(
         !land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &sibling,
@@ -2145,7 +2142,7 @@ fn a_sibling_commit_on_the_branch_is_never_admitted() {
     assert!(
         land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &base,
@@ -2178,7 +2175,7 @@ fn a_hand_pushed_head_replayed_onto_trunk_is_admitted() {
     assert!(
         land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &pushed,
@@ -2203,7 +2200,7 @@ fn an_empty_sibling_commit_is_never_admitted_by_patch_identity() {
     assert!(
         !land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &empty,
@@ -2214,7 +2211,7 @@ fn an_empty_sibling_commit_is_never_admitted_by_patch_identity() {
     assert!(
         !land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &different,
@@ -2236,7 +2233,7 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
     assert!(
         !land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &before,
@@ -2247,7 +2244,7 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -2259,7 +2256,7 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
     .expect("record the replay");
     assert!(land::head_admitted(
         &batten_ambient::host::current().unwrap_or_default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &before,
@@ -2286,7 +2283,7 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
         land::record(
             &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &Replay::Replayed {
@@ -2300,7 +2297,7 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
     assert!(
         land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &pushed,
@@ -2311,7 +2308,7 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
     assert!(
         !land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &sibling,
@@ -2339,7 +2336,7 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -2353,7 +2350,7 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     assert!(
         land::head_admitted(
             &batten_ambient::host::current().unwrap_or_default(),
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
             &repo,
             &branch,
             &before,
@@ -2377,7 +2374,7 @@ fn an_unpushed_commit_on_top_still_lands() {
     land::record(
         &batten_ambient::host::current().unwrap_or_default(),
         &batten_facts::unit_store::OnDisk,
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &Replay::Replayed {
@@ -2389,7 +2386,7 @@ fn an_unpushed_commit_on_top_still_lands() {
     .expect("record the replay");
     assert!(land::head_admitted(
         &batten_ambient::host::current().unwrap_or_default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &repo,
         &branch,
         &pushed,

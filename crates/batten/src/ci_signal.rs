@@ -699,7 +699,7 @@ pub fn nonverdict(
 
 /// A flag's value, else a non-empty environment variable's.
 fn flag_or_env(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     flag: Option<&str>,
     variable: &str,
 ) -> Option<String> {
@@ -803,7 +803,7 @@ fn day_before(now: u64) -> Option<(String, i64)> {
 }
 
 /// The repository slug and git directory, or the could-not-look a missing remote is.
-fn locate(cache: &crate::config::ParseCache) -> Result<(Option<String>, std::path::PathBuf)> {
+fn locate(cache: &crate::run_cache::ParseCache) -> Result<(Option<String>, std::path::PathBuf)> {
     let root = Path::new(".");
     Ok((
         crate::race::repo_slug(cache, root),
@@ -822,7 +822,7 @@ fn locate(cache: &crate::config::ParseCache) -> Result<(Option<String>, std::pat
 /// [`ExitCode::Internal`].
 pub fn run_divergence(
     (cache, stores, files, fixture): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
@@ -906,7 +906,7 @@ pub fn run_divergence(
 /// [`run_divergence`].
 pub fn run_nonverdict(
     (cache, stores, files, fixture): (
-        &crate::config::ParseCache,
+        &crate::run_cache::ParseCache,
         &dyn batten_facts::unit_store::Stores,
         &dyn crate::fsio::files::Files,
         &crate::rest::Fixture,
@@ -1207,7 +1207,7 @@ mod tests {
 
     #[test]
     fn the_window_line_closes_the_divergence_record() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("divergence");
         let fetch = forge(vec![
             (
@@ -1240,7 +1240,7 @@ mod tests {
     /// once per conclusion, never read as zero refusals.
     #[test]
     fn an_unanswered_landing_bot_count_is_unreadable() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let fetch = forge(vec![
             (
                 "workflows/ci.yml/runs",

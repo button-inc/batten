@@ -1,0 +1,560 @@
+//! An in-memory [`Files`], one per case: the ecosystem's `vfs::MemoryFS`,
+//! held to the disk's answers by
+//! `the_memory_files_answer_what_the_disk_answers`. Only test builds turn the
+//! `memory` feature on.
+
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use crate::files::{Files, Held, Kind, Meta};
+
+/// An in-memory filesystem, one per case: `vfs`'s `MemoryFS`. Cloning it
+/// shares the same files, so a factory hands a run and its assertions one
+/// filesystem.
+#[derive(Debug, Clone)]
+pub struct Memory {
+    root: vfs::VfsPath,
+    /// The paths whose lock is held: sharing IS the subject here, so a
+    /// mutex, shared by every clone as the files are.
+    held: Locks,
+    /// The paths kept to their owner ([`Files::restrict`]): the mode the
+    /// disk would record, shared by every clone as the files are.
+    private: Locks,
+    /// Which file each path holds ([`Files::file_id`]): numbered when
+    /// first asked, the number dropped by a replace or a removal and
+    /// carried by a rename, as the disk's inode is.
+    ids: Ids,
+}
+
+/// The file numbers a filesystem and its clones share: the next number,
+/// and each numbered path's.
+type Ids = std::sync::Arc<std::sync::Mutex<Numbers>>;
+
+/// The next file number, and each numbered path's.
+type Numbers = (u64, std::collections::BTreeMap<Vec<String>, u64>);
+
+/// A table of paths a filesystem and its clones share.
+type Locks = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Vec<String>>>>;
+
+/// A held lock's release: its path leaves the table when it drops.
+struct Release {
+    held: Locks,
+    path: Vec<String>,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        if let Ok(mut held) = self.held.lock() {
+            held.remove(&self.path);
+        }
+    }
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Memory {
+    /// An empty filesystem.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            root: vfs::VfsPath::new(vfs::MemoryFS::new()),
+            held: Locks::default(),
+            private: Locks::default(),
+            ids: Ids::default(),
+        }
+    }
+
+    /// The file-number table, locked for one change.
+    fn numbered(&self) -> io::Result<std::sync::MutexGuard<'_, Numbers>> {
+        self.ids
+            .lock()
+            .map_err(|_| io::Error::other("the file-number table is poisoned"))
+    }
+
+    /// The owner-only table, locked for one change.
+    fn marked(
+        &self,
+    ) -> io::Result<std::sync::MutexGuard<'_, std::collections::BTreeSet<Vec<String>>>> {
+        self.private
+            .lock()
+            .map_err(|_| io::Error::other("the owner-only table is poisoned"))
+    }
+
+    /// THE FACTORY: a fresh filesystem whose `/` is the recorded tree at
+    /// `recorded` (on disk, committed: a case's whole world — repository,
+    /// data directory, home). `vfs`'s own `OverlayFS`, as the crate
+    /// documents it: the recording is the read-only lower layer, a
+    /// `MemoryFS` the upper, so a case's overrides (a write, a removal)
+    /// land in its own memory and the recording is never written. Every
+    /// case calls it for its own copy.
+    #[must_use]
+    pub fn seeded(recorded: &Path) -> Self {
+        let upper = vfs::VfsPath::new(vfs::MemoryFS::new());
+        let lower = vfs::VfsPath::new(vfs::PhysicalFS::new(recorded));
+        Self {
+            root: vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])),
+            held: Locks::default(),
+            private: Locks::default(),
+            ids: Ids::default(),
+        }
+    }
+
+    /// A fresh directory `/name` in this filesystem, made and returned:
+    /// the in-memory counterpart of a case's scratch directory, owned by
+    /// the case that owns this filesystem.
+    ///
+    /// # Panics
+    ///
+    /// When the directory cannot be made, which an empty in-memory
+    /// filesystem never refuses.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a case's own empty store refusing a directory is a broken test"
+    )]
+    pub fn scratch(&self, name: &str) -> PathBuf {
+        let dir = Path::new("/").join(name);
+        self.create_dir_all(&dir)
+            .expect("a fresh in-memory directory");
+        dir
+    }
+
+    /// THE RECORDER'S HALF: the tree a real run left at `produced` (on
+    /// disk) copied to a new directory `into`, by `vfs`'s own `copy_dir`
+    /// between two `PhysicalFS` roots, so [`Memory::seeded`] reads back
+    /// exactly what the run wrote. Returns the number of files copied.
+    ///
+    /// # Errors
+    ///
+    /// When `into` already exists, or a file cannot be read or written.
+    pub fn record(produced: &Path, into: &Path) -> io::Result<u64> {
+        let parent = into.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "a recording needs a parent")
+        })?;
+        let name = into.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "a recording needs a name")
+        })?;
+        std::fs::create_dir_all(parent)?;
+        let from = vfs::VfsPath::new(vfs::PhysicalFS::new(produced));
+        let to = vfs::VfsPath::new(vfs::PhysicalFS::new(parent))
+            .join(name.to_string_lossy())
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        from.copy_dir(&to)
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+
+    /// The names along the absolute `path`, `.` dropped and `..` taking
+    /// its parent away, as the kernel resolves them where no link is.
+    fn parts(path: &Path) -> Vec<String> {
+        let mut parts = Vec::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::Normal(name) => {
+                    parts.push(name.to_string_lossy().into_owned());
+                }
+                std::path::Component::ParentDir => {
+                    parts.pop();
+                }
+                _ => {}
+            }
+        }
+        parts
+    }
+
+    /// The `vfs` path for the absolute `path`.
+    fn at(&self, path: &Path) -> io::Result<vfs::VfsPath> {
+        let relative = Self::parts(path);
+        if relative.is_empty() {
+            return Ok(self.root.clone());
+        }
+        // A FILE ALONG THE WAY IS NOT ABSENCE: the kernel answers a path
+        // under a file `NotADirectory` (Windows `NotFound`), and a caller
+        // reading it as "nothing there" reports a store missing that it
+        // could not look into.
+        let mut walk = self.root.clone();
+        for part in &relative[..relative.len() - 1] {
+            walk = walk.join(part).map_err(io_error)?;
+            if walk.is_file().map_err(io_error)? {
+                let kind = if cfg!(windows) {
+                    io::ErrorKind::NotFound
+                } else {
+                    io::ErrorKind::NotADirectory
+                };
+                return Err(io::Error::new(kind, "not a directory"));
+            }
+        }
+        self.root.join(relative.join("/")).map_err(io_error)
+    }
+}
+
+/// A `vfs` error as the `io::Error` the disk would have answered.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the shape `map_err` hands every vfs error to"
+)]
+fn io_error(error: vfs::VfsError) -> io::Error {
+    let kind = match error.kind() {
+        vfs::error::VfsErrorKind::FileNotFound => io::ErrorKind::NotFound,
+        vfs::error::VfsErrorKind::DirectoryExists | vfs::error::VfsErrorKind::FileExists => {
+            io::ErrorKind::AlreadyExists
+        }
+        vfs::error::VfsErrorKind::IoError(error) => error.kind(),
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, error.to_string())
+}
+
+/// `NotFound` unless the directory holding `path` exists, as the disk
+/// refuses a write into a missing directory.
+fn parent_must_exist(path: &vfs::VfsPath) -> io::Result<()> {
+    if path.parent().is_dir().map_err(io_error)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"))
+    }
+}
+
+impl Memory {
+    /// vfs's own seekable reader for the file at `path`.
+    fn opened(&self, path: &Path) -> io::Result<Box<dyn vfs::SeekAndRead + Send>> {
+        let at = self.at(path)?;
+        // A DIRECTORY IS NOT ABSENT: the disk fails its read with
+        // `IsADirectory`, and a loader that took it for `NotFound` would
+        // answer an unreadable authority with defaults.
+        if at.is_dir().map_err(io_error)? {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        if !at.is_file().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+        }
+        at.open_file().map_err(io_error)
+    }
+}
+
+impl Files for Memory {
+    fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+        Ok(Box::new(self.opened(path)?))
+    }
+
+    fn open_from(&self, path: &Path, offset: u64) -> io::Result<Box<dyn io::Read + Send>> {
+        use io::Seek as _;
+        let mut file = self.opened(path)?;
+        // CLAMPED TO THE END: vfs 0.13's reader subtracts its position from
+        // its length and panics past the end, where the disk reads nothing.
+        let len = self.meta(path)?.len;
+        file.seek(io::SeekFrom::Start(offset.min(len)))?;
+        Ok(Box::new(file))
+    }
+
+    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        // ATOMIC BY CONSTRUCTION: the bytes are in place before the
+        // writer is dropped, and nothing else reads this filesystem.
+        let mut file = at.create_file().map_err(io_error)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        // A NEW FILE, as the disk's replace renames a new inode into
+        // place: whatever mode and number the old one had are gone.
+        self.marked()?.remove(&Self::parts(path));
+        self.numbered()?.1.remove(&Self::parts(path));
+        Ok(())
+    }
+
+    fn restrict(&self, path: &Path) -> io::Result<()> {
+        self.meta(path)?;
+        self.marked()?.insert(Self::parts(path));
+        Ok(())
+    }
+
+    fn is_private(&self, path: &Path) -> io::Result<bool> {
+        self.meta(path)?;
+        Ok(self.marked()?.contains(&Self::parts(path)))
+    }
+
+    // Memory holds nothing a power failure could lose: every tier is
+    // already met once the path is there.
+    fn persist(&self, path: &Path, _persist: crate::durable::Persist) -> io::Result<()> {
+        self.meta(path).map(drop)
+    }
+
+    // vfs's own writer: its bytes land on flush and on drop, as a
+    // buffered disk file's do.
+    fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        if at.is_dir().map_err(io_error)? {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        Ok(Box::new(at.create_file().map_err(io_error)?))
+    }
+
+    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        let mut line = String::with_capacity(text.len() + 1);
+        line.push_str(text);
+        if !line.ends_with('\n') {
+            line.push('\n');
+        }
+        let mut file = if at.exists().map_err(io_error)? {
+            at.append_file().map_err(io_error)?
+        } else {
+            at.create_file().map_err(io_error)?
+        };
+        file.write_all(line.as_bytes())?;
+        file.flush()
+    }
+
+    // Memory holds nothing a power failure could lose, so every tier is
+    // the same operation.
+    fn append_whole_lines_as(
+        &self,
+        path: &Path,
+        text: &str,
+        _persist: crate::durable::Persist,
+    ) -> io::Result<()> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        if at.exists().map_err(io_error)? {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut self.open(path)?, &mut bytes)?;
+            if bytes.last().is_some_and(|last| *last != b'\n') {
+                let whole = bytes
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .map_or(0, |at| at + 1);
+                self.replace(path, &bytes[..whole])?;
+            }
+        }
+        self.append(path, text)
+    }
+
+    // Memory holds nothing a power failure could lose, so every tier is
+    // the same operation.
+    fn create_exclusive_as(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        _persist: crate::durable::Persist,
+    ) -> io::Result<bool> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        if at.exists().map_err(io_error)? {
+            return Ok(false);
+        }
+        self.replace(path, contents)?;
+        Ok(true)
+    }
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Held>> {
+        // The lock file is created as the disk creates it: its directory
+        // must exist, and a file already there is kept.
+        self.create_exclusive(path, b"")?;
+        let key = Self::parts(path);
+        let mut held = self
+            .held
+            .lock()
+            .map_err(|_| io::Error::other("the held-lock table is poisoned"))?;
+        if !held.insert(key.clone()) {
+            return Ok(None);
+        }
+        Ok(Some(Held::while_alive(Release {
+            held: self.held.clone(),
+            path: key,
+        })))
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.at(path)?.create_dir_all().map_err(io_error)
+    }
+
+    fn list(&self, path: &Path) -> io::Result<Vec<String>> {
+        let at = self.at(path)?;
+        if !at.is_dir().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+        }
+        // THE OVERLAY'S BOOKKEEPING IS NOT A FILE: `OverlayFS` marks a
+        // removal from the recording in `.whiteout` at its writable root
+        // (vfs documents it), which the disk never holds.
+        let root = Self::parts(path).is_empty();
+        let mut names: Vec<String> = at
+            .read_dir()
+            .map_err(io_error)?
+            .map(|entry| entry.filename())
+            .filter(|name| !(root && name == ".whiteout"))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn meta(&self, path: &Path) -> io::Result<Meta> {
+        let meta = self.at(path)?.metadata().map_err(io_error)?;
+        Ok(match meta.file_type {
+            vfs::VfsFileType::Directory => Meta {
+                len: 0,
+                kind: Kind::Dir,
+            },
+            vfs::VfsFileType::File => Meta {
+                len: meta.len,
+                kind: Kind::File,
+            },
+        })
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (from_key, to_key) = (Self::parts(from), Self::parts(to));
+        let (from, to) = (self.at(from)?, self.at(to)?);
+        if !from.exists().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+        }
+        parent_must_exist(&to)?;
+        // A RENAME REPLACES, as POSIX's does; `vfs` refuses an existing
+        // destination, so it goes first.
+        if to.exists().map_err(io_error)? {
+            to.remove_file().map_err(io_error)?;
+        }
+        from.move_file(&to).map_err(io_error)?;
+        // The moved file keeps its mode; the replaced one's is gone.
+        let mut marked = self.marked()?;
+        let carried = marked.remove(&from_key);
+        marked.remove(&to_key);
+        if carried {
+            marked.insert(to_key.clone());
+        }
+        drop(marked);
+        // The moved file keeps its number; the replaced one's is gone.
+        let mut numbered = self.numbered()?;
+        let number = numbered.1.remove(&from_key);
+        numbered.1.remove(&to_key);
+        if let Some(number) = number {
+            numbered.1.insert(to_key, number);
+        }
+        Ok(())
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        let at = self.at(path)?;
+        // A DIRECTORY IS REFUSED, NOT ABSENT, as the disk refuses it: a
+        // caller reading `NotFound` as "already gone" would report a
+        // removal that never happened.
+        if at.is_dir().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::IsADirectory, "a directory"));
+        }
+        if !at.is_file().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
+        }
+        at.remove_file().map_err(io_error)?;
+        self.marked()?.remove(&Self::parts(path));
+        self.numbered()?.1.remove(&Self::parts(path));
+        Ok(())
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        let at = self.at(path)?;
+        if !at.is_dir().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+        }
+        at.remove_dir_all().map_err(io_error)?;
+        let gone = Self::parts(path);
+        self.marked()?.retain(|marked| !marked.starts_with(&gone));
+        self.numbered()?
+            .1
+            .retain(|numbered, _| !numbered.starts_with(&gone));
+        Ok(())
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        let at = self.at(path)?;
+        if !at.is_dir().map_err(io_error)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+        }
+        if at.read_dir().map_err(io_error)?.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::DirectoryNotEmpty,
+                "directory not empty",
+            ));
+        }
+        at.remove_dir().map_err(io_error)?;
+        self.marked()?.remove(&Self::parts(path));
+        Ok(())
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut self.open(from)?, &mut bytes)?;
+        self.replace(to, &bytes)?;
+        // A copy copies the mode, as the disk's does.
+        let mut marked = self.marked()?;
+        if marked.contains(&Self::parts(from)) {
+            marked.insert(Self::parts(to));
+        }
+        Ok(bytes.len() as u64)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        // NO LINKS LIVE HERE: `MemoryFS` holds files and directories
+        // only, so resolving `.` and `..` is the whole of it.
+        self.meta(path)?;
+        Ok(Path::new("/").join(Self::parts(path).join("/")))
+    }
+
+    fn symlink_meta(&self, path: &Path) -> io::Result<Meta> {
+        self.meta(path)
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        self.meta(path)?;
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "not a link"))
+    }
+
+    /// The modification time `vfs` records on every write
+    /// (`MemoryFS` sets it to now), with the length and the path, which
+    /// together name one file as the disk's device and inode do: so a
+    /// cache over this double believes an entry until the file is written
+    /// again, as one over the disk does (CLOUD-2904 AU31).
+    fn file_id(&self, path: &Path) -> Option<String> {
+        if !self.at(path).ok()?.is_file().ok()? {
+            return None;
+        }
+        let mut numbered = self.numbered().ok()?;
+        let (next, ids) = &mut *numbered;
+        let number = *ids.entry(Self::parts(path)).or_insert_with(|| {
+            *next += 1;
+            *next
+        });
+        Some(format!("memory:{number}"))
+    }
+
+    fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {
+        let meta = self.at(path).ok()?.metadata().ok()?;
+        if meta.file_type != vfs::VfsFileType::File {
+            return None;
+        }
+        let modified = meta.modified?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some((
+            format!(
+                "memory:{}:{}:{}.{}",
+                path.display(),
+                meta.len,
+                modified.as_secs(),
+                modified.subsec_nanos()
+            ),
+            modified,
+        ))
+    }
+
+    fn modified(&self, path: &Path) -> Option<std::time::SystemTime> {
+        self.at(path).ok()?.metadata().ok()?.modified
+    }
+}

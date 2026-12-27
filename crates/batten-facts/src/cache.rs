@@ -575,7 +575,7 @@ pub const TIMESTAMP_TICK: std::time::Duration = std::time::Duration::from_secs(2
 /// caller, never a stamp that pretends.
 #[must_use]
 pub fn stamp(path: &Path) -> Option<Stamp> {
-    stamp_in(&batten_fsio::files::Disk, path)
+    stamp_in(&batten_fsio::disk::Disk, path)
 }
 
 /// The stamp for `path` as `files` reports its identity

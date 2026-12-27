@@ -16,7 +16,7 @@ steps = [
     "wiring::register_committed",
     "wiring::disarm_in",
     "startup::registration",
-  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::files::Disk" },
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "wiring::register_user",
     "wiring::register_committed",
@@ -29,7 +29,7 @@ steps = [
     "disarm_in",
   ], from = [
     "cache.files()",
-  ], to = "&crate::fsio::files::Disk", within = [
+  ], to = "&crate::fsio::disk::Disk", within = [
     "disarm",
   ] },
 ]
@@ -57,7 +57,7 @@ pub fn register_user(files: &dyn crate::fsio::files::Files, home: &Path, check: 
     todo()
 }
 pub fn disarm(home: &Path) -> Result<D> {
-    disarm_in(&crate::fsio::files::Disk, home, env)
+    disarm_in(&crate::fsio::disk::Disk, home, env)
 }
 pub(crate) fn disarm_in(files: &dyn crate::fsio::files::Files, home: &Path, env: &E) -> Result<D> {
     todo()

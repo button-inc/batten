@@ -258,7 +258,7 @@ pub fn render(
     now: u64,
     resolve_ref: &dyn Fn(&str) -> Option<String>,
     resolve_field: &dyn Fn(&str, usize) -> Option<String>,
-    ready: Option<(&crate::config::ParseCache, &crate::ready::Grammar)>,
+    ready: Option<(&crate::run_cache::ParseCache, &crate::ready::Grammar)>,
     root: &std::path::Path,
 ) -> Option<String> {
     if !satisfied(declared, result) {
@@ -901,7 +901,7 @@ mod tests {
         // The committed grammar, so this case asserts as a side effect that
         // `batten.toml` still declares the whole vocabulary the authority reads.
         let grammar = crate::ready::Grammar::committed();
-        let cache = crate::config::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off();
         let bodyless = batten_facts::json::json!({ "id": "CLOUD-1" });
         assert_eq!(
             render(

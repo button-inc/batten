@@ -32,7 +32,7 @@ steps = [
     "exec::piped_argv",
     "run_union",
     "run_miss",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -44,7 +44,7 @@ fn run_union(tree: &Path, argv: &[String]) -> Option<u8> {
     let _ = dist::piped(tree, "x");
     crate::exec::piped_argv(tree, argv)
 }
-fn replay(cache: &crate::config::ParseCache, tree: &Path) {
+fn replay(cache: &crate::run_cache::ParseCache, tree: &Path) {
     let _ = run_union(tree, &[]);
 }
 #[cfg(test)]
@@ -56,21 +56,21 @@ mod tests {
 }
 """
 after = """
-fn run_union(cache: &crate::config::ParseCache, tree: &Path, argv: &[String]) -> Option<u8> {
+fn run_union(cache: &crate::run_cache::ParseCache, tree: &Path, argv: &[String]) -> Option<u8> {
     let note = "crate::exec::piped_argv(tree, argv)"; // a decoy in a string
     // exec::piped(tree, x) in a comment
     let _ = gate.piped(tree, "x");
     let _ = dist::piped(tree, "x");
     crate::exec::piped_argv(cache, tree, argv)
 }
-fn replay(cache: &crate::config::ParseCache, tree: &Path) {
+fn replay(cache: &crate::run_cache::ParseCache, tree: &Path) {
     let _ = run_union(cache, tree, &[]);
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::run_union(&crate::config::ParseCache::off(), Path::new("."), &[]);
+        let _ = super::run_union(&crate::run_cache::ParseCache::off(), Path::new("."), &[]);
     }
 }
 """

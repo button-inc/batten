@@ -40,7 +40,7 @@ fn payload(command: &str) -> String {
 fn every_committed_module_decides_alike_over_the_lazy_document_over_the_tree() {
     let root = common::at_root(".");
     let resolved = batten::loader::resolve::resolve(
-        &batten::loader::config::ParseCache::off(),
+        &batten::run_cache::ParseCache::off(),
         &root,
         &batten::loader::resolve::Overrides::default(),
     )
@@ -63,7 +63,7 @@ fn every_committed_module_decides_alike_over_the_lazy_document_over_the_tree() {
             &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
-            &batten::fsio::files::Disk,
+            &batten::fsio::disk::Disk,
         ),
         &root,
         &rows,

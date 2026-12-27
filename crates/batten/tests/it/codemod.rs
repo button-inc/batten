@@ -424,6 +424,36 @@ fn a_field_access_is_routed_through_the_held_value() {
     assert_eq!(routed(&edited), edited, "a second run rewrites nothing");
 }
 
+/// AN EXPRESSION IS RESPELLED WHOLE, AND ONLY AS AN EXPRESSION (schema 1.24): at
+/// the head of a chain and across a line break; another receiver, a longer
+/// field, a macro's tokens, a string, a comment and a function outside `within`
+/// are kept, and a second run rewrites nothing.
+#[test]
+fn an_expression_is_respelled_wherever_it_is_one() {
+    const SOURCE: &str = "fn read(c: &C) -> bool {\n\
+                          \x20   let s = \"c.state.on\"; // c.state.on\n\
+                          \x20   keep(d.c.state.on, c.state.on_disk, dbg!(c.state.on));\n\
+                          \x20   c.state\n\
+                          \x20       .on.load()\n\
+                          }\n\
+                          fn other(c: &C) -> u8 { c.state.on }\n";
+    let respelled = |text: &str| {
+        codemod::respell_expression(text, Edition::E2021, ("c.state.on", "c.is_on()"), &["read"])
+            .unwrap()
+    };
+    let edited = respelled(SOURCE);
+    assert_eq!(
+        edited,
+        "fn read(c: &C) -> bool {\n\
+         \x20   let s = \"c.state.on\"; // c.state.on\n\
+         \x20   keep(d.c.state.on, c.state.on_disk, dbg!(c.state.on));\n\
+         \x20   c.is_on().load()\n\
+         }\n\
+         fn other(c: &C) -> u8 { c.state.on }\n"
+    );
+    assert_eq!(respelled(&edited), edited, "a second run rewrites nothing");
+}
+
 /// A NAMED FUNCTION LOSES ITS `const`, AND NOTHING ELSE DOES (schema 1.22): a
 /// `const` item, a `const` block, another function's qualifier and a string
 /// are kept, and a second run rewrites nothing.
@@ -2381,6 +2411,31 @@ fn a_token_path_is_respelled_in_macro_arguments_and_nowhere_else() {
     assert!(out.contains("\"a::host::var\"; // a::host::var"), "{out}");
 }
 
+/// The path after a field's or a binding's single `:` is respelled, in items
+/// and in macro arguments alike, while a longer path's tail is kept.
+/// Fails by: one `:` read as half of a `::`, so a struct's field types stay.
+#[test]
+fn a_token_path_after_a_single_colon_is_respelled() {
+    let source = concat!(
+        "struct Held { run: a::host, other: b::a::host }\n",
+        "fn f() { m!(run: a::host, other: b::a::host); }\n",
+    );
+    let out = batten::codemod::rewrite_token_paths(
+        source,
+        batten::codemod::Edition::E2024,
+        "a::host",
+        "z::host",
+    )
+    .expect("parses");
+    assert_eq!(
+        out,
+        concat!(
+            "struct Held { run: z::host, other: b::a::host }\n",
+            "fn f() { m!(run: z::host, other: b::a::host); }\n",
+        )
+    );
+}
+
 /// A token path rewritten to itself plus a suffix leaves a path already
 /// carrying that suffix alone, so a second run rewrites nothing.
 /// Fails by: the suffix appended again on every run (`EnvRead<'_><'_>`).
@@ -2467,8 +2522,7 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
     common::write(&root, "tools/c.rs", "fn f(r: R) -> u32 { r.draw() }\n");
     common::git_in(&root, &["add", "-A"]);
 
-    let check =
-        batten::doctor::diagnose_codemods(&batten::loader::config::ParseCache::off(), &root);
+    let check = batten::doctor::diagnose_codemods(&batten::run_cache::ParseCache::off(), &root);
     assert!(!check.ok, "{check:?}");
     assert_eq!(check.reason, Some("codemod-pending"));
     assert!(format!("{check:?}").contains("draw-sample:1"), "{check:?}");
@@ -2477,7 +2531,7 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
     let recipe = batten::codemod_recipe::parse("recipes/draw.toml", &text).unwrap();
     let ran = batten::codemod_recipe::run(
         &batten_ambient::host::HostEnv::default(),
-        &batten::fsio::files::Disk,
+        &batten::fsio::disk::Disk,
         &recipe,
         &root,
         true,
@@ -2489,9 +2543,7 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
         "fn f(r: R) -> u32 { r.draw() }\n",
         "outside `roots`, nothing is rewritten"
     );
-    assert!(
-        batten::doctor::diagnose_codemods(&batten::loader::config::ParseCache::off(), &root).ok
-    );
+    assert!(batten::doctor::diagnose_codemods(&batten::run_cache::ParseCache::off(), &root).ok);
 }
 
 /// A ONE-OFF MIGRATION RUNS FROM ITS FILE (#1276): `batten codemod run <path>`

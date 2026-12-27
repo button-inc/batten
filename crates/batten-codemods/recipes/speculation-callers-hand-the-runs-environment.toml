@@ -41,7 +41,7 @@ before = """
 fn arm(x: u8) -> u8 {
     x
 }
-fn place_the_bet(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn place_the_bet(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "speculation::arm(root)";
     speculation::carries(root) && arm(1) == 1
 }
@@ -53,7 +53,7 @@ after = """
 fn arm(x: u8) -> u8 {
     x
 }
-fn place_the_bet(cache: &crate::config::ParseCache, root: &Path) -> bool {
+fn place_the_bet(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let note = "speculation::arm(root)";
     speculation::carries(&cache.env(), root) && arm(1) == 1
 }

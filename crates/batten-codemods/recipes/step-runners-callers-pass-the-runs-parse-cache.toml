@@ -13,5 +13,5 @@ steps = [
     "step::run_selected",
     "step::run_step",
     "step::run_step_on",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&batten::loader::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&batten::run_cache::ParseCache::off()" },
 ]

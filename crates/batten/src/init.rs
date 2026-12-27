@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn init_writes_the_starter_once_and_a_dry_run_writes_nothing() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = Path::new("/repo");
         files.create_dir_all(dir).unwrap();
         let config = dir.join(crate::config_model::CONFIG_FILE);
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn the_starter_parses_as_a_config() {
         let config = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             STARTER,
             crate::config_model::CONFIG_FILE,
         )
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn the_starter_declares_a_live_rule() {
         let config = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             STARTER,
             crate::config_model::CONFIG_FILE,
         )
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn no_starter_rule_fires_on_the_starter_itself() {
         let config = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             STARTER,
             crate::config_model::CONFIG_FILE,
         )

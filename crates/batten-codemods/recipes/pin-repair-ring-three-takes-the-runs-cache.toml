@@ -15,7 +15,7 @@ steps = [
     "run_sharded",
     "exec::piped_argv_on",
     "exec::piped_argv_status",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -24,7 +24,7 @@ pub fn dispatch(root: &Path, event: Event) -> Dispatched {
     let note = "dispatch_writing(root, event)"; // a decoy in a string
     dispatch_writing(cache, root, event)
 }
-fn run_hook(cache: &crate::config::ParseCache, root: &Path) {
+fn run_hook(cache: &crate::run_cache::ParseCache, root: &Path) {
     // handler::dispatch(root, x) in a comment
     let _ = gate.dispatch(root, Event::Pre);
     let _ = handler::dispatch(root, Event::Pre);
@@ -38,11 +38,11 @@ mod tests {
 }
 """
 after = """
-pub fn dispatch(cache: &crate::config::ParseCache, root: &Path, event: Event) -> Dispatched {
+pub fn dispatch(cache: &crate::run_cache::ParseCache, root: &Path, event: Event) -> Dispatched {
     let note = "dispatch_writing(root, event)"; // a decoy in a string
     dispatch_writing(cache, root, event)
 }
-fn run_hook(cache: &crate::config::ParseCache, root: &Path) {
+fn run_hook(cache: &crate::run_cache::ParseCache, root: &Path) {
     // handler::dispatch(root, x) in a comment
     let _ = gate.dispatch(root, Event::Pre);
     let _ = handler::dispatch(cache, root, Event::Pre);
@@ -51,7 +51,7 @@ fn run_hook(cache: &crate::config::ParseCache, root: &Path) {
 mod tests {
     #[test]
     fn a_case() {
-        let _ = super::dispatch(&crate::config::ParseCache::off(), Path::new("."), Event::Pre);
+        let _ = super::dispatch(&crate::run_cache::ParseCache::off(), Path::new("."), Event::Pre);
     }
 }
 """

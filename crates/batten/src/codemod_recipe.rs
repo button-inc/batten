@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 23, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 24, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -298,6 +298,17 @@ pub enum Step {
     ReplaceLetInitializer {
         /// The binding, by name.
         name: String,
+        /// The expression replaced, as written.
+        from: String,
+        /// What it becomes.
+        to: String,
+        /// Only inside functions of these names; every function when empty.
+        #[serde(default)]
+        within: Vec<String>,
+    },
+    /// Every expression written `from`, whitespace aside, becomes `to` (schema
+    /// 1.24): a private field's reads respelled as the method answering them.
+    RespellExpression {
         /// The expression replaced, as written.
         from: String,
         /// What it becomes.
@@ -870,6 +881,7 @@ fn door_step(
         | Step::RemoveStructField { .. }
         | Step::AddPatternAlternative { .. }
         | Step::ReplaceLetInitializer { .. }
+        | Step::RespellExpression { .. }
         | Step::RouteFieldAccess { .. }
         | Step::DropConstFn { .. }) => item_step(item, text, edition),
         Step::RedirectChainRoot {
@@ -961,6 +973,9 @@ fn item_step(
             within,
         } => {
             crate::codemod::replace_let_initializer(text, edition, (name, from, to), &strs(within))
+        }
+        Step::RespellExpression { from, to, within } => {
+            crate::codemod::respell_expression(text, edition, (from, to), &strs(within))
         }
         Step::RouteFieldAccess {
             fields,
@@ -1067,6 +1082,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::RemoveStructField { .. }
             | Step::AddPatternAlternative { .. }
             | Step::ReplaceLetInitializer { .. }
+            | Step::RespellExpression { .. }
             | Step::RouteFieldAccess { .. }
             | Step::DropConstFn { .. }
             | Step::MethodToCall { .. }) => door_step(door, &text, edition)?,
@@ -1179,6 +1195,13 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::MethodToCall { methods, .. } => methods.clone(),
             Step::AddMethodArgument { method, .. } => vec![method.clone()],
             Step::ReplaceLetInitializer { name, .. } => vec![name.clone()],
+            Step::RespellExpression { from, .. } => vec![
+                // The first identifier: every match spells it.
+                from.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .find(|word| !word.is_empty())
+                    .unwrap_or(from)
+                    .to_owned(),
+            ],
             Step::RouteFieldAccess { fields, .. } => fields.clone(),
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
@@ -1361,6 +1384,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::MethodToCall { .. }
         | Step::AddMethodArgument { .. }
         | Step::ReplaceLetInitializer { .. }
+        | Step::RespellExpression { .. }
         | Step::RouteFieldAccess { .. }
         | Step::DropConstFn { .. }
         | Step::RemoveConstItems { .. }
@@ -1621,7 +1645,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         assert_eq!(
             run(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &recipe,
                 &root,
                 true
@@ -1654,7 +1678,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         assert_eq!(literals(&recipe), ["host"]);
         let dry = run(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::files::Disk,
+            &crate::fsio::disk::Disk,
             &recipe,
             &root,
             false,
@@ -1669,7 +1693,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         assert_eq!(
             run(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &recipe,
                 &root,
                 true
@@ -1685,7 +1709,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         assert_eq!(
             run(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &recipe,
                 &root,
                 false
@@ -1743,7 +1767,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         let scanned_under = |env: &batten_ambient::host::HostEnv| {
             run(
                 env,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
                 &recipe,
                 &lap.join("sub").join("deep"),
                 false,
@@ -1832,7 +1856,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
             roots = [\"src\"]\n\
             steps = [{ primitive = \"rewrite-paths\", from = \"get\", to = \"get(&f)\" }]\n\
             fixtures = [{ before = \"fn a() { h(&get) }\\n\", after = \"fn a() { h(&get(&f)) }\\n\" }]\n";
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let recipe = parse("r.toml", DOUBLING).expect("parses");
         assert_eq!(
             run(

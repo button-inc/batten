@@ -7,7 +7,7 @@ roots = [
 steps = [
   { primitive = "add-leading-argument", functions = [
     "reached",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
 ]
 
 [[fixtures]]
@@ -27,7 +27,7 @@ mod tests {
 }
 """
 after = """
-fn reached(cache: &crate::config::ParseCache, root: &Path) -> Result<u8> {
+fn reached(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<u8> {
     let note = "reached(root)"; // a decoy in a string
     // reached(root) in a comment
     let _ = graph.reached(root);
@@ -37,7 +37,7 @@ fn reached(cache: &crate::config::ParseCache, root: &Path) -> Result<u8> {
 mod tests {
     #[test]
     fn a_case() {
-        let _ = reached(&crate::config::ParseCache::off(), Path::new("."));
+        let _ = reached(&crate::run_cache::ParseCache::off(), Path::new("."));
     }
 }
 """

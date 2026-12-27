@@ -24,7 +24,7 @@ steps = [
     "slug_or_say",
     "claimed",
     "closing_key",
-  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&cache" },
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
 ]
 
 [[fixtures]]
@@ -33,7 +33,7 @@ fn locate() -> Option<String> {
     crate::race::repo_slug(cache, Path::new("."))
 }
 
-fn holder(cache: &crate::config::ParseCache) {
+fn holder(cache: &crate::run_cache::ParseCache) {
     let found = locate();
     let recorded = release::run_record(root, out);
     let receipted = receipt::run_record(cache, root);
@@ -42,11 +42,11 @@ fn holder(cache: &crate::config::ParseCache) {
 }
 """
 after = """
-fn locate(cache: &crate::config::ParseCache) -> Option<String> {
+fn locate(cache: &crate::run_cache::ParseCache) -> Option<String> {
     crate::race::repo_slug(cache, Path::new("."))
 }
 
-fn holder(cache: &crate::config::ParseCache) {
+fn holder(cache: &crate::run_cache::ParseCache) {
     let found = locate(cache);
     let recorded = release::run_record(cache, root, out);
     let receipted = receipt::run_record(cache, root);

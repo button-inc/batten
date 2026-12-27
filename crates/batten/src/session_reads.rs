@@ -347,7 +347,7 @@ mod tests {
     /// empty.
     #[test]
     fn a_sessions_reads_are_kept_listed_and_forgotten_alone() -> std::io::Result<()> {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let git_dir = Path::new("/session-reads/.git");
         assert_eq!(accounts(&files, git_dir, "mine")?, vec![]);
         note(&files, git_dir, "mine", "a.md", ("d", 9, span(1, 3)))?;

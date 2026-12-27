@@ -482,7 +482,7 @@ struct LocatedRule {
 ///
 /// Returns a [`crate::UsageError`] (→ exit `1`) when the config does not parse.
 pub fn smells(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     text: &str,
     source: &str,
     base: Option<&Config>,
@@ -741,7 +741,7 @@ fn loaded_from_tree(
 /// Returns a [`crate::UsageError`] (→ exit `1`) when the working config or the
 /// base-ref config cannot be read or parsed.
 pub fn run(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     dir: &Path,
     base_ref: Option<&str>,
 ) -> Result<Vec<Smell>> {
@@ -934,7 +934,7 @@ fn explained_by_moves(
 /// the caller asked for a comparison one side cannot participate in, and
 /// answering "no drift" there would be a pass over nothing.
 pub fn host_drift(
-    cache: &crate::config::ParseCache,
+    cache: &crate::run_cache::ParseCache,
     input: &mut crate::input::Input,
     dir: &Path,
     source: &str,
@@ -1232,11 +1232,17 @@ mod tests {
     use crate::fsio::files::FilesAt as _;
 
     fn ids(text: &str) -> Vec<&'static str> {
-        smells(&crate::config::ParseCache::off(), text, "test", None, &[])
-            .unwrap()
-            .into_iter()
-            .map(|smell| smell.id.as_str())
-            .collect()
+        smells(
+            &crate::run_cache::ParseCache::off(),
+            text,
+            "test",
+            None,
+            &[],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|smell| smell.id.as_str())
+        .collect()
     }
 
     fn smell(id: impl Into<SmellId>, key: &str) -> Smell {
@@ -1441,7 +1447,7 @@ mod tests {
         let text = "version = 1\n\n[[deferral]]\nissue = \"CLOUD-1\"\nfact = \"rust-version\"\n\
                     reaches = \"1.0\"\nreason = \"the pin is what reverses it\"\n";
         let found = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             text,
             beside_the_workspace_manifest,
             None,
@@ -1456,7 +1462,7 @@ mod tests {
         // declared deferral.
         let unreached = text.replace("reaches = \"1.0\"", "reaches = \"99.0\"");
         let quiet = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &unreached,
             beside_the_workspace_manifest,
             None,
@@ -1482,7 +1488,7 @@ mod tests {
         .expect("the fixture config");
 
         let found =
-            run(&crate::config::ParseCache::off(), &dir, None).expect("the config is readable");
+            run(&crate::run_cache::ParseCache::off(), &dir, None).expect("the config is readable");
         let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
         assert_eq!(ids, vec!["empty-protected-set"]);
 
@@ -1491,7 +1497,7 @@ mod tests {
         std::fs::write(dir.join(crate::config_model::CONFIG_FILE), "version = 1\n")
             .expect("a clean config");
         assert!(
-            run(&crate::config::ParseCache::off(), &dir, None)
+            run(&crate::run_cache::ParseCache::off(), &dir, None)
                 .expect("still readable")
                 .is_empty()
         );
@@ -1520,7 +1526,7 @@ mod tests {
 
         let overrides = crate::resolve::Overrides::default();
         let found = host_drift(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             &dir,
             &payload.display().to_string(),
@@ -1538,7 +1544,7 @@ mod tests {
         )
         .expect("the agreeing config");
         let agreed = host_drift(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &mut crate::input::Input::new(Some(String::new()), None, None),
             &dir,
             &payload.display().to_string(),
@@ -1730,8 +1736,14 @@ mod tests {
             format!("version = 1\n\n{row}"),
             format!("version = 1\n\n# a comment added above\n# and another\n\n{row}"),
         ] {
-            let found =
-                smells(&crate::config::ParseCache::off(), &text, "test", None, &[]).unwrap();
+            let found = smells(
+                &crate::run_cache::ParseCache::off(),
+                &text,
+                "test",
+                None,
+                &[],
+            )
+            .unwrap();
             assert_eq!(
                 found.iter().map(Smell::line_text).collect::<Vec<_>>(),
                 vec!["batten.toml:rule[r] rule-disabled".to_owned()]
@@ -1748,7 +1760,14 @@ mod tests {
     #[test]
     fn a_smell_carries_the_line_its_key_sits_on() {
         let text = "version = 1\n\nprotected = []\n";
-        let found = smells(&crate::config::ParseCache::off(), text, "test", None, &[]).unwrap();
+        let found = smells(
+            &crate::run_cache::ParseCache::off(),
+            text,
+            "test",
+            None,
+            &[],
+        )
+        .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             found[0].at,
@@ -1761,13 +1780,13 @@ mod tests {
     #[test]
     fn base_ref_smells_reuse_the_one_weakening_definition() {
         let base = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "version = 1\nprotected = [\"a\"]\nstrictness = \"strict\"\n",
             "base",
         )
         .unwrap();
         let found = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "version = 1\n",
             "test",
             Some(&base),
@@ -1785,13 +1804,13 @@ mod tests {
         // the conversion must not trade that key for a line number the working
         // file may not even have. `batten.toml:0` pointed nowhere.
         let base = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "version = 1\nprotected = [\"a\"]\n",
             "base",
         )
         .unwrap();
         let found = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "version = 1\n",
             "test",
             Some(&base),
@@ -1817,7 +1836,7 @@ mod tests {
             )
         };
         let base = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &rule("crates/a/src/**/*.rs"),
             "base",
         )
@@ -1837,9 +1856,9 @@ mod tests {
         .into();
         let judged = |glob: &str| {
             let working =
-                config::parse(&crate::config::ParseCache::off(), &rule(glob), "test").unwrap();
+                config::parse(&crate::run_cache::ParseCache::off(), &rule(glob), "test").unwrap();
             let found = smells(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &rule(glob),
                 "test",
                 Some(&base),
@@ -1882,13 +1901,13 @@ mod tests {
             )
         };
         let base = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &rule("[\"crates/a/src/**/*.rs\"]"),
             "base",
         )
         .unwrap();
         let working = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &rule("[\"crates/{a,b}/src/**/*.rs\"]"),
             "test",
         )
@@ -1949,7 +1968,7 @@ mod tests {
             "move",
         )
         .unwrap();
-        let found = run(&crate::config::ParseCache::off(), &dir, Some("HEAD~1")).unwrap();
+        let found = run(&crate::run_cache::ParseCache::off(), &dir, Some("HEAD~1")).unwrap();
         let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
         assert!(ids.contains(&EMPTY_PROTECTED_SET), "{ids:?}");
         assert!(!ids.contains(&"rule-predicate-changed"), "{ids:?}");
@@ -1962,7 +1981,7 @@ mod tests {
     fn a_landing_path_that_only_follows_a_move_is_not_a_weakening() {
         let lease = |paths: &str| format!("version = 1\n[lease]\nlanding_paths = [{paths}]\n");
         let base = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &lease("\"a.sh\", \"b.rs\""),
             "base",
         )
@@ -1971,9 +1990,9 @@ mod tests {
         let judged = |paths: &str, to: &str| {
             let moves = std::collections::BTreeMap::from([("b.rs".to_owned(), to.to_owned())]);
             let working =
-                config::parse(&crate::config::ParseCache::off(), &lease(paths), "test").unwrap();
+                config::parse(&crate::run_cache::ParseCache::off(), &lease(paths), "test").unwrap();
             let found = smells(
-                &crate::config::ParseCache::off(),
+                &crate::run_cache::ParseCache::off(),
                 &lease(paths),
                 "test",
                 Some(&base),
@@ -2003,7 +2022,7 @@ mod tests {
             )
         };
         let base = config::parse(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &format!(
                 "version = 1\n{}{}",
                 rule("one", "deny"),
@@ -2018,7 +2037,7 @@ mod tests {
             rule("two", "warn")
         );
         let found = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &working,
             "test",
             Some(&base),
@@ -2049,16 +2068,29 @@ mod tests {
         // clean answer to it.
         let text = "version = 1\n";
         assert!(
-            smells(&crate::config::ParseCache::off(), text, "test", None, &[])
-                .unwrap()
-                .is_empty()
+            smells(
+                &crate::run_cache::ParseCache::off(),
+                text,
+                "test",
+                None,
+                &[]
+            )
+            .unwrap()
+            .is_empty()
         );
     }
 
     #[test]
     fn the_report_is_sorted_and_so_byte_stable() {
         let text = "version = 1\nunlanded = []\nscope = []\nprotected = []\n";
-        let found = smells(&crate::config::ParseCache::off(), text, "test", None, &[]).unwrap();
+        let found = smells(
+            &crate::run_cache::ParseCache::off(),
+            text,
+            "test",
+            None,
+            &[],
+        )
+        .unwrap();
         let mut sorted = found.clone();
         sorted.sort();
         assert_eq!(found, sorted);
@@ -2067,7 +2099,7 @@ mod tests {
     #[test]
     fn a_malformed_config_is_a_usage_error() {
         let err = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             "version = 1\nnot toml\n",
             "test",
             None,
@@ -2126,17 +2158,17 @@ mod tests {
             "version = 1\nprotected = []\n",
         )
         .unwrap();
-        let found = run(&crate::config::ParseCache::off(), &dir, None).unwrap();
+        let found = run(&crate::run_cache::ParseCache::off(), &dir, None).unwrap();
         assert_eq!(
             found.iter().map(|smell| smell.id).collect::<Vec<_>>(),
             [EMPTY_PROTECTED_SET]
         );
         let absent = crate::scratch::scratch("lint-run-absent");
-        let err = run(&crate::config::ParseCache::off(), &absent, None).unwrap_err();
+        let err = run(&crate::run_cache::ParseCache::off(), &absent, None).unwrap_err();
         assert!(format!("{err:#}").contains("no config found"), "{err:#}");
         let unreadable = crate::scratch::scratch("lint-run-unreadable");
         std::fs::create_dir_all(unreadable.join(crate::config_model::CONFIG_FILE)).unwrap();
-        let err = run(&crate::config::ParseCache::off(), &unreadable, None).unwrap_err();
+        let err = run(&crate::run_cache::ParseCache::off(), &unreadable, None).unwrap_err();
         assert!(!format!("{err:#}").contains("no config found"), "{err:#}");
     }
 
@@ -2145,7 +2177,7 @@ mod tests {
     #[test]
     fn the_workspace_rust_version_is_read_beside_the_config() {
         use crate::fsio::files::Files as _;
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = Path::new("/repo");
         files.create_dir_all(dir).unwrap();
         files
@@ -2175,7 +2207,14 @@ mod tests {
                     no_fix_reason = \"class 3 (x): y\"\nbogus = 1\n\n\
                     [[rule]]\nid = \"kept\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n\
                     pattern = \"x\"\nseverity = \"deny\"\n";
-        let found = smells(&crate::config::ParseCache::off(), text, "test", None, &[]).unwrap();
+        let found = smells(
+            &crate::run_cache::ParseCache::off(),
+            text,
+            "test",
+            None,
+            &[],
+        )
+        .unwrap();
         let lines: Vec<String> = found.iter().map(Smell::line_text).collect();
         assert!(
             lines.contains(&"batten.toml:rule[kept] remedy-undeclared".to_owned()),
@@ -2214,7 +2253,7 @@ mod tests {
     /// policy module is answered for as if it were whole.
     #[test]
     fn a_policy_module_absent_from_the_tree_returns_no_bundle() {
-        let files = crate::fsio::files::Memory::new();
+        let files = crate::fsio::memory::Memory::new();
         let dir = files.scratch("lint-loaded-from-tree-gap");
         files.create_dir_all_at(dir.join("policy")).unwrap();
         for name in ["a", "b"] {
@@ -2245,7 +2284,7 @@ mod tests {
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &dir,
-                &config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap(),
+                &config::parse(&crate::run_cache::ParseCache::off(), &text, "test").unwrap(),
             )
             .unwrap()
         };
@@ -2259,13 +2298,13 @@ mod tests {
     #[test]
     fn a_bundles_published_id_loads_and_its_dark_module_is_named_at_its_row() {
         let (dir, text) = bundle_tree("lint-bundle-waiver");
-        let config = config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
+        let config = config::parse(&crate::run_cache::ParseCache::off(), &text, "test").unwrap();
         let bundles = crate::policy::load(
             (
                 &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
-                &crate::fsio::files::Disk,
+                &crate::fsio::disk::Disk,
             ),
             &dir,
             config.rules(),
@@ -2276,7 +2315,7 @@ mod tests {
         .unwrap();
         assert!(bundles[0].declared().contains("filed-here"));
         let found = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             &text,
             "test",
             None,
@@ -2287,9 +2326,15 @@ mod tests {
         assert_eq!(lines, ["batten.toml:4 policy-module-unswept"]);
         // Judged away from its tree, nothing loads, so nothing is reported.
         assert!(
-            smells(&crate::config::ParseCache::off(), &text, "test", None, &[])
-                .unwrap()
-                .is_empty()
+            smells(
+                &crate::run_cache::ParseCache::off(),
+                &text,
+                "test",
+                None,
+                &[]
+            )
+            .unwrap()
+            .is_empty()
         );
     }
 
@@ -2306,7 +2351,7 @@ mod tests {
                     reaches = \"1.80\"\nreason = \"waits on the pin\"\n";
         let source = dir.join(crate::config_model::CONFIG_FILE);
         let found = smells(
-            &crate::config::ParseCache::off(),
+            &crate::run_cache::ParseCache::off(),
             text,
             &source.to_string_lossy(),
             None,
