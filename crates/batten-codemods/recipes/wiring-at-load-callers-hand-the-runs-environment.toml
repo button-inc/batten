@@ -1,0 +1,50 @@
+requires = "^1.22"
+summary = "The wiring at-load record's callers hand the run's environment: the reclaim verb, doctor's sibling read and the session-start expiry (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "expire_wiring_record",
+    "expire_wiring_record_at",
+    "wiring::clear_at_load",
+    "wiring::reclaim",
+    "wiring::read_at_load",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "expire_wiring_record_at",
+    "wiring::clear_at_load",
+  ], from = [
+    "&cache.env()",
+  ], to = "host_env", within = [
+    "expire_wiring_record",
+    "expire_wiring_record_at",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn collect_batch_advice(cache: &ParseCache, envelope: &Envelope) {
+    let note = "expire_wiring_record(cache.files(), envelope)";
+    expire_wiring_record(cache.files(), envelope);
+}
+fn expire_wiring_record(files: &dyn Files, envelope: &Envelope) {
+    expire_wiring_record_at(files, envelope, hook_session_home());
+}
+pub fn expire_wiring_record_at(files: &dyn Files, envelope: &Envelope, home: &Path) {
+    let kept = other::clear_at_load(files, home);
+    let _ = wiring::clear_at_load(files, home);
+}
+"""
+after = """
+fn collect_batch_advice(cache: &ParseCache, envelope: &Envelope) {
+    let note = "expire_wiring_record(cache.files(), envelope)";
+    expire_wiring_record(&cache.env(), cache.files(), envelope);
+}
+fn expire_wiring_record(host_env: &batten_ambient::host::HostEnv, files: &dyn Files, envelope: &Envelope) {
+    expire_wiring_record_at(host_env, files, envelope, hook_session_home());
+}
+pub fn expire_wiring_record_at(host_env: &batten_ambient::host::HostEnv, files: &dyn Files, envelope: &Envelope, home: &Path) {
+    let kept = other::clear_at_load(files, home);
+    let _ = wiring::clear_at_load(host_env, files, home);
+}
+"""

@@ -3099,7 +3099,7 @@ pub fn diagnose_hooks_in(
         // Fails open to `None`, which is the read-the-disk arm: a store that
         // cannot be reached has told us nothing about a repair, and inventing a
         // zero here would be the false green the field exists to refuse.
-        at_load_siblings: wiring::read_at_load(cache.files(), dir)
+        at_load_siblings: wiring::read_at_load(&cache.env(), cache.files(), dir)
             .ok()
             .flatten()
             .map(|record| record.siblings()),

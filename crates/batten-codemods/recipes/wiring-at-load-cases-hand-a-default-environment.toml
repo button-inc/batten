@@ -1,0 +1,25 @@
+requires = "^1.22"
+summary = "The wiring integration cases hand the session-start expiry a default environment (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/tests/it/wiring_cases.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::expire_wiring_record_at",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn expire(&self, envelope: &Envelope) {
+    let note = "batten::expire_wiring_record_at(&Disk, &envelope, &self.repo)";
+    batten::expire_wiring_record_at(&batten::fsio::files::Disk, &envelope, &self.repo);
+    other::expire_wiring_record_at(&envelope);
+}
+"""
+after = """
+fn expire(&self, envelope: &Envelope) {
+    let note = "batten::expire_wiring_record_at(&Disk, &envelope, &self.repo)";
+    batten::expire_wiring_record_at(&batten_ambient::host::HostEnv::default(), &batten::fsio::files::Disk, &envelope, &self.repo);
+    other::expire_wiring_record_at(&envelope);
+}
+"""

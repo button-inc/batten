@@ -1,0 +1,45 @@
+requires = "^1.22"
+summary = "The wiring at-load record is found under the environment it is handed: its read, write, clear and the reclaim that writes it take `host_env` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/wiring.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read_at_load",
+    "clear_at_load",
+    "write_at_load",
+    "reclaim",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "host_env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "host_env", within = [
+    "read_at_load",
+    "clear_at_load",
+    "write_at_load",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn read_at_load(files: &dyn Files, dir: &Path) -> Result<Option<AtLoad>> {
+    let note = "read_at_load(files, dir)";
+    let store = crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)?;
+    Ok(None)
+}
+pub fn reclaim(files: &dyn Files, dir: &Path, env: &EnvRead<'_>) -> Result<bool> {
+    let kept = other::write_at_load(files, dir, &[]);
+    write_at_load(files, dir, &[])
+}
+"""
+after = """
+pub fn read_at_load(host_env: &batten_ambient::host::HostEnv, files: &dyn Files, dir: &Path) -> Result<Option<AtLoad>> {
+    let note = "read_at_load(files, dir)";
+    let store = crate::git::store_git_dir(host_env, dir)?;
+    Ok(None)
+}
+pub fn reclaim(host_env: &batten_ambient::host::HostEnv, files: &dyn Files, dir: &Path, env: &EnvRead<'_>) -> Result<bool> {
+    let kept = other::write_at_load(files, dir, &[]);
+    write_at_load(host_env, files, dir, &[])
+}
+"""

@@ -260,11 +260,12 @@ fn record_path(git_dir: &Path) -> PathBuf {
 ///
 /// Returns an error only when `dir` is not a git repository, since then there is
 /// no store to have looked in.
-pub fn read_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<Option<AtLoad>> {
-    let path = record_path(&crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-    )?);
+pub fn read_at_load(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> Result<Option<AtLoad>> {
+    let path = record_path(&crate::git::store_git_dir(host_env, dir)?);
     let Ok(raw) = files.source_text(&path) else {
         return Ok(None);
     };
@@ -283,11 +284,12 @@ pub fn read_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result
 ///
 /// Returns an error when `dir` is not a git repository, or when a record exists
 /// and cannot be removed.
-pub fn clear_at_load(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<bool> {
-    let path = record_path(&crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-    )?);
+pub fn clear_at_load(
+    host_env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> Result<bool> {
+    let path = record_path(&crate::git::store_git_dir(host_env, dir)?);
     // ONE OPERATION, the check and the act: `NotFound` is "there was none".
     match files.remove_file(&path) {
         Ok(()) => Ok(true),
@@ -356,6 +358,7 @@ impl Reclaimed {
 ///
 /// The filesystem and environment are the run's (CLOUD-2904 AU30).
 pub fn reclaim(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     home: &Path,
@@ -428,7 +431,7 @@ pub fn reclaim(
     if dry_run {
         return Ok(out);
     }
-    out.recorded = write_at_load(files, dir, &out.rows)?;
+    out.recorded = write_at_load(host_env, files, dir, &out.rows)?;
     for (path, document) in planned {
         // Pretty rather than compact, and a free choice here where it would not
         // be on a committed file: these surfaces are untracked, launcher-owned
@@ -461,14 +464,12 @@ pub fn reclaim(
 /// would describe the state after a repair — which is the false green this whole
 /// ordering exists to refuse.
 fn write_at_load(
+    host_env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     rows: &[AtLoadRow],
 ) -> Result<bool> {
-    let path = record_path(&crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        dir,
-    )?);
+    let path = record_path(&crate::git::store_git_dir(host_env, dir)?);
     if let Some(parent) = path.parent() {
         files.create_dir_all(parent)?;
     }
@@ -1851,6 +1852,32 @@ mod tests {
         );
     }
 
+    /// THE AT-LOAD RECORD IS PLACED UNDER THE RUN'S CEILING (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `write_at_load` finding the store under the process's
+    /// environment instead of the one it is handed — a run fencing its walk
+    /// with `GIT_CEILING_DIRECTORIES` then writes another repository's record.
+    #[test]
+    fn the_at_load_record_is_placed_under_the_runs_ceiling() {
+        let top = scratch("at-load-ceiling");
+        crate::gitwrite::init_on_main(&top).unwrap();
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default();
+        let fenced = open
+            .clone()
+            .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
+        let files = crate::fsio::files::Memory::default();
+        assert!(
+            write_at_load(&fenced, &files, &nested, &[]).is_err(),
+            "under the run's ceiling the walk stops short of the store"
+        );
+        assert!(
+            write_at_load(&open, &files, &nested, &[]).unwrap(),
+            "the premise: unfenced, the record is written to the store"
+        );
+    }
+
     /// The record is written once, read back as written, and cleared once.
     #[test]
     fn the_at_load_record_is_written_once_read_back_and_cleared() {
@@ -1864,8 +1891,19 @@ mod tests {
         // THE RECORD LIVES IN THE FILESYSTEM IT IS HANDED: an in-memory store,
         // which the disk never sees.
         let files = crate::fsio::files::Memory::default();
-        assert_eq!(read_at_load(&files, &dir).unwrap(), None);
-        assert!(write_at_load(&files, &dir, &rows).unwrap());
+        assert_eq!(
+            read_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir).unwrap(),
+            None
+        );
+        assert!(
+            write_at_load(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                &dir,
+                &rows
+            )
+            .unwrap()
+        );
         assert!(
             !crate::fsio::files::Files::exists(
                 &crate::fsio::files::Disk,
@@ -1880,13 +1918,19 @@ mod tests {
             "the record reached the disk"
         );
         assert!(
-            !write_at_load(&files, &dir, &[]).unwrap(),
+            !write_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir, &[]).unwrap(),
             "never overwrites"
         );
-        assert_eq!(read_at_load(&files, &dir).unwrap(), Some(AtLoad { rows }));
-        assert!(clear_at_load(&files, &dir).unwrap());
-        assert!(!clear_at_load(&files, &dir).unwrap());
-        assert_eq!(read_at_load(&files, &dir).unwrap(), None);
+        assert_eq!(
+            read_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir).unwrap(),
+            Some(AtLoad { rows })
+        );
+        assert!(clear_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir).unwrap());
+        assert!(!clear_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir).unwrap());
+        assert_eq!(
+            read_at_load(&batten_ambient::host::HostEnv::default(), &files, &dir).unwrap(),
+            None
+        );
     }
 
     /// A merged surface carrying a sibling is read, counted and, only in a
@@ -1909,7 +1953,15 @@ mod tests {
         )
         .unwrap();
         let env = |key: &str| cache.env().var_os(key);
-        let checked = reclaim(&crate::fsio::files::Disk, &dir, &home, true, &env).unwrap();
+        let checked = reclaim(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            &home,
+            true,
+            &env,
+        )
+        .unwrap();
         assert_eq!(
             checked.authoritative,
             hook::disposable_here(&cache, Some(&home))
@@ -1925,7 +1977,15 @@ mod tests {
         assert_eq!((checked.surfaces_read, checked.surfaces_written), (1, 0));
         assert!(!checked.recorded);
 
-        let done = reclaim(&crate::fsio::files::Disk, &dir, &home, false, &env).unwrap();
+        let done = reclaim(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            &home,
+            false,
+            &env,
+        )
+        .unwrap();
         let wrote = usize::from(done.authoritative);
         assert_eq!((done.surfaces_read, done.surfaces_written), (1, wrote));
         assert_eq!(done.recorded, done.authoritative);
