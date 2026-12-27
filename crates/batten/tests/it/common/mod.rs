@@ -7006,7 +7006,7 @@ impl InProcess {
                 .for_one_run()
                 .with_host_env(self.env.clone()),
         ));
-        let ran = batten_ambient::host::with_env(self.env, || run_in_entry(&dir, &args, entry));
+        let ran = run_in_entry(&dir, &args, entry);
         Ok(Output {
             status: exit_status(ran.code),
             stdout: ran.out.into_bytes(),
