@@ -415,7 +415,9 @@ pub fn pair(cache: &crate::config::ParseCache, repo: &Path, options: Options) ->
     // setup failure rather than measuring against the wrong base.
     // SET ONLY, NEVER COMPUTED: `step::env_var` falls back to a lap base
     // computed from the process's working directory, which is not `repo`.
-    let set = crate::exec::published_var(BASE_REF_VAR).or_else(|| cache.env().var(BASE_REF_VAR));
+    let set = cache
+        .published_var(BASE_REF_VAR)
+        .or_else(|| cache.env().var(BASE_REF_VAR));
     let base_ref = match set {
         Some(named) if !named.trim().is_empty() => named,
         _ => trunk(cache, repo, "perf-pair")?.tracking,

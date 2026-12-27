@@ -105,7 +105,7 @@ pub fn parse_shared(
     // engine to install rather than which field was unknown.
     crate::engine::check(&cache.env(), text, source, crate::engine::running_stamp)?;
     let config = parse_remembered(cache, text, source)?;
-    check_min_version(&config, source)?;
+    check_min_version(cache, &config, source)?;
     // NO FORGE WRITE HERE (CLOUD-2904): a load once declared the `[forge]` row
     // into a process-wide slot, which kept the first run's credential for every
     // run after it. The run reads its own row at its start
@@ -724,7 +724,7 @@ pub fn parse_base(cache: &ParseCache, text: &str, source: &str) -> Result<Config
     let text = toml::to_string(&table)
         .map_err(|err| UsageError::raise(format!("invalid config {source}: {err}")))?;
     let config = parse_ungated_with(cache, &text, source, Grammar::Skewed)?;
-    check_min_version(&config, source)?;
+    check_min_version(cache, &config, source)?;
     Ok(config)
 }
 
@@ -3592,7 +3592,7 @@ fn warm_parse(
             source,
             crate::engine::running_stamp,
         )?;
-        check_min_version(&config, source)?;
+        check_min_version(cache, &config, source)?;
         Ok(std::sync::Arc::clone(&config))
     };
     Some(gated())
@@ -3686,6 +3686,18 @@ pub struct ParseCache {
     /// handed across a blocking thread is still the same lap, where a process
     /// slot let one in-process run's lap answer another's.
     lap: Option<crate::lap_env::LapEnv>,
+    /// What the run hands its children beyond its environment (CLOUD-2904
+    /// AU30): the pairs a git hook publishes to the argv it runs in process,
+    /// or a lap to the graph it runs in process.
+    published: Vec<(String, String)>,
+    /// Where the run writes (CLOUD-2904 AU30): this process's streams, or a
+    /// collection its caller reads back.
+    streams: batten_ambient::stdio::Streams,
+    /// The lowest free space the run's disk watchers read.
+    low_water: crate::low_water::LowWater,
+    /// What answers the run's commands in place of a spawn (CLOUD-3135): a
+    /// case's script, `None` spawning each.
+    runner: Option<crate::exec::Runner>,
     /// What this run counts and remembers, shared by every clone of it.
     state: std::sync::Arc<State>,
 }
@@ -3774,6 +3786,10 @@ impl ParseCache {
             clock: None,
             env: None,
             lap: None,
+            published: Vec::new(),
+            streams: batten_ambient::stdio::Streams::default(),
+            low_water: crate::low_water::LowWater::default(),
+            runner: None,
             state: std::sync::Arc::new(State::new(false)),
         }
     }
@@ -3890,6 +3906,74 @@ impl ParseCache {
     #[must_use]
     pub const fn lap_env(&self) -> Option<&crate::lap_env::LapEnv> {
         self.lap.as_ref()
+    }
+
+    /// This run handing `pairs` to its children and answering them itself
+    /// (CLOUD-2904 AU30), as a spawned engine's environment would hold them.
+    #[must_use]
+    pub fn with_published(mut self, pairs: Vec<(String, String)>) -> Self {
+        self.published = pairs;
+        self
+    }
+
+    /// What this run publishes, in order.
+    #[must_use]
+    pub fn published(&self) -> &[(String, String)] {
+        &self.published
+    }
+
+    /// The value this run publishes for `name`, if any.
+    #[must_use]
+    pub fn published_var(&self, name: &str) -> Option<String> {
+        self.published
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// This run writing to `streams` (CLOUD-2904 AU30).
+    #[must_use]
+    pub fn with_streams(mut self, streams: batten_ambient::stdio::Streams) -> Self {
+        self.streams = streams;
+        self
+    }
+
+    /// The lowest free space this run's disk watchers read.
+    #[must_use]
+    pub const fn low_water(&self) -> &crate::low_water::LowWater {
+        &self.low_water
+    }
+
+    /// Where this run writes.
+    #[must_use]
+    pub const fn streams(&self) -> &batten_ambient::stdio::Streams {
+        &self.streams
+    }
+
+    /// The run's stdout: this process's, or its caller's collection.
+    #[must_use]
+    pub fn stdout(&self) -> batten_ambient::stdio::Console {
+        self.streams.stdout()
+    }
+
+    /// The run's stderr, as [`ParseCache::stdout`].
+    #[must_use]
+    pub fn stderr(&self) -> batten_ambient::stdio::Console {
+        self.streams.stderr()
+    }
+
+    /// This run's commands answered by `runner` where it scripts them
+    /// (CLOUD-3135), each other one spawned.
+    #[must_use]
+    pub fn with_runner(mut self, runner: crate::exec::Runner) -> Self {
+        self.runner = Some(runner);
+        self
+    }
+
+    /// The run's scripted answer for `command`, if it has one.
+    #[must_use]
+    pub fn scripted(&self, command: &[String]) -> Option<crate::exec::Answered> {
+        self.runner.as_ref()?.answer(command)
     }
 
     /// What this run's lap publishes to its gate: none outside a lap.
@@ -4011,6 +4095,10 @@ impl ParseCache {
             clock: self.clock.clone(),
             env: self.env.clone(),
             lap: self.lap.clone(),
+            published: self.published.clone(),
+            streams: self.streams.clone(),
+            low_water: crate::low_water::LowWater::default(),
+            runner: self.runner.clone(),
             state: std::sync::Arc::new(State::new(
                 self.state.on.load(std::sync::atomic::Ordering::Relaxed),
             )),
@@ -4497,7 +4585,11 @@ pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// Equal-or-newer runs. An unparseable version on either side is refused rather
 /// than skipped, because "cannot compare" is not "compatible".
-fn check_min_version(config: &Config, source: &str) -> Result<()> {
+fn check_min_version(
+    cache: &crate::config::ParseCache,
+    config: &Config,
+    source: &str,
+) -> Result<()> {
     let Some(required) = config.min_batten_version_raw().as_deref() else {
         return Ok(()); // The file does not speak to a minimum: nothing to gate.
     };
@@ -4529,28 +4621,27 @@ fn check_min_version(config: &Config, source: &str) -> Result<()> {
         //
         // Loud, and on every load rather than once: this is the state where a
         // session silently enforces a rule set it cannot fully read.
-        report(&format!(
-            "{source} requires batten {required} or newer and this build is \
+        report(
+            &mut cache.stderr(),
+            &format!(
+                "{source} requires batten {required} or newer and this build is \
              {VERSION} — rows this build cannot read are DROPPED and named below, \
              so gates they carry are NOT enforced. Rebuild or fetch {required}."
-        ));
+            ),
+        );
     }
     Ok(())
 }
 
-/// Write one line of report to stderr, through [`crate::output`] rather than
+/// Write one line of report to `err`, the run's stderr, through [`crate::output`] rather than
 /// `eprintln!` — the workspace lint bans `print*!` in library code, and a
 /// `print`-shaped write has no mode to consult, so `--quiet` could only ever be
 /// a promise.
 ///
 /// Best effort: a load that cannot report is still a load, and turning a failed
 /// write into a failed load is the opposite of what this exists for.
-pub(crate) fn report(text: &str) {
-    let _ = crate::output::error(
-        crate::output::Mode::default(),
-        &mut crate::exec::stderr(),
-        text,
-    );
+pub(crate) fn report(err: &mut dyn std::io::Write, text: &str) {
+    let _ = crate::output::error(crate::output::Mode::default(), err, text);
 }
 
 /// The JSON Schema for `batten.toml`, derived from [`Config`].
@@ -5595,8 +5686,17 @@ mod tests {
         let config = |floor: &str| -> Config {
             toml::from_str(&format!("version = 1\nmin_batten_version = \"{floor}\"\n")).unwrap()
         };
-        assert!(check_min_version(&config("not a version"), "test").is_err());
-        assert!(check_min_version(&config("0.0.0"), "test").is_ok());
+        assert!(
+            check_min_version(
+                &crate::config::ParseCache::off(),
+                &config("not a version"),
+                "test"
+            )
+            .is_err()
+        );
+        assert!(
+            check_min_version(&crate::config::ParseCache::off(), &config("0.0.0"), "test").is_ok()
+        );
     }
 
     #[test]

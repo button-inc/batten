@@ -371,6 +371,12 @@ pub struct Entry {
     /// The lap this run is ([`Entry::with_lap_env`]), put on whichever parse
     /// cache the run settles on (CLOUD-2904 AU30); `None` outside a lap.
     lap: Option<lap_env::LapEnv>,
+    /// What the run publishes to its children ([`Entry::with_published`]): the
+    /// pairs a git hook hands the verb it runs in this process.
+    published: Vec<(String, String)>,
+    /// Where the run writes ([`Entry::with_streams`]); this process's own
+    /// streams where none was handed (CLOUD-2904 AU30).
+    streams: Option<batten_ambient::stdio::Streams>,
 }
 
 impl Entry {
@@ -398,7 +404,24 @@ impl Entry {
             files: None,
             parse_cache: None,
             lap: None,
+            published: Vec::new(),
+            streams: None,
         }
+    }
+
+    /// This entry publishing `pairs` to every child of its run
+    /// ([`config::ParseCache::with_published`]).
+    pub fn with_published(mut self, pairs: Vec<(String, String)>) -> Self {
+        self.published = pairs;
+        self
+    }
+
+    /// This entry writing its run's output to `streams`: a library caller's
+    /// collection, in place of this process's own.
+    #[doc(hidden)]
+    pub fn with_streams(mut self, streams: batten_ambient::stdio::Streams) -> Self {
+        self.streams = Some(streams);
+        self
     }
 
     /// This entry with `text` as the run's stdin, as a pipe carrying `text`
@@ -689,28 +712,11 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         Followed::Pinned(target) => Entered::Parse(Box::new(Entry {
             pinned: Some(target),
             opens,
-            followed: cli::Followed::decided(),
-            stdin: None,
-            boot_time: None,
-            disk: None,
-            suite: mutate::schema::RunSuite::default(),
-            forge: crate::rest::Fixture::live(),
-            files: None,
-            parse_cache: None,
-            lap: None,
+            ..Entry::in_process()
         })),
         Followed::Nothing => Entered::Parse(Box::new(Entry {
-            pinned: None,
             opens,
-            followed: cli::Followed::decided(),
-            stdin: None,
-            boot_time: None,
-            disk: None,
-            suite: mutate::schema::RunSuite::default(),
-            forge: crate::rest::Fixture::live(),
-            files: None,
-            parse_cache: None,
-            lap: None,
+            ..Entry::in_process()
         })),
     })
 }
@@ -912,6 +918,8 @@ pub fn run(
         files,
         parse_cache,
         lap,
+        published,
+        streams,
     } = entry;
     // THE RUN'S PARSE CACHE (CLOUD-2904 AU26): the one handed, else the
     // binary's default. Only the forge read below takes it yet; the loaders a
@@ -938,6 +946,11 @@ pub fn run(
     // clone is the same run, so its counts and memos stay the run's.
     let lapped = lap.map(|lap| cache.clone().with_lap_env(lap));
     let cache = lapped.as_ref().unwrap_or(cache);
+    // WHAT THE RUN PUBLISHES AND WHERE IT WRITES, likewise the run's.
+    let publishing = (!published.is_empty()).then(|| cache.clone().with_published(published));
+    let cache = publishing.as_ref().unwrap_or(cache);
+    let streamed = streams.map(|streams| cache.clone().with_streams(streams));
+    let cache = streamed.as_ref().unwrap_or(cache);
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
     // (CLOUD-2904 AU15), never a process-wide slot; its real tools spawn under
@@ -2294,7 +2307,7 @@ fn run_followed(
     // (or the child's), so a line there is bytes the passthrough never produced,
     // and a closed stderr must never fail the verb before the pin runs.
     {
-        let mut stderr = crate::exec::stderr();
+        let mut stderr = cache.stderr();
         if stderr.is_terminal() {
             let _ = writeln!(stderr, "{}", follow_line(pin_name));
         }
@@ -3368,7 +3381,7 @@ fn engine_install(
         && let Some(root) = adopt_at
         && let Ok(Some(tag)) = adopt_engine_key(cache, answering, &root, &Overrides::default())
     {
-        writeln!(crate::exec::stderr(), "{}", adopted_line(&tag))?;
+        writeln!(cache.stderr(), "{}", adopted_line(&tag))?;
     }
     Ok(code)
 }
@@ -4892,7 +4905,7 @@ fn run_session_setup(
     // may fetch a release's sums over the network, and the hook does in-process
     // work only (CLOUD-2840). A config that already pins is untouched.
     if let Ok(Some(tag)) = adopt_engine_key(cache, answering, here, overrides) {
-        let _ = writeln!(crate::exec::stderr(), "{}", adopted_line(&tag));
+        let _ = writeln!(cache.stderr(), "{}", adopted_line(&tag));
     }
     // The session-start actions, fired for the session the task runs for.
     let mut fire_actions = |session: &str| {
@@ -4906,7 +4919,7 @@ fn run_session_setup(
                 path: "",
                 session,
             },
-            &mut crate::exec::stderr(),
+            &mut cache.stderr(),
         );
     };
     Ok(
@@ -9432,7 +9445,7 @@ fn task_wake(
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
     let step = wake_step(files, cache.env().var(WAKE_PLAN).as_deref());
     let _ = writeln!(
-        crate::exec::stdout(),
+        cache.stdout(),
         "next plan step: {}",
         step.as_deref()
             .unwrap_or("none open, or no BATTEN_PLAN named")
@@ -15615,14 +15628,14 @@ fn run_node_in_process<'run>(
 /// unit store's drainer. Idempotent, so a test process calls it per case.
 pub fn install_process_hooks() {
     step::install_node_runner(run_node_in_process);
-    // A PROCESS-WIDE HOOK carries no run, so its wait lines go to the real
-    // disk until the output wait is handed the run's sink (AU30).
-    exec::install_output_wait(|root, line| {
+    // THE SINK IS THE PROCESS'S, THE RUN IS HANDED TO IT (AU30): each wait is
+    // recorded in the waiting run's own stores, clock and environment.
+    exec::install_output_wait(|cache, root, line| {
         recorder::record_wait_entry(
-            &batten_ambient::clock::Clock::host(),
-            &batten_ambient::host::current().unwrap_or_default(),
-            &batten_facts::unit_store::OnDisk,
-            &fsio::files::Disk,
+            &cache.clock(),
+            &cache.env(),
+            cache.stores(),
+            cache.files(),
             root,
             line,
         );
@@ -19740,7 +19753,7 @@ pub fn rustc_wrapped(
     }
     if args.get(2).is_some_and(|arg| arg == RUSTC_WRAPPER_PROBE) {
         let exe = std::env::current_exe().ok()?;
-        let _ = writeln!(crate::exec::stdout(), "{}", exe.display());
+        let _ = writeln!(cache.stdout(), "{}", exe.display());
         return Some(std::process::ExitCode::SUCCESS);
     }
     // NOT GATED ON `CARGO`: cargo's own target probe (`rustc - --print=...`)
@@ -19760,7 +19773,7 @@ pub fn rustc_wrapped(
             build_lease::take(&target, build_lease::Side::current(&cache.env()), cargo)
         {
             let _ = writeln!(
-                crate::exec::stderr(),
+                cache.stderr(),
                 "batten: the shared target was last built by the other side (the lap or the checkout); its workspace units are invalidated, so run the build again"
             );
             return Some(std::process::ExitCode::from(101));
@@ -19807,7 +19820,7 @@ pub fn rustc_wrapped(
     match exec::become_argv(&args[1..]) {
         Ok(never) => match never {},
         Err(why) => {
-            let _ = writeln!(crate::exec::stderr(), "batten: {why}");
+            let _ = writeln!(cache.stderr(), "batten: {why}");
             Some(std::process::ExitCode::from(101))
         }
     }
@@ -19821,7 +19834,7 @@ pub fn rustc_wrapped(
 /// pid over this store, a graph spawned it as a node ([`step::GRAPH_NODE`]),
 /// or the working tree is the lap's own linked worktree.
 fn in_a_lap(cache: &crate::config::ParseCache, root: &Path) -> bool {
-    if land::in_this_lap() || cache.env().var(step::GRAPH_NODE).is_some() {
+    if land::in_this_lap(&cache.env()) || cache.env().var(step::GRAPH_NODE).is_some() {
         return true;
     }
     let here = root;
@@ -20298,7 +20311,7 @@ fn run_land_verify_seen(
             wall.elapsed(),
             &ledger,
             (reds, verdict),
-            crate::low_water::read(),
+            cache.low_water().read(),
         ));
         for row in &rows {
             let _ = writeln!(out, "{row}");
@@ -24163,11 +24176,11 @@ fn run_reach_seed(
                 .and_then(|tree| mutate::resume::seed_passes(cache, cache.stores(), &tree));
             let _ = match keyed {
                 Ok(keyed) => writeln!(
-                    crate::exec::stderr(),
+                    cache.stderr(),
                     "mutate cargo: reach seed keyed {keyed} pass(es) at the seal of {k} record(s)"
                 ),
                 Err(why) => writeln!(
-                    crate::exec::stderr(),
+                    cache.stderr(),
                     "mutate cargo: reach seed keyed nothing at the seal of {k} record(s): {why:#}"
                 ),
             };

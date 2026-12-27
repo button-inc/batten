@@ -1,0 +1,27 @@
+requires = "^1.23"
+summary = "Whether a run is a lap's is answered from the run's environment, never a process-wide memo (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::land::in_this_lap",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn export(cache: &ParseCache) {
+    let note = "crate::land::in_this_lap()"; // crate::land::in_this_lap()
+    if crate::land::in_this_lap() && other::in_this_lap() {
+        push();
+    }
+}
+"""
+after = """
+fn export(cache: &ParseCache) {
+    let note = "crate::land::in_this_lap()"; // crate::land::in_this_lap()
+    if crate::land::in_this_lap(&cache.env()) && other::in_this_lap() {
+        push();
+    }
+}
+"""

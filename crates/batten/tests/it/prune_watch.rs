@@ -120,7 +120,7 @@ fn request<'a>(
         foreign: &[],
         classes: CARGO,
         repo: None,
-        trace: false,
+        trace: None,
     }
 }
 

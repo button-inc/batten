@@ -2420,7 +2420,7 @@ use crate::exec::LAP_BASE;
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
 pub fn env_var(cache: &crate::config::ParseCache, root: &Path, name: &str) -> Option<String> {
-    let set = crate::exec::published_var(name).or_else(|| cache.env().var(name));
+    let set = cache.published_var(name).or_else(|| cache.env().var(name));
     if name == HOST_VAR {
         return set.or_else(|| Some(HOST.to_owned()));
     }
@@ -2933,7 +2933,7 @@ fn check(
             // lap's `lint:clippy` answering in 0.5 s on every new commit could
             // not be told from a wrong hit without one.
             let _ = writeln!(
-                crate::exec::stderr().lock(),
+                cache.stderr().lock(),
                 "step observed {step}: no receipt at {}; the last traced pass's reads hold",
                 &key[..key.len().min(12)]
             );
@@ -3746,7 +3746,7 @@ pub fn answer_before_running(
     // 1.0–1.3 s for the runs after it. The shard pool it waits for runs beside
     // a lap, never beside a hook.
     let refreshed = || {
-        if refreshes_on_miss(crate::land::in_this_lap()) {
+        if refreshes_on_miss(crate::land::in_this_lap(&cache.env())) {
             SHARED_STORE.get().map_or(0, |store| (store.refresh)())
         } else {
             0
@@ -4018,7 +4018,7 @@ fn answer_hit(
         // IN THE LAP RECORD TOO (CLOUD-3083): a lap's graph answers a hit in
         // process and its stderr reaches no capture, so the stamp is kept
         // where every lap line is, beside the stage's ledger row.
-        if crate::land::in_this_lap() {
+        if crate::land::in_this_lap(&cache.env()) {
             crate::recorder::record_lap_line(
                 &cache.env(),
                 cache.stores(),
@@ -4769,21 +4769,23 @@ type MissPlan<'run> = (
 /// beside the run's child, never a thread (CLOUD-2692), ended with the run.
 /// Built fresh for each run, as a sharded step runs one per shard.
 fn progress_beside(
-    env: &batten_ambient::host::HostEnv,
+    cache: &crate::config::ParseCache,
     step: &str,
     root: Option<&Path>,
 ) -> Option<crate::exec::Beside> {
     #[cfg(target_os = "linux")]
     {
-        let state = root.and_then(|root| crate::mutate::resume::run_state(env, root, step))?;
+        let state =
+            root.and_then(|root| crate::mutate::resume::run_state(&cache.env(), root, step))?;
         let step = step.to_owned();
+        let said = cache.stderr();
         Some(Box::new(move || {
             Box::pin(async move {
                 watch_progress(
                     (&step, crate::mutate::schema::PROGRESS_EVERY),
                     &state,
                     &|line: &str| {
-                        let _ = writeln!(crate::exec::stderr(), "{line}");
+                        let _ = writeln!(said.clone(), "{line}");
                     },
                     std::future::pending::<()>(),
                 )
@@ -4793,7 +4795,7 @@ fn progress_beside(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (env, step, root);
+        let _ = (cache, step, root);
         None
     }
 }
@@ -4886,7 +4888,7 @@ async fn run_miss(
     // part 11): a journaled step was silent for its whole run.
     let root = plan.0.map(|(_, root)| root.path());
     run_unwatched((cache, run_suite), running, plan, traced, io, err, &|| {
-        progress_beside(&cache.env(), step, root)
+        progress_beside(cache, step, root)
     })
     .await
 }
@@ -7080,7 +7082,7 @@ fn run_graph_over(
         worst = worst.max(outcome.worst);
         // A LAP'S RECEIPTS LEAVE ONCE A GROUP (8 Dec): its steps write the
         // local store only (`receipts::arms_here`), so this is the push.
-        if crate::land::in_this_lap()
+        if crate::land::in_this_lap(&cache.env())
             && let Ok(root) = crate::git::repo_root(Path::new("."))
         {
             crate::land::receipts::export_now(cache.stores(), &root);
@@ -7121,7 +7123,7 @@ async fn spawn_node(
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let root = crate::git::repo_root(root)?;
-    let mut published = crate::exec::published();
+    let mut published = cache.published().to_vec();
     // A NODE OF A GRAPH ALREADY RUNNING (#1276): its `step run` runs in place,
     // never as a lap of its own; a git hook's graph runs in the checkout.
     published.push((GRAPH_NODE.to_owned(), String::from("1")));
@@ -7173,7 +7175,7 @@ fn answered_in_process(
         }
         return None;
     };
-    let _ = crate::exec::stderr().write_all(&said);
+    let _ = cache.stderr().write_all(&said);
     let code = match done {
         Ok(code) => code.code(),
         Err(error) => error
@@ -7198,7 +7200,7 @@ fn answered_in_process(
 /// same wait in the recorder's ledger.
 fn say_waiting(cache: &crate::config::ParseCache, root: &Path, id: &str) {
     {
-        let mut out = crate::exec::stderr().lock();
+        let mut out = cache.stderr().lock();
         let _ = writeln!(out, "step graph: wait step {id}");
         let _ = out.flush();
     }
@@ -7210,6 +7212,24 @@ fn say_waiting(cache: &crate::config::ParseCache, root: &Path, id: &str) {
         root,
         &format!("step {id}"),
     );
+}
+
+/// The engine a graph's node runs with. A GRAPH RUN IN PROCESS NAMES ITS ENGINE
+/// (CLOUD-2904): inside a library caller this process's executable is the
+/// caller's, so a published `BATTEN_BIN` is read first. Only an in-process
+/// publish carries one; a spawned graph is its own engine. THEN THE
+/// ENVIRONMENT'S `BATTEN_BIN`, BEFORE THIS EXECUTABLE (#1276), as
+/// [`running_engine`] reads it: a test harness spawned as the engine ran its
+/// whole suite per node.
+fn node_engine(cache: &ParseCache) -> Option<String> {
+    cache
+        .published_var("BATTEN_BIN")
+        .or_else(|| cache.env().var("BATTEN_BIN"))
+        .or_else(|| {
+            crate::own_image::named_image()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
 }
 
 fn graph_phase<'a>(
@@ -7254,28 +7274,12 @@ fn graph_phase<'a>(
             {
                 return answered;
             }
-            // A GRAPH RUN IN PROCESS NAMES ITS ENGINE (CLOUD-2904): run inside a
-            // library caller, this process's executable is the caller's, so a
-            // published `BATTEN_BIN` names the engine a node runs with. Only an
-            // in-process publish carries one; a spawned graph is its own engine.
-            // AND THE ENVIRONMENT'S `BATTEN_BIN` BEFORE THIS EXECUTABLE (#1276),
-            // as [`running_engine`] reads it: in a library caller with no
-            // publish, `current_exe` is the caller, and a test harness spawned
-            // as the engine ran its whole suite per node.
-            let engine = || {
-                crate::exec::published_var("BATTEN_BIN")
-                    .or_else(|| cache.env().var("BATTEN_BIN"))
-                    .or_else(|| {
-                        crate::own_image::named_image()
-                            .ok()
-                            .map(|path| path.to_string_lossy().into_owned())
-                    })
-            };
+            let engine = || node_engine(cache);
             let argv = if row.is_keyed() {
                 let Some(engine) = engine() else {
                     // A NODE THAT NEVER SPAWNED STILL NAMES WHY (#1276): its verdict
                     // line carries `-`, so this line is the only pointer it has.
-                    not_run(&row.id, "no engine to run it with");
+                    not_run(cache, &row.id, "no engine to run it with");
                     return (ExitCode::Internal.code(), None);
                 };
                 let mut argv = vec![engine, "step".into(), "run".into(), row.id.clone()];
@@ -7300,7 +7304,11 @@ fn graph_phase<'a>(
                 ) {
                     Ok(argv) => argv,
                     Err(error) => {
-                        not_run(&row.id, &format!("its `run` did not expand: {error}"));
+                        not_run(
+                            cache,
+                            &row.id,
+                            &format!("its `run` did not expand: {error}"),
+                        );
                         return (ExitCode::Usage.code(), None);
                     }
                 }
@@ -7326,7 +7334,7 @@ fn graph_phase<'a>(
                 &mut report,
             )
             .await;
-            let code = node_code(&row.id, ran, &mut report);
+            let code = node_code(cache, &row.id, ran, &mut report);
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
             if code == 0 {
@@ -7335,13 +7343,13 @@ fn graph_phase<'a>(
                 // another container laping this head reuses it while this group
                 // still runs. The drainer coalesces the wakes; the group end's
                 // `export_now` below still waits for every row to be pushed.
-                if crate::land::in_this_lap()
+                if crate::land::in_this_lap(&cache.env())
                     && let Ok(root) = crate::git::repo_root(Path::new("."))
                 {
                     crate::land::receipts::export_soon(cache.stores(), &root);
                 }
             }
-            (code, logged_or_said(&row.id, code, &report))
+            (code, logged_or_said(cache, &row.id, code, &report))
         })
     };
     let mut emit = |line: String| {
@@ -7365,14 +7373,19 @@ fn say_exec_lines(report: &[u8], err: &mut dyn Write) {
 /// AN ERROR NAMES ITS CAUSE (F5, 17 Dec): a node that failed inside the
 /// engine exited 3 with its error dropped, so the red's capture held only
 /// the step's own lines.
-fn node_code(step: &str, ran: Result<ExitCode>, report: &mut Vec<u8>) -> i32 {
+fn node_code(
+    cache: &crate::config::ParseCache,
+    step: &str,
+    ran: Result<ExitCode>,
+    report: &mut Vec<u8>,
+) -> i32 {
     match ran {
         Ok(code) => code.code(),
         Err(error) => {
             let carried = error.downcast_ref::<crate::error::Passthrough>();
             if carried.is_none() {
                 let said = format!("step graph: {step} failed: {error:#}\n");
-                let _ = crate::exec::stderr().write_all(said.as_bytes());
+                let _ = cache.stderr().write_all(said.as_bytes());
                 report.extend_from_slice(said.as_bytes());
             }
             carried.map_or(ExitCode::Internal.code(), |carried| carried.0)
@@ -7396,8 +7409,7 @@ async fn run_node(
     // IN PROCESS IS A PUBLISHED ENGINE OR A LAP SCOPE (#1276): a library
     // caller that scoped its lap and published nothing spawned each keyed
     // node instead of answering it here.
-    let in_process =
-        crate::exec::published_var("BATTEN_BIN").is_some() || cache.lap_env().is_some();
+    let in_process = cache.published_var("BATTEN_BIN").is_some() || cache.lap_env().is_some();
     let runner = in_process
         .then(|| NODE_RUNNER.get().copied())
         .flatten()
@@ -7416,7 +7428,7 @@ async fn run_node(
             stopped_on_worker(panic.as_ref());
             anyhow::anyhow!("step graph: the in-process node panicked")
         })?;
-    let _ = crate::exec::stderr().write_all(&lines);
+    let _ = cache.stderr().write_all(&lines);
     // AN IN-PROCESS NODE'S LINES ARE STORED AS A SPAWNED NODE'S ARE (A7): its
     // graph line points at them, where the lap's reader finds the step's own
     // words; echoed only, a red read `-` and named no cause.
@@ -7576,20 +7588,32 @@ pub fn install_node_runner(runner: NodeRunner) {
 /// drives with exec's own report, over a drain budget its event needs.
 #[doc(hidden)]
 #[must_use]
-pub fn node_verdict(group: &str, id: &str, code: i32, seconds: f64, report: &[u8]) -> String {
+pub fn node_verdict(
+    cache: &crate::config::ParseCache,
+    group: &str,
+    id: &str,
+    code: i32,
+    seconds: f64,
+    report: &[u8],
+) -> String {
     verdict_line(
         group,
         id,
         code,
         seconds,
-        logged_or_said(id, code, report).as_deref(),
+        logged_or_said(cache, id, code, report).as_deref(),
     )
 }
 
-fn logged_or_said(id: &str, code: i32, report: &[u8]) -> Option<String> {
+fn logged_or_said(
+    cache: &crate::config::ParseCache,
+    id: &str,
+    code: i32,
+    report: &[u8],
+) -> Option<String> {
     let log = logged(report);
     if let Some(line) = unlogged_red(id, code, log.is_some(), report) {
-        let _ = writeln!(crate::exec::stderr().lock(), "{line}");
+        let _ = writeln!(cache.stderr().lock(), "{line}");
     }
     log
 }
@@ -7613,11 +7637,8 @@ fn unlogged_red(id: &str, code: i32, has_pointer: bool, report: &[u8]) -> Option
 
 /// Says on stderr why graph node `id` never spawned: its verdict line
 /// carries `-`, so this is the only pointer it has (#1276).
-fn not_run(id: &str, why: &str) {
-    let _ = writeln!(
-        crate::exec::stderr().lock(),
-        "step graph: {id} not run — {why}"
-    );
+fn not_run(cache: &crate::config::ParseCache, id: &str, why: &str) {
+    let _ = writeln!(cache.stderr().lock(), "step graph: {id} not run — {why}");
 }
 
 /// A node's verdict line as it ends (CLOUD-2838), after `step graph: `:

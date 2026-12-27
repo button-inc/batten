@@ -1699,7 +1699,7 @@ fn publish_batch(
     // is one row; a row refused ALONE is still X13's verdict, so the outcome
     // per row is unchanged and k bad rows cost about k·log₂ N pushes.
     let _ = writeln!(
-        crate::exec::stderr(),
+        cache.stderr(),
         "receipt publish: {} rows refused as one batch ({refused}); halving",
         marks.len()
     );
@@ -2149,7 +2149,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
 
 /// Whether this process runs under a lap.
 fn in_lap() -> bool {
-    super::in_this_lap()
+    super::in_this_lap(&batten_ambient::host::current().unwrap_or_default())
 }
 
 /// Whether a process arms the drainer: everywhere outside a lap, and inside
@@ -2225,7 +2225,7 @@ fn wake_written(run: &std::sync::Arc<State>, table: &str, keys: &[&[u8]]) {
 pub fn join_if_written() {
     if joins_at_exit(
         state().wrote.load(std::sync::atomic::Ordering::SeqCst),
-        super::in_this_lap(),
+        in_lap(),
     ) {
         join();
     }
@@ -2622,7 +2622,7 @@ pub fn pull_rows(
         }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
-                crate::exec::stderr(),
+                cache.stderr(),
                 "receipt pull: {name} imported {imported} of {missing} missing rows, settled {settled}"
             );
         }
@@ -4044,7 +4044,7 @@ pub fn pull_mutate(
     // on every pull, before and after verdicts were judged per key, and the
     // single sum could not say which part repeated.
     let _ = writeln!(
-        crate::exec::stderr(),
+        cache.stderr(),
         "mutate pull: verdicts {verdicts} reach {reach} since {since}"
     );
     Ok(Moved {

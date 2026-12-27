@@ -2458,50 +2458,24 @@ pub const LAP_PID: &str = batten_facts::unit_store::LAP_PID_ENV;
 /// dispatches: the git dir its receipts live in.
 pub const LAP_STORE: &str = batten_facts::unit_store::LAP_STORE_ENV;
 
-/// Whether this process runs under a lap over its own store:
-/// [`in_lap_for`] over the environment and the store at `.`, answered once
-/// per directory and environment it read. Never once per process (#1276): an
-/// in-process caller enters several fixtures and scopes several
-/// environments, and the first one's answer stood for every later call.
-type Asked = (Option<std::path::PathBuf>, Option<String>, Option<String>);
-
 /// The run's two disk seams, which a landing's record writers always take
 /// together: where its unit stores open and its filesystem (AU31).
 type Seams<'a> = (
     &'a dyn batten_facts::unit_store::Stores,
     &'a dyn crate::fsio::files::Files,
 );
-/// [`in_this_lap`]'s answers, per directory and environment asked.
-static ANSWERS: std::sync::Mutex<Vec<(Asked, bool)>> = std::sync::Mutex::new(Vec::new());
 
-pub fn in_this_lap() -> bool {
-    let pid = batten_ambient::host::var(LAP_PID);
-    let store = batten_ambient::host::var(LAP_STORE);
-    let asked: Asked = (std::path::absolute(".").ok(), pid.clone(), store.clone());
-    if let Some(answer) = ANSWERS.lock().ok().and_then(|held| {
-        held.iter()
-            .find(|(seen, _)| *seen == asked)
-            .map(|(_, answer)| *answer)
-    }) {
-        return answer;
-    }
-    let here = crate::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
-        Path::new("."),
-    )
-    .ok();
-    let answer = in_lap_for(
-        pid.is_some(),
-        store
-            .map(std::ffi::OsString::from)
-            .as_deref()
-            .map(Path::new),
-        here.as_deref(),
-    );
-    if let Ok(mut held) = ANSWERS.lock() {
-        held.push((asked, answer));
-    }
-    answer
+/// Whether the run whose environment is `env` runs under a lap over its own
+/// store: [`in_lap_for`] over `env` and the store at `.`. ASKED EACH TIME, NEVER
+/// REMEMBERED FOR THE PROCESS (CLOUD-2904 AU30): the store is found only where
+/// `env` names a lap and its store, so a run outside one costs two lookups.
+#[must_use]
+pub fn in_this_lap(env: &batten_ambient::host::HostEnv) -> bool {
+    let Some(store) = env.var(LAP_PID).and(env.var_os(LAP_STORE)) else {
+        return false;
+    };
+    let here = crate::git::store_git_dir(env, Path::new(".")).ok();
+    in_lap_for(true, Some(Path::new(&store)), here.as_deref())
 }
 
 /// Whether a process is in a lap: one published a pid, and the store it runs
@@ -3105,7 +3079,7 @@ pub fn verify(
     // opposite verdicts over identical bytes.
     let mut log = Vec::new();
     // THE GATE'S OWN WINDOW: the low-water mark it is judged by is read from here.
-    crate::low_water::reset();
+    cache.low_water().reset();
     // A LAP WORKTREE'S STAGES BUILD INTO `lap_tree::lap_target` AND KNOW THEIR
     // BRANCH (CLOUD-2971): the worktree is removed on any red, and is detached.
     let mut published = published.to_vec();
@@ -3170,7 +3144,7 @@ pub fn verify(
         let _ = crate::build_lease::release(target, crate::build_lease::Side::Lap);
     }
     let verified = match classified {
-        Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
+        Ok(ran) => gate_said(head, ran, environment, cache.low_water().read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),
     };
     // HELD TO ITS CEILING BEFORE THE APPEND (CLOUD-2982), so a breach is never
@@ -3228,19 +3202,17 @@ fn graph_in_process(
     groups: &[String],
     published: &[(String, String)],
 ) -> Result<(i32, Vec<u8>)> {
-    /// Puts the working directory and the published variables back when
-    /// dropped, unwinding included: an armed stop unwinds through the graph,
-    /// and a process left in the lap's checkout read every later relative
-    /// path there, a deleted one included (X2, 17 Dec).
+    /// Puts the working directory back when dropped, unwinding included: an
+    /// armed stop unwinds through the graph, and a process left in the lap's
+    /// checkout read every later relative path there, a deleted one included
+    /// (X2, 17 Dec).
     struct Restore(std::path::PathBuf);
     impl Drop for Restore {
         fn drop(&mut self) {
             let _ = std::env::set_current_dir(&self.0);
-            crate::exec::publish(Vec::new());
         }
     }
     let here = std::env::current_dir().context("land: no working directory")?;
-    crate::exec::publish(published.to_vec());
     let restore = Restore(here);
     std::env::set_current_dir(root)
         .with_context(|| format!("land: {} will not enter", root.display()))?;
@@ -3248,10 +3220,13 @@ fn graph_in_process(
     // THE GATE'S OWN WORDS IN ITS LOG (#1276): the nodes' children write into
     // the collection, as a spawned graph's wrote into the stderr its caller
     // stored, and the graph's own lines follow them.
-    let (ran, children) = crate::exec::collect_child_output(|| {
-        crate::step::run_graph(cache, run_suite, groups, None, &mut lines)
-    });
-    let lines = [children.merged, lines].concat();
+    let streams = crate::exec::Streams::collecting();
+    let gate = cache
+        .clone()
+        .with_published(published.to_vec())
+        .with_streams(streams.clone());
+    let ran = crate::step::run_graph(&gate, run_suite, groups, None, &mut lines);
+    let lines = [streams.collected().merged, lines].concat();
     drop(restore);
     // ITS PROGRESS LINES ONLY, as a spawned gate's capture echoed them
     // (`ChildSink`'s discard with echo): the gate's own words are in the log,
@@ -3262,8 +3237,7 @@ fn graph_in_process(
         .flatten()
         .copied()
         .collect();
-    std::io::Write::write_all(&mut crate::exec::stderr(), &progress)
-        .context("land: echo the gate")?;
+    std::io::Write::write_all(&mut cache.stderr(), &progress).context("land: echo the gate")?;
     Ok((ran?.code(), lines))
 }
 

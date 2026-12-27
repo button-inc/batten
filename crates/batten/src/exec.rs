@@ -240,38 +240,6 @@ pub const TASK_PGID_MANAGED_ENV: &str = "MISE_TASK_PGID_MANAGED";
 /// published, so a publisher needs no edge to the step engine that reads it.
 pub const LAP_BASE: &str = "BATTEN_LAP_BASE";
 
-/// Variables a git hook publishes to the `batten` argv it runs IN THIS PROCESS
-/// (5 Dec): the hook used to spawn that argv as a second engine, 2 of an
-/// all-hit pre-push's processes. The same pairs [`run_in_env`] hands a child,
-/// held for the process because the hook process IS that run and ends with
-/// it; [`run_in_env`]'s case against process-wide state is a long-lived
-/// process outliving the fact, which a hook process cannot. Read by
-/// [`crate::step::env_var`] and handed to the graph's children.
-static PUBLISHED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
-
-/// Publish `pairs` for the rest of this process ([`PUBLISHED`]).
-pub(crate) fn publish(pairs: Vec<(String, String)>) {
-    if let Ok(mut held) = PUBLISHED.lock() {
-        *held = pairs;
-    }
-}
-
-/// What [`publish`] holds, in order.
-#[must_use]
-pub(crate) fn published() -> Vec<(String, String)> {
-    PUBLISHED.lock().ok().map_or_default(|held| held.clone())
-}
-
-/// The published value of `name`, if any.
-#[must_use]
-pub(crate) fn published_var(name: &str) -> Option<String> {
-    PUBLISHED.lock().ok().and_then(|held| {
-        held.iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    })
-}
-
 /// `program` as the spawn ladder would launch it ([`crate::rules::spawn_resolving`])
 /// from `root`: the resolved executable and any operands it prepends, such as
 /// a runner's, asked without spawning. A program the ladder cannot resolve
@@ -946,6 +914,8 @@ struct ChildSink {
     pending: Vec<u8>,
     /// The run's own reader of every chunk ([`OnWrite`]), where it has one.
     hook: Option<OnWrite>,
+    /// The run whose streams these bytes are copied to.
+    run: crate::config::ParseCache,
 }
 
 /// A reader every chunk a run's children write is shown to: the run's own,
@@ -995,8 +965,23 @@ pub fn is_progress_line(line: &str) -> bool {
 }
 
 impl ChildSink {
-    /// The sink `stream` gets under `settings`, for a child named `program`.
-    fn of(settings: &ExecConfig, program: &str, stream: capture::LiveStream) -> Self {
+    /// The run's stream this copies to.
+    fn console(&self) -> Console {
+        if self.stream.is_stderr() {
+            self.run.stderr()
+        } else {
+            self.run.stdout()
+        }
+    }
+
+    /// The sink `stream` gets under `settings`, for a child named `program` of
+    /// the run `cache`.
+    fn of(
+        cache: &crate::config::ParseCache,
+        settings: &ExecConfig,
+        program: &str,
+        stream: capture::LiveStream,
+    ) -> Self {
         let style = settings.style;
         let showing = settings.tee && !style.suppresses_child();
         let prefix = match style.style_only() {
@@ -1012,6 +997,7 @@ impl ChildSink {
             echo: settings.progress == Progress::Echo && stream.is_stderr(),
             pending: Vec::new(),
             hook: None,
+            run: cache.clone(),
         }
     }
 
@@ -1044,53 +1030,53 @@ impl ChildSink {
 /// `step`'s store calls are: naming the lap record's writer from here would
 /// widen `exec`'s reach. With nothing installed the stall is held and not
 /// recorded.
-static OUTPUT_WAIT: std::sync::OnceLock<fn(&Path, &str)> = std::sync::OnceLock::new();
+static OUTPUT_WAIT: std::sync::OnceLock<WaitSink> = std::sync::OnceLock::new();
 
-/// Whether this process has recorded its output-stall wait: ONCE A PROCESS,
-/// never once a chunk (CLOUD-1544 T9, the case author's ruling).
-#[cfg(unix)]
-static OUTPUT_STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Records a run's wait line at a root, in that run's own environment, clock
+/// and stores.
+pub type WaitSink = fn(&crate::config::ParseCache, &Path, &str);
 
-/// Install where this process's recorded waits go (the output stall, a
-/// journal fold). A second install is ignored.
-pub fn install_output_wait(sink: fn(&Path, &str)) {
+/// Install where a run's recorded waits go (the output stall, a journal
+/// fold). A second install is ignored.
+pub fn install_output_wait(sink: WaitSink) {
     let _ = OUTPUT_WAIT.set(sink);
 }
 
-/// Record `line` as a wait entry at `root` through the installed sink, if
-/// any: the one door for a wait whose module must not name the recorder.
-pub fn note_wait(root: &Path, line: &str) {
+/// Record `line` as a wait entry of the run `cache` at `root` through the
+/// installed sink, if any: the one door for a wait whose module must not name
+/// the recorder.
+pub fn note_wait(cache: &crate::config::ParseCache, root: &Path, line: &str) {
     if let Some(sink) = OUTPUT_WAIT.get() {
-        sink(root, line);
+        sink(cache, root, line);
     }
 }
 
 /// A WRITE TO A STALLED OUTPUT PIPE IS A RECORDED WAIT (CLOUD-1544 T9): before
 /// a tee write, a zero-timeout poll asks whether the stream would take bytes.
-/// The first time it would not, the wait is recorded as `wait output` and the
-/// engine's `P1` stop is reached; the write then blocks as it always did.
-fn output_stall(stderr: bool) {
+/// The first time in the run it would not, the wait is recorded as `wait
+/// output` and the engine's `P1` stop is reached; the write then blocks as it
+/// always did. ONCE A RUN, never once a chunk (the case author's ruling), and
+/// never for a run whose output is collected, which blocks on nothing.
+fn output_stall(cache: &crate::config::ParseCache, stderr: bool) {
     #[cfg(unix)]
     {
-        if OUTPUT_STALLED.load(std::sync::atomic::Ordering::Relaxed) {
+        if cache.streams().has_stalled() {
             return;
         }
-        let ready = if stderr {
-            poll_writable(&crate::exec::stderr())
+        let console = if stderr {
+            cache.stderr()
         } else {
-            poll_writable(&crate::exec::stdout())
+            cache.stdout()
         };
-        if ready || OUTPUT_STALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if console.is_collected() || poll_writable(&console) || !cache.streams().stall() {
             return;
         }
-        if let Some(sink) = OUTPUT_WAIT.get() {
-            sink(Path::new("."), "output");
-        }
+        note_wait(cache, Path::new("."), "output");
         batten_ambient::stop::at("P1");
     }
     #[cfg(not(unix))]
     {
-        let _ = stderr;
+        let _ = (cache, stderr);
     }
 }
 
@@ -1112,92 +1098,11 @@ fn poll_writable(stream: &impl std::os::fd::AsFd) -> bool {
     }
 }
 
-/// Where a tee'd child's bytes go while an in-process caller collects them
-/// ([`collect_child_output`]): `None` is this process's own streams.
-static COLLECTED: std::sync::Mutex<Option<Collected>> = std::sync::Mutex::new(None);
-
-/// A tee'd child's bytes as [`collect_child_output`] keeps them: stdout and
-/// stderr apart, as a spawned engine's inherited pipes kept them, and both in
-/// arrival order for a reader that wants what a terminal showed.
-#[derive(Debug, Default, Clone)]
-pub struct Collected {
-    /// What the children wrote to stdout.
-    pub stdout: Vec<u8>,
-    /// What the children wrote to stderr.
-    pub stderr: Vec<u8>,
-    /// Both, in arrival order.
-    pub merged: Vec<u8>,
-}
-
-/// Run `body` with every tee'd child's output collected rather than written to
-/// this process's streams, and hand the bytes back beside its answer (#1276).
-///
-/// A SPAWNED GRAPH'S CHILDREN WROTE TO ITS STDERR, which its caller captured
-/// and stored; run in process, the same children wrote to the CALLER's
-/// stream, so an in-process lap stored only the graph's verdict lines and
-/// never the gate's own words. The previous collection is restored after.
-#[doc(hidden)]
-pub fn collect_child_output<T>(body: impl FnOnce() -> T) -> (T, Collected) {
-    // THE COLLECTOR IS INSTALLED WHERE A COLLECTION OPENS, so any reader of
-    // `batten_ambient::stdio` sees an open one without going through this module.
-    batten_ambient::stdio::collect_with(offered);
-    let before = COLLECTED
-        .lock()
-        .ok()
-        .and_then(|mut held| held.replace(Collected::default()));
-    let answer = body();
-    let collected = COLLECTED
-        .lock()
-        .ok()
-        .and_then(|mut held| std::mem::replace(&mut *held, before))
-        .unwrap_or_default();
-    (answer, collected)
-}
-
-/// `buf`, written to `stderr` or stdout, into the collection
-/// [`collect_child_output`] holds, when one is open.
-fn collected(buf: &[u8], stderr: bool) -> bool {
-    COLLECTED.lock().is_ok_and(|mut held| {
-        held.as_mut().is_some_and(|bytes| {
-            if stderr {
-                bytes.stderr.extend_from_slice(buf);
-            } else {
-                bytes.stdout.extend_from_slice(buf);
-            }
-            bytes.merged.extend_from_slice(buf);
-            true
-        })
-    })
-}
-
-/// THE PROCESS'S STREAMS ARE `batten_ambient::stdio`'s (#1276): this
-/// module installs the collector a write is offered to first, so a verb run in
-/// process lands in [`collect_child_output`]'s collection exactly as a spawned
-/// one's output landed in its caller's pipes.
-pub use batten_ambient::stdio::Console;
-
-/// This process's stdout, offered to the in-process collection first.
-#[must_use]
-pub fn stdout() -> Console {
-    batten_ambient::stdio::collect_with(offered);
-    batten_ambient::stdio::stdout()
-}
-
-/// This process's stderr, offered to the in-process collection first.
-#[must_use]
-pub fn stderr() -> Console {
-    batten_ambient::stdio::collect_with(offered);
-    batten_ambient::stdio::stderr()
-}
-
-/// The collector [`batten_ambient::stdio`] offers each write to: `Some` bytes
-/// are taken when a collection is open; `None` asks whether one is.
-fn offered(buf: Option<&[u8]>, stderr: bool) -> bool {
-    match buf {
-        Some(buf) => collected(buf, stderr),
-        None => COLLECTED.lock().is_ok_and(|held| held.is_some()),
-    }
-}
+/// THE PROCESS'S OWN STREAMS (#1276), for the entries that are the process:
+/// `main`, and the wrappers it re-enters as. A verb writes to its run's
+/// ([`crate::config::ParseCache::stderr`]), which an in-process caller may
+/// collect exactly as a spawned engine's output landed in its caller's pipes.
+pub use batten_ambient::stdio::{Console, Streams, stderr, stdout};
 
 impl Write for ChildSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -1210,8 +1115,8 @@ impl Write for ChildSink {
                 while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = self.pending.drain(..=end).collect();
                     if is_progress_line(&String::from_utf8_lossy(&line)) {
-                        output_stall(true);
-                        crate::exec::stderr().write_all(&line)?;
+                        output_stall(&self.run, true);
+                        self.run.stderr().write_all(&line)?;
                     }
                 }
             }
@@ -1220,15 +1125,9 @@ impl Write for ChildSink {
             // already accounted for.
             return Ok(buf.len());
         }
-        output_stall(self.stream.is_stderr());
-        if collected(buf, self.stream.is_stderr()) {
-            return Ok(buf.len());
-        }
-        if self.stream.is_stderr() {
-            self.dress(&mut crate::exec::stderr(), buf)?;
-        } else {
-            self.dress(&mut crate::exec::stdout(), buf)?;
-        }
+        output_stall(&self.run, self.stream.is_stderr());
+        let mut console = self.console();
+        self.dress(&mut console, buf)?;
         Ok(buf.len())
     }
 
@@ -1236,11 +1135,7 @@ impl Write for ChildSink {
         if self.discard {
             return Ok(());
         }
-        if self.stream.is_stderr() {
-            crate::exec::stderr().flush()
-        } else {
-            crate::exec::stdout().flush()
-        }
+        self.console().flush()
     }
 }
 
@@ -1289,43 +1184,35 @@ pub struct Answered {
     pub stderr: Vec<u8>,
 }
 
-/// A case's runner: the answer for an argv it scripts, `None` to spawn it.
-type Runner = std::sync::Arc<dyn Fn(&[String]) -> Option<Answered> + Send + Sync>;
+/// What a [`Runner`] asks its script: the answer for an argv, `None` to spawn.
+type Script = dyn Fn(&[String]) -> Option<Answered> + Send + Sync;
 
-/// The runner [`with_runner`] installed in this process, if any.
-static RUNNER: std::sync::Mutex<Option<Runner>> = std::sync::Mutex::new(None);
+/// THE CHILD-COMMAND SEAM (CLOUD-3135), a value the run carries
+/// ([`crate::config::ParseCache::with_runner`]): a case asks the engine what
+/// it does with a command's exit and output without building or running the
+/// command, and one the script answers `None` for still spawns.
+#[derive(Clone)]
+pub struct Runner(std::sync::Arc<Script>);
 
-/// Run `body` with `runner` answering each command it scripts, in place of a
-/// spawn: THE CHILD-COMMAND SEAM (CLOUD-3135). A case asks the engine what it
-/// does with a command's exit and output without building or running the
-/// command; one the runner answers `None` for still spawns. The previous runner
-/// is restored on the way out, unwinding included.
-pub fn with_runner<T>(
-    runner: impl Fn(&[String]) -> Option<Answered> + Send + Sync + 'static,
-    body: impl FnOnce() -> T,
-) -> T {
-    /// Puts the runner it replaced back when dropped.
-    struct Restore(Option<Runner>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Ok(mut slot) = RUNNER.lock() {
-                *slot = self.0.take();
-            }
-        }
+impl Runner {
+    /// The runner answering each command `script` does.
+    #[must_use]
+    pub fn new(script: impl Fn(&[String]) -> Option<Answered> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(script))
     }
-    let _restore = Restore(
-        RUNNER
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.replace(std::sync::Arc::new(runner))),
-    );
-    body()
+
+    /// The script's answer for `command`, if it has one.
+    #[must_use]
+    pub fn answer(&self, command: &[String]) -> Option<Answered> {
+        (self.0)(command)
+    }
 }
 
-/// The installed runner's answer for `command`, if it scripts one.
-fn answered(command: &[String]) -> Option<Answered> {
-    let runner = RUNNER.lock().ok().and_then(|slot| slot.clone())?;
-    runner(command)
+impl std::fmt::Debug for Runner {
+    /// The script is a closure, so it is named rather than printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Runner(<script>)")
+    }
 }
 
 /// One command's line in the record: pointers, and nothing that is not a pointer.
@@ -3740,7 +3627,7 @@ fn piped_through_status(
     // gate refused (`EPIPE`) decides nothing: the gate's exit does.
     let finished =
         crate::capture::drained(&runtime, child, Some(stdin.as_bytes().to_vec())).ok()?;
-    Some(piped_answer(&finished, diagnostics))
+    Some(piped_answer(cache, &finished, diagnostics))
 }
 
 /// [`piped_argv`] on the runtime the caller is already driving (CLOUD-3135):
@@ -3766,21 +3653,22 @@ pub(crate) async fn piped_argv_on(
     let finished = crate::capture::drained_on(child, Some(stdin.as_bytes().to_vec()))
         .await
         .ok()?;
-    let (status, output) = piped_answer(&finished, diagnostics);
+    let (status, output) = piped_answer(cache, &finished, diagnostics);
     Some((status.code()?, output))
 }
 
 /// A piped child's exit and its answer: stdout, then, where `diagnostics`
 /// keeps it, what it said on stderr.
 fn piped_answer(
+    cache: &crate::config::ParseCache,
     finished: &std::process::Output,
     diagnostics: Diagnostics,
 ) -> (std::process::ExitStatus, String) {
     let mut output = String::from_utf8_lossy(&finished.stdout).into_owned();
-    // A PASSED STDERR THAT WAS PIPED (a collection was open): what the child
-    // said goes where an inheriting child's would have, through `Console`.
+    // A PASSED STDERR THAT WAS PIPED (the run collects): what the child said
+    // goes where an inheriting child's would have, the run's stderr.
     if diagnostics == Diagnostics::Pass && !finished.stderr.is_empty() {
-        let _ = std::io::Write::write_all(&mut stderr(), &finished.stderr);
+        let _ = std::io::Write::write_all(&mut cache.stderr(), &finished.stderr);
     }
     if diagnostics == Diagnostics::Keep {
         // STDOUT FIRST, because that is where a verdict is written and a caller
@@ -3815,7 +3703,7 @@ fn piped_child(
                 .current_dir(root);
             let _ = command.stdin(Stdio::piped());
             let _ = command.stdout(Stdio::piped());
-            let _ = command.stderr(diagnostics.redirection());
+            let _ = command.stderr(diagnostics.redirection(cache));
             // THE BET TRAVELS TO EVERY GATE THAT READS THE COMMIT RANGE, not only to
             // `verify`'s (CLOUD-1770). `BATTEN_SPEC_BASE` is the boundary
             // `claimed-keys` narrows on, and it was published into the verify child's
@@ -4012,15 +3900,15 @@ pub(crate) enum Diagnostics {
 }
 
 impl Diagnostics {
-    fn redirection(self) -> Stdio {
+    fn redirection(self, cache: &crate::config::ParseCache) -> Stdio {
         match self {
             Self::Drop => Stdio::null(),
             Self::Keep => Stdio::piped(),
-            // PIPED WHILE AN IN-PROCESS CALLER COLLECTS (#1276): an inheriting
-            // child writes past the collection, so its bytes are taken and
-            // written through `Console` once it exits ([`piped_argv`]).
-            Self::Pass if offered(None, true) => Stdio::piped(),
-            Self::Pass => Stdio::from(stderr()),
+            // PIPED WHERE THE RUN COLLECTS (#1276): an inheriting child writes
+            // past the collection, so its bytes are taken and written to the
+            // run's stderr once it exits ([`piped_answer`]).
+            Self::Pass if cache.stderr().is_collected() => Stdio::piped(),
+            Self::Pass => Stdio::from(cache.stderr()),
         }
     }
 }
@@ -4632,7 +4520,7 @@ async fn run_one(
     };
     // A SCRIPTED COMMAND IS ANSWERED, NEVER SPAWNED (CLOUD-3135): its bytes are
     // sealed as a run's would be, so the record and the report read the same.
-    if let Some(ran) = answered(command) {
+    if let Some(ran) = cache.scripted(command) {
         return answered_outcome(cache, repo_root, (run, index), ran);
     }
 
@@ -4713,12 +4601,12 @@ async fn run_one(
     // deadlocks as soon as a child fills the one not being read.
     let out_drain = Drain::spawn(
         out_pipe,
-        ChildSink::of(settings, program, capture::LiveStream::STDOUT).with_hook(hook),
+        ChildSink::of(cache, settings, program, capture::LiveStream::STDOUT).with_hook(hook),
         capture::Spool::open(cache, repo_root, capture::LiveStream::STDOUT, &key)?,
     );
     let err_drain = Drain::spawn(
         err_pipe,
-        ChildSink::of(settings, program, capture::LiveStream::STDERR).with_hook(hook),
+        ChildSink::of(cache, settings, program, capture::LiveStream::STDERR).with_hook(hook),
         capture::Spool::open(cache, repo_root, capture::LiveStream::STDERR, &key)?,
     );
 
@@ -4838,13 +4726,10 @@ fn report_bundle(
         && settings.style.style_only() == OutputStyle::KeepOrder
     {
         for outcome in outcomes {
-            if collected(&outcome.out_bytes, false) && collected(&outcome.err_bytes, true) {
-                continue;
-            }
-            crate::exec::stdout().write_all(&outcome.out_bytes)?;
-            crate::exec::stdout().flush()?;
-            crate::exec::stderr().write_all(&outcome.err_bytes)?;
-            crate::exec::stderr().flush()?;
+            cache.stdout().write_all(&outcome.out_bytes)?;
+            cache.stdout().flush()?;
+            cache.stderr().write_all(&outcome.err_bytes)?;
+            cache.stderr().flush()?;
         }
     }
 
@@ -5256,7 +5141,12 @@ mod tests {
         // The tee loop writes what it read and expects the count back. A sink
         // that reported a short write because nobody was listening would spin on
         // bytes the capture already has.
-        let mut sink = ChildSink::of(&ExecConfig::DEFAULT, "child", capture::LiveStream::STDOUT);
+        let mut sink = ChildSink::of(
+            &crate::config::ParseCache::off(),
+            &ExecConfig::DEFAULT,
+            "child",
+            capture::LiveStream::STDOUT,
+        );
         assert!(sink.discard, "the default shows the caller nothing");
         assert_eq!(sink.write(b"hello").expect("a discard cannot fail"), 5);
     }
@@ -5294,7 +5184,12 @@ mod tests {
             progress: Progress::Echo,
             ..ExecConfig::DEFAULT
         };
-        let mut sink = ChildSink::of(&settings, "child", capture::LiveStream::STDERR);
+        let mut sink = ChildSink::of(
+            &crate::config::ParseCache::off(),
+            &settings,
+            "child",
+            capture::LiveStream::STDERR,
+        );
         assert!(sink.discard && sink.echo, "echo rides a discarded stream");
         sink.write_all(b"[x] stage x r").expect("write");
         assert_eq!(
@@ -5303,7 +5198,12 @@ mod tests {
         );
         sink.write_all(b"an 1.0\nnext").expect("write");
         assert_eq!(sink.pending, b"next", "the whole line was taken at its end");
-        let quiet = ChildSink::of(&settings, "child", capture::LiveStream::STDOUT);
+        let quiet = ChildSink::of(
+            &crate::config::ParseCache::off(),
+            &settings,
+            "child",
+            capture::LiveStream::STDOUT,
+        );
         assert!(!quiet.echo, "only stderr carries progress");
     }
 
@@ -5316,7 +5216,12 @@ mod tests {
             style: OutputStyle::Prefix,
             ..ExecConfig::DEFAULT
         };
-        let mut sink = ChildSink::of(&settings, "child", capture::LiveStream::STDOUT);
+        let mut sink = ChildSink::of(
+            &crate::config::ParseCache::off(),
+            &settings,
+            "child",
+            capture::LiveStream::STDOUT,
+        );
         let mut said = Vec::new();
         sink.dress(&mut said, b"on").expect("write");
         sink.dress(&mut said, b"e\ntw").expect("write");
@@ -5890,7 +5795,12 @@ mod tests {
                 style,
                 ..ExecConfig::DEFAULT
             };
-            let sink = ChildSink::of(&settings, "child", capture::LiveStream::STDOUT);
+            let sink = ChildSink::of(
+                &crate::config::ParseCache::off(),
+                &settings,
+                "child",
+                capture::LiveStream::STDOUT,
+            );
             (sink.prefix, sink.discard)
         };
         assert_eq!(sink(true, OutputStyle::Interleave), (None, false));
@@ -6039,40 +5949,31 @@ mod tests {
                     .map(|code| code.0)
             })
         };
-        let ran = with_runner(
-            |command: &[String]| {
-                (command.first().map(String::as_str) == Some("no-such-program-anywhere")).then(
-                    || Answered {
-                        exit: 7,
-                        stdout: b"scripted out\n".to_vec(),
-                        stderr: Vec::new(),
-                    },
-                )
-            },
-            || {
-                run_in_with(
-                    &crate::config::ParseCache::off(),
-                    &root,
-                    &scripted,
-                    &[],
-                    &ExecConfig::DEFAULT,
-                    &mut report,
-                )
-            },
+        let answering = crate::config::ParseCache::off().with_runner(Runner::new(|command| {
+            (command.first().map(String::as_str) == Some("no-such-program-anywhere")).then(|| {
+                Answered {
+                    exit: 7,
+                    stdout: b"scripted out\n".to_vec(),
+                    stderr: Vec::new(),
+                }
+            })
+        }));
+        let ran = run_in_with(
+            &answering,
+            &root,
+            &scripted,
+            &[],
+            &ExecConfig::DEFAULT,
+            &mut report,
         );
         assert_eq!(carried(ran), Some(7), "the scripted exit is the run's code");
-        let unscripted = with_runner(
-            |_: &[String]| None,
-            || {
-                run_in_with(
-                    &crate::config::ParseCache::off(),
-                    &root,
-                    &scripted,
-                    &[],
-                    &ExecConfig::DEFAULT,
-                    &mut Vec::new(),
-                )
-            },
+        let unscripted = run_in_with(
+            &crate::config::ParseCache::off().with_runner(Runner::new(|_| None)),
+            &root,
+            &scripted,
+            &[],
+            &ExecConfig::DEFAULT,
+            &mut Vec::new(),
         );
         assert_eq!(
             carried(unscripted),

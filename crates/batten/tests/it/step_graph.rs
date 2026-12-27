@@ -363,7 +363,14 @@ fn a_held_pipe_never_reaches_the_pointer() {
     );
     let line = format!(
         "step graph: {}",
-        batten::step::node_verdict("g", "held", 0, 0.2, &report)
+        batten::step::node_verdict(
+            &batten::loader::config::ParseCache::off(),
+            "g",
+            "held",
+            0,
+            0.2,
+            &report
+        )
     );
     let fields = verdict_fields(&line);
     assert!(!fields[5].contains("open"), "{line}");

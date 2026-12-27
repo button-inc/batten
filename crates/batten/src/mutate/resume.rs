@@ -302,8 +302,8 @@ pub fn wrapped(
 /// 93. Uninstalled, a process is outside any lap: nothing exported or joined.
 #[derive(Debug, Clone, Copy)]
 pub struct LapCalls {
-    /// Whether this process runs under a lap over its own store.
-    pub in_this_lap: fn() -> bool,
+    /// Whether the run of that environment is a lap's, over its own store.
+    pub in_this_lap: fn(&batten_ambient::host::HostEnv) -> bool,
     /// Queue an export of the store at the root, pushed on the drainer.
     pub export_soon: fn(&Path),
     /// Export the store at the root now.
@@ -320,9 +320,11 @@ pub fn install_lap_calls(calls: LapCalls) {
     let _ = LAP_CALLS.set(calls);
 }
 
-/// Whether this process runs under a lap over its own store ([`LapCalls`]).
-fn in_this_lap() -> bool {
-    LAP_CALLS.get().is_some_and(|calls| (calls.in_this_lap)())
+/// Whether the run of `env` is a lap's, over its own store ([`LapCalls`]).
+fn in_this_lap(env: &batten_ambient::host::HostEnv) -> bool {
+    LAP_CALLS
+        .get()
+        .is_some_and(|calls| (calls.in_this_lap)(env))
 }
 
 /// `command`, a `cargo nextest run`, with every case journaled: the config that
@@ -387,7 +389,7 @@ pub fn journaled(
     let selected = select(cache, root, &state, &resources, command, whole_tree);
     probes_to_supervisor(cache, step_id, killed, selected.as_ref().ok());
     let line = census_said(selected.as_ref());
-    let _ = std::io::Write::write_all(&mut crate::exec::stderr(), line.as_bytes());
+    let _ = std::io::Write::write_all(&mut cache.stderr(), line.as_bytes());
     record_census(cache, root, step_id, &line);
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
@@ -756,7 +758,7 @@ pub fn settle(
     let root = tree.path();
     // THE FOLD IS A RECORDED WAIT (CLOUD-1544 T9): a journal fold that never
     // returns leaves `wait fold <step>` as the lap record's last line.
-    crate::exec::note_wait(root, &format!("fold {step}"));
+    crate::exec::note_wait(cache, root, &format!("fold {step}"));
     batten_ambient::stop::at("F1");
     // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
     // time replaced by its recorded time would make M6h read 1 every lap.
@@ -2722,7 +2724,7 @@ impl Promoter {
                 // pushes follow the push round trip, never one per case.
                 if promote_passed(&self.env, &*self.stores, &tree, &self.state)
                     .is_ok_and(|promoted| promoted > 0)
-                    && in_this_lap()
+                    && in_this_lap(&self.env)
                     && let Some(calls) = LAP_CALLS.get()
                 {
                     (calls.export_soon)(tree.path());
@@ -2956,7 +2958,7 @@ fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
                 format!("reach seed: inline, exit {code}\n{}", tail.join("\n"))
             },
         );
-        let _ = std::io::Write::write_fmt(&mut crate::exec::stderr(), format_args!("{said}\n"));
+        let _ = std::io::Write::write_fmt(&mut cache.stderr(), format_args!("{said}\n"));
         return Seeded::Ran;
     }
     if lap_live(&cache.env(), root) {
@@ -4177,7 +4179,7 @@ pub fn seed_passes(
         &step_states(&cache.env(), root),
         &resources,
         &|env: &str| held_census(cache, stores, root, &resources, env),
-        &mut crate::exec::stderr(),
+        &mut cache.stderr(),
     )
 }
 

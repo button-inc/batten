@@ -1,0 +1,72 @@
+requires = "^1.23"
+summary = "A helper that reports on a node, a child's output or a stale build is handed the run whose streams it writes to (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/config.rs",
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "check_min_version",
+    "node_code",
+    "node_verdict",
+    "logged_or_said",
+    "not_run",
+    "ChildSink::of",
+    "credential_usable",
+    "piped_answer",
+    "route_honours_credentials",
+  ], param = "cache: &crate::config::ParseCache", arg = "cache", test_arg = "&crate::config::ParseCache::off()" },
+  { primitive = "add-leading-argument", functions = [
+    "crate::config::report",
+  ], param = "err: &mut dyn std::io::Write", arg = "&mut cache.stderr()", test_arg = "&mut Vec::new()" },
+  { primitive = "redirect-calls", from = [
+    "crate::exec::stderr",
+  ], to = "cache.stderr", within = [
+    "node_code",
+    "logged_or_said",
+    "not_run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_one(cache: &ParseCache) {
+    let note = "not_run(id, why)"; // a decoy in a string
+    let sink = ChildSink::of(settings, program);
+    not_run(id, "no engine");
+    crate::config::report(&why);
+}
+fn not_run(id: &str, why: &str) {
+    // crate::exec::stderr() in a comment
+    let _ = writeln!(crate::exec::stderr().lock(), "{id} {why}");
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let sink = ChildSink::of(settings, "child");
+    }
+}
+"""
+after = """
+fn run_one(cache: &ParseCache) {
+    let note = "not_run(id, why)"; // a decoy in a string
+    let sink = ChildSink::of(cache, settings, program);
+    not_run(cache, id, "no engine");
+    crate::config::report(&mut cache.stderr(), &why);
+}
+fn not_run(cache: &crate::config::ParseCache, id: &str, why: &str) {
+    // crate::exec::stderr() in a comment
+    let _ = writeln!(cache.stderr().lock(), "{id} {why}");
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let sink = ChildSink::of(&crate::config::ParseCache::off(), settings, "child");
+    }
+}
+"""

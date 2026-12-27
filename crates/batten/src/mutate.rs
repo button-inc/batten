@@ -193,32 +193,18 @@ fn task_manifest(cache: &crate::config::ParseCache) -> Option<String> {
         .var("MUTANT_TASKS")
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .or_else(|| declared_mutate()?.tasks.clone())
+        .or_else(|| declared_mutate(cache)?.tasks)
 }
 
-/// The committed `[mutate]` table, read once per process (CLOUD-2974): where
-/// the preset and task arms are declared when no environment overrides them,
-/// so a bare `mutate census` censuses what a lap under the task runner does.
-fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
-    // ONCE PER DIRECTORY, NOT PER PROCESS (16 Dec): a library caller running
-    // sweeps over two repositories in one process read the first one's table
-    // for both. Each table read is kept for the process, as before.
-    type Declared =
-        std::collections::HashMap<PathBuf, Option<&'static crate::config_model::Mutate>>;
-    static DECLARED: std::sync::OnceLock<std::sync::Mutex<Declared>> = std::sync::OnceLock::new();
-    let here = std::env::current_dir().ok()?;
-    let mut held = DECLARED.get_or_init(Default::default).lock().ok()?;
-    *held.entry(here).or_insert_with(|| {
-        crate::resolve::committed(
-            crate::config::ParseCache::process(),
-            Path::new("."),
-            &crate::resolve::Overrides::default(),
-        )
+/// The committed `[mutate]` table (CLOUD-2974): where the preset and task arms
+/// are declared when no environment overrides them, so a bare `mutate census`
+/// censuses what a lap under the task runner does. Read through the run's
+/// parse cache, which remembers the parse for the run.
+fn declared_mutate(cache: &crate::config::ParseCache) -> Option<crate::config_model::Mutate> {
+    crate::resolve::committed(cache, Path::new("."), &crate::resolve::Overrides::default())
         .ok()?
         .mutate()
         .clone()
-        .map(|table| &*Box::leak(Box::new(table)))
-    })
 }
 
 /// The lap's base, `$BATTEN_LAP_BASE` (CLOUD-2973), against which a sweep
@@ -372,7 +358,7 @@ fn presets_dir(cache: &crate::config::ParseCache) -> Option<String> {
     cache
         .env()
         .var("MUTANT_PRESETS")
-        .or_else(|| declared_mutate()?.presets.clone())
+        .or_else(|| declared_mutate(cache)?.presets)
         .map(|value| value.trim().trim_end_matches('/').to_owned())
         .filter(|value| !value.is_empty())
 }
@@ -2437,10 +2423,6 @@ fn suite_plan(env: &[(String, String)], inherited: Vec<String>) -> EnvPlan {
 /// and the env it sets ([`scrubbed`], [`suite_scrubbed`]).
 type Scrub = fn(std::vec::IntoIter<String>, &[(String, String)]) -> Vec<String>;
 
-/// How many children this process's suite seam has started: what a case
-/// counts to prove an in-process suite started none (CLOUD-3136).
-static SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 /// [`spawn_as`] with `scrub` naming the inherited variables to remove.
 fn spawn_scrubbed(
     (host_env, dir): (&batten_ambient::host::HostEnv, &Path),
@@ -2487,7 +2469,6 @@ fn spawn_command(
     bound: std::time::Duration,
     (said, beside): (Said, Option<crate::capture::Watching<'_>>),
 ) -> Result<Ran> {
-    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
     let mut command = batten_ambient::process::declared_in(host_env, program);
     command.args(args).current_dir(dir);
@@ -3183,7 +3164,11 @@ impl Overlay {
     /// where any of the three variables is unset or blank.
     #[must_use]
     pub fn declared(cache: &crate::config::ParseCache, root: &Path) -> Option<Self> {
-        Self::declared_with(root, |name| overlay_var(cache, name), declared_mutate())
+        Self::declared_with(
+            root,
+            |name| overlay_var(cache, name),
+            declared_mutate(cache).as_ref(),
+        )
     }
 
     /// [`Overlay::declared_by`], with the committed `[mutate]` table standing
@@ -3693,7 +3678,7 @@ fn selection_of(
         if let Some(stopped) = stopped_at(&ran.output) {
             let _ = advance!(
                 cache,
-                crate::exec::stderr(),
+                cache.stderr(),
                 "mutate sweep: {want} timed out at `{stopped}`"
             );
         }
@@ -7471,17 +7456,16 @@ mod tests {
     }
 
     /// A `policy:` ROW IS JUDGED IN PROCESS, ONE RULE OF ONE MODULE
-    /// (CLOUD-3136): the rule that observes the mutant kills it, and no child
-    /// is started through the spawn seam to decide it. A rule the module does
-    /// not declare names no case; a load fault errored, never a pass.
+    /// (CLOUD-3136): the rule that observes the mutant kills it. NO CHILD CAN
+    /// DECIDE IT, by type: `policy::test_rule` is handed a compiled bundle and
+    /// no run, and every spawn needs one. A rule the module does not declare
+    /// names no case; a load fault errored, never a pass.
     ///
-    /// Fails by: a spawn per mutant, a red rule read as ok, an absent rule
-    /// selected, or a load fault read as reported.
+    /// Fails by: a red rule read as ok, an absent rule selected, or a load
+    /// fault read as reported.
     #[test]
-    fn a_policy_suite_judges_one_rule_in_process_without_a_spawn() {
-        let before = SPAWNS.load(std::sync::atomic::Ordering::Relaxed);
+    fn a_policy_suite_judges_one_rule_in_process() {
         let caught = judged("test_limit");
-        assert_eq!(SPAWNS.load(std::sync::atomic::Ordering::Relaxed), before);
         assert_eq!(
             (caught.selected, caught.ok, caught.reach),
             (1, false, Reach::Reported),
@@ -7505,7 +7489,6 @@ mod tests {
             crate::policy::test_library_rule(module, library, "test_absent"),
             None
         );
-        assert_eq!(SPAWNS.load(std::sync::atomic::Ordering::Relaxed), before);
         let faulted = policy_selection(&Err(anyhow::anyhow!("no config")));
         assert_eq!(
             (faulted.selected, faulted.ok, faulted.reach),

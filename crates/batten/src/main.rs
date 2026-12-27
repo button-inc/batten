@@ -68,12 +68,15 @@ fn main() -> ExitCode {
     // everything after a hook name in argv[0] is git's.
     // A HOOK EITHER ANSWERS OR NAMES THIS ENGINE'S OWN ARGV, which then runs
     // here in place of this process's argv (5 Dec): no second engine start.
-    let (args, hooked): (Vec<std::ffi::OsString>, Option<String>) =
-        match batten::githook::dispatched(cache, std::env::args_os()) {
-            Some(batten::githook::Hooked::Exit(code)) => return code.into(),
-            Some(batten::githook::Hooked::Run { name, argv }) => (argv, Some(name)),
-            None => (std::env::args_os().collect(), None),
-        };
+    let (args, hooked, published) = match batten::githook::dispatched(cache, std::env::args_os()) {
+        Some(batten::githook::Hooked::Exit(code)) => return code.into(),
+        Some(batten::githook::Hooked::Run {
+            name,
+            argv,
+            published,
+        }) => (argv, Some(name), published),
+        None => (std::env::args_os().collect::<Vec<_>>(), None, Vec::new()),
+    };
     // Resolved before parsing, and from the raw argument list, because a *usage*
     // error must still be reported — and at that point `clap` has refused to
     // produce any parsed value to read the mode from.
@@ -102,7 +105,7 @@ fn main() -> ExitCode {
     // not (a compare-and-swap; a row is marked exported only after it lands),
     // the next start pushes what is left, and the land lap joins at its end
     // and refuses green while anything is unexported.
-    let outcome = real_main(mode, &args, &mut err);
+    let outcome = real_main(mode, &args, published, &mut err);
     batten::finish_run(cache, &mut err);
     // THE HOOK'S CONTRACT, NOT THE VERB'S: `0`, or `2` (`hook-command-failed`)
     // for a run that decided anything else, as a spawned command's exit was
@@ -153,6 +156,7 @@ fn report(failure: &anyhow::Error, mode: Mode, err: &mut dyn Write) -> ExitCode 
 fn real_main(
     mode: Mode,
     args: &[std::ffi::OsString],
+    published: Vec<(String, String)>,
     err: &mut dyn Write,
 ) -> Result<batten::ExitCode> {
     // Not `parse()`: clap's own exit path uses code 2, which under this contract
@@ -169,7 +173,7 @@ fn real_main(
     // and `run` both take the entry, so neither is reachable without it.
     let entry = match batten::enter(args, err)? {
         batten::Entered::Answered(code) => return Ok(code),
-        batten::Entered::Parse(entry) => *entry,
+        batten::Entered::Parse(entry) => entry.with_published(published),
     };
     let cli = match batten::cli::try_parse(
         &batten_ambient::host::HostEnv::open(),

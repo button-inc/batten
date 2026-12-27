@@ -123,13 +123,13 @@ fn a_gate_s_output_is_stored_and_pointed_at() {
 /// refusing gate, run by a spawned `batten land verify` and by the in-process
 /// lap, and both store the gate's own words behind the log pointer and stream
 /// neither. In process, a node's children write into
-/// `exec::collect_child_output` rather than the caller's stream; this holds
+/// the run's `Streams::collecting` rather than the caller's stream; this holds
 /// that collection to what a spawned lap's captured stderr carried.
 ///
 /// Fails by: the in-process log carrying only the graph's verdict lines, or
 /// the collection leaking the gate's output into the caller's stream.
 // PROCESS-BOUNDARY: the spawned lap is the reference the in-process one is held to.
-// CONTRACT: collect_child_output
+// CONTRACT: collecting_streams
 #[test]
 fn an_in_process_lap_stores_what_a_spawned_one_does() {
     let spawned_dir = repo("land-verify-contract-spawned", false);

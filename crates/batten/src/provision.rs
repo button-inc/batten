@@ -1548,7 +1548,12 @@ const CREDENTIAL_MAX_AGE: u64 = 300;
 /// Failure to look is `false`, and the direction is deliberate: an unprovable
 /// candidate is skipped rather than trusted, and if NO candidate proves usable
 /// the caller keeps the host's own wiring instead of stripping it.
-fn credential_usable(answering: &crate::fetch::Answering, value: &Secret, probe: &str) -> bool {
+fn credential_usable(
+    cache: &crate::config::ParseCache,
+    answering: &crate::fetch::Answering,
+    value: &Secret,
+    probe: &str,
+) -> bool {
     let Some(receipt) = credential_receipt_path(value) else {
         return false;
     };
@@ -1566,7 +1571,7 @@ fn credential_usable(answering: &crate::fetch::Answering, value: &Secret, probe:
     // live — including one that has been revoked.
     let direct =
         |url: &str, headers: &[(String, String)]| crate::fetch::get_direct(answering, url, headers);
-    let verdict = match route_honours_credentials(probe, value, &direct) {
+    let verdict = match route_honours_credentials(cache, probe, value, &direct) {
         // Nobody could reach it. The reason is already on stderr.
         None => Verdict::Unreachable,
         // The route answered for a token that cannot be this credential, so it
@@ -1593,11 +1598,14 @@ fn credential_usable(answering: &crate::fetch::Answering, value: &Secret, probe:
         // host's credential is used, and third-party reads 403. Saying so at the
         // boundary is the difference between that and an unexplained refusal
         // three tasks later. Pointer-only — no value, no digest, no identity.
-        crate::config::report(&format!(
-            "{} — keeping the host's proxy wiring, so third-party reads will 403. \
+        crate::config::report(
+            &mut cache.stderr(),
+            &format!(
+                "{} — keeping the host's proxy wiring, so third-party reads will 403. \
              Re-checked every {CREDENTIAL_MAX_AGE}s.",
-            verdict.why()
-        ));
+                verdict.why()
+            ),
+        );
     }
     live
 }
@@ -1650,7 +1658,7 @@ fn credential_check(
         // said how to check.
         Err(why) => {
             if report {
-                crate::config::report(&Verdict::NoProbe(why).why());
+                crate::config::report(&mut cache.stderr(), &Verdict::NoProbe(why).why());
             }
             return Credential::Unusable;
         }
@@ -1658,6 +1666,7 @@ fn credential_check(
     let Some(probe) = declaration.probe_url.as_deref() else {
         if report {
             crate::config::report(
+                &mut cache.stderr(),
                 &Verdict::NoProbe("no `[credential] probe_url` is declared".to_owned()).why(),
             );
         }
@@ -1666,6 +1675,7 @@ fn credential_check(
     if declaration.names.is_empty() {
         if report {
             crate::config::report(
+                &mut cache.stderr(),
                 &Verdict::NoProbe(
                     "`[credential] names` is empty, so there is no variable to look in".to_owned(),
                 )
@@ -1682,7 +1692,7 @@ fn credential_check(
         // edit can print, and the whole class this fixes is later edits.
         .filter_map(|name| cache.env().var(name).map(Secret::new))
         .filter(|value| !value.is_empty())
-        .any(|value| credential_usable(answering, &value, probe))
+        .any(|value| credential_usable(cache, answering, &value, probe))
     {
         Credential::Live
     } else {
@@ -1724,13 +1734,19 @@ type DirectGet<'a> = &'a dyn Fn(&str, &[(String, String)]) -> Result<crate::fetc
 /// [`known_bad_like`] — and never to send it. The control arm must be spent per
 /// candidate rather than once, because "shaped like it" is only meaningful
 /// against a particular credential.
-fn route_honours_credentials(probe: &str, real: &Secret, get: DirectGet<'_>) -> Option<bool> {
+fn route_honours_credentials(
+    cache: &crate::config::ParseCache,
+    probe: &str,
+    real: &Secret,
+    get: DirectGet<'_>,
+) -> Option<bool> {
     match probe_credential(probe, &known_bad_like(real), get) {
         Look::Answered(accepted) => Some(!accepted),
         Look::CouldNotLook(why) => {
-            crate::config::report(&format!(
-                "the credential probe could not reach {probe}: {why}"
-            ));
+            crate::config::report(
+                &mut cache.stderr(),
+                &format!("the credential probe could not reach {probe}: {why}"),
+            );
             None
         }
     }
@@ -3913,12 +3929,14 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let probe = "https://batten-provision-test.invalid/";
         fs::write(&receipt, "live\n").unwrap();
         assert!(credential_usable(
+            &crate::config::ParseCache::off(),
             &crate::fetch::Answering::network(),
             &value,
             probe
         ));
         fs::write(&receipt, "unusable\n").unwrap();
         assert!(!credential_usable(
+            &crate::config::ParseCache::off(),
             &crate::fetch::Answering::network(),
             &value,
             probe
@@ -3948,6 +3966,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             .set_modified(aged)
             .unwrap();
         let usable = credential_usable(
+            &crate::config::ParseCache::off(),
             &crate::fetch::Answering::network(),
             &value,
             "https://batten-provision-test.invalid/",
@@ -4030,14 +4049,17 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let accepting: DirectGet<'_> = &|_, _| Ok(response(200));
         let unreachable: DirectGet<'_> = &|_, _| anyhow::bail!("connection refused");
         assert_eq!(
-            route_honours_credentials(probe, &real, refusing),
+            route_honours_credentials(&crate::config::ParseCache::off(), probe, &real, refusing),
             Some(true)
         );
         assert_eq!(
-            route_honours_credentials(probe, &real, accepting),
+            route_honours_credentials(&crate::config::ParseCache::off(), probe, &real, accepting),
             Some(false)
         );
-        assert_eq!(route_honours_credentials(probe, &real, unreachable), None);
+        assert_eq!(
+            route_honours_credentials(&crate::config::ParseCache::off(), probe, &real, unreachable),
+            None
+        );
     }
 
     /// A component a strip may drop is a normal one or `.`; nothing is left

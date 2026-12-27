@@ -7234,21 +7234,26 @@ fn run_entered(
     };
     // A STOP THAT UNWOUND HERE DIRECTLY IS NOT ALSO PENDING: the hook recorded
     // it on its way past, and left recorded the next run would raise it again.
-    let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        batten::exec::collect_child_output(|| {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let answered = batten::run(cli, entry, mode, &mut out, &mut err);
-            // MAIN'S TAIL TOO: what the binary prints after its verb.
-            batten::finish_run(
-                tail_cache
-                    .as_deref()
-                    .unwrap_or_else(|| batten::loader::config::ParseCache::process()),
-                &mut err,
-            );
-            (answered, out, err)
-        })
+    // THE RUN'S OWN STREAMS, handed to it as a value: a run beside this one
+    // collects its own.
+    let streams = batten::exec::Streams::collecting();
+    let entry = entry.with_streams(streams.clone());
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let answered = batten::run(cli, entry, mode, &mut out, &mut err);
+        // MAIN'S TAIL TOO: what the binary prints after its verb.
+        batten::finish_run(
+            &tail_cache
+                .as_deref()
+                .unwrap_or_else(|| batten::loader::config::ParseCache::process())
+                .clone()
+                .with_streams(streams.clone()),
+            &mut err,
+        );
+        (answered, out, err)
     }));
-    let ((answered, out_said, err_said), children) = match collected {
+    let children = streams.collected();
+    let (answered, out_said, err_said) = match ended {
         Ok(collected) => collected,
         Err(unwound) => {
             batten_ambient::stop::clear();

@@ -13372,7 +13372,7 @@ pub fn swept_in(
         Ok(swept) => swept.code,
         Err(why) => {
             let _ = std::io::Write::write_fmt(
-                &mut crate::exec::stderr(),
+                &mut cache.stderr(),
                 format_args!("batten: mutate schema: {why:#}\n"),
             );
             3

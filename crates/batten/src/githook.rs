@@ -47,7 +47,7 @@ pub fn dispatched(
         return None;
     }
     let rest: Vec<String> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
-    Some(run(cache, &name, &rest, &mut crate::exec::stderr()))
+    Some(run(cache, &name, &rest, &mut cache.stderr()))
 }
 
 /// What a git hook leaves the entry point to do.
@@ -56,14 +56,16 @@ pub enum Hooked {
     /// The hook is answered: exit with this code.
     Exit(ExitCode),
     /// The hook's one declared argv is this engine's own: run it IN THIS
-    /// PROCESS (5 Dec), its published pairs already held by
-    /// [`crate::exec::publish`]. A second engine start was 2 of an all-hit
-    /// pre-push's processes. The entry maps its outcome with [`answer`].
+    /// PROCESS (5 Dec), its entry publishing `published`
+    /// ([`crate::Entry::with_published`]). A second engine start was 2 of an
+    /// all-hit pre-push's processes. The entry maps its outcome with [`answer`].
     Run {
         /// The githooks(5) name, for the refusal [`answer`] words.
         name: String,
         /// The argv to parse in place of this process's own, `batten` first.
         argv: Vec<std::ffi::OsString>,
+        /// What the hook publishes to the children of that run.
+        published: Vec<(String, String)>,
     },
 }
 
@@ -145,7 +147,6 @@ fn run(
     if let [argv] = run.argvs().as_slice()
         && argv.first().map(String::as_str) == Some(ENGINE)
     {
-        exec::publish(published);
         let argv = argv
             .iter()
             .chain(rest)
@@ -154,6 +155,7 @@ fn run(
         return Hooked::Run {
             name: name.to_owned(),
             argv,
+            published,
         };
     }
     let settings = crate::config_model::ExecConfig {

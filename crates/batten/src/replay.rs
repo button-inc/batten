@@ -2037,7 +2037,7 @@ fn run_union(
     if let Some((state, _)) = wrapped {
         let (held, spawned) = crate::mutate::resume::tallies(state);
         let _ = std::io::Write::write_fmt(
-            &mut crate::exec::stderr(),
+            &mut cache.stderr(),
             format_args!(
                 "{}\n",
                 crate::mutate::resume::closing_line("test-replay", held, spawned)

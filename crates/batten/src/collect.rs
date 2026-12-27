@@ -163,6 +163,11 @@ pub struct Settings {
     /// The run's clock, which the disk watcher's period is held on: never the
     /// host's when the run hands its own.
     pub clock: batten_ambient::clock::Clock,
+    /// Where the run writes: the trace and a pass's notes go there, never to
+    /// this process's stderr behind the run's back.
+    pub streams: batten_ambient::stdio::Streams,
+    /// The run's low-water mark, which its watcher records each reading in.
+    pub low_water: crate::low_water::LowWater,
 }
 
 impl Settings {
@@ -175,6 +180,8 @@ impl Settings {
             target: env.var_os("CARGO_TARGET_DIR"),
             env: env.into_owned(),
             clock: cache.clock(),
+            streams: cache.streams().clone(),
+            low_water: cache.low_water().clone(),
         }
     }
 }
@@ -1517,14 +1524,18 @@ type TreeLock = Option<batten_ambient::lock_wait::Held>;
 /// release or its `stop`, and a tree this process already holds is
 /// [`batten_ambient::lock_wait::Taken::Reentrant`] — held, never waited on. Each park is
 /// traced `disk-wait <tree>`, the event a case releases its holder on.
-fn lock_tree(tree: &Path, (wait, trace): (bool, bool), stop: Halt<'_>) -> Option<TreeLock> {
+fn lock_tree(
+    tree: &Path,
+    (wait, trace): (bool, Option<&batten_ambient::stdio::Streams>),
+    stop: Halt<'_>,
+) -> Option<TreeLock> {
     use batten_ambient::lock_wait::{Mode, Taken};
     let dir = crate::durable::open_handle(tree).ok()?;
     let taken = if wait {
         let mut parked = || {
-            if trace {
+            if let Some(streams) = trace {
                 let _ = std::io::Write::write_all(
-                    &mut crate::exec::stderr(),
+                    &mut streams.stderr(),
                     format!("disk-wait {}\n", tree.display()).as_bytes(),
                 );
             }
@@ -1554,7 +1565,7 @@ fn lock_tree(tree: &Path, (wait, trace): (bool, bool), stop: Halt<'_>) -> Option
 /// the order every collector takes is the same one.
 fn lock_trees(
     trees: &[PathBuf],
-    wait_and_trace: (bool, bool),
+    wait_and_trace: (bool, Option<&batten_ambient::stdio::Streams>),
     stop: Halt<'_>,
 ) -> (Vec<(PathBuf, TreeLock)>, Vec<PathBuf>) {
     let mut order: Vec<usize> = (0..trees.len()).collect();
@@ -1680,8 +1691,9 @@ pub struct Request<'a> {
     /// The repository a path class's glob is relative to, or `None` to read
     /// no path class.
     pub repo: Option<&'a Path>,
-    /// The run asked for the sample trace ([`Settings::trace`]).
-    pub trace: bool,
+    /// Where the sample trace goes, if the run asked for one
+    /// ([`Settings::trace`]).
+    pub trace: Option<batten_ambient::stdio::Streams>,
 }
 
 /// The live units and scratch, in the order a pass takes them.
@@ -1727,9 +1739,8 @@ fn ranked(units: &[Unit]) -> Vec<usize> {
 #[must_use]
 pub fn collect(request: &Request<'_>) -> Pass {
     let (pass, traced) = pass_of(request);
-    if request.trace {
-        let _ =
-            std::io::Write::write_all(&mut crate::exec::stderr(), format!("{traced}\n").as_bytes());
+    if let Some(streams) = &request.trace {
+        let _ = std::io::Write::write_all(&mut streams.stderr(), format!("{traced}\n").as_bytes());
     }
     pass
 }
@@ -1915,7 +1926,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
     // let it outlive the run it watched.
     let past = || halted(halt) || request.deadline.as_ref().is_some_and(Deadline::passed);
     let mut held = Held::default();
-    let (locks, waited) = lock_trees(request.trees, (request.wait, request.trace), halt);
+    let (locks, waited) = lock_trees(request.trees, (request.wait, request.trace.as_ref()), halt);
     held.locks = waited;
     let (mut removed, mut freed) = reclaim_before_units(request);
     for (tree, _) in &locks {
@@ -2381,7 +2392,7 @@ pub(crate) fn collect_toward_max_in(
     // is told where to declare one instead of a pass that silently frees 0.
     if prune.classes.is_empty() {
         let _ = std::io::Write::write_all(
-            &mut crate::exec::stderr(),
+            &mut settings.streams.stderr(),
             b"batten note prune class missing at batten.toml; read [[prune.class]] -- no build output is declared reclaimable, so the collector frees nothing.\n",
         );
         return None;
@@ -2447,7 +2458,7 @@ pub(crate) fn collect_toward_max_in(
         foreign: &foreign,
         classes: &prune.classes,
         repo: Some(repo),
-        trace: settings.trace,
+        trace: settings.trace.then(|| settings.streams.clone()),
     });
     Some(Collected {
         freed_bytes: pass.freed_bytes,
@@ -3020,7 +3031,7 @@ mod tests {
             foreign: &[],
             classes: CARGO,
             repo: None,
-            trace: false,
+            trace: None,
         }
     }
 

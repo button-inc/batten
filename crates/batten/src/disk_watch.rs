@@ -48,12 +48,6 @@ use std::sync::Arc;
 /// bound. Checked at unit boundaries; the next pressed call resumes.
 pub const HOOK_COLLECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
-use crate::low_water::observe;
-#[cfg(test)]
-use crate::low_water::read as low_water;
-#[cfg(test)]
-use crate::low_water::reset as reset_low_water;
-
 /// Where a watcher hands each collection's lines as it ends (CLOUD-2782).
 pub type RecordSink<'a> = Box<dyn Fn(&[String]) + Send + Sync + 'a>;
 
@@ -208,17 +202,23 @@ impl Sampler<'_> {
             // runtime choice is checked against, recorded and never asserted.
             if let Some(last) = self.last_wake.replace(Some(self.settings.clock.mark())) {
                 let us = u64::try_from(last.elapsed().as_micros()).unwrap_or(u64::MAX);
-                trace(&crate::collect::trace_line("disk-wake", &[us]));
+                trace(
+                    &self.settings.streams,
+                    &crate::collect::trace_line("disk-wake", &[us]),
+                );
             }
         }
         self.reap();
         let Some(free) = self.read() else {
             return;
         };
-        observe(free);
+        self.settings.low_water.observe(free);
         if self.settings.trace {
             let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            trace(&crate::collect::trace_line("disk-sample", &[ms, free]));
+            trace(
+                &self.settings.streams,
+                &crate::collect::trace_line("disk-sample", &[ms, free]),
+            );
         }
         // A VOLUME BACK ABOVE THE FLOOR forgets the last pass's ending.
         if free >= self.min {
@@ -278,9 +278,10 @@ impl Sampler<'_> {
     }
 }
 
-/// One trace line to stderr, best effort: tracing never fails the watcher.
-fn trace(line: &str) {
-    let _ = std::io::Write::write_all(&mut crate::exec::stderr(), format!("{line}\n").as_bytes());
+/// One trace line to the run's stderr, best effort: tracing never fails the
+/// watcher.
+fn trace(streams: &batten_ambient::stdio::Streams, line: &str) {
+    let _ = std::io::Write::write_all(&mut streams.stderr(), format!("{line}\n").as_bytes());
 }
 
 /// How often the watcher samples at the least: every millisecond, on every
@@ -842,8 +843,7 @@ mod tests {
     /// The reader signals on its SECOND call, which the loop makes only after it
     /// has observed the first, so the order is an event, never a clock.
     ///
-    /// Fails by: the loop's `observe` removed (the mark never moves), or a reset
-    /// that does not clear it.
+    /// Fails by: the loop's `observe` removed (the mark never moves).
     #[test]
     fn a_reading_the_watcher_takes_is_the_windows_low_water_mark() {
         use std::sync::atomic::AtomicUsize;
@@ -865,6 +865,8 @@ mod tests {
         };
         let (second, observed) = std::sync::mpsc::channel();
         let reads = AtomicUsize::new(0);
+        let settings = crate::collect::Settings::default();
+        let mark = settings.low_water.clone();
         let watch = DiskWatch {
             repo,
             config: &config,
@@ -877,20 +879,17 @@ mod tests {
             kept: Vec::new(),
             copies: no_copies(),
             record: None,
-            settings: crate::collect::Settings::default(),
+            settings,
         };
-        reset_low_water();
         let (seen, _) = around(Some(watch), || {
             // The event: the watcher's second reading. No clock bounds it.
-            observed.recv().map(|()| low_water())
+            observed.recv().map(|()| mark.read())
         });
         assert_eq!(
             seen.ok().flatten(),
             Some(0),
             "the loop's 0 is the window's mark"
         );
-        reset_low_water();
-        assert_eq!(low_water(), None, "a reset opens an empty window");
     }
 
     /// Fails by: a watcher printing nothing of what it watches, or printing its

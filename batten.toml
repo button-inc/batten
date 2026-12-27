@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "f124e13bd65a3dadb248f48c0056644f887e2a4ecc693286ff158b4e72db1b8a" }
+engine = { source = "9ce4b649508cccf256bc617723c94cb819ab855ba06cd505d6b52b5e441aa915" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -20892,6 +20892,7 @@ inputs = [
   "crates/batten-ambient",
   "crates/workspace-hack",
   "crates/batten-core/tests",
+  "crates/batten-fsio/tests",
   "crates/batten/tests",
   "crates/batten/examples",
   "crates/batten-codemods/examples",
@@ -20904,7 +20905,93 @@ inputs = [
   ".deny.exceptions.toml",
   ".config/deny.exceptions.toml",
 ]
-tools = [["cargo", "deny", "--version"]]
+# The member targets cargo's workspace load probes, as `deny` keys them.
+tools = [
+  ["cargo", "deny", "--version"],
+  [
+    "batten",
+    "step",
+    "exists",
+    "--",
+    "crates/batten/README",
+    "crates/batten/README.md",
+    "crates/batten/README.txt",
+    "crates/batten/benches",
+    "crates/batten/build.rs",
+    "crates/batten/examples",
+    "crates/batten/src/bin",
+    "crates/batten/src/lib.rs",
+    "crates/batten/src/main.rs",
+    "crates/batten/tests",
+    "crates/batten-base/README",
+    "crates/batten-base/README.md",
+    "crates/batten-base/README.txt",
+    "crates/batten-base/benches",
+    "crates/batten-base/build.rs",
+    "crates/batten-base/examples",
+    "crates/batten-base/src/bin",
+    "crates/batten-base/src/lib.rs",
+    "crates/batten-base/src/main.rs",
+    "crates/batten-base/tests",
+    "crates/batten-codemods/README",
+    "crates/batten-codemods/README.md",
+    "crates/batten-codemods/README.txt",
+    "crates/batten-codemods/benches",
+    "crates/batten-codemods/build.rs",
+    "crates/batten-codemods/examples",
+    "crates/batten-codemods/src/bin",
+    "crates/batten-codemods/src/lib.rs",
+    "crates/batten-codemods/src/main.rs",
+    "crates/batten-codemods/tests",
+    "crates/batten-core/README",
+    "crates/batten-core/README.md",
+    "crates/batten-core/README.txt",
+    "crates/batten-core/benches",
+    "crates/batten-core/build.rs",
+    "crates/batten-core/examples",
+    "crates/batten-core/src/bin",
+    "crates/batten-core/src/lib.rs",
+    "crates/batten-core/src/main.rs",
+    "crates/batten-core/tests",
+    "crates/batten-facts/README",
+    "crates/batten-facts/README.md",
+    "crates/batten-facts/README.txt",
+    "crates/batten-facts/benches",
+    "crates/batten-facts/build.rs",
+    "crates/batten-facts/examples",
+    "crates/batten-facts/src/bin",
+    "crates/batten-facts/src/lib.rs",
+    "crates/batten-facts/src/main.rs",
+    "crates/batten-facts/tests",
+    "crates/batten-fsio/README",
+    "crates/batten-fsio/README.md",
+    "crates/batten-fsio/README.txt",
+    "crates/batten-fsio/benches",
+    "crates/batten-fsio/build.rs",
+    "crates/batten-fsio/examples",
+    "crates/batten-fsio/src/bin",
+    "crates/batten-fsio/src/lib.rs",
+    "crates/batten-fsio/src/main.rs",
+    "crates/batten-fsio/tests",
+    "crates/batten-stream/README",
+    "crates/batten-stream/README.md",
+    "crates/batten-stream/README.txt",
+    "crates/batten-stream/benches",
+    "crates/batten-stream/build.rs",
+    "crates/batten-stream/examples",
+    "crates/batten-stream/src/bin",
+    "crates/batten-stream/src/lib.rs",
+    "crates/batten-stream/src/main.rs",
+    "crates/batten-stream/tests",
+  ],
+]
+
+# THE WORKFLOW AUDIT (CLOUD-2789): `[tasks.zizmor]` runs through this row wherever
+# an engine is built (`BATTEN_BIN`, which `verify:gated` sets), so `step cover`
+# has a pass to read for CI's `zizmor` check, and a lap whose workflows did not
+# move does not audit them again. The argv is the audit's own words, so `step
+# run` keys the command itself and no `mise tasks info` line is owed. CI's
+# `zizmor` job runs the task bare: it installs only zizmor and builds no engine.
 
 [[step]]
 id = "deny"
@@ -20930,6 +21017,7 @@ inputs = [
   "crates/batten-ambient",
   "crates/workspace-hack",
   "crates/batten-core/tests",
+  "crates/batten-fsio/tests",
   # Target autodiscovery LISTS a member's `tests` and `examples` where they
   # exist, which is a read rather than a probe: the trace refused all four. A
   # listing cannot be keyed apart from its content, so a test edit still moves
@@ -22179,6 +22267,8 @@ exclude = [
   ".github/actionlint.yaml",
   ".github/bot-lane-row.md",
   ".github/hooks",
+  # Rule loaders rendered for one harness (`batten wiring register`).
+  ".github/instructions",
   ".github/renovate",
 ]
 tools = [["actionlint", "--version"], ["batten", "step", "untraced"]]
@@ -24063,3 +24153,15 @@ file = "crates/batten-codemods/recipes/lib-slot-readers-take-the-runs-cache-2.to
 [[codemod]]
 name = "lib-cache-holders-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/lib-cache-holders-hand-the-runs-environment.toml"
+
+[[codemod]]
+name = "a-step-asks-its-runs-environment-for-its-lap"
+file = "crates/batten-codemods/recipes/a-step-asks-its-runs-environment-for-its-lap.toml"
+
+[[codemod]]
+name = "run-reports-are-handed-the-run"
+file = "crates/batten-codemods/recipes/run-reports-are-handed-the-run.toml"
+
+[[codemod]]
+name = "writers-take-the-runs-streams"
+file = "crates/batten-codemods/recipes/writers-take-the-runs-streams.toml"
