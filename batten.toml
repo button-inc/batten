@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e4174616527f72f88d08fa67db8c8cc928d61e7ad5f4af7480b38f5f95cbb503" }
+engine = { source = "9e4f47b68d96b36cc7abf25e4c1ba4d5e5a7261877bbb892127938f146485fe1" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23863,6 +23863,14 @@ file = "crates/batten-codemods/recipes/doctor-pin-readers-take-the-runs-environm
 [[codemod]]
 name = "pinned-and-task-set-cases-hand-a-default-environment"
 file = "crates/batten-codemods/recipes/pinned-and-task-set-cases-hand-a-default-environment.toml"
+
+[[codemod]]
+name = "lap-corpus-finds-its-store-under-the-runs-environment"
+file = "crates/batten-codemods/recipes/lap-corpus-finds-its-store-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "lap-corpus-cases-hand-a-default-environment"
+file = "crates/batten-codemods/recipes/lap-corpus-cases-hand-a-default-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

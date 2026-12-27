@@ -606,14 +606,15 @@ impl Lap {
     /// the lap's count store, so the store read and every published variable
     /// are driven in process. Reads no lap history.
     #[must_use]
-    pub fn from_vars(root: &Path, lookup: &dyn Fn(&str) -> Option<String>) -> Self {
+    pub fn from_vars(
+        env: &batten_ambient::host::HostEnv,
+        root: &Path,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
         let var = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
         Self {
             probes: var(batten_facts::lap_probe::TASK_PID)
-                .zip(crate::git::found_store_git_dir(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    root,
-                ))
+                .zip(crate::git::found_store_git_dir(env, root))
                 .map_or_else(Default::default, |(pid, git_dir)| {
                     let entries = crate::record::keyed_group_entries(
                         &crate::fsio::files::Disk,
@@ -650,7 +651,7 @@ pub fn run(
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let lap = Lap::from_vars(root, &|name| cache.env().var(name));
+    let lap = Lap::from_vars(&cache.env(), root, &|name| cache.env().var(name));
     run_from(cache, root, ask, &lap, out)
 }
 

@@ -521,6 +521,38 @@ fn a_failed_selection_is_unread_exit_3_and_an_empty_one_is_not() {
     assert!(out.ends_with("lap corpus uncovered b killed=false\n"));
 }
 
+/// A LAP'S PROBE STORE IS FOUND UNDER THE RUN'S CEILING (27 Dec, CLOUD-2904).
+/// Fails by: `from_vars` discovering the store under the process's
+/// environment instead of the one it is handed — a run fencing its walk with
+/// `GIT_CEILING_DIRECTORIES` then reads another repository's probes.
+#[test]
+fn a_laps_probe_store_is_found_under_the_runs_ceiling() {
+    let root = common::scratch("corpus-from-vars-ceiling");
+    common::GixRepo::init(&root);
+    let open = batten_ambient::host::HostEnv::default();
+    let git_dir = batten::git::found_store_git_dir(&open, &root).expect("the fixture's store");
+    let (path, body) = lap_counts::layout(&git_dir, "77", "t", "-", lap_counts::Field::Seen, 5);
+    std::fs::create_dir_all(path.parent().expect("a group")).expect("the pid's group");
+    std::fs::write(path, body).expect("the record");
+    let nested = root.join("a").join("b");
+    std::fs::create_dir_all(&nested).expect("nested");
+    let fenced = open
+        .clone()
+        .set("GIT_CEILING_DIRECTORIES", root.join("a").to_string_lossy());
+    let pid = |name: &str| (name == "BATTEN_TASK_PID").then(|| String::from("77"));
+    assert_eq!(
+        corpus::Lap::from_vars(&open, &nested, &pid).probes["t"]["seen"],
+        5,
+        "the premise: unfenced, the walk finds the store"
+    );
+    assert!(
+        corpus::Lap::from_vars(&fenced, &nested, &pid)
+            .probes
+            .is_empty(),
+        "under the run's ceiling the walk stops short of the store"
+    );
+}
+
 /// THE LAP'S OWN INPUTS, READ AS `land corpus` READS THEM (CLOUD-3123): the
 /// probes from the store under the task pid, written by the production
 /// writer, and each variable the lap publishes. Fails by: `from_vars`
@@ -556,17 +588,25 @@ fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
             }
         }
     };
-    let lap = corpus::Lap::from_vars(&root, &vars("77"));
+    let lap = corpus::Lap::from_vars(
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &vars("77"),
+    );
     assert_eq!(lap.probes["t"]["seen"], 5, "the pid's own probes");
     assert_eq!(lap.rates.by_stage["t"], (Some(10), Some(20)));
     assert_eq!(lap.change, Some((3, 100)));
     assert_eq!(lap.scenario, "c");
-    let other = corpus::Lap::from_vars(&root, &vars("88"));
+    let other = corpus::Lap::from_vars(
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &vars("88"),
+    );
     assert_eq!(
         other.probes["t"]["seen"], 9,
         "another pid reads its own lap"
     );
-    let none = corpus::Lap::from_vars(&root, &|_| None);
+    let none = corpus::Lap::from_vars(&batten_ambient::host::HostEnv::default(), &root, &|_| None);
     assert!(none.probes.is_empty() && none.change.is_none() && none.scenario.is_empty());
 }
 

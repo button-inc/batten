@@ -199,12 +199,7 @@ pub fn repair(
     match read(env, files, dir)? {
         Posture::Verifiable => Ok(Repair::LeftOn),
         Posture::Broken(why) => {
-            crate::git::set_config_local(
-                &batten_ambient::host::current().unwrap_or_default(),
-                dir,
-                "commit.gpgsign",
-                "false",
-            )?;
+            crate::git::set_config_local(env, dir, "commit.gpgsign", "false")?;
             Ok(Repair::Disabled(why))
         }
     }
@@ -363,6 +358,40 @@ mod tests {
         assert!(written.starts_with("signer broken "), "{written}");
         assert_eq!(written.lines().count(), 1, "{written}");
         assert!(!written.contains("/nowhere/at/all"), "{written}");
+    }
+
+    /// A REPAIR WRITES UNDER THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: the switch-off written under the process's environment
+    /// instead of the one the repair is handed — a run that read a broken
+    /// signer under its own scope then writes another repository's config, or
+    /// none at all. Here the process scope is fenced short of the repository
+    /// and the run's is not, so only a write under the run's turns signing off.
+    #[test]
+    fn a_repair_writes_under_the_runs_environment() {
+        let top = crate::scratch::scratch("signer-repair-run-env");
+        crate::gitwrite::init_on_main(&top).expect("init");
+        let open = batten_ambient::host::HostEnv::default();
+        crate::git::set_config_local(&open, &top, "user.signingkey", "/nowhere/at/all/key.pub")
+            .expect("a broken signer");
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("nested");
+        let process = open
+            .clone()
+            .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
+        let repaired = batten_ambient::host::with_env(process, || {
+            super::repair(&open, &crate::fsio::files::Disk, &nested)
+        });
+        assert!(
+            matches!(repaired, Ok(super::Repair::Disabled(_))),
+            "the repair read and wrote under the run's environment: {repaired:?}"
+        );
+        assert_eq!(
+            crate::git::config_value(&open, &top, "commit.gpgsign").expect("read back"),
+            Some("false".to_owned()),
+            "signing is off in the repository the run named"
+        );
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// The repair's report names what it did, and for a disabled signer why.
