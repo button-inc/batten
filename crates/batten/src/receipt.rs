@@ -1914,7 +1914,9 @@ pub fn run_record(
     // lands does.
     let config_epoch = crate::epoch::compute(cache, root, Some("HEAD"))?;
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
-    let now = std::time::SystemTime::now()
+    let now = cache
+        .clock()
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since_epoch| since_epoch.as_secs());
     let statement = Statement {

@@ -1883,7 +1883,7 @@ fn intake_one(
         Err(_) => return Ok(Intake::Unreadable),
     }
     let recorded = envelope.clone();
-    let instant = std::time::SystemTime::now();
+    let instant = cache.clock().wall();
     let input = HookInput {
         raw: document,
         envelope,
@@ -6917,7 +6917,7 @@ fn dispatch_session_endings(
             (cache, overrides),
             (loads, fixture),
             crate::config_model::Harness::ExitCode,
-            std::time::SystemTime::now(),
+            cache.clock().wall(),
             mode,
             input,
             (&mut handler_out, err),
@@ -12198,7 +12198,9 @@ fn run_claim_carry(
         Ok(carried) => {
             let receipts = crate::git::store_git_dir(&cache.env(), repo)?.join("batten-receipts");
             let at = crate::clock::rfc3339_utc(
-                std::time::SystemTime::now()
+                cache
+                    .clock()
+                    .wall()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |since| since.as_secs()),
             );
@@ -21446,7 +21448,7 @@ fn spend_the_matrix(
     // pull request already ready, its run answered or on its way — buys no
     // matrix and owes no review. `land_ready_owes` carries which rows it asks.
     if spend != land::Spend::Nothing
-        && let Some(owed) = land_ready_owes(cache, root, std::time::SystemTime::now())?
+        && let Some(owed) = land_ready_owes(cache, root, cache.clock().wall())?
     {
         report_owed(err, &owed)?;
         return Ok(ExitCode::Violation);
@@ -27585,7 +27587,9 @@ pub fn adjudicate_payload_promoted(
     let spool = std::env::temp_dir().join(format!(
         "batten-hook-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
+        cache
+            .clock()
+            .wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos())
     ));
@@ -29137,7 +29141,9 @@ fn config_write_breaks(
     else {
         return None;
     };
-    let nanos = std::time::SystemTime::now()
+    let nanos = cache
+        .clock()
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let scratch = std::env::temp_dir().join(format!(
@@ -29955,7 +29961,9 @@ fn snapshot_protected(
     // read back from their reflogs as of that moment, and only when a protected
     // path changed (`git::remote_tips_before`), not on every call.
     let head = git::head_commit(&cache.env(), &root).ok();
-    let at = std::time::SystemTime::now()
+    let at = cache
+        .clock()
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let body = batten_facts::json::json!({
@@ -33183,7 +33191,9 @@ fn record_one_agent_fact(
         // a pure function of its inputs. The stamp is provenance beside the
         // answer — `facts::sourced` never consults it.
         seen_at: crate::clock::rfc3339_utc(
-            std::time::SystemTime::now()
+            cache
+                .clock()
+                .wall()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since_epoch| since_epoch.as_secs()),
         ),
@@ -37269,7 +37279,9 @@ fn mint_receipts(
     let Ok(git_dir) = crate::git::store_git_dir(&env, root) else {
         return;
     };
-    let now = std::time::SystemTime::now()
+    let now = cache
+        .clock()
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since_epoch| since_epoch.as_secs());
     let resolve = |reference: &str| git::resolve_ref(&env, root, reference).ok().flatten();

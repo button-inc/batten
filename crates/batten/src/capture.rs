@@ -3556,7 +3556,7 @@ pub(crate) fn evict_to_budget_in_keeping(
     // blob and then appends its row, so a concurrent call's eviction between the
     // two sees a record no row names yet. Taking that first deleted another
     // hook's capture mid-write; a young one keeps the old place, last.
-    let now = std::time::SystemTime::now();
+    let now = clock.wall();
     let (unrecorded, in_flight): (Vec<Capture>, Vec<Capture>) = held
         .iter()
         .filter(|record| !taken.contains(record.digest.as_str()))

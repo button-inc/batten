@@ -2415,7 +2415,7 @@ pub(crate) fn collect_toward_max_in(
     // ANYTHING WRITTEN SINCE THIS PASS BEGAN IS IN USE, whatever the process
     // table said: a window of `None` (no writer alive at the scan) let a pass
     // remove a fixture a suite created after it looked.
-    let scanned = std::time::SystemTime::now();
+    let scanned = settings.clock.wall();
     let git_dir = crate::git::store_git_dir(&settings.env, repo).ok();
     let pass = collect(&Request {
         env: settings.env.clone(),

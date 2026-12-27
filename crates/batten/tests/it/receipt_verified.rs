@@ -456,6 +456,50 @@ fn a_recorded_receipt_lands_only_in_the_runs_filesystem() {
     );
 }
 
+/// **A recorded receipt is stamped on the run's clock** (27 Dec, CLOUD-2904
+/// AU30).
+///
+/// The run hands a fake clock set to one billion seconds past the epoch; the
+/// receipt `receipt record` writes names that instant as its `recorded_at`.
+///
+/// Fails by: the stamp read from the host's clock, so the receipt names today.
+#[test]
+fn a_recorded_receipt_is_stamped_on_the_runs_clock() {
+    let dir = repo("receipt-verified-clock");
+    let (_files, cache) = held_store(&dir);
+    let stores = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
+    let cache =
+        cache
+            .with_stores(stores.clone())
+            .with_clock(batten_ambient::clock::Clock::fake_at(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+            ));
+
+    let mut err = Vec::new();
+    let code =
+        batten::receipt::run_record(&cache, &dir, "verify", batten::Mode::default(), &mut err)
+            .expect("record a receipt");
+    assert_eq!(
+        code,
+        batten::exit::ExitCode::Success,
+        "{}",
+        String::from_utf8_lossy(&err)
+    );
+    let path = batten::record::units_path(&dir).expect("the repository's store path");
+    let filed = batten_facts::unit_store::Stores::open(&*stores, &path)
+        .expect("the run's store opens")
+        .scan(batten_facts::unit_store::CHECK_SLOT)
+        .expect("the slots read");
+    let receipt: String = filed
+        .iter()
+        .map(|row| String::from_utf8_lossy(&row.value).into_owned())
+        .collect();
+    assert!(
+        receipt.contains("2001-09-09T01:46:40Z"),
+        "the receipt names the run's instant: {receipt}"
+    );
+}
+
 /// A run's filesystem for the fixture at `dir`: a fresh in-memory store the
 /// case owns, holding the fixture's own `batten.toml` (with the `must_land_on`
 /// the fixture adds) at the same path, because the working tree's config is the
