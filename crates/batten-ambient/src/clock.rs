@@ -22,6 +22,39 @@ pub struct Clock {
     held: Arc<AtomicU32>,
 }
 
+/// A point on a [`Clock`]'s monotonic face ([`Clock::mark`]), carrying the
+/// clock it was taken on, so it is measured on that clock and no other: as an
+/// `Instant` is, [`Mark::elapsed`] needs nothing beside it.
+#[derive(Clone, Debug)]
+pub struct Mark(Point);
+
+/// Which clock a [`Mark`] was taken on, and its reading there.
+#[derive(Clone, Debug)]
+enum Point {
+    /// The host's monotonic clock.
+    Host(std::time::Instant),
+    /// A fake's reading, with the fake it was read on.
+    #[cfg(any(test, debug_assertions))]
+    Fake(Arc<std::sync::Mutex<fake::Slot>>, SystemTime),
+}
+
+impl Mark {
+    /// The time its clock has moved since this mark; never negative.
+    #[must_use]
+    pub fn elapsed(&self) -> Duration {
+        match &self.0 {
+            Point::Host(at) => at.elapsed(),
+            #[cfg(any(test, debug_assertions))]
+            Point::Fake(slot, at) => fake::lock(slot).now.duration_since(*at).unwrap_or_default(),
+        }
+    }
+}
+
+/// The host's monotonic clock, read in this module alone.
+fn host_instant() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 /// Where a [`Clock`]'s time comes from.
 #[derive(Clone, Debug, Default)]
 enum Source {
@@ -68,6 +101,19 @@ impl Clock {
             Source::Host => wall(),
             #[cfg(any(test, debug_assertions))]
             Source::Fake(slot) => fake::lock(slot).now,
+        }
+    }
+
+    /// A point on this clock's monotonic face, measured by [`Mark::elapsed`]:
+    /// the host's `Instant`, or a fake's reading. The clock hands out its own
+    /// instant type, as `quanta`'s instance clock does, so an elapsed time a
+    /// run measures is the run's.
+    #[must_use]
+    pub fn mark(&self) -> Mark {
+        match &self.source {
+            Source::Host => Mark(Point::Host(host_instant())),
+            #[cfg(any(test, debug_assertions))]
+            Source::Fake(slot) => Mark(Point::Fake(Arc::clone(slot), fake::lock(slot).now)),
         }
     }
 
@@ -304,10 +350,12 @@ mod tests {
 
     /// What each timed wait answers, as a reader of it sees: whether the
     /// clock moved by at least the wait, and which side of a bound won.
-    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> [bool; 4] {
+    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> [bool; 5] {
         let before = clock.wall();
+        let mark = clock.mark();
         clock.hold(STEP, Some(runtime));
         let held = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
+        let measured = mark.elapsed() >= STEP;
         let ready = runtime.block_on(clock.within(STEP, async { 1 })) == Some(1);
         let outrun = runtime
             .block_on(clock.within(STEP, clock.pause_for(STEP * 10)))
@@ -315,18 +363,20 @@ mod tests {
         let before = clock.wall();
         runtime.block_on(clock.pause_for(STEP));
         let paused = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
-        [held, ready, outrun, paused]
+        [held, ready, outrun, paused, measured]
     }
 
     // CONTRACT: clock_fake
     /// THE FAKE CLOCK ANSWERS AS THE HOST'S DOES (AU6): the same waits, run on
     /// the host's clock and on a fake one, give the same answers: a hold and a
     /// pause move the clock by their duration, an event already done wins its
-    /// bound, and a bound shorter than a pause wins over it.
+    /// bound, a bound shorter than a pause wins over it, and a mark taken
+    /// before a hold measures at least the hold.
     ///
     /// Fails by: the fake moving time without the wait (a hold that returns
-    /// with the clock unmoved), or firing timers out of deadline order (the
-    /// pause winning over the shorter bound).
+    /// with the clock unmoved), firing timers out of deadline order (the
+    /// pause winning over the shorter bound), or a fake mark measured on the
+    /// host's monotonic clock.
     #[test]
     fn the_fake_clock_answers_as_the_host_clock_does() {
         let runtime = compio::runtime::Runtime::new().expect("a runtime");
@@ -336,7 +386,7 @@ mod tests {
             &runtime,
         );
         assert_eq!(fake, real, "the fake clock answers as the host's does");
-        assert_eq!(real, [true; 4], "the host clock itself answers each wait");
+        assert_eq!(real, [true; 5], "the host clock itself answers each wait");
     }
 
     /// A RUN'S CLOCK IS ITS OWN (AU30): moving one fake, or holding on it,
