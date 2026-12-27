@@ -11972,29 +11972,18 @@ pub struct Checkout<'a> {
 
 impl ClaimSite for Checkout<'_> {
     fn branch_log(&self) -> Option<String> {
-        git::log_messages(
-            &batten_ambient::host::current().unwrap_or_default(),
-            self.repo,
-            "origin/main",
-        )
-        .ok()
-        .flatten()
+        git::log_messages(&self.cache.env(), self.repo, "origin/main")
+            .ok()
+            .flatten()
     }
     fn branch(&self) -> Result<Option<String>> {
-        git::current_branch(
-            &batten_ambient::host::current().unwrap_or_default(),
-            self.repo,
-        )
+        git::current_branch(&self.cache.env(), self.repo)
     }
     fn branch_exists(&self, name: &str) -> bool {
-        git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            self.repo,
-            &format!("refs/heads/{name}"),
-        )
-        .ok()
-        .flatten()
-        .is_some()
+        git::resolve_ref(&self.cache.env(), self.repo, &format!("refs/heads/{name}"))
+            .ok()
+            .flatten()
+            .is_some()
     }
     fn pull_request(&self, branch: &str) -> (fast_forward::Lookup, Option<String>) {
         fast_forward::look_up_pull_request_with_body(
@@ -12004,12 +11993,9 @@ impl ClaimSite for Checkout<'_> {
         )
     }
     fn receipts(&self) -> Option<PathBuf> {
-        crate::git::store_git_dir(
-            &batten_ambient::host::current().unwrap_or_default(),
-            self.repo,
-        )
-        .ok()
-        .map(|dir| dir.join(RECEIPT_DIR))
+        crate::git::store_git_dir(&self.cache.env(), self.repo)
+            .ok()
+            .map(|dir| dir.join(RECEIPT_DIR))
     }
     fn base(&self) -> Result<String> {
         claim_base(
@@ -36233,43 +36219,26 @@ pub mod hook_work {
 
     impl History for Checkout<'_> {
         fn head(&self) -> Option<String> {
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), self.0)
-                .ok()
+            crate::git::head_commit(self.1, self.0).ok()
         }
 
         fn descends(&self, ancestor: &str, head: &str) -> bool {
-            crate::git::is_ancestor(
-                &batten_ambient::host::current().unwrap_or_default(),
-                self.0,
-                ancestor,
-                head,
-            )
-            .ok()
-            .flatten()
-            .unwrap_or(false)
+            crate::git::is_ancestor(self.1, self.0, ancestor, head)
+                .ok()
+                .flatten()
+                .unwrap_or(false)
         }
 
         fn messages(&self, head: &str, hidden: &[&str]) -> Option<Vec<String>> {
-            crate::git::messages_hiding(
-                &batten_ambient::host::current().unwrap_or_default(),
-                self.0,
-                head,
-                hidden,
-            )
-            .ok()
-            .flatten()
+            crate::git::messages_hiding(self.1, self.0, head, hidden)
+                .ok()
+                .flatten()
         }
     }
 
     impl Tree for Checkout<'_> {
         fn changed_between(&self, from: &str, to: &str) -> Option<BTreeSet<String>> {
-            crate::git::paths_changed_between(
-                &batten_ambient::host::current().unwrap_or_default(),
-                self.0,
-                from,
-                to,
-            )
-            .ok()
+            crate::git::paths_changed_between(self.1, self.0, from, to).ok()
         }
 
         fn dirty(&self) -> Option<BTreeSet<String>> {
@@ -45111,6 +45080,39 @@ mod tests {
     /// (`batten_ambient::host::current().unwrap_or_default()`) instead of
     /// `cache.env()` — the fenced run then walks past its ceiling and answers
     /// that the clone is complete.
+    /// A CHECKOUT'S HISTORY IS READ UNDER THE ENVIRONMENT IT CARRIES (27 Dec,
+    /// CLOUD-2904 AU30): a ceiling the run states fences the walk to its head.
+    ///
+    /// Fails by: `History::head` reading git under the process slot — the
+    /// fenced checkout still finds the repository's head.
+    #[test]
+    fn a_checkouts_history_is_read_under_its_runs_ceiling() {
+        use crate::hook_work::History as _;
+        let repo = crate::scratch::scratch("history-run-ceiling");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        std::fs::write(repo.join("seed"), "one\n").unwrap();
+        crate::gitwrite::commit_paths(&repo, &["seed".to_owned()], "seed").unwrap();
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("HOME", repo.join("home").display().to_string());
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            repo.join("a").display().to_string(),
+        );
+        assert!(
+            crate::hook_work::Checkout(&nested, &open).head().is_some(),
+            "the premise: an unfenced run reads the nested directory's head"
+        );
+        assert!(
+            crate::hook_work::Checkout(&nested, &fenced)
+                .head()
+                .is_none(),
+            "a run fenced below the repository finds no head"
+        );
+    }
+
     /// A RUN'S MUTATION STORE IS UNDER ITS OWN STATE ROOT (27 Dec, CLOUD-2904
     /// AU30), whatever the process's says.
     ///

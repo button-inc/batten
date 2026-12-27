@@ -1,0 +1,72 @@
+requires = "^1.22"
+summary = "A checkout's claim site and history read git under the run's environment (CLOUD-2904 AU30): the `ClaimSite` methods hand `self.cache.env()`, the hook's `History` methods the environment their `Checkout` already carries"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "git::log_messages",
+    "git::current_branch",
+    "git::resolve_ref",
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&self.cache.env()", within = [
+    "branch_log",
+    "branch",
+    "branch_exists",
+    "receipts",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::head_commit",
+    "crate::git::is_ancestor",
+    "crate::git::messages_hiding",
+    "crate::git::paths_changed_between",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "self.1", within = [
+    "head",
+    "descends",
+    "messages",
+    "changed_between",
+  ] },
+]
+
+[[fixtures]]
+before = """
+impl ClaimSite for Checkout<'_> {
+    fn branch(&self) -> Result<Option<String>> {
+        git::current_branch(&batten_ambient::host::current().unwrap_or_default(), self.repo)
+    }
+    fn receipts(&self) -> Option<PathBuf> {
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), self.repo).ok()
+    }
+}
+impl History for Checkout<'_> {
+    fn head(&self) -> Option<String> {
+        crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), self.0).ok()
+    }
+}
+fn elsewhere() {
+    let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
+    git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+"""
+after = """
+impl ClaimSite for Checkout<'_> {
+    fn branch(&self) -> Result<Option<String>> {
+        git::current_branch(&self.cache.env(), self.repo)
+    }
+    fn receipts(&self) -> Option<PathBuf> {
+        crate::git::store_git_dir(&self.cache.env(), self.repo).ok()
+    }
+}
+impl History for Checkout<'_> {
+    fn head(&self) -> Option<String> {
+        crate::git::head_commit(self.1, self.0).ok()
+    }
+}
+fn elsewhere() {
+    let note = "git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)";
+    git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+"""
