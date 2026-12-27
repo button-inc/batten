@@ -34,16 +34,17 @@ pub enum Program {
 }
 
 impl Program {
-    /// What the operating system is asked to run.
+    /// What the operating system is asked to run, resolved in `env`.
     #[must_use]
-    pub fn program(&self) -> OsString {
+    pub fn program(&self, env: &crate::host::HostEnv) -> OsString {
         match self {
             Program::Declared(program) => program.clone(),
             Program::Engine(path) => path.clone().into_os_string(),
             // THE RUNNING TOOLCHAIN'S CARGO where cargo itself set `$CARGO` (a
-            // test or a build script), else the one on `PATH`.
+            // test or a build script), else the one on `PATH` — read in the
+            // run's environment, never the process's (CLOUD-2904 AU30).
             Program::Cargo => {
-                OsString::from(crate::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()))
+                OsString::from(env.var("CARGO").unwrap_or_else(|| "cargo".to_owned()))
             }
             Program::Hk => OsString::from("hk"),
             Program::Mise => OsString::from("mise"),
@@ -104,7 +105,7 @@ pub fn command(program: &Program) -> std::process::Command {
     reason = "the one door: every other crate forbids naming this type"
 )]
 pub fn command_in(env: &crate::host::HostEnv, program: &Program) -> std::process::Command {
-    let mut command = std::process::Command::new(program.program());
+    let mut command = std::process::Command::new(program.program(env));
     // A SEALED SCOPE IS THE CHILD'S WHOLE ENVIRONMENT (AU14): nothing the host
     // holds and the scope does not state reaches it. EACH NAME REMOVED, NEVER
     // `env_clear` (CLOUD-2904): under a cleared builder `std`'s `env_remove`
@@ -147,7 +148,7 @@ pub fn compio_command_in(
     env: &crate::host::HostEnv,
     program: &Program,
 ) -> compio::process::Command {
-    let mut command = compio::process::Command::new(program.program());
+    let mut command = compio::process::Command::new(program.program(env));
     // As [`command_in`]: a sealed scope is the whole environment, each host
     // name removed by name so a caller's scrub stays recorded, and the stated
     // scope reaches the child.
@@ -246,5 +247,28 @@ mod tests {
                 "a name only the process states never reaches the run's child"
             );
         }
+    }
+
+    /// CARGO IS THE RUN'S (27 Dec, CLOUD-2904 AU30): the toolchain a run
+    /// names in `$CARGO` is the program its cargo child runs, whatever the
+    /// process slot names. Read off the builders, so nothing runs.
+    ///
+    /// Fails by: `Program::program` reading `$CARGO` from the process slot.
+    #[test]
+    fn a_cargo_child_runs_the_runs_cargo() {
+        let run = crate::host::HostEnv::default().set("CARGO", "/run/cargo");
+        let process = crate::host::HostEnv::default().set("CARGO", "/process/cargo");
+        let (blocking, compio) = crate::host::with_env(process, || {
+            (
+                super::command_in(&run, &super::Program::Cargo)
+                    .get_program()
+                    .to_os_string(),
+                super::compio_command_in(&run, &super::Program::Cargo)
+                    .get_program()
+                    .to_os_string(),
+            )
+        });
+        assert_eq!(blocking, "/run/cargo");
+        assert_eq!(compio, "/run/cargo");
     }
 }
