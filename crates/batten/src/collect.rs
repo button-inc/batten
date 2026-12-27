@@ -159,6 +159,9 @@ pub struct Settings {
     /// The run's environment, which every pass's git reads and state-root
     /// lookups are made under: never the process's.
     pub env: batten_ambient::host::HostEnv,
+    /// The run's clock, which the disk watcher's period is held on: never the
+    /// host's when the run hands its own.
+    pub clock: batten_ambient::clock::Clock,
 }
 
 impl Settings {
@@ -170,6 +173,7 @@ impl Settings {
             trace: asks_trace(env.var_os("BATTEN_DISK_TRACE").as_deref()),
             target: env.var_os("CARGO_TARGET_DIR"),
             env: env.into_owned(),
+            clock: cache.clock(),
         }
     }
 }

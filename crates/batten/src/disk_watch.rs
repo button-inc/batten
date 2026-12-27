@@ -361,10 +361,14 @@ fn watch_on<'scope>(
 /// clock's blocking face until `stop` is set. Its own function so that the
 /// stop test is driven directly, since no kernel this suite runs on refuses
 /// the runtime.
-fn blocking_floor(stop: &batten_ambient::lock_wait::Stop, mut tick: impl FnMut()) {
+fn blocking_floor(
+    clock: &batten_ambient::clock::Clock,
+    stop: &batten_ambient::lock_wait::Stop,
+    mut tick: impl FnMut(),
+) {
     while !stop.is_raised() {
         tick();
-        batten_ambient::clock::hold(PERIOD, None);
+        clock.hold(PERIOD, None);
     }
 }
 
@@ -393,7 +397,7 @@ fn run(
                 PERIOD.as_micros(),
                 why.kind()
             )]);
-            blocking_floor(stop, || sampler.sample());
+            blocking_floor(&sampler.settings.clock, stop, || sampler.sample());
             return;
         }
     };
@@ -409,7 +413,7 @@ fn run(
             // and this thread's first turn. A sample after the stop collects
             // nothing: [`Sampler::sample`] reads the halt before a pass.
             loop {
-                batten_ambient::clock::pause_for(PERIOD).await;
+                sampler.settings.clock.pause_for(PERIOD).await;
                 sampler.sample();
                 if stop.is_raised() {
                     break;
@@ -776,14 +780,58 @@ mod tests {
     #[allow(clippy::expect_used)]
     fn the_blocking_floor_ticks_until_it_is_stopped() {
         let stop = batten_ambient::lock_wait::Stop::new().expect("a stop");
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
         let mut ticks = 0;
-        blocking_floor(&stop, || {
+        blocking_floor(&clock, &stop, || {
             ticks += 1;
             if ticks == 3 {
                 stop.raise();
             }
         });
         assert_eq!(ticks, 3);
+        // THE PERIOD IS THE RUN'S CLOCK (27 Dec, CLOUD-2904 AU30): each tick
+        // is followed by one hold of the clock the run hands, never the host's.
+        assert_eq!(clock.held(), 3, "the floor held the run's clock per tick");
+    }
+
+    /// THE TIMER'S PERIOD IS THE RUN'S CLOCK (27 Dec, CLOUD-2904 AU30): the
+    /// timer holds one period before it first reads the stop, so a watched body
+    /// that returns at once still moves the run's fake clock a period on.
+    ///
+    /// Fails by: the timer paused on the host's clock, so the fake stays at
+    /// its start.
+    #[test]
+    fn the_timer_waits_on_the_runs_clock() {
+        let repo = crate::scratch::scratch("disk-watch-run-clock");
+        let config = crate::config_model::Prune {
+            root: "target".to_owned(),
+            keep: 2,
+            warm: None,
+            cold: None,
+            regrowable: None,
+            min_free_mb: Some(0),
+            max_free_mb: Some(1),
+            caches: Vec::new(),
+            classes: Vec::new(),
+        };
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        let watch = DiskWatch {
+            repo,
+            config: &config,
+            free_mb: Box::new(|| Ok(1_000_000)),
+            kept: Vec::new(),
+            copies: no_copies(),
+            record: None,
+            settings: crate::collect::Settings {
+                clock: clock.clone(),
+                ..crate::collect::Settings::default()
+            },
+        };
+        let ((), _) = around(Some(watch), || ());
+        assert!(
+            clock.wall() >= std::time::SystemTime::UNIX_EPOCH + PERIOD,
+            "the timer's period passed on the run's clock"
+        );
     }
 
     #[cfg(test)]
