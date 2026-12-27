@@ -1,0 +1,71 @@
+requires = "^1.22"
+summary = "A task body's `get_env` templates render from the run's environment, not the process slot (CLOUD-2904 AU30): `get_env`, `render_depth`, `render`, `collect` and `bodies` take `env`, `refresh` hands the one it holds"
+edition = "2024"
+roots = ["crates/batten/src/taskset.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "get_env",
+    "render_depth",
+    "render",
+    "collect",
+    "bodies",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) {
+    let (tasks, bodies, configs) = collect(root, declared);
+    let note = "collect(root, declared)";
+}
+fn collect(root: &Path, declared: &[TaskQuery]) -> Collected {
+    let kept = facts.collect();
+    body.iter().map(|line| render(line, &vars)).collect()
+}
+fn render(line: &str, vars: &BTreeMap<String, String>) -> String {
+    render_depth(line, vars, 4)
+}
+fn render_depth(line: &str, vars: &BTreeMap<String, String>, depth: usize) -> String {
+    let inner = render_depth(line, vars, depth - 1);
+    get_env(inner)
+}
+fn get_env(call: &str) -> Option<String> {
+    other::get_env(call)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        assert_eq!(render("{{vars.tool}} go", &vars), "go");
+        assert_eq!(get_env(call).as_deref(), Some("d"));
+    }
+}
+"""
+after = """
+pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) {
+    let (tasks, bodies, configs) = collect(env, root, declared);
+    let note = "collect(root, declared)";
+}
+fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQuery]) -> Collected {
+    let kept = facts.collect();
+    body.iter().map(|line| render(env, line, &vars)).collect()
+}
+fn render(env: &batten_ambient::host::HostEnv, line: &str, vars: &BTreeMap<String, String>) -> String {
+    render_depth(env, line, vars, 4)
+}
+fn render_depth(env: &batten_ambient::host::HostEnv, line: &str, vars: &BTreeMap<String, String>, depth: usize) -> String {
+    let inner = render_depth(env, line, vars, depth - 1);
+    get_env(env, inner)
+}
+fn get_env(env: &batten_ambient::host::HostEnv, call: &str) -> Option<String> {
+    other::get_env(call)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        assert_eq!(render(&batten_ambient::host::HostEnv::default(), "{{vars.tool}} go", &vars), "go");
+        assert_eq!(get_env(&batten_ambient::host::HostEnv::default(), call).as_deref(), Some("d"));
+    }
+}
+"""

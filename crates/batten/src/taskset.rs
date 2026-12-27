@@ -228,7 +228,7 @@ pub fn refresh(
         // defines no tasks.
         return Look::CouldNotLook;
     }
-    let (tasks, bodies, configs) = collect(root, declared);
+    let (tasks, bodies, configs) = collect(env, root, declared);
     if tasks.is_empty() {
         // The manifests were declared and none of them yielded a task. That is
         // could-not-look rather than an empty answer for the reason the header
@@ -243,8 +243,12 @@ pub fn refresh(
 /// the record: for a reader that must not move the receipt of the tree it
 /// reads (a test over the live checkout, CLOUD-2253).
 #[must_use]
-pub fn bodies(root: &Path, declared: &[TaskQuery]) -> TaskBodies {
-    let (tasks, bodies, _) = collect(root, declared);
+pub fn bodies(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    declared: &[TaskQuery],
+) -> TaskBodies {
+    let (tasks, bodies, _) = collect(env, root, declared);
     if declared.is_empty() || tasks.is_empty() {
         return Look::CouldNotLook;
     }
@@ -259,7 +263,7 @@ type Collected = (
     Vec<PathBuf>,
 );
 
-fn collect(root: &Path, declared: &[TaskQuery]) -> Collected {
+fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQuery]) -> Collected {
     let mut tasks: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
     let mut bodies: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut configs: Vec<PathBuf> = Vec::new();
@@ -286,11 +290,12 @@ fn collect(root: &Path, declared: &[TaskQuery]) -> Collected {
                     .collect(),
                 _ => BTreeMap::new(),
             };
-            bodies.extend(
-                lines(table).into_iter().map(|(name, body)| {
-                    (name, body.iter().map(|line| render(line, &vars)).collect())
-                }),
-            );
+            bodies.extend(lines(table).into_iter().map(|(name, body)| {
+                (
+                    name,
+                    body.iter().map(|line| render(env, line, &vars)).collect(),
+                )
+            }));
         }
     }
     // A BODY LINE RUNNING `step graph run <group>` REACHES ITS GROUP'S ROWS
@@ -502,11 +507,20 @@ fn named(table: &Node) -> BTreeMap<String, Option<Vec<String>>> {
 /// Without this a body spelled `{{vars.batten}} step run …` names a program
 /// called `{{vars.batten}}`, and every module classifying a task by what it
 /// runs reads it as running nothing it knows.
-fn render(line: &str, vars: &BTreeMap<String, String>) -> String {
-    render_depth(line, vars, 4)
+fn render(
+    env: &batten_ambient::host::HostEnv,
+    line: &str,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    render_depth(env, line, vars, 4)
 }
 
-fn render_depth(line: &str, vars: &BTreeMap<String, String>, depth: usize) -> String {
+fn render_depth(
+    env: &batten_ambient::host::HostEnv,
+    line: &str,
+    vars: &BTreeMap<String, String>,
+    depth: usize,
+) -> String {
     let mut out = String::new();
     let mut rest = line;
     while let Some(open) = rest.find("{{") {
@@ -518,9 +532,9 @@ fn render_depth(line: &str, vars: &BTreeMap<String, String>, depth: usize) -> St
         let rendered = if let Some(name) = inner.strip_prefix("vars.") {
             vars.get(name.trim())
                 .filter(|_| depth > 0)
-                .map(|value| render_depth(value, vars, depth - 1))
+                .map(|value| render_depth(env, value, vars, depth - 1))
         } else if inner.starts_with("get_env(") {
-            get_env(inner)
+            get_env(env, inner)
         } else {
             None
         };
@@ -535,7 +549,7 @@ fn render_depth(line: &str, vars: &BTreeMap<String, String>, depth: usize) -> St
 }
 
 /// `get_env(name='N', default='D')`: the variable `N` when set, else `D`.
-fn get_env(call: &str) -> Option<String> {
+fn get_env(env: &batten_ambient::host::HostEnv, call: &str) -> Option<String> {
     let argument = |key: &str| -> Option<String> {
         let at = call.find(&format!("{key}="))? + key.len() + 1;
         let quote = call[at..]
@@ -546,7 +560,7 @@ fn get_env(call: &str) -> Option<String> {
         body.find(quote).map(|end| body[..end].to_owned())
     };
     let name = argument("name")?;
-    batten_ambient::host::var(&name).or_else(|| argument("default"))
+    env.var(&name).or_else(|| argument("default"))
 }
 
 /// Every task the declared node names, with the command lines its body runs
@@ -791,9 +805,52 @@ run = ["batten", "check"]
             "{{ get_env(name='BATTEN_NO_SUCH_VAR_FOR_TEST', default='cargo run -p x --') }}"
                 .to_owned(),
         )]);
-        assert_eq!(render("{{vars.tool}} go", &vars), "cargo run -p x -- go");
-        assert_eq!(render("{{ vars.tool }} go", &vars), "cargo run -p x -- go");
-        assert_eq!(render("a {{env.HOME_X}} b", &vars), "a {{env.HOME_X}} b");
+        assert_eq!(
+            render(
+                &batten_ambient::host::HostEnv::default(),
+                "{{vars.tool}} go",
+                &vars
+            ),
+            "cargo run -p x -- go"
+        );
+        assert_eq!(
+            render(
+                &batten_ambient::host::HostEnv::default(),
+                "{{ vars.tool }} go",
+                &vars
+            ),
+            "cargo run -p x -- go"
+        );
+        assert_eq!(
+            render(
+                &batten_ambient::host::HostEnv::default(),
+                "a {{env.HOME_X}} b",
+                &vars
+            ),
+            "a {{env.HOME_X}} b"
+        );
+    }
+
+    /// A TEMPLATE RENDERS FROM THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904
+    /// AU30): a `get_env` names the value the run states, whatever the
+    /// process's says.
+    ///
+    /// Fails by: `get_env` reading the process slot — the body renders the
+    /// process's tool.
+    #[test]
+    fn a_template_renders_from_the_runs_environment() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("BATTEN_TASKSET_TOOL", "run-tool");
+        let process =
+            batten_ambient::host::HostEnv::default().set("BATTEN_TASKSET_TOOL", "process-tool");
+        let vars = BTreeMap::from([(
+            "tool".to_owned(),
+            "{{ get_env(name='BATTEN_TASKSET_TOOL', default='none') }}".to_owned(),
+        )]);
+        let rendered =
+            batten_ambient::host::with_env(process, || render(&run, "{{vars.tool}} go", &vars));
+        assert_eq!(rendered, "run-tool go");
     }
 
     /// Fails by: a double-quoted argument refused as unquoted, so a
@@ -804,7 +861,11 @@ run = ["batten", "check"]
             "get_env(name='BATTEN_NO_SUCH_VAR_FOR_TEST', default='d')",
             "get_env(name=\"BATTEN_NO_SUCH_VAR_FOR_TEST\", default=\"d\")",
         ] {
-            assert_eq!(get_env(call).as_deref(), Some("d"), "{call}");
+            assert_eq!(
+                get_env(&batten_ambient::host::HostEnv::default(), call).as_deref(),
+                Some("d"),
+                "{call}"
+            );
         }
     }
 
@@ -1016,7 +1077,14 @@ mod render_depth_tests {
             ("c", "{{vars.d}}"),
             ("d", "x"),
         ]);
-        assert_eq!(render("{{vars.a}}", &four), "x");
+        assert_eq!(
+            render(
+                &batten_ambient::host::HostEnv::default(),
+                "{{vars.a}}",
+                &four
+            ),
+            "x"
+        );
         let five = vars(&[
             ("a", "{{vars.b}}"),
             ("b", "{{vars.c}}"),
@@ -1024,8 +1092,22 @@ mod render_depth_tests {
             ("d", "{{vars.e}}"),
             ("e", "x"),
         ]);
-        assert_eq!(render("{{vars.a}}", &five), "{{vars.e}}");
+        assert_eq!(
+            render(
+                &batten_ambient::host::HostEnv::default(),
+                "{{vars.a}}",
+                &five
+            ),
+            "{{vars.e}}"
+        );
         let own = vars(&[("a", "{{vars.a}}")]);
-        assert_eq!(render("{{vars.a}}", &own), "{{vars.a}}");
+        assert_eq!(
+            render(
+                &batten_ambient::host::HostEnv::default(),
+                "{{vars.a}}",
+                &own
+            ),
+            "{{vars.a}}"
+        );
     }
 }

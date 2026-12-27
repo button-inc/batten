@@ -137,6 +137,7 @@ fn judge() -> &'static Judge {
         let root = common::scratch(&format!("land-stage-tasks-{}", std::process::id()));
         common::write(&root, "mise.toml", STAGE_TASKS);
         let bodies = batten::taskset::bodies(
+            &batten_ambient::host::HostEnv::default(),
             &root,
             &[batten::facts::TaskQuery {
                 manifest: String::from("mise.toml"),
