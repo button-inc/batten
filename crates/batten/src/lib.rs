@@ -368,6 +368,9 @@ pub struct Entry {
     /// ([`Entry::with_parse_cache`]); the binary's default where none was
     /// handed (CLOUD-2904 AU26). A test hands each case its own.
     parse_cache: Option<std::sync::Arc<config::ParseCache>>,
+    /// The lap this run is ([`Entry::with_lap_env`]), put on whichever parse
+    /// cache the run settles on (CLOUD-2904 AU30); `None` outside a lap.
+    lap: Option<lap_env::LapEnv>,
 }
 
 impl Entry {
@@ -394,6 +397,7 @@ impl Entry {
             forge: crate::rest::Fixture::live(),
             files: None,
             parse_cache: None,
+            lap: None,
         }
     }
 
@@ -456,6 +460,15 @@ impl Entry {
     #[doc(hidden)]
     pub fn with_parse_cache(mut self, cache: std::sync::Arc<config::ParseCache>) -> Self {
         self.parse_cache = Some(cache);
+        self
+    }
+
+    /// This entry's run as the lap `lap` (CLOUD-2904 AU30): put on whichever
+    /// parse cache the run settles on, the handed one or its own over the
+    /// handed filesystem, never a process slot.
+    #[doc(hidden)]
+    pub fn with_lap_env(mut self, lap: lap_env::LapEnv) -> Self {
+        self.lap = Some(lap);
         self
     }
 
@@ -684,6 +697,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             forge: crate::rest::Fixture::live(),
             files: None,
             parse_cache: None,
+            lap: None,
         })),
         Followed::Nothing => Entered::Parse(Box::new(Entry {
             pinned: None,
@@ -696,6 +710,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             forge: crate::rest::Fixture::live(),
             files: None,
             parse_cache: None,
+            lap: None,
         })),
     })
 }
@@ -896,6 +911,7 @@ pub fn run(
         // move each other reader onto it (task 42 step e) thread it from here.
         files,
         parse_cache,
+        lap,
     } = entry;
     // THE RUN'S PARSE CACHE (CLOUD-2904 AU26): the one handed, else the
     // binary's default. Only the forge read below takes it yet; the loaders a
@@ -918,6 +934,10 @@ pub fn run(
         .as_deref()
         .or(own.as_ref())
         .unwrap_or_else(|| config::ParseCache::process());
+    // THE RUN'S LAP (CLOUD-2904 AU30), on the cache the run settled on: a
+    // clone is the same run, so its counts and memos stay the run's.
+    let lapped = lap.map(|lap| cache.clone().with_lap_env(lap));
+    let cache = lapped.as_ref().unwrap_or(cache);
     let mut input = input::Input::new(stdin, boot_time, disk);
     // THE RUN'S SUITE, A VALUE EVERY VERB THAT REACHES A SUITE IS HANDED
     // (CLOUD-2904 AU15), never a process-wide slot; its real tools spawn under
@@ -15535,21 +15555,22 @@ pub fn land_verify_in(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    lap_env::with_env(env, || {
-        let Some(branch) = land_branch(cache, root, err) else {
-            writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
-            return Ok(ExitCode::Internal);
-        };
-        run_land_on(
-            (cache, fixture),
-            run_suite,
-            &cli::LandCommand::Verify,
-            root,
-            &branch,
-            out,
-            err,
-        )
-    })
+    // THE LAP IS THIS RUN'S (CLOUD-2904 AU30), carried by its cache, never a
+    // process slot another in-process run would read.
+    let cache = &cache.clone().with_lap_env(env);
+    let Some(branch) = land_branch(cache, root, err) else {
+        writeln!(err, "::error:: land: a detached HEAD has no branch to key")?;
+        return Ok(ExitCode::Internal);
+    };
+    run_land_on(
+        (cache, fixture),
+        run_suite,
+        &cli::LandCommand::Verify,
+        root,
+        &branch,
+        out,
+        err,
+    )
 }
 
 /// `step run <step>` with no arguments, in this process: the node an
@@ -16795,8 +16816,8 @@ fn run_land_lap(
     // singleton, because the census store is this worktree's and the singleton is
     // what makes this the one landing in it: a second land refused above wrote
     // nothing, so it cannot mask a live one.
-    let beat_note = lap_env::var(&env, lap_env::BEAT_NOTE).unwrap_or_default();
-    let stop_note = lap_env::var(&env, lap_env::STOP_NOTE).unwrap_or_default();
+    let beat_note = cache.lap_var(lap_env::BEAT_NOTE).unwrap_or_default();
+    let stop_note = cache.lap_var(lap_env::STOP_NOTE).unwrap_or_default();
     let mut run = Laps {
         root,
         url,
@@ -19125,7 +19146,7 @@ fn run_land_fast_forward(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let clock = &batten_ambient::clock::Clock::host();
-    let workflow = lap_env::var(&cache.env(), lap_env::WORKFLOW).unwrap_or_default();
+    let workflow = cache.lap_var(lap_env::WORKFLOW).unwrap_or_default();
     if workflow.trim().is_empty() {
         writeln!(
             err,
@@ -19818,20 +19839,20 @@ fn step_run_as_lap(
         verify: Some(format!("batten step graph run {step}")),
         ..lap_env::from_env(&cache.env())
     };
-    lap_env::with_env(env, || {
-        run_land(
-            cache,
-            fixture,
-            run_suite,
-            Path::new("."),
-            &cli::LandCommand::Lap {
-                reference: None,
-                hold: true,
-            },
-            out,
-            err,
-        )
-    })
+    // THE LAP IS THIS RUN'S (CLOUD-2904 AU30), carried by its cache.
+    let cache = &cache.clone().with_lap_env(env);
+    run_land(
+        cache,
+        fixture,
+        run_suite,
+        Path::new("."),
+        &cli::LandCommand::Lap {
+            reference: None,
+            hold: true,
+        },
+        out,
+        err,
+    )
 }
 
 fn leased<T>(cache: &config::ParseCache, run: impl FnOnce() -> T) -> T {
@@ -20357,7 +20378,7 @@ struct VerifyGate<'a> {
 /// ([`land_groups_command`], CLOUD-3129), or its `verify` argv (CLOUD-3044),
 /// else empty.
 fn land_verify_command(cache: &config::ParseCache, root: &Path) -> Vec<String> {
-    let declared = lap_env::var(&cache.env(), lap_env::VERIFY).unwrap_or_default();
+    let declared = cache.lap_var(lap_env::VERIFY).unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if !command.is_empty() {
         return command;
@@ -20411,7 +20432,7 @@ pub fn land_groups_command(groups: &[String], receipt: Option<&str>) -> Vec<Stri
 fn land_verify_receipt(cache: &config::ParseCache, root: &Path) -> String {
     land_table(cache, root)
         .and_then(|land| land.receipt)
-        .or_else(|| lap_env::var(&cache.env(), lap_env::VERIFY_RECEIPT))
+        .or_else(|| cache.lap_var(lap_env::VERIFY_RECEIPT))
         .unwrap_or_default()
 }
 
@@ -20466,7 +20487,7 @@ fn run_land_verify_gate(
     published.extend(lap_markers(cache, Path::new(".")));
     // WHAT AN IN-PROCESS CALLER HANDS THE GATE (CLOUD-2904): a spawned lap's
     // gate inherited these from its caller's environment.
-    published.extend(lap_env::published());
+    published.extend(cache.lap_published());
     // THE BRANCH, which the lap's detached worktree cannot name (CLOUD-2979):
     // every row a step writes is stamped with it, and retention groups by it.
     published.push((record::LAP_BRANCH.to_owned(), branch.to_owned()));
@@ -21253,7 +21274,7 @@ fn run_land_ready(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let declared = lap_env::var(&cache.env(), lap_env::BODY_GATES).unwrap_or_default();
+    let declared = cache.lap_var(lap_env::BODY_GATES).unwrap_or_default();
     let gates = land::body_gates(&declared);
     // AN UNDECLARED GATE SET IS A PASS AND NOT AN EARLY RETURN, which is the
     // correction this step needed most: returning here skipped the ready itself,
@@ -21266,7 +21287,7 @@ fn run_land_ready(
         // not evidence about what the author wrote, which is the predecessor's
         // posture spelled `[[ -n "$body" ]] &&`. An unreadable source therefore
         // yields an empty body and `land::ready` treats that as clear.
-        let source = lap_env::var(&cache.env(), lap_env::BODY_SOURCE).unwrap_or_default();
+        let source = cache.lap_var(lap_env::BODY_SOURCE).unwrap_or_default();
         let body = land::body_gates(&source)
             .first()
             // `Drop`: this string is PARSED as the body, so a client's notice
@@ -21580,7 +21601,7 @@ fn run_land_entry_gates(
     if let Some(refused) = refuse_unread_red_head(cache, root, branch, err)? {
         return Ok(Some(refused));
     }
-    let declared = lap_env::var(&cache.env(), lap_env::ENTRY_GATES).unwrap_or_default();
+    let declared = cache.lap_var(lap_env::ENTRY_GATES).unwrap_or_default();
     let gates = land::body_gates(&declared);
     if gates.is_empty() {
         return Ok(None);

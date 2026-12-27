@@ -1,0 +1,41 @@
+requires = "^1.22"
+summary = "A lap setting is read from the lap the run carries, not a process slot (CLOUD-2904 AU30): `lap_env::var(&cache.env(), NAME)` becomes `cache.lap_var(NAME)`, the run's cache holding its lap beside its environment"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/race.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "lap_env::var",
+    "crate::lap_env::var",
+  ], only = [
+    "&cache.env()",
+    "&env",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "lap_env::var",
+    "crate::lap_env::var",
+  ], to = "cache.lap_var" },
+]
+
+[[fixtures]]
+before = """
+fn run_land_lap(cache: &ParseCache) {
+    let env = cache.env();
+    let note = "lap_env::var(&env, lap_env::BEAT_NOTE)";
+    let beat = lap_env::var(&env, lap_env::BEAT_NOTE).unwrap_or_default();
+    let kept = other::lap_env::var(&env, lap_env::BEAT_NOTE);
+}
+fn race(cache: &ParseCache) {
+    if let Some(declared) = crate::lap_env::var(&cache.env(), crate::lap_env::REPO) {}
+}
+"""
+after = """
+fn run_land_lap(cache: &ParseCache) {
+    let env = cache.env();
+    let note = "lap_env::var(&env, lap_env::BEAT_NOTE)";
+    let beat = cache.lap_var(lap_env::BEAT_NOTE).unwrap_or_default();
+    let kept = other::lap_env::var(&env, lap_env::BEAT_NOTE);
+}
+fn race(cache: &ParseCache) {
+    if let Some(declared) = cache.lap_var(crate::lap_env::REPO) {}
+}
+"""

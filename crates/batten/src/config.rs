@@ -3681,6 +3681,11 @@ pub struct ParseCache {
     /// The run's host environment (CLOUD-2904 AU30): set when the run is
     /// built; a case hands the scope it states, so no case reads another's.
     env: Option<batten_ambient::host::HostEnv>,
+    /// The lap this run is (CLOUD-2904 AU30): its settings where a lap or a
+    /// step run states them, `None` outside one. Configuration, so a clone
+    /// handed across a blocking thread is still the same lap, where a process
+    /// slot let one in-process run's lap answer another's.
+    lap: Option<crate::lap_env::LapEnv>,
     /// What this run counts and remembers, shared by every clone of it.
     state: std::sync::Arc<State>,
 }
@@ -3768,6 +3773,7 @@ impl ParseCache {
             stores: None,
             clock: None,
             env: None,
+            lap: None,
             state: std::sync::Arc::new(State::new(false)),
         }
     }
@@ -3870,6 +3876,35 @@ impl ParseCache {
             || std::borrow::Cow::Owned(batten_ambient::host::current().unwrap_or_default()),
             std::borrow::Cow::Borrowed,
         )
+    }
+
+    /// This run as the lap `lap` states (CLOUD-2904 AU30): a lap or a step
+    /// run's settings, carried by the run rather than a process slot.
+    #[must_use]
+    pub fn with_lap_env(mut self, lap: crate::lap_env::LapEnv) -> Self {
+        self.lap = Some(lap);
+        self
+    }
+
+    /// The lap this run is, if it is one.
+    #[must_use]
+    pub const fn lap_env(&self) -> Option<&crate::lap_env::LapEnv> {
+        self.lap.as_ref()
+    }
+
+    /// What this run's lap publishes to its gate: none outside a lap.
+    #[must_use]
+    pub fn lap_published(&self) -> Vec<(String, String)> {
+        self.lap
+            .as_ref()
+            .map_or_else(Vec::new, |lap| lap.published.clone())
+    }
+
+    /// The lap setting `name`: the lap's where this run is one and `name` is
+    /// one of the lap's, else the run's environment's.
+    #[must_use]
+    pub fn lap_var(&self, name: &str) -> Option<String> {
+        crate::lap_env::var(self.lap.as_ref(), &self.env(), name)
     }
 
     /// This cache reading through `files` rather than the disk (CLOUD-2904
@@ -3975,6 +4010,7 @@ impl ParseCache {
             stores: self.stores.clone(),
             clock: self.clock.clone(),
             env: self.env.clone(),
+            lap: self.lap.clone(),
             state: std::sync::Arc::new(State::new(
                 self.state.on.load(std::sync::atomic::Ordering::Relaxed),
             )),
@@ -7467,6 +7503,48 @@ mod tests {
             clone.env().var("BATTEN_CLONE_CASE").as_deref(),
             Some("stated")
         );
+    }
+
+    /// A RUN'S LAP IS ITS OWN, AND ITS CLONES' (27 Dec, CLOUD-2904 AU30): a
+    /// lap setting reads the lap the run carries — through a clone handed to
+    /// a blocking thread too — and no other run's, whatever the process
+    /// environment states; outside a lap the run's environment answers.
+    ///
+    /// Fails by: `lap_var` ignoring the run's lap, or a clone dropping it.
+    #[test]
+    fn a_runs_lap_is_its_own_and_its_clones() {
+        let run_env = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set(crate::lap_env::ENTRY_GATES, "run-gates");
+        let lap = |verify: &str| crate::lap_env::LapEnv {
+            verify: Some(verify.to_owned()),
+            ..crate::lap_env::LapEnv::default()
+        };
+        let first = ParseCache::off()
+            .with_host_env(run_env.clone())
+            .with_lap_env(lap("first"));
+        let second = ParseCache::off()
+            .with_host_env(run_env.clone())
+            .with_lap_env(lap("second"));
+        let outside = ParseCache::off().with_host_env(run_env);
+        let process =
+            batten_ambient::host::HostEnv::default().set(crate::lap_env::VERIFY, "process");
+        batten_ambient::host::with_env(process, || {
+            let verify = |cache: &ParseCache| cache.lap_var(crate::lap_env::VERIFY);
+            assert_eq!(verify(&first).as_deref(), Some("first"));
+            assert_eq!(verify(&first.clone()).as_deref(), Some("first"));
+            assert_eq!(verify(&second).as_deref(), Some("second"));
+            assert_eq!(verify(&outside), None, "outside a lap, never the process");
+            assert_eq!(
+                first.lap_var(crate::lap_env::ENTRY_GATES),
+                None,
+                "a setting the lap leaves unset is unset"
+            );
+            assert_eq!(
+                outside.lap_var(crate::lap_env::ENTRY_GATES).as_deref(),
+                Some("run-gates")
+            );
+        });
     }
 
     /// CLOUD-2103: the same bytes from the same source are parsed once per

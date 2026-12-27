@@ -107,76 +107,31 @@ pub fn from_env(env: &batten_ambient::host::HostEnv) -> LapEnv {
     }
 }
 
-/// The [`LapEnv`] scoped to this thread, if any: what a caller hands a thread
-/// it starts, so the scope reaches work the lap runs off its own thread.
+/// The setting `name`: `lap`'s where the run is a lap and `name` is one of
+/// the lap's, else `env`'s — the run's environment, never the process's
+/// (CLOUD-2904 AU30). The lap is the run's value ([`LapEnv`] on its parse
+/// cache), never a process slot: one in-process run's lap answered another's.
 #[must_use]
-pub fn current() -> Option<LapEnv> {
-    SCOPED.lock().ok().and_then(|scoped| scoped.clone())
-}
-
-/// The scoped [`LapEnv`]'s [`LapEnv::published`] pairs; none outside a scope,
-/// where the gate inherits this process's environment as it always has.
-#[must_use]
-pub fn published() -> Vec<(String, String)> {
-    SCOPED.lock().ok().map_or_else(Vec::new, |scoped| {
-        scoped
-            .as_ref()
-            .map_or_else(Vec::new, |env| env.published.clone())
-    })
-}
-
-/// The settings [`with_env`] scoped to this process, if any: one lap runs in a
-/// process, so a worker thread or a resumed task reads the scope its caller set.
-static SCOPED: std::sync::Mutex<Option<LapEnv>> = std::sync::Mutex::new(None);
-
-/// The setting `name`: the scoped [`LapEnv`]'s where one is scoped to this
-/// thread and `name` is one of the lap's, else `env`'s — the run's
-/// environment, never the process's (CLOUD-2904 AU30).
-#[must_use]
-pub fn var(env: &batten_ambient::host::HostEnv, name: &str) -> Option<String> {
-    let scoped = SCOPED.lock().ok().and_then(|scoped| {
-        scoped
-            .as_ref()
-            .and_then(|env| env.get(name).map(|held| held.map(str::to_owned)))
-    });
-    match scoped {
-        Some(held) => held,
+pub fn var(
+    lap: Option<&LapEnv>,
+    env: &batten_ambient::host::HostEnv,
+    name: &str,
+) -> Option<String> {
+    match lap.and_then(|lap| lap.get(name)) {
+        Some(held) => held.map(str::to_owned),
         None => env.var(name),
     }
-}
-
-/// Run `body` with `env` answering every lap setting on this thread, the
-/// previous scope restored on the way out, unwinding included.
-pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<LapEnv>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Ok(mut scoped) = SCOPED.lock() {
-                *scoped = self.0.take();
-            }
-        }
-    }
-    let _restore = Restore(
-        SCOPED
-            .lock()
-            .ok()
-            .and_then(|mut scoped| scoped.replace(env)),
-    );
-    body()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// EVERY SETTING ANSWERS ITS OWN NAME, AND A SCOPE IS HANDED ON WHOLE
-    /// (CLOUD-2904): each of the nine names reads its own field, `current` is
-    /// the scope itself, and `published` its pairs, none outside a scope.
-    /// Fails by: a name answered by another field or by the host, or a scope
-    /// that does not reach a thread the lap starts.
+    /// EVERY SETTING ANSWERS ITS OWN NAME (CLOUD-2904): each of the nine names
+    /// reads its own field, and a name that is not the lap's is not answered.
+    /// Fails by: a name answered by another field.
     #[test]
-    fn each_setting_answers_its_name_and_the_scope_is_handed_on() {
+    fn each_setting_answers_its_name() {
         let env = LapEnv {
             verify: Some("v".into()),
             workflow: Some("w".into()),
@@ -203,12 +158,6 @@ mod tests {
             assert_eq!(env.get(name), Some(Some(value)), "{name}");
         }
         assert_eq!(env.get("NOT_A_LAP_SETTING"), None);
-        assert_eq!(current(), None);
-        assert!(published().is_empty());
-        with_env(env.clone(), || {
-            assert_eq!(current(), Some(env.clone()));
-            assert_eq!(published(), vec![("K".to_owned(), "V".to_owned())]);
-        });
     }
 
     /// A LAP'S SETTINGS ARE READ FROM THE ENVIRONMENT HANDED IN (CLOUD-2904
@@ -232,38 +181,41 @@ mod tests {
         );
     }
 
-    /// Fails by: a scoped setting losing to the host's environment, or an
-    /// unset one in the scope falling through to it, or the scope outliving
-    /// its body (CLOUD-3126).
+    /// A RUN'S LAP REPLACES EVERY SETTING, AND OUTSIDE A LAP THE RUN'S
+    /// ENVIRONMENT ANSWERS (CLOUD-3126; AU30): a setting the process names and
+    /// neither the lap nor the run does stays unset.
+    ///
+    /// Fails by: a lap's setting losing to the environment, an unset one in
+    /// the lap falling through to it, or the process answering.
     #[test]
-    fn a_scoped_lap_env_replaces_every_setting_and_ends_with_its_body() {
-        // THE RUN'S ENVIRONMENT ANSWERS OUTSIDE THE SCOPE (AU30): a setting
-        // the process names and the run does not stays unset.
+    fn a_runs_lap_replaces_every_setting_and_the_run_answers_outside_one() {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("PATH", "/run/bin")
             .set(ENTRY_GATES, "run-gates");
-        let env = LapEnv {
+        let lap = LapEnv {
             verify: Some(String::from("true")),
             ..LapEnv::default()
         };
         let process = batten_ambient::host::HostEnv::default().set(VERIFY, "process-verify");
         batten_ambient::host::with_env(process, || {
-            with_env(env, || {
-                assert_eq!(var(&run, VERIFY).as_deref(), Some("true"));
-                assert_eq!(var(&run, ENTRY_GATES), None, "unset in the scope is unset");
-                assert_eq!(
-                    var(&run, "PATH").as_deref(),
-                    Some("/run/bin"),
-                    "a name outside the lap's reads the run's environment"
-                );
-            });
+            assert_eq!(var(Some(&lap), &run, VERIFY).as_deref(), Some("true"));
             assert_eq!(
-                var(&run, VERIFY),
+                var(Some(&lap), &run, ENTRY_GATES),
                 None,
-                "the scope ended, and the process never answers"
+                "unset in the lap is unset"
             );
-            assert_eq!(var(&run, ENTRY_GATES).as_deref(), Some("run-gates"));
+            assert_eq!(
+                var(Some(&lap), &run, "PATH").as_deref(),
+                Some("/run/bin"),
+                "a name outside the lap's reads the run's environment"
+            );
+            assert_eq!(
+                var(None, &run, VERIFY),
+                None,
+                "outside a lap the process never answers"
+            );
+            assert_eq!(var(None, &run, ENTRY_GATES).as_deref(), Some("run-gates"));
         });
     }
 }

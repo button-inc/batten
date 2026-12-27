@@ -3114,7 +3114,8 @@ pub fn verify(
     // A LAP RUN IN PROCESS RUNS ITS OWN ENGINE'S GRAPH IN PROCESS (CLOUD-2904):
     // the gate's argv names this engine's `step graph run`, so no second engine
     // starts. A spawned lap, and any other gate, spawns as before.
-    let in_process = crate::lap_env::current()
+    let in_process = cache
+        .lap_env()
         .is_some()
         .then(|| graph_groups(command))
         .flatten();
@@ -3199,42 +3200,6 @@ pub fn verify(
     Ok(verified)
 }
 
-/// How [`verify`] runs the gate: its process group managed, so the race can
-/// cancel it, and its output stored, never teed.
-///
-/// The `tee` is `ExecConfig::DEFAULT`'s, inherited rather than restated, since
-/// a restated default is a field whose deletion changes nothing (CLOUD-2509);
-/// the assertion below pins it at compile time, so a default flipped for
-/// another caller cannot stream a gate log into the lap.
-/// [`verify`] under `lap`, the scope the race's caller held, where it held one
-/// (CLOUD-2904): the gate thread sees no scope it was not handed, so the race
-/// reads its caller's scope before it starts the thread, as it does the forge's.
-fn verify_in_scope(
-    cache: &crate::config::ParseCache,
-    run_suite: &crate::mutate::schema::RunSuite,
-    lap: Option<crate::lap_env::LapEnv>,
-    (root, branch): (&Path, &str),
-    gate: Gate<'_>,
-    boundary: &crate::exec::Boundary,
-    ceiling: Option<&Ceiling>,
-) -> Result<Verified> {
-    let run = || {
-        verify(
-            (cache, branch),
-            (run_suite, root),
-            gate.command,
-            gate.published,
-            gate.environment,
-            boundary,
-            ceiling,
-        )
-    };
-    match lap {
-        Some(env) => crate::lap_env::with_env(env, run),
-        None => run(),
-    }
-}
-
 /// The groups of a gate argv that is this engine's `step graph run <groups>`,
 /// or `None` for any other argv, or one carrying a flag.
 fn graph_groups(command: &[String]) -> Option<Vec<String>> {
@@ -3301,6 +3266,13 @@ fn graph_in_process(
     Ok((ran?.code(), lines))
 }
 
+/// How [`verify`] runs the gate: its process group managed, so the race can
+/// cancel it, and its output stored, never teed.
+///
+/// The `tee` is `ExecConfig::DEFAULT`'s, inherited rather than restated, since
+/// a restated default is a field whose deletion changes nothing (CLOUD-2509);
+/// the assertion below pins it at compile time, so a default flipped for
+/// another caller cannot stream a gate log into the lap.
 const VERIFY_SETTINGS: crate::config_model::ExecConfig = crate::config_model::ExecConfig {
     manage_process_group: true,
     // EACH STAGE'S RESULT AS IT LANDS (#1276): the log stays stored and named
@@ -3638,7 +3610,6 @@ pub fn verify_raced(
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
     let seed = stall.and_then(|stall| still(None, (stall.progress)(&stall.git_dir, stall.pid)));
-    let lap = crate::lap_env::current();
     // THE CALLER'S HOST SCOPE GOES WITH THE GATE (CLOUD-2904): the grouping
     // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
     // scope it was not handed, so an in-process caller stating its environment
@@ -3653,7 +3624,7 @@ pub fn verify_raced(
             (cache, run_suite),
             (root, branch, gate),
             (boundary, ceiling),
-            (lap, host),
+            host,
             (
                 std::sync::Arc::clone(&stop),
                 std::sync::Arc::clone(&bell),
@@ -3759,10 +3730,7 @@ fn gate_on_pool(
     (cache, run_suite): (&crate::config::ParseCache, &crate::mutate::schema::RunSuite),
     (root, branch, gate): (&Path, &str, Gate<'_>),
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
-    (lap, host): (
-        Option<crate::lap_env::LapEnv>,
-        Option<batten_ambient::host::HostEnv>,
-    ),
+    host: Option<batten_ambient::host::HostEnv>,
     (stop, bell, to_race): (
         std::sync::Arc<std::sync::atomic::AtomicBool>,
         std::sync::Arc<Bell>,
@@ -3790,13 +3758,15 @@ fn gate_on_pool(
                 published: &published,
                 environment: &environment,
             };
+            // THE LAP RIDES ON THE CACHE'S CLONE (AU30), so the gate on the
+            // pool's thread is this run's lap with nothing handed beside it.
             let run = || {
-                verify_in_scope(
-                    &cache,
-                    &run_suite,
-                    lap,
-                    (&root, &branch),
-                    gate,
+                verify(
+                    (&cache, &branch),
+                    (&run_suite, &root),
+                    gate.command,
+                    gate.published,
+                    gate.environment,
                     &boundary,
                     ceiling.as_ref(),
                 )

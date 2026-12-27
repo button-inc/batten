@@ -7186,13 +7186,30 @@ fn run_entered(
     // state is fresh and ends with it, so nothing a run armed outlives it.
     let _run = batten::land::receipts::Run::<batten::land::receipts::Publishes>::begin();
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    // IN PROCESS, AND SAYING SO (#1276): with no lap of its caller's, the
+    // engine took itself for the binary and spawned its gate's `batten` by
+    // name, which no test PATH carries (CLOUD-1951). The lap is the run's
+    // environment's own settings, so nothing it answers changes; it rides on
+    // the run's cache (AU30), where a process slot let runs read each other's.
+    // On the entry, not a cache built here: the run puts it on whichever
+    // cache it settles on, its own over a handed filesystem included.
+    let entry = match entry.parse_cache() {
+        Some(cache) if cache.lap_env().is_some() => entry,
+        handed => {
+            let env = handed.map_or_else(
+                || {
+                    batten::loader::config::ParseCache::process()
+                        .env()
+                        .into_owned()
+                },
+                |cache| cache.env().into_owned(),
+            );
+            entry.with_lap_env(batten_base::lap_env::from_env(&env))
+        }
+    };
     // THE RUN'S TAIL READS THE RUN'S CACHE (CLOUD-2904 AU30): the one the case
-    // handed, else the process's, as the binary's `main` hands it.
+    // handed, as the binary's `main` hands it.
     let tail_cache = entry.parse_cache();
-    // IN PROCESS, AND SAYING SO (#1276): with no lap scope of its caller's,
-    // the engine took itself for the binary and spawned its gate's `batten`
-    // by name, which no test PATH carries (CLOUD-1951). The scope is the
-    // environment's own settings, so nothing it answers changes.
     // A CHILD'S STREAMS ARE THE VERB'S, as a spawned engine's children wrote
     // into the pipes it inherited (16 Dec): collected per stream and put
     // ahead of what the verb itself said, never into this process's own.
@@ -7220,18 +7237,7 @@ fn run_entered(
     let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         batten::exec::collect_child_output(|| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let answered = if batten::lap_env::current().is_some() {
-                batten::run(cli, entry, mode, &mut out, &mut err)
-            } else {
-                let run_env = tail_cache
-                    .as_deref()
-                    .unwrap_or_else(|| batten::loader::config::ParseCache::process())
-                    .env()
-                    .into_owned();
-                batten_base::lap_env::with_env(batten_base::lap_env::from_env(&run_env), || {
-                    batten::run(cli, entry, mode, &mut out, &mut err)
-                })
-            };
+            let answered = batten::run(cli, entry, mode, &mut out, &mut err);
             // MAIN'S TAIL TOO: what the binary prints after its verb.
             batten::finish_run(
                 tail_cache
@@ -7510,13 +7516,13 @@ const LAP_SETTINGS: [&str; 9] = [
 
 /// What `lap_env::var` answers for every lap setting, one `name=value` line
 /// each (`<unset>` where none): the answer both sides of the contract give.
-fn lap_settings_said() -> String {
+fn lap_settings_said(lap: Option<&batten::lap_env::LapEnv>) -> String {
     use std::fmt::Write as _;
     LAP_SETTINGS.iter().fold(String::new(), |mut said, name| {
         // The real side reads its own process environment, which is what a
         // spawned lap's setting is.
         let own = batten_ambient::host::HostEnv::open();
-        let value = batten::lap_env::var(&own, name).unwrap_or_else(|| "<unset>".to_owned());
+        let value = batten::lap_env::var(lap, &own, name).unwrap_or_else(|| "<unset>".to_owned());
         let _ = writeln!(said, "{name}={value}");
         said
     })
@@ -7533,7 +7539,7 @@ pub(crate) fn lap_env_child() -> std::process::Command {
 #[ignore = "a helper child, run only as a re-executed process"]
 fn a_child_prints_its_lap_settings() {
     use std::io::Write as _;
-    let said = lap_settings_said();
+    let said = lap_settings_said(None);
     let mut out = batten::exec::stdout().lock();
     out.write_all(PAYLOAD_BEGIN).expect("frame stdout");
     out.write_all(said.as_bytes()).expect("the settings");
@@ -7542,11 +7548,11 @@ fn a_child_prints_its_lap_settings() {
 }
 
 // CONTRACT: lap_env
-/// The `lap_env` fake's contract case: a scoped [`batten::lap_env::LapEnv`]
+/// The `lap_env` fake's contract case: a run's [`batten::lap_env::LapEnv`]
 /// answers every lap setting in process as a real child answers it from its
 /// own process environment, with all nine set and with all nine unset.
 #[test]
-fn a_scoped_lap_env_answers_as_a_childs_own_environment_does() {
+fn a_runs_lap_env_answers_as_a_childs_own_environment_does() {
     use batten::capture::Streamed as _;
     let child_says = |set: bool| {
         let mut child = lap_env_child();
@@ -7574,7 +7580,7 @@ fn a_scoped_lap_env_answers_as_a_childs_own_environment_does() {
             stop_note: value(8),
             published: Vec::new(),
         };
-        batten::lap_env::with_env(scope, lap_settings_said)
+        lap_settings_said(Some(&scope))
     };
     for set in [true, false] {
         assert_eq!(scoped_says(set), child_says(set), "all set: {set}");

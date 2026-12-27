@@ -7370,7 +7370,7 @@ async fn run_node(
     // caller that scoped its lap and published nothing spawned each keyed
     // node instead of answering it here.
     let in_process =
-        crate::exec::published_var("BATTEN_BIN").is_some() || crate::lap_env::current().is_some();
+        crate::exec::published_var("BATTEN_BIN").is_some() || cache.lap_env().is_some();
     let runner = in_process
         .then(|| NODE_RUNNER.get().copied())
         .flatten()

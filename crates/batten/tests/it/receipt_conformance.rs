@@ -966,16 +966,20 @@ pub(crate) fn wired_in_process_on(
         published,
         ..batten::lap_env::LapEnv::default()
     };
+    // THE LAP AND ITS ENVIRONMENT ARE THE RUN'S (AU30), carried by its cache.
+    let cache = batten::loader::config::ParseCache::process()
+        .for_one_run()
+        .with_host_env(hosted.clone())
+        .with_lap_env(lap);
     let ran = batten_ambient::host::with_env(hosted, || {
-        batten_base::lap_env::with_env(lap, || {
-            common::run_in_entry(
-                dir,
-                args,
-                batten::Entry::in_process()
-                    .with_suite(suite)
-                    .with_forge(host.forge().clone()),
-            )
-        })
+        common::run_in_entry(
+            dir,
+            args,
+            batten::Entry::in_process()
+                .with_suite(suite)
+                .with_forge(host.forge().clone())
+                .with_parse_cache(std::sync::Arc::new(cache)),
+        )
     });
     Output {
         #[cfg(unix)]

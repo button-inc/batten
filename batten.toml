@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "bfa79b680caf68ac35576f6746c26d61dd96b67d47d0fe275e8345d7f5f73cca" }
+engine = { source = "41349c46e7ec2fcacb9b1ee42db0444d0d50aaa809265f90edab0e54d2ce02a0" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23899,6 +23899,10 @@ file = "crates/batten-codemods/recipes/lease-object-read-cases-hand-a-default-en
 [[codemod]]
 name = "sweep-bounds-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/sweep-bounds-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "lap-settings-read-the-runs-lap"
+file = "crates/batten-codemods/recipes/lap-settings-read-the-runs-lap.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
