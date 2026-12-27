@@ -2824,12 +2824,13 @@ fn notice_stamp(
     root: &Path,
     branch: Option<&str>,
 ) -> Result<std::path::PathBuf> {
-    Ok(
-        state::repo_state_dir(&crate::git::state_checkout(&cache.env(), root))?
-            .join("engine")
-            .join("update-notice.d")
-            .join(land::red_head_slug(branch.unwrap_or("HEAD"))),
-    )
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), root),
+    )?
+    .join("engine")
+    .join("update-notice.d")
+    .join(land::red_head_slug(branch.unwrap_or("HEAD"))))
 }
 
 /// Write the `engine-fresh` line into the record's family: stale when the pin
@@ -16307,7 +16308,7 @@ fn run_land_singleton<'run>(
     // production takes the default, as `singleton_acquire`'s own doc states.
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
     crate::recorder::record_wait_entry(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &cache.env(),
         cache.stores(),
         cache.files(),
         root,
@@ -16318,13 +16319,11 @@ fn run_land_singleton<'run>(
             forget_dispatch(cache, cache.files(), root, &git_dir);
             // THE LAP COMES FIRST (CLOUD-2842): a reach seed running now is
             // ended and left owed until this lap releases the lock.
-            let _ =
-                mutate::resume::preempt(&batten_ambient::host::current().unwrap_or_default(), root);
+            let _ = mutate::resume::preempt(&cache.env(), root);
         }
         task::Claim::Reclaimed(corpse) => {
             forget_dispatch(cache, cache.files(), root, &git_dir);
-            let _ =
-                mutate::resume::preempt(&batten_ambient::host::current().unwrap_or_default(), root);
+            let _ = mutate::resume::preempt(&cache.env(), root);
             writeln!(
                 out,
                 "land: reclaimed the landing lock from {corpse}, which is gone"
@@ -24662,11 +24661,12 @@ const MUTANT_CHANGED: &str = "mutant-changed";
 
 /// The mutate store the carry publishes for every branch.
 fn mutate_store(cache: &crate::config::ParseCache, root: &Path) -> Result<PathBuf> {
-    Ok(
-        state::repo_state_dir(&crate::git::state_checkout(&cache.env(), root))?
-            .join("mutate")
-            .join("schema"),
-    )
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), root),
+    )?
+    .join("mutate")
+    .join("schema"))
 }
 
 /// THE LAP'S OWN SWEEP IS THE ONE PRODUCER (CLOUD-2789): it seals a reach
@@ -32653,7 +32653,7 @@ fn ratcheted_for(
     let Some((current, projected)) = projected_write(files, root, target, envelope) else {
         return facts::Look::CouldNotLook;
     };
-    let cache = state::state_root()
+    let cache = state::state_root_in(env)
         .ok()
         .and_then(|state| cache::root_under(&state));
     // Every selected row in one pass, so they share the merge base, HEAD and
@@ -45111,6 +45111,30 @@ mod tests {
     /// (`batten_ambient::host::current().unwrap_or_default()`) instead of
     /// `cache.env()` — the fenced run then walks past its ceiling and answers
     /// that the clone is complete.
+    /// A RUN'S MUTATION STORE IS UNDER ITS OWN STATE ROOT (27 Dec, CLOUD-2904
+    /// AU30), whatever the process's says.
+    ///
+    /// Fails by: `mutate_store` resolving the process's state root.
+    #[test]
+    fn the_mutation_store_is_under_the_runs_state_root() {
+        let repo = crate::scratch::scratch("mutate-store-state-root");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let cache = crate::config::ParseCache::off().with_host_env(
+            batten_ambient::host::HostEnv::default()
+                .sealed()
+                .set("XDG_DATA_HOME", "/run/data"),
+        );
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let store =
+            batten_ambient::host::with_env(process, || super::mutate_store(&cache, &repo)).unwrap();
+        assert!(
+            store.starts_with("/run/data"),
+            "the store is under the run's state root: {}",
+            store.display()
+        );
+    }
+
     #[test]
     fn the_shallow_check_reads_git_under_the_runs_ceiling() {
         let repo = crate::scratch::scratch("shallow-run-ceiling");
