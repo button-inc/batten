@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "fa11062943a657a2853a04cc3a5344e835e85bf8391bbf59cd21d588d156e4b7" }
+engine = { source = "37308c9d9767942c0af7e3fa767366ba15210e242466ed8737b29d02673bf370" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23979,6 +23979,10 @@ file = "crates/batten-codemods/recipes/unit-memo-reads-the-runs-environment.toml
 [[codemod]]
 name = "hk-children-run-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/hk-children-run-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "symbols-and-status-children-run-under-the-runs-environment"
+file = "crates/batten-codemods/recipes/symbols-and-status-children-run-under-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

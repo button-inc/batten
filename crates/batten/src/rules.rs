@@ -5550,7 +5550,7 @@ fn symbols_fact(
         // "resolved, found nothing".
         return crate::facts::Look::IsNot;
     }
-    crate::symbols::resolve(root, &symbols_launcher(cache, root))
+    crate::symbols::resolve(&cache.env(), root, &symbols_launcher(cache, root))
 }
 
 /// How to reach the analyser [`crate::symbols`] spawns, resolved through the
@@ -8974,7 +8974,7 @@ pub fn record_progress(
     args: &[String],
 ) {
     let _ = spawn_resolving(cache, Some(root), program, |program, extra| {
-        quiet_status(root, program, extra, args)
+        quiet_status(&cache.env(), root, program, extra, args)
     });
 }
 
@@ -8987,12 +8987,13 @@ pub fn record_progress(
 /// ONE ESCAPE FOR BOTH (CLOUD-2789): the recorder's own copy, moved here from
 /// the crate root, was a second census row for the same spawn.
 fn quiet_status(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     program: &str,
     extra: &[&str],
     args: &[impl AsRef<std::ffi::OsStr>],
 ) -> std::io::Result<std::process::ExitStatus> {
-    batten_ambient::process::declared(program)
+    batten_ambient::process::declared_in(env, program)
         .args(extra)
         .args(args)
         .current_dir(root)
@@ -9539,8 +9540,9 @@ fn run_once(
     // The predicate is the exit code alone; the command's own streams are not
     // parsed for meaning (CLOUD-93) and are not surfaced here — a bounded,
     // pointer-only drain is the advisory subsystem's job (CLOUD-82).
-    let spawn =
-        |program: &str, args: &[&str], extra: &[&str]| quiet_status(root, program, extra, args);
+    let spawn = |program: &str, args: &[&str], extra: &[&str]| {
+        quiet_status(&cache.env(), root, program, extra, args)
+    };
 
     // CLOUD-617's whole resolution, shared with `secrets` and `judge` rather
     // than restated here — the two Windows refusals and the order they compose
@@ -10805,6 +10807,29 @@ mod tests {
     /// Fails by: the memo never written, written under a key the read does
     /// not use, the read returning another shape, or the directory resolved
     /// from the process's state root (or once per process).
+    #[test]
+    fn a_commands_quiet_status_runs_under_the_runs_environment() {
+        // THE CHILD READS THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904 AU30),
+        // whatever the process's scope states: the shell exits 0 only on the
+        // run's value. Fails by: `quiet_status` building its child from the
+        // process's scope.
+        const PROBE: &str = "BATTEN_QUIET_STATUS_PROBE";
+        let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
+        let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
+        let dir = crate::scratch::scratch("rules-quiet-status");
+        let status = batten_ambient::host::with_env(process, || {
+            super::quiet_status(
+                &run,
+                &dir,
+                "sh",
+                &["-c"],
+                &[format!("test \"${PROBE}\" = run")],
+            )
+        })
+        .expect("sh ran");
+        assert!(status.success(), "the child read the process's value");
+    }
+
     #[test]
     fn a_unit_list_is_read_back_from_its_memo() {
         // ITS OWN STATE ROOT (CLOUD-2936): against the developer's store, the

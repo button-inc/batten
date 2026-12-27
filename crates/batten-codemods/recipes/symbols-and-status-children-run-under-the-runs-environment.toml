@@ -1,0 +1,79 @@
+requires = "^1.22"
+summary = "The symbol analyser's probes and a command rule's quiet status run under the run's environment (CLOUD-2904 AU30): `symbols::version`/`resolve` and `rules::quiet_status` take it, holders of the run's cache hand `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/symbols.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/tests/it/symbols.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "version",
+    "resolve",
+    "symbols::resolve",
+    "crate::symbols::resolve",
+    "quiet_status",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::symbols::resolve",
+    "quiet_status",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "symbols_fact",
+    "record_progress",
+    "run_once",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn version(root: &Path, launcher: &Launcher) -> Look<String> {
+    let note = "version(root, launcher)";
+    Look::IsNot
+}
+pub fn resolve(root: &Path, launcher: &Launcher) -> Look<Resolved> {
+    let Look::Is(version) = version(root, launcher) else {
+        return Look::CouldNotLook;
+    };
+    config::resolve(root);
+    Look::IsNot
+}
+fn symbols_fact(cache: &ParseCache, root: &Path) -> Look<Resolved> {
+    crate::symbols::resolve(root, &symbols_launcher(cache, root))
+}
+fn run_once(cache: &ParseCache, root: &Path) {
+    let status = |program: &str, args: &[&str], extra: &[&str]| quiet_status(root, program, extra, args);
+}
+#[test]
+fn resolves() {
+    let Look::Is(resolved) = symbols::resolve(&root, &toy_launcher(&root)) else {
+        return;
+    };
+}
+"""
+after = """
+fn version(env: &batten_ambient::host::HostEnv, root: &Path, launcher: &Launcher) -> Look<String> {
+    let note = "version(root, launcher)";
+    Look::IsNot
+}
+pub fn resolve(env: &batten_ambient::host::HostEnv, root: &Path, launcher: &Launcher) -> Look<Resolved> {
+    let Look::Is(version) = version(env, root, launcher) else {
+        return Look::CouldNotLook;
+    };
+    config::resolve(root);
+    Look::IsNot
+}
+fn symbols_fact(cache: &ParseCache, root: &Path) -> Look<Resolved> {
+    crate::symbols::resolve(&cache.env(), root, &symbols_launcher(cache, root))
+}
+fn run_once(cache: &ParseCache, root: &Path) {
+    let status = |program: &str, args: &[&str], extra: &[&str]| quiet_status(&cache.env(), root, program, extra, args);
+}
+#[test]
+fn resolves() {
+    let Look::Is(resolved) = symbols::resolve(&batten_ambient::host::HostEnv::default(), &root, &toy_launcher(&root)) else {
+        return;
+    };
+}
+"""

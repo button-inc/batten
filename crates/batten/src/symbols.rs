@@ -234,8 +234,8 @@ pub struct Resolved {
 /// Its own spawn rather than a field parsed out of the diagnostic stream,
 /// because the stream carries no version at all — and inferring one from the
 /// diagnostics would be exactly the unrecorded dependency this guards against.
-fn version(root: &Path, launcher: &Launcher) -> Look<String> {
-    let spawned = batten_ambient::process::declared(&launcher.program)
+fn version(env: &batten_ambient::host::HostEnv, root: &Path, launcher: &Launcher) -> Look<String> {
+    let spawned = batten_ambient::process::declared_in(env, &launcher.program)
         .args(launcher.argv(&["clippy", "--version"]))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)
@@ -281,12 +281,16 @@ fn version(root: &Path, launcher: &Launcher) -> Look<String> {
 /// failed, and reporting zero sites from it would be the silent false green the
 /// whole discipline exists to prevent.
 #[must_use]
-pub fn resolve(root: &Path, launcher: &Launcher) -> Look<Resolved> {
-    let Look::Is(version) = version(root, launcher) else {
+pub fn resolve(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    launcher: &Launcher,
+) -> Look<Resolved> {
+    let Look::Is(version) = version(env, root, launcher) else {
         return Look::CouldNotLook;
     };
 
-    let spawned = batten_ambient::process::declared(&launcher.program)
+    let spawned = batten_ambient::process::declared_in(env, &launcher.program)
         .args(launcher.argv(ANALYSER_FLAGS))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)
