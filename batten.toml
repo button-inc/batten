@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "2a825c5f6509666f8d244611df81781678f048724a1be44f2cab21ee8fca717a" }
+engine = { source = "e04898ced4e33e8d432cacd2ab20a4dd066fe811982d601edb64ec911be82775" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23835,6 +23835,14 @@ file = "crates/batten-codemods/recipes/policy-load-callers-hand-the-runs-environ
 [[codemod]]
 name = "policy-load-cases-hand-a-default-environment"
 file = "crates/batten-codemods/recipes/policy-load-cases-hand-a-default-environment.toml"
+
+[[codemod]]
+name = "decision-log-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/decision-log-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "decision-log-cases-hand-a-default-environment"
+file = "crates/batten-codemods/recipes/decision-log-cases-hand-a-default-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

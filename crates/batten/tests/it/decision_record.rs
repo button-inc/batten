@@ -245,10 +245,16 @@ fn records_round_trip_through_the_out_of_tree_store() {
         record_at(&"f".repeat(64), Caller::undeclared()),
     ];
     for record in &written {
-        append(fixture.path(), fixture.path(), record).unwrap();
+        append(
+            &batten_ambient::host::HostEnv::default(),
+            fixture.path(),
+            fixture.path(),
+            record,
+        )
+        .unwrap();
     }
 
-    let read_back = load_all(fixture.path()).unwrap();
+    let read_back = load_all(&batten_ambient::host::HostEnv::default(), fixture.path()).unwrap();
     assert_eq!(read_back, written.to_vec());
 
     // Out of tree, always: the checkout stays clean.
@@ -263,15 +269,22 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
     // revision an id-set check waves through is caught.
     let fixture = Fixture::new("decision-append-only");
     clear_state(fixture.path());
-    let shard = shard_path(fixture.path(), fixture.path()).unwrap();
+    let shard = shard_path(
+        &batten_ambient::host::HostEnv::default(),
+        fixture.path(),
+        fixture.path(),
+    )
+    .unwrap();
 
     append(
+        &batten_ambient::host::HostEnv::default(),
         fixture.path(),
         fixture.path(),
         &record_at(&"1".repeat(64), declared()),
     )
     .unwrap();
     append(
+        &batten_ambient::host::HostEnv::default(),
         fixture.path(),
         fixture.path(),
         &record_at(&"2".repeat(64), declared()),
@@ -282,6 +295,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
 
     // A genuine append preserves the prefix.
     append(
+        &batten_ambient::host::HostEnv::default(),
         fixture.path(),
         fixture.path(),
         &record_at(&"3".repeat(64), declared()),

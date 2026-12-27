@@ -458,12 +458,11 @@ impl DecisionRecord {
 }
 
 /// The directory decision records live in, under the repository's state root.
-fn decisions_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(state::repo_state_dir(&crate::git::state_checkout(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo_root,
-    ))?
-    .join(DECISIONS_DIR))
+fn decisions_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
+    Ok(
+        state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))?
+            .join(DECISIONS_DIR),
+    )
 }
 
 /// Append `record` to this worktree's shard, fsynced before returning.
@@ -479,8 +478,13 @@ fn decisions_dir(repo_root: &Path) -> Result<PathBuf> {
 /// Returns an error when the state root cannot be resolved, or the shard cannot
 /// be created, written or synced. Never a silent skip — a decision record that
 /// quietly did not happen is indistinguishable from a decision nobody took.
-pub fn append(repo_root: &Path, worktree: &Path, record: &DecisionRecord) -> Result<()> {
-    let dir = decisions_dir(repo_root)?;
+pub fn append(
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    worktree: &Path,
+    record: &DecisionRecord,
+) -> Result<()> {
+    let dir = decisions_dir(env, repo_root)?;
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create the decision log {}", dir.display()))?;
     let path = dir.join(format!("{}.jsonl", journal::shard_id(worktree)));
@@ -537,7 +541,11 @@ pub struct Attribution {
 ///
 /// Returns an error when the state root cannot be resolved or a shard cannot be
 /// read — never for an absent log, which is an empty one.
-pub fn attribution_for(repo_root: &Path, commit: &str) -> Result<Vec<Attribution>> {
+pub fn attribution_for(
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    commit: &str,
+) -> Result<Vec<Attribution>> {
     // Keyed on the tokens and holding the record's OWN `Caller`, never one
     // rebuilt from those tokens: `Provenance::from_host` degrades empty and
     // whitespace, and it is `Provenance`'s `Deserialize` that maps the `unknown`
@@ -547,7 +555,7 @@ pub fn attribution_for(repo_root: &Path, commit: &str) -> Result<Vec<Attribution
     // distinction this row exists to keep.
     let mut counted: std::collections::BTreeMap<(String, String, String, bool), (Caller, usize)> =
         std::collections::BTreeMap::new();
-    for record in load_all(repo_root)? {
+    for record in load_all(env, repo_root)? {
         if record.anchor.commit != commit {
             continue;
         }
@@ -582,8 +590,11 @@ pub fn attribution_for(repo_root: &Path, commit: &str) -> Result<Vec<Attribution
 ///
 /// Returns an error when the state root cannot be resolved or a shard cannot be
 /// read. An absent log is an empty one, which is the ordinary first-read case.
-pub fn load_all(repo_root: &Path) -> Result<Vec<DecisionRecord>> {
-    let dir = decisions_dir(repo_root)?;
+pub fn load_all(
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+) -> Result<Vec<DecisionRecord>> {
+    let dir = decisions_dir(env, repo_root)?;
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(Vec::new());
     };
@@ -627,8 +638,12 @@ pub fn verify_append_only(previous: &str, current: &str) -> Option<usize> {
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn shard_path(repo_root: &Path, worktree: &Path) -> Result<PathBuf> {
-    Ok(decisions_dir(repo_root)?.join(format!("{}.jsonl", journal::shard_id(worktree))))
+pub fn shard_path(
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    worktree: &Path,
+) -> Result<PathBuf> {
+    Ok(decisions_dir(env, repo_root)?.join(format!("{}.jsonl", journal::shard_id(worktree))))
 }
 
 #[cfg(test)]
@@ -659,6 +674,29 @@ mod tests {
             context: ContextPointer::digest(crate::identity::context_fingerprint(b"ctx"), 3),
             caller: Caller::from_host(Some("some-model"), Some("claude-code"), Some("s-1")),
         }
+    }
+
+    /// THE DECISION LOG IS UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `decisions_dir` placing the log under the process's state root
+    /// instead of the environment it is handed — a run stating its own data
+    /// home then appends to another run's log.
+    #[test]
+    fn the_decision_log_is_under_the_runs_state_root() {
+        let repo = crate::scratch::scratch("decision-log-state-root");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let shard =
+            batten_ambient::host::with_env(process, || shard_path(&run, &repo, &repo)).unwrap();
+        assert!(
+            shard.starts_with("/run/data"),
+            "the log is under the run's state root: {}",
+            shard.display()
+        );
     }
 
     #[test]
@@ -847,14 +885,30 @@ mod tests {
         let mut elsewhere = record();
         elsewhere.anchor.commit = "2".repeat(40);
         for one in [record(), record(), elsewhere] {
-            append(&repo, &repo, &one).unwrap();
+            append(
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+                &repo,
+                &one,
+            )
+            .unwrap();
         }
-        let shard = shard_path(&repo, &repo).unwrap();
+        let shard = shard_path(&batten_ambient::host::HostEnv::default(), &repo, &repo).unwrap();
         assert!(shard.is_file(), "{}", shard.display());
         let stray = shard.with_extension("txt");
         std::fs::write(&stray, format!("{}\n", record().to_line().unwrap())).unwrap();
-        assert_eq!(load_all(&repo).unwrap().len(), 3);
-        let rows = attribution_for(&repo, &"1".repeat(40)).unwrap();
+        assert_eq!(
+            load_all(&batten_ambient::host::HostEnv::default(), &repo)
+                .unwrap()
+                .len(),
+            3
+        );
+        let rows = attribution_for(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            &"1".repeat(40),
+        )
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].records, 2);
         assert_eq!(rows[0].caller, record().caller);
