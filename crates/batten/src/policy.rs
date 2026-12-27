@@ -1242,6 +1242,8 @@ fn preset_rule_sources(
 /// What every rule a load reads shares: the root its cache lives under, the
 /// pattern table, the registry a checked load reads, and the check level.
 struct Loading<'a> {
+    /// The run's environment, which places the bytecode cache.
+    env: &'a batten_ambient::host::HostEnv,
     root: &'a Path,
     data: (&'a batten_facts::json::Value, &'a PatternText),
     registry: Option<&'a [crate::config_model::DeclaredVerdict]>,
@@ -1275,6 +1277,7 @@ fn load_checked(
     let hit = key.as_deref().and_then(|key| {
         let (text, digest) = pattern_text_of(loading.data);
         read_checked(
+            loading.env,
             stores,
             loading.root,
             (rule, key),
@@ -1287,6 +1290,7 @@ fn load_checked(
         Some((bundle, classes)) => (bundle, Some(classes)),
         None => (
             compile_for(
+                loading.env,
                 stores,
                 loading.root,
                 &rule.id,
@@ -1316,6 +1320,7 @@ fn load_checked(
             )?;
             if let Some(key) = key.as_deref() {
                 write_checked(
+                    loading.env,
                     stores,
                     loading.root,
                     key,
@@ -1367,6 +1372,7 @@ pub fn load_from(
     // fix available. Built only where a check reads it (`check_tables`).
     let (registry, tokens) = check_tables(verdicts, checks)?;
     let loading = Loading {
+        env,
         root,
         data,
         registry: registry.as_deref(),
@@ -1679,6 +1685,7 @@ fn pattern_text_of<'a>(
 /// every check that needs the interpreter's AST, and compiled from source
 /// everywhere else (CLOUD-2236).
 fn compile_for(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     id: &str,
@@ -1690,7 +1697,7 @@ fn compile_for(
     if checks == ModuleChecks::SkipOnHotPath {
         compile_cached(
             stores,
-            root,
+            (env, root),
             id,
             sources,
             pattern_data,
@@ -1707,6 +1714,7 @@ fn compile_for(
         // tree walker with nothing recording it.
         let bundle = compile(id, sources, pattern_data)?;
         Ok(with_bytecode(
+            env,
             stores,
             root,
             (id, sources, origin),
@@ -3386,6 +3394,7 @@ fn bound_vars(node: &crate::policy::ast_node::Node, vars: &mut BTreeSet<String>)
 ///
 /// [`compile`]'s, on a miss.
 pub fn compile_shipped(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     id: &str,
@@ -3396,7 +3405,7 @@ pub fn compile_shipped(
     let digest = *blake3::hash(text.as_bytes()).as_bytes();
     compile_cached(
         stores,
-        root,
+        (env, root),
         id,
         sources,
         &data,
@@ -3418,7 +3427,7 @@ pub fn compile_shipped(
 /// an unreadable entry is a miss, never an error.
 fn compile_cached(
     stores: &dyn batten_facts::unit_store::Stores,
-    root: &Path,
+    (env, root): (&batten_ambient::host::HostEnv, &Path),
     id: &str,
     sources: &[(String, String)],
     data: &batten_facts::json::Value,
@@ -3426,7 +3435,7 @@ fn compile_cached(
     origin: Origin,
 ) -> Result<Bundle> {
     let key = cache_key(id, sources, digest, origin);
-    if let Some(bundle) = cache_path(root, &key)
+    if let Some(bundle) = cache_path(env, root, &key)
         .as_deref()
         .and_then(|path| read_cached(stores, path, &key, id, sources, text))
     {
@@ -3434,6 +3443,7 @@ fn compile_cached(
     }
     let bundle = compile(id, sources, data)?;
     Ok(with_bytecode(
+        env,
         stores,
         root,
         (id, sources, origin),
@@ -3452,6 +3462,7 @@ fn compile_cached(
 /// checks read the AST. The hot path drops it, so a miss and a hit hand the
 /// mediated call the same shape of bundle.
 fn with_bytecode(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     (id, sources, origin): (&str, &[(String, String)], Origin),
@@ -3477,7 +3488,7 @@ fn with_bytecode(
         sources
     };
     let key = cache_key(id, sources, digest, origin);
-    let path = cache_path(root, &key);
+    let path = cache_path(env, root, &key);
     if keep_ast
         && let Some((_, compiled)) = path
             .as_deref()
@@ -3511,10 +3522,10 @@ fn with_bytecode(
         // THE RETIRED LOCATION GOES ON A MISS (CLOUD-2315): format 1 wrote
         // beside the state rather than under `cache/`, and nothing reads it now.
         // Here, never on a hit, so the warm path pays nothing for the move.
-        if let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &crate::git::canonical(root),
-        )) {
+        if let Ok(dir) = crate::state::repo_state_dir_in(
+            env,
+            &crate::git::state_checkout(env, &crate::git::canonical(root)),
+        ) {
             let _ = std::fs::remove_dir_all(dir.join("policy"));
         }
     }
@@ -3945,7 +3956,11 @@ const CACHE_FORMAT: &str = "batten-policy-rvm-5";
 /// by row id, two modules loaded under one id replaced each other's entry, so
 /// each load of either recompiled. One entry per distinct content, then: an
 /// edited module leaves its old entry behind rather than overwriting it.
-fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
+fn cache_path(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    id: &str,
+) -> Option<std::path::PathBuf> {
     // Resolved once per root, not once per row (CLOUD-2315): every bundle of a
     // load asked, and each answer canonicalised the root, derived the state
     // directory and probed the cache directory again.
@@ -3970,7 +3985,7 @@ fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
     }
     let asked: Asked = (
         std::path::absolute(root).ok()?,
-        crate::state::state_root().ok()?,
+        crate::state::state_root_in(env).ok()?,
     );
     let dir = DIR.with(|cell| {
         let mut held = cell.borrow_mut();
@@ -3981,10 +3996,10 @@ fn cache_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
         }
         // Canonical first: the hook hands `.`, and the state directory is named
         // from the repository's own directory, which `.` does not carry.
-        let dir = crate::state::repo_state_dir(&crate::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &crate::git::canonical(root),
-        ))
+        let dir = crate::state::repo_state_dir_in(
+            env,
+            &crate::git::state_checkout(env, &crate::git::canonical(root)),
+        )
         .ok()
         .and_then(|dir| crate::cache::root_under(&dir))
         .map(|cache| cache.join("policy"));
@@ -4214,14 +4229,19 @@ fn checked_key(
 }
 
 /// Where row `id`'s checked entry lives, beside its bytecode entry.
-fn checked_path(root: &Path, key: &str) -> Option<std::path::PathBuf> {
-    cache_path(root, &format!("{key}\0checked"))
+fn checked_path(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    key: &str,
+) -> Option<std::path::PathBuf> {
+    cache_path(env, root, &format!("{key}\0checked"))
 }
 
 /// Row `rule`'s checked bundle and the classes it raises, from the cache, where
 /// both its checked entry and its bytecode entry were written from exactly
 /// these inputs. The interpreter is compiled only if a reader asks for it.
 fn read_checked(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     (rule, key): (&Rule, &str),
@@ -4231,7 +4251,7 @@ fn read_checked(
 ) -> Option<(Bundle, BTreeSet<String>)> {
     let entry: CheckedEntry = batten_facts::json::from_slice(&crate::cache::read(
         stores,
-        &checked_path(root, key)?,
+        &checked_path(env, root, key)?,
         key,
     )?)
     .ok()?;
@@ -4240,7 +4260,12 @@ fn read_checked(
         .map(|(path, text)| (path.clone(), without_test_rules(text)))
         .collect();
     let program_key = cache_key(&rule.id, &stripped, digest, origin);
-    let (_, compiled) = read_program(stores, &cache_path(root, &program_key)?, &program_key, text)?;
+    let (_, compiled) = read_program(
+        stores,
+        &cache_path(env, root, &program_key)?,
+        &program_key,
+        text,
+    )?;
     let bundle = Bundle {
         id: rule.id.clone(),
         modules: sources
@@ -4267,13 +4292,14 @@ fn read_checked(
 
 /// Record what a checked load concluded about `bundle` under `key`.
 fn write_checked(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     key: &str,
     bundle: &Bundle,
     classes: &BTreeSet<String>,
 ) {
-    let Some(path) = checked_path(root, key) else {
+    let Some(path) = checked_path(env, root, key) else {
         return;
     };
     let entry = CheckedEntry {
@@ -8050,9 +8076,13 @@ impl SuiteProgram {
         root: Option<&Path>,
     ) -> std::result::Result<Self, (Fallback, String)> {
         let key = suite_key(id, engine);
-        let path = root
-            .zip(key.as_deref())
-            .and_then(|(root, key)| cache_path(root, &format!("{key}\0suite")));
+        let path = root.zip(key.as_deref()).and_then(|(root, key)| {
+            cache_path(
+                &batten_ambient::host::current().unwrap_or_default(),
+                root,
+                &format!("{key}\0suite"),
+            )
+        });
         if let (Some(path), Some(key)) = (path.as_deref(), key.as_deref())
             && let Some(program) = Self::read(stores, path, key, engine)
         {
@@ -9725,6 +9755,27 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         assert!(text.contains("\t\"x\" == \"x\""), "{text}");
     }
 
+    /// THE BYTECODE CACHE IS UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904
+    /// AU30), whatever the process's says.
+    ///
+    /// Fails by: `cache_path` placing its entry under the process's state root.
+    #[test]
+    fn the_bytecode_cache_is_under_the_runs_state_root() {
+        let root = crate::scratch::scratch("policy-cache-state-root");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let path = batten_ambient::host::with_env(process, || super::cache_path(&run, &root, "id"))
+            .expect("a cache path");
+        assert!(
+            path.starts_with("/run/data"),
+            "the entry is under the run's state root: {}",
+            path.display()
+        );
+    }
+
     /// Fails by: a suite program not written to its cache, so every run
     /// compiles it again.
     #[test]
@@ -10591,6 +10642,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     ) -> Bundle {
         let text = PatternText::new();
         compile_for(
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             root,
             id,
