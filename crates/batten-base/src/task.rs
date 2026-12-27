@@ -1070,13 +1070,14 @@ pub fn singleton_holder(git_dir: &Path, task: &str) -> Option<String> {
 /// wide margin instead of racing the default; nothing in production sets it.
 #[must_use]
 pub fn singleton_acquire(
+    clock: &batten_ambient::clock::Clock,
     git_dir: &Path,
     task: &str,
     pid: &str,
     recheck: std::time::Duration,
 ) -> Claim {
     let lock = singleton_lock(git_dir, task);
-    match singleton_acquire_at(&lock, pid, recheck, 1) {
+    match singleton_acquire_at(clock, &lock, pid, recheck, 1) {
         // The registry's word about what the holder is DOING, and it is added
         // here rather than in the path-taking core because only a clone-scoped
         // lock has a registry to ask. A lock guarding a machine-global resource
@@ -1109,6 +1110,7 @@ pub fn singleton_acquire(
 /// lives differs.
 #[must_use]
 pub fn singleton_acquire_at(
+    clock: &batten_ambient::clock::Clock,
     lock: &Path,
     pid: &str,
     recheck: std::time::Duration,
@@ -1125,7 +1127,7 @@ pub fn singleton_acquire_at(
     // caller declares. The pause is the one clock's (CLOUD-3135), on a compio
     // runtime where one can be built.
     let runtime = batten_ambient::runtime::shared().ok();
-    let pause = |duration| batten_ambient::clock::hold(duration, runtime.as_ref());
+    let pause = |duration| clock.hold(duration, runtime.as_ref());
     acquire_pausing(lock, pid, recheck, attempts, pause)
 }
 
@@ -1849,13 +1851,50 @@ mod tests {
     /// Fails by: a free lock not taken, a live holder's lock taken or reported
     /// without the phase its registry names, a release that leaves the lock, or
     /// a lock a dead pid or no pid holds not reclaimed.
+    /// THE ASKS ARE SPACED ON THE RUN'S CLOCK (27 Dec, CLOUD-2904 AU30): three
+    /// asks an hour apart for a lock a live holder keeps are moves of the
+    /// run's fake clock, never hours of the host's.
+    ///
+    /// Fails by: the pause held on the host's clock, so the case sleeps its
+    /// hours and is cut, and the fake clock counts no hold.
+    #[test]
+    fn a_singletons_asks_are_spaced_on_the_runs_clock() {
+        let dir = registry("singleton-clock");
+        let own = std::process::id().to_string();
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        assert!(matches!(
+            singleton_acquire(&clock, &dir, "land", &own, std::time::Duration::ZERO),
+            Claim::Taken
+        ));
+        let held = clock.held();
+        let lock = singleton_lock(&dir, "land");
+        let asked = singleton_acquire_at(
+            &clock,
+            &lock,
+            "999",
+            std::time::Duration::from_secs(3600),
+            3,
+        );
+        assert!(matches!(asked, Claim::Held { .. }), "{asked:?}");
+        assert!(
+            clock.held() > held,
+            "the asks were spaced on the run's clock"
+        );
+    }
+
     #[test]
     fn the_singleton_lock_is_taken_held_released_and_reclaimed() {
         let dir = registry("singleton");
         let none = std::time::Duration::ZERO;
         let own = std::process::id().to_string();
         assert!(matches!(
-            singleton_acquire(&dir, "land", &own, none),
+            singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
+                &dir,
+                "land",
+                &own,
+                none
+            ),
             Claim::Taken
         ));
         assert_eq!(
@@ -1863,7 +1902,13 @@ mod tests {
             Some(own.as_str())
         );
         register(&dir, "land", &own, "lapping", 100);
-        let held = singleton_acquire(&dir, "land", "999", none);
+        let held = singleton_acquire(
+            &batten_ambient::clock::Clock::default(),
+            &dir,
+            "land",
+            "999",
+            none,
+        );
         assert!(
             matches!(&held, Claim::Held { holder, phase } if *holder == own && phase.as_deref() == Some("lapping")),
             "{held:?}"
@@ -1881,7 +1926,13 @@ mod tests {
             cfg!(not(unix)).then(|| NO_SUCH_PID.to_owned()),
             "a corpse holds nothing"
         );
-        let reclaimed = singleton_acquire(&dir, "dead", &own, none);
+        let reclaimed = singleton_acquire(
+            &batten_ambient::clock::Clock::default(),
+            &dir,
+            "dead",
+            &own,
+            none,
+        );
         if cfg!(unix) {
             assert!(
                 matches!(&reclaimed, Claim::Reclaimed(from) if from == NO_SUCH_PID),
@@ -1895,7 +1946,13 @@ mod tests {
         }
         let unstamped = singleton_lock(&dir, "unstamped");
         assert!(std::fs::create_dir_all(&unstamped).is_ok());
-        let reclaimed = singleton_acquire(&dir, "unstamped", &own, none);
+        let reclaimed = singleton_acquire(
+            &batten_ambient::clock::Clock::default(),
+            &dir,
+            "unstamped",
+            &own,
+            none,
+        );
         assert!(
             matches!(&reclaimed, Claim::Reclaimed(from) if from == UNSTAMPED),
             "{reclaimed:?}"
@@ -1912,10 +1969,22 @@ mod tests {
         let lock = singleton_lock(&dir, "doctor");
         let own = std::process::id().to_string();
         assert!(matches!(
-            singleton_acquire_at(&lock, &own, std::time::Duration::ZERO, 1),
+            singleton_acquire_at(
+                &batten_ambient::clock::Clock::default(),
+                &lock,
+                &own,
+                std::time::Duration::ZERO,
+                1
+            ),
             Claim::Taken
         ));
-        let queued = singleton_acquire_at(&lock, "999", std::time::Duration::ZERO, 3);
+        let queued = singleton_acquire_at(
+            &batten_ambient::clock::Clock::default(),
+            &lock,
+            "999",
+            std::time::Duration::ZERO,
+            3,
+        );
         assert!(
             matches!(&queued, Claim::Held { holder, .. } if *holder == own),
             "{queued:?}"
@@ -1955,7 +2024,13 @@ mod tests {
         let lock = singleton_lock(&dir, "released");
         let own = std::process::id().to_string();
         assert!(matches!(
-            singleton_acquire_at(&lock, &own, std::time::Duration::ZERO, 1),
+            singleton_acquire_at(
+                &batten_ambient::clock::Clock::default(),
+                &lock,
+                &own,
+                std::time::Duration::ZERO,
+                1
+            ),
             Claim::Taken
         ));
         let recheck = std::time::Duration::from_millis(7);

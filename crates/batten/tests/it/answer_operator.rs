@@ -66,7 +66,13 @@ fn hold_land(dir: &Path) {
         .expect("the fixture has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::singleton_acquire(
+            &batten_ambient::clock::Clock::default(),
+            &git_dir,
+            "land",
+            &pid,
+            std::time::Duration::ZERO
+        ),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
 }

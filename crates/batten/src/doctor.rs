@@ -980,7 +980,7 @@ pub fn run_target(
     };
     // HELD ACROSS EVERYTHING BELOW. The binding is the lifetime: `HeldLock::drop`
     // releases it on every exit path, including the error ones.
-    let _held = match crate::exec::hold(&cache.env(), Some(&want), err)? {
+    let _held = match crate::exec::hold(&cache.clock(), &cache.env(), Some(&want), err)? {
         crate::exec::LockOutcome::Refused(code) => return Ok(code),
         held => held,
     };

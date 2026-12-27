@@ -1295,7 +1295,13 @@ fn a_running_land_lets_the_stop_pass() {
     let _ = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
     let git_dir = repo.join(".git");
     let pid = std::process::id().to_string();
-    let claim = batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO);
+    let claim = batten::task::singleton_acquire(
+        &batten_ambient::clock::Clock::default(),
+        &git_dir,
+        "land",
+        &pid,
+        std::time::Duration::ZERO,
+    );
     assert_eq!(
         claim,
         batten::task::Claim::Taken,

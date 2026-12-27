@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "8699454ec6c6f9f6c80d4be974fafcda1a8b93f37cab24584285a85edbdeb9c3" }
+engine = { source = "2d233f267f1fd69b79a978abd5974316a9a20013f8351ce7474211146822bc5c" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23991,6 +23991,10 @@ file = "crates/batten-codemods/recipes/perf-mediation-probe-runs-under-the-runs-
 [[codemod]]
 name = "detached-children-run-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/detached-children-run-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "singleton-waits-on-the-runs-clock"
+file = "crates/batten-codemods/recipes/singleton-waits-on-the-runs-clock.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

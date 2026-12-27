@@ -3426,6 +3426,7 @@ pub enum LockOutcome {
 ///
 /// Propagates a write failure on the report channel.
 pub fn hold(
+    clock: &batten_ambient::clock::Clock,
     env: &batten_ambient::host::HostEnv,
     want: Option<&Lock>,
     err: &mut dyn Write,
@@ -3470,11 +3471,11 @@ pub fn hold(
                 return Ok(LockOutcome::Refused(ExitCode::Internal));
             };
             let lock = git_dir.join(task::SINGLETON_DIR).join(key);
-            let claim = task::singleton_acquire_at(&lock, &pid, LOCK_POLL, want.attempts);
+            let claim = task::singleton_acquire_at(clock, &lock, &pid, LOCK_POLL, want.attempts);
             (lock, claim)
         }
         LockPlace::Path(path) => {
-            let claim = task::singleton_acquire_at(path, &pid, LOCK_POLL, want.attempts);
+            let claim = task::singleton_acquire_at(clock, path, &pid, LOCK_POLL, want.attempts);
             (path.clone(), claim)
         }
     };
@@ -5977,6 +5978,7 @@ mod tests {
         };
         let mut err = Vec::new();
         let LockOutcome::Held(guard) = hold(
+            &batten_ambient::clock::Clock::default(),
             &batten_ambient::host::HostEnv::default(),
             Some(&want),
             &mut err,

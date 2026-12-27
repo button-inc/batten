@@ -4915,6 +4915,7 @@ fn run_session_setup(
     Ok(
         if session_setup::run(
             &cache.env(),
+            &cache.clock(),
             cache.files(),
             &git_dir,
             &resolved.startup,
@@ -9669,7 +9670,7 @@ fn run_singleton(
                 })?,
                 None => 100,
             });
-            let claim = task::singleton_acquire(&git_dir, &task, &pid, recheck);
+            let claim = task::singleton_acquire(&cache.clock(), &git_dir, &task, &pid, recheck);
             task::report_claim(&claim, &task, out, err)
         }
     }
@@ -16307,7 +16308,7 @@ fn run_land_singleton<'run>(
         root,
         "singleton",
     );
-    match task::singleton_acquire(&git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
+    match task::singleton_acquire(&cache.clock(), &git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
         task::Claim::Taken => {
             forget_dispatch(cache, cache.files(), root, &git_dir);
             // THE LAP COMES FIRST (CLOUD-2842): a reach seed running now is
@@ -24079,7 +24080,13 @@ fn run_reach_seed(
 ) -> Result<ExitCode> {
     let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let pid = std::process::id().to_string();
-    match task::singleton_acquire(&git_dir, mutate::resume::SEED_TASK, &pid, SINGLETON_RECHECK) {
+    match task::singleton_acquire(
+        &cache.clock(),
+        &git_dir,
+        mutate::resume::SEED_TASK,
+        &pid,
+        SINGLETON_RECHECK,
+    ) {
         task::Claim::Taken | task::Claim::Reclaimed(_) => {}
         task::Claim::Held { .. } | task::Claim::CouldNotLook(_) => return Ok(ExitCode::Success),
     }
@@ -38764,7 +38771,12 @@ fn run_exec(
     // exactly the path that matters most — the shell named the same defect and
     // used a trap: *"a failure that leaves the lock held wedges every later
     // caller for the full timeout, turning one red run into a stuck repo."*
-    let _held = match exec::hold(&cache.env(), exec_lock(request)?.as_ref(), err)? {
+    let _held = match exec::hold(
+        &cache.clock(),
+        &cache.env(),
+        exec_lock(request)?.as_ref(),
+        err,
+    )? {
         exec::LockOutcome::Refused(code) => return Ok(code),
         taken => taken,
     };
@@ -45041,6 +45053,7 @@ mod tests {
         let task_name = super::mutate::resume::SEED_TASK;
         assert!(matches!(
             super::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 task_name,
                 &pid,
@@ -45531,6 +45544,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 super::LAND_TASK,
                 &pid,
@@ -45832,6 +45846,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 super::LAND_TASK,
                 &pid,

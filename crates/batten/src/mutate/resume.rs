@@ -6243,6 +6243,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 LAND_TASK,
                 &pid,
@@ -6341,6 +6342,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 LAND_TASK,
                 &pid,

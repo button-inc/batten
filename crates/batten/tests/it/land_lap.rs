@@ -1118,7 +1118,13 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
             .expect("the checkout has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::singleton_acquire(
+            &batten_ambient::clock::Clock::default(),
+            &git_dir,
+            "land",
+            &pid,
+            std::time::Duration::ZERO
+        ),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
     let into_lap = lap.join("x");
@@ -1184,7 +1190,13 @@ fn the_hook_holds_a_write_into_a_live_laps_tree() {
             .expect("the checkout has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
+        batten::task::singleton_acquire(
+            &batten_ambient::clock::Clock::default(),
+            &git_dir,
+            "land",
+            &pid,
+            std::time::Duration::ZERO
+        ),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
     let payload = batten_facts::json::json!({
@@ -2277,7 +2289,13 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
     let dead = "4194305";
     assert!(
         matches!(
-            batten::task::singleton_acquire(&git_dir, "land", dead, std::time::Duration::ZERO),
+            batten::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
+                &git_dir,
+                "land",
+                dead,
+                std::time::Duration::ZERO
+            ),
             batten::task::Claim::Taken
         ),
         "the premise: the killed lap took the lock"
@@ -2285,7 +2303,13 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
     let ours = std::process::id().to_string();
     assert!(
         matches!(
-            batten::task::singleton_acquire(&git_dir, "land", &ours, std::time::Duration::ZERO),
+            batten::task::singleton_acquire(
+                &batten_ambient::clock::Clock::default(),
+                &git_dir,
+                "land",
+                &ours,
+                std::time::Duration::ZERO
+            ),
             batten::task::Claim::Reclaimed(_)
         ),
         "the next lap reclaims a dead holder's lock"

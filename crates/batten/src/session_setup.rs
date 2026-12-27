@@ -556,6 +556,7 @@ pub enum Finding {
 #[must_use]
 pub fn run(
     host_env: &batten_ambient::host::HostEnv,
+    clock: &batten_ambient::clock::Clock,
     files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     rows: &[crate::config_model::Startup],
@@ -565,7 +566,7 @@ pub fn run(
     // THE SINGLETON BEFORE THE RECORD: a second dispatch while one runs leaves
     // no record of its own, so the gate reads the one task that is installing.
     if !matches!(
-        task::singleton_acquire(git_dir, TASK, &pid, std::time::Duration::ZERO),
+        task::singleton_acquire(clock, git_dir, TASK, &pid, std::time::Duration::ZERO),
         task::Claim::Taken | task::Claim::Reclaimed(_)
     ) {
         return true;
@@ -1653,6 +1654,7 @@ mod tests {
             |root: &std::path::PathBuf, git_dir: &Path, rows: &[crate::config_model::Startup]| {
                 run(
                     &batten_ambient::host::HostEnv::default().sealed(),
+                    &batten_ambient::clock::Clock::default(),
                     &crate::fsio::files::Disk,
                     git_dir,
                     rows,

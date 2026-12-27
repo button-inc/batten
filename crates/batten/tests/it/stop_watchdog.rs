@@ -210,7 +210,13 @@ fn a_live_land_lets_the_stop_pass() {
     crash(&repo, "land", BOOT + 10, BOOT + 7010);
     let git_dir = repo.join(".git");
     let pid = std::process::id().to_string();
-    let claim = batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO);
+    let claim = batten::task::singleton_acquire(
+        &batten_ambient::clock::Clock::default(),
+        &git_dir,
+        "land",
+        &pid,
+        std::time::Duration::ZERO,
+    );
     assert_eq!(
         claim,
         batten::task::Claim::Taken,
