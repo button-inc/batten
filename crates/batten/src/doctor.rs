@@ -820,7 +820,7 @@ pub fn record_gap(
     }
     let (Ok(git_dir), Ok(today)) = (
         crate::git::store_git_dir(&cache.env(), root),
-        crate::waiver::today(),
+        crate::waiver::today(&cache.clock()),
     ) else {
         return;
     };
@@ -848,7 +848,7 @@ pub fn record_permission_event(
 ) {
     let (Ok(git_dir), Ok(today)) = (
         crate::git::store_git_dir(&cache.env(), root),
-        crate::waiver::today(),
+        crate::waiver::today(&cache.clock()),
     ) else {
         return;
     };
@@ -5290,7 +5290,9 @@ mod probe_tests {
             &root,
             &refusal.counted(true),
         );
-        let today = crate::waiver::today().expect("a clock").text();
+        let today = crate::waiver::today(&batten_ambient::clock::Clock::default())
+            .expect("a clock")
+            .text();
         let rendered = gaps(&root);
         assert!(
             rendered.ends_with(&format!(" 1 last {today}\n")),

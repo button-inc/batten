@@ -250,10 +250,9 @@ fn git_dir(env: &batten_ambient::host::HostEnv) -> Option<PathBuf> {
     crate::git::store_git_dir(env, Path::new(".")).ok()
 }
 
-/// Seconds since the epoch; `0` when the clock will not answer.
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+/// `at`'s seconds since the epoch; `0` before it.
+fn epoch_seconds(at: std::time::SystemTime) -> u64 {
+    at.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
 
@@ -302,7 +301,7 @@ pub fn run_note_in(
     let (Some(git_dir), Ok(boot)) = (git_dir(&cache.env()), boot_time_in(cache, boot)) else {
         return Ok(ExitCode::Success);
     };
-    let epoch = now();
+    let epoch = epoch_seconds(cache.clock().wall());
     let line = match reason {
         Some(reason) => format!("{kind} {epoch} {boot} {reason}"),
         None => format!("{kind} {epoch} {boot}"),
@@ -742,7 +741,10 @@ mod tests {
 
     #[test]
     fn the_clock_and_the_checkout_are_read() {
-        assert!(now() > 1_700_000_000, "the clock answers");
+        assert!(
+            epoch_seconds(batten_ambient::clock::Clock::host().wall()) > 1_700_000_000,
+            "the clock answers"
+        );
         assert!(
             git_dir(&batten_ambient::host::current().unwrap_or_default())
                 .is_some_and(|dir| dir.is_dir()),

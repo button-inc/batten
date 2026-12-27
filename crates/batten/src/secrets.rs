@@ -1103,7 +1103,7 @@ pub fn scan(
         .canonicalize()
         .with_context(|| format!("resolve the repository root at {}", root.display()))?;
     let key_file = key_path(cache, &canonical)?;
-    let held = custody_at(files, &key_file, crate::waiver::today()?)?;
+    let held = custody_at(files, &key_file, crate::waiver::today(&cache.clock())?)?;
     let key = held.current();
 
     let mut parsed: Vec<Match> = Vec::new();

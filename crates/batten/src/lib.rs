@@ -5499,7 +5499,7 @@ fn run_baseline(
         None => None,
     };
     let commit = git::head_commit(&cache.env(), &root)?;
-    let minted = baseline::mint(&scan, target, sha, commit, waiver::today()?);
+    let minted = baseline::mint(&scan, target, sha, commit, waiver::today(&cache.clock())?);
 
     for entry in &minted.entries {
         writeln!(out, "{}", entry.pointer())?;
@@ -39827,7 +39827,7 @@ fn reconcile_secret_custody(
     err: &mut dyn Write,
 ) -> Result<bool> {
     let files = cache.files();
-    let today = waiver::today()?;
+    let today = waiver::today(&cache.clock())?;
     let key_file = secrets::key_path(cache, repo)?;
     let ledger = secrets::ledger_path(cache, repo)?;
     // Nothing has ever scanned for a secret here, so there is no custody to

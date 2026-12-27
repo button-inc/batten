@@ -6,7 +6,7 @@
 //! What stays is the calendar type that baselines, secrets and the gap log use
 //! to read the dates they record, which decide nothing.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 
@@ -116,8 +116,8 @@ impl Date {
 /// Returns an internal error (→ exit `3`) if the system clock is before the Unix
 /// epoch. Not a silent fallback: a machine whose clock says 1969 would otherwise
 /// have every waiver in the file read as live forever.
-pub fn today() -> Result<Date> {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
+pub fn today(clock: &batten_ambient::clock::Clock) -> Result<Date> {
+    let since = clock.wall().duration_since(UNIX_EPOCH)?;
     Ok(Date::from_unix_seconds(since.as_secs()))
 }
 
@@ -125,6 +125,19 @@ pub fn today() -> Result<Date> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// TODAY IS THE RUN CLOCK'S DATE (CLOUD-2904 AU30): a waiver's and a
+    /// secret custody's expiry are judged against the run's clock, so a case
+    /// can stand on any day.
+    ///
+    /// Fails by: the host's wall clock read instead (today's date).
+    #[test]
+    fn today_is_the_run_clocks_date() {
+        let clock = batten_ambient::clock::Clock::fake_at(
+            UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+        );
+        assert_eq!(super::today(&clock).unwrap().text(), "2001-09-09");
+    }
 
     #[test]
     fn the_parser_round_trips_every_date_the_formatter_emits() {

@@ -43,8 +43,8 @@
 //!
 //! §6 requires the same input to render the same bytes, and a record carries a
 //! timestamp. Both hold because the timestamp is an **input**: [`RecordedAt`] is
-//! threaded in as data and [`RecordedAt::now`] is the one clock read, the way
-//! [`crate::waiver::today`] stands in front of every waiver predicate. Same
+//! threaded in as data, read by the caller from the run's clock, the way
+//! [`crate::waiver::today`] takes it in front of every waiver predicate. Same
 //! inputs, same bytes — including the clock reading.
 //!
 //! # Append-only, and one definition of it
@@ -389,21 +389,6 @@ impl RecordedAt {
     #[must_use]
     pub const fn unix_seconds(self) -> u64 {
         self.0
-    }
-
-    /// The one clock read in this module, at the boundary rather than in
-    /// anything that renders bytes — [`crate::waiver::today`]'s idiom.
-    ///
-    /// A clock before the Unix epoch yields `0` rather than an error: unlike a
-    /// waiver's expiry, nothing here *decides* on the value, so a nonsense clock
-    /// costs a misdated record and must not cost the record itself.
-    #[must_use]
-    pub fn now() -> Self {
-        RecordedAt(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
-        )
     }
 }
 
