@@ -925,7 +925,7 @@ pub fn root_commits(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<V
     // O(history) on every hook call, so the last answer is kept under the
     // repository's state cache: reused when the refs name what they named,
     // extended from the prior tips when they moved forward.
-    let entry = roots_entry(&repo);
+    let entry = roots_entry(env, &repo);
     let prior = entry
         .as_ref()
         .and_then(|(path, cache_key)| read_roots(path, cache_key));
@@ -1037,8 +1037,11 @@ struct RootsEntry {
 /// Where this repository's last (tips, roots) answer is kept, and its key, or
 /// `None` for a bare repository or an unresolvable state directory — a miss,
 /// never a failure.
-fn roots_entry(repo: &gix::Repository) -> Option<(PathBuf, String)> {
-    let state = crate::state::repo_state_dir(repo.workdir()?).ok()?;
+fn roots_entry(
+    env: &batten_ambient::host::HostEnv,
+    repo: &gix::Repository,
+) -> Option<(PathBuf, String)> {
+    let state = crate::state::repo_state_dir_in(env, repo.workdir()?).ok()?;
     let path = batten_facts::cache::root_under(&state)?.join("roots");
     let git_dir = repo.git_dir().to_string_lossy();
     Some((
@@ -6286,8 +6289,8 @@ const NO_IDENTITY: &str = "-";
 impl IdentityMemo {
     /// The memo for the repository at `dir`, empty where none is stored or the
     /// state directory cannot be named.
-    fn load(dir: &Path) -> Self {
-        let entry = crate::state::repo_state_dir(&canonical(dir))
+    fn load(env: &batten_ambient::host::HostEnv, dir: &Path) -> Self {
+        let entry = crate::state::repo_state_dir_in(env, &canonical(dir))
             .ok()
             .and_then(|state| crate::cache::root_under(&state))
             .map(|root| {
@@ -6439,7 +6442,7 @@ pub fn patch_identities(
     range: &str,
 ) -> Result<std::collections::BTreeSet<String>> {
     let repo = open(env, dir)?;
-    let mut memo = IdentityMemo::load(dir);
+    let mut memo = IdentityMemo::load(env, dir);
     let mut found = std::collections::BTreeSet::new();
     for commit in rev_list(env, dir, window, range)? {
         let id = gix::ObjectId::from_hex(commit.as_bytes())
@@ -6562,7 +6565,7 @@ pub fn merge_base_of(
     if let Some(known) = bases.lock().ok().and_then(|known| known.get(&key).cloned()) {
         return Ok(known);
     }
-    let found = merge_base_kept(&repo, one, other);
+    let found = merge_base_kept(env, &repo, one, other);
     if let Ok(mut known) = bases.lock() {
         known.insert(key, found.clone());
     }
@@ -6580,6 +6583,7 @@ static KEPT_BASES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<BaseKey, Option
 /// [`merge_base_of`]'s answer through the repository's kept bases: the disk
 /// cache, else the walk, written back.
 fn merge_base_kept(
+    env: &batten_ambient::host::HostEnv,
     repo: &gix::Repository,
     one: gix::ObjectId,
     other: gix::ObjectId,
@@ -6588,7 +6592,7 @@ fn merge_base_kept(
     // content-addressed, so the walk is kept under the ids it was asked about.
     // Measured, the walk was 199M of a held `step check`'s 297M instructions —
     // every pack object on the way inflated again, on every check.
-    let entry = merge_base_entry(repo, one, other);
+    let entry = merge_base_entry(env, repo, one, other);
     if let Some((path, key)) = &entry
         && let Some(body) = batten_facts::cache::read(&batten_facts::unit_store::OnDisk, path, key)
         && let Ok(said) = std::str::from_utf8(&body)
@@ -6619,11 +6623,12 @@ const MERGE_BASE_FORMAT: &str = "merge-base/1";
 /// Where this repository keeps the merge base of `one` and `other`, and its
 /// key, or `None` for a bare repository or an unresolvable state directory.
 fn merge_base_entry(
+    env: &batten_ambient::host::HostEnv,
     repo: &gix::Repository,
     one: gix::ObjectId,
     other: gix::ObjectId,
 ) -> Option<(PathBuf, String)> {
-    let state = crate::state::repo_state_dir(repo.workdir()?).ok()?;
+    let state = crate::state::repo_state_dir_in(env, repo.workdir()?).ok()?;
     let path = batten_facts::cache::root_under(&state)?.join("base-of");
     let (one, other) = (one.to_hex().to_string(), other.to_hex().to_string());
     Some((
@@ -7403,7 +7408,7 @@ pub fn landing(
     let head_commit = resolve_commit(env, repo, head, "head")?;
 
     let target_commits = rev_list(env, repo, window, &target_commit)?;
-    let mut memo = IdentityMemo::load(repo);
+    let mut memo = IdentityMemo::load(env, repo);
     let target_index = patch_id_index(env, repo, &mut memo, window, &target_commit)?;
 
     let range = format!("{target_commit}..{head_commit}");
@@ -8430,7 +8435,7 @@ pub fn metadata_facts(
         // commit in an unbounded range is the cost `COMMIT_META`'s doc says to
         // measure rather than quote.
         let repo = open(env, dir)?;
-        let cache = crate::state::repo_state_dir(dir)
+        let cache = crate::state::repo_state_dir_in(env, dir)
             .ok()
             .and_then(|state| batten_facts::cache::root_under(&state))
             .map(|root| root.join("commit-meta"));
@@ -10316,6 +10321,76 @@ mod tests {
     /// (`batten_ambient::host::var`) instead of the one it is handed — the
     /// fenced run then walks past its ceiling.
     #[test]
+    fn the_roots_cache_is_under_the_runs_state_root() {
+        // THE ROOTS CACHE IS THE RUN'S (27 Dec, CLOUD-2904 AU30): its entry is
+        // placed under the state root the run states, whatever the process's
+        // says. Fails by: `roots_entry` resolving the process's state root.
+        let dir = crate::scratch::scratch("git-roots-state-root");
+        let repo = dir.join("repo");
+        crate::gitwrite::init_on_main(&repo).expect("init");
+        let data = dir.join("run-data");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", data.display().to_string());
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let (entry, _) = batten_ambient::host::with_env(process, || {
+            roots_entry(&run, &open_fresh(&run, &repo).expect("open"))
+        })
+        .expect("a cache entry path");
+        assert!(
+            entry.starts_with(&data),
+            "under the run's state root: {}",
+            entry.display()
+        );
+    }
+
+    #[test]
+    fn a_kept_merge_base_is_under_the_runs_state_root() {
+        // Fails by: `merge_base_entry` resolving the process's state root.
+        let dir = crate::scratch::scratch("git-merge-base-state-root");
+        let repo = dir.join("repo");
+        crate::gitwrite::init_on_main(&repo).expect("init");
+        let data = dir.join("run-data");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", data.display().to_string());
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let id = gix::ObjectId::null(gix::hash::Kind::Sha1);
+        let (entry, _) = batten_ambient::host::with_env(process, || {
+            merge_base_entry(&run, &open_fresh(&run, &repo).expect("open"), id, id)
+        })
+        .expect("a cache entry path");
+        assert!(
+            entry.starts_with(&data),
+            "under the run's state root: {}",
+            entry.display()
+        );
+    }
+
+    #[test]
+    fn the_identity_memo_is_under_the_runs_state_root() {
+        // Fails by: `IdentityMemo::load` resolving the process's state root.
+        let dir = crate::scratch::scratch("git-identity-memo-state-root");
+        let repo = dir.join("repo");
+        crate::gitwrite::init_on_main(&repo).expect("init");
+        let data = dir.join("run-data");
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", data.display().to_string());
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let memo = batten_ambient::host::with_env(process, || IdentityMemo::load(&run, &repo));
+        let (entry, _) = memo.entry.expect("a cache entry path");
+        assert!(
+            entry.starts_with(&data),
+            "under the run's state root: {}",
+            entry.display()
+        );
+    }
+
+    #[test]
     fn a_ceiling_stated_on_the_run_fences_its_walk() {
         let repo = crate::scratch::scratch("git-ceiling-run");
         crate::gitwrite::init_on_main(&repo).expect("init");
@@ -10595,9 +10670,9 @@ mod tests {
             root_commits(&batten_ambient::host::HostEnv::default(), &dir).unwrap(),
             std::slice::from_ref(&first)
         );
+        let env = batten_ambient::host::HostEnv::default();
         let (entry, _) =
-            roots_entry(&open_fresh(&batten_ambient::host::HostEnv::default(), &dir).unwrap())
-                .expect("a cache entry path");
+            roots_entry(&env, &open_fresh(&env, &dir).unwrap()).expect("a cache entry path");
         assert!(
             batten_facts::cache::held(&batten_facts::unit_store::OnDisk, &entry),
             "the roots cache was never written"
@@ -10790,7 +10865,13 @@ mod tests {
         );
         let repo = open(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).unwrap();
-        let (path, key) = merge_base_entry(&repo, id(&third), id(&second)).expect("a kept entry");
+        let (path, key) = merge_base_entry(
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            id(&third),
+            id(&second),
+        )
+        .expect("a kept entry");
         batten_facts::cache::write(
             &batten_facts::unit_store::OnDisk,
             &path,
@@ -10802,7 +10883,12 @@ mod tests {
         // asking it again never reached the kept entry and this case read the
         // memo. The kept entry is `merge_base_kept`'s answer.
         assert_eq!(
-            merge_base_kept(&repo, id(&third), id(&second)),
+            merge_base_kept(
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+                id(&third),
+                id(&second)
+            ),
             Some(first),
             "the kept answer, not a fresh walk"
         );
@@ -10920,7 +11006,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(computed.len(), 2);
-        let mut memo = IdentityMemo::load(&dir);
+        let mut memo = IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir);
         assert_eq!(memo.known.len(), 2, "both commits were remembered");
         let forged = "0".repeat(64);
         memo.known.insert(third, Some(forged.clone()));
@@ -10985,14 +11071,14 @@ mod tests {
             &range,
         )
         .unwrap();
-        let mut memo = IdentityMemo::load(&dir);
+        let mut memo = IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir);
         memo.known.insert(third, Some("not-an-identity".to_owned()));
         memo.grown = true;
         memo.save();
         let index = patch_id_index(
             &batten_ambient::host::HostEnv::default(),
             &dir,
-            &mut IdentityMemo::load(&dir),
+            &mut IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir),
             Window::DEFAULT,
             &range,
         )
@@ -11007,7 +11093,7 @@ mod tests {
     fn a_narrow_range_never_prunes_a_full_memo() {
         let (dir, [first, _, third]) = history("identity-memo-narrow");
         crate::testing::contain_state(&dir.join(".git").join("batten-state"));
-        let mut memo = IdentityMemo::load(&dir);
+        let mut memo = IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir);
         memo.known = (0..=IDENTITY_MEMO_BOUND)
             .map(|n| (format!("{n:040x}"), None))
             .collect();
@@ -11020,7 +11106,12 @@ mod tests {
             &format!("{first}..{third}"),
         )
         .unwrap();
-        assert!(IdentityMemo::load(&dir).known.len() > IDENTITY_MEMO_BOUND);
+        assert!(
+            IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir)
+                .known
+                .len()
+                > IDENTITY_MEMO_BOUND
+        );
     }
 
     /// Fails by: the memo pruned at its bound rather than past it, or never
@@ -11030,12 +11121,14 @@ mod tests {
         let (dir, _) = history("identity-memo-bound");
         crate::testing::contain_state(&dir.join(".git").join("batten-state"));
         let fill = |count: usize| {
-            let mut memo = IdentityMemo::load(&dir);
+            let mut memo = IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir);
             memo.known = (0..count).map(|n| (format!("{n:040x}"), None)).collect();
             memo.asked.insert(format!("{:040x}", 0));
             memo.grown = true;
             memo.save();
-            IdentityMemo::load(&dir).known.len()
+            IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir)
+                .known
+                .len()
         };
         assert_eq!(fill(IDENTITY_MEMO_BOUND), IDENTITY_MEMO_BOUND);
         assert_eq!(fill(IDENTITY_MEMO_BOUND + 1), 1);

@@ -62,7 +62,7 @@ pub enum Provisioned {
 /// An owner with no state directory or git common directory.
 pub fn of(env: &batten_ambient::host::HostEnv, owner: &Path) -> Result<LapTree> {
     let owner = crate::git::canonical(owner);
-    let state = crate::state::repo_state_dir(&owner)?;
+    let state = crate::state::repo_state_dir_in(env, &owner)?;
     let key = crate::git::canonical(&state);
     let digest = blake3::hash(key.as_os_str().as_encoded_bytes()).to_hex();
     let id = format!("batten-lap-{}", &digest.as_str()[..12]);
@@ -676,6 +676,28 @@ mod tests {
             scratch.starts_with("/run/data"),
             "the scratch is under the run's state root: {}",
             scratch.display()
+        );
+    }
+
+    /// A LAP TREE IS PLACED UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904
+    /// AU30), whatever the process's says.
+    ///
+    /// Fails by: `of` resolving the process's state root.
+    #[test]
+    fn a_lap_tree_is_under_the_runs_state_root() {
+        let owner = crate::scratch::scratch("lap-tree-state-root");
+        crate::gitwrite::init_on_main(&owner).unwrap_or_else(|err| panic!("{err}"));
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let tree = batten_ambient::host::with_env(process, || of(&run, &owner))
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            tree.dir.starts_with("/run/data"),
+            "the lap tree is under the run's state root: {}",
+            tree.dir.display()
         );
     }
 

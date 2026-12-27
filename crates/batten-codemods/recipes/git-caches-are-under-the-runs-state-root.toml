@@ -1,0 +1,59 @@
+requires = "^1.22"
+summary = "Git's kept answers (merge bases, the identity memo) live under the run's state root, not the process slot's (CLOUD-2904 AU30): `merge_base_kept`, `merge_base_entry` and `IdentityMemo::load`'s calls take `env`, handed by the holders that already have it"
+edition = "2024"
+roots = ["crates/batten-core/src/git.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "merge_base_kept",
+    "merge_base_entry",
+    "IdentityMemo::load",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn merge_base_of(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Option<String>> {
+    let found = merge_base_kept(&repo, one, other);
+    let note = "merge_base_kept(&repo, one, other)";
+}
+fn merge_base_kept(repo: &gix::Repository, one: gix::ObjectId, other: gix::ObjectId) -> Option<String> {
+    let entry = merge_base_entry(repo, one, other);
+}
+fn merge_base_entry(repo: &gix::Repository, one: gix::ObjectId, other: gix::ObjectId) -> Option<(PathBuf, String)> {
+    None
+}
+pub fn landing(env: &batten_ambient::host::HostEnv, repo: &Path) {
+    let mut memo = IdentityMemo::load(repo);
+    let other = OtherMemo::load(repo);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let mut memo = IdentityMemo::load(&dir);
+    }
+}
+"""
+after = """
+pub fn merge_base_of(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Option<String>> {
+    let found = merge_base_kept(env, &repo, one, other);
+    let note = "merge_base_kept(&repo, one, other)";
+}
+fn merge_base_kept(env: &batten_ambient::host::HostEnv, repo: &gix::Repository, one: gix::ObjectId, other: gix::ObjectId) -> Option<String> {
+    let entry = merge_base_entry(env, repo, one, other);
+}
+fn merge_base_entry(env: &batten_ambient::host::HostEnv, repo: &gix::Repository, one: gix::ObjectId, other: gix::ObjectId) -> Option<(PathBuf, String)> {
+    None
+}
+pub fn landing(env: &batten_ambient::host::HostEnv, repo: &Path) {
+    let mut memo = IdentityMemo::load(env, repo);
+    let other = OtherMemo::load(repo);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let mut memo = IdentityMemo::load(&batten_ambient::host::HostEnv::default(), &dir);
+    }
+}
+"""

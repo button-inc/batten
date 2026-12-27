@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e5e2994d4f1ef09d209144e9201ced4d2e6de11daa19909e489f7ef20656c1d4" }
+engine = { source = "fcf111f39dc2bd4ed1bd229ae4d2c0cb244569aba1eea5b51e8ea0bcb69b3346" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23915,6 +23915,10 @@ file = "crates/batten-codemods/recipes/exec-group-record-callers-hand-the-runs-e
 [[codemod]]
 name = "task-templates-render-from-the-runs-environment"
 file = "crates/batten-codemods/recipes/task-templates-render-from-the-runs-environment.toml"
+
+[[codemod]]
+name = "git-caches-are-under-the-runs-state-root"
+file = "crates/batten-codemods/recipes/git-caches-are-under-the-runs-state-root.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
