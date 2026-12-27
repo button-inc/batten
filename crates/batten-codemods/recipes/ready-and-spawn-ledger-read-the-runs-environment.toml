@@ -1,0 +1,94 @@
+requires = "^1.22"
+summary = "A Ready body's pointers and named paths, and an MCP spawn's ledger, are read under the run's environment (CLOUD-2904 AU30): the readers take it, the holders of the run's cache hand `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/ready.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "check_pointers",
+    "named_paths",
+    "spawn_ledger",
+    "spawn_record",
+    "record_spawn",
+    "crate::ready::named_paths",
+    "mcp::spawn_ledger",
+    "mcp::record_spawn",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::read_at",
+    "crate::git::tracked_paths",
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "check_pointers",
+    "named_paths",
+    "spawn_ledger",
+    "spawn_record",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "check_pointers",
+    "crate::ready::named_paths",
+    "mcp::spawn_ledger",
+    "mcp::record_spawn",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "lint",
+    "evaluate",
+    "run_mcp_posture",
+    "mcp_spawn_with",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn named_paths(payload: &Value, root: &Path) -> Option<(i32, String)> {
+    let tracked =
+        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+            .ok()?;
+    let note = "crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)";
+    None
+}
+fn evaluate(cache: &ParseCache, context: &Context<'_>) -> Option<Value> {
+    crate::ready::named_paths(&payload, context.root)?;
+    None
+}
+fn elsewhere(root: &Path) {
+    crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn named() {
+        named_paths(&body, &dir);
+    }
+}
+"""
+after = """
+pub fn named_paths(env: &batten_ambient::host::HostEnv, payload: &Value, root: &Path) -> Option<(i32, String)> {
+    let tracked =
+        crate::git::tracked_paths(env, root)
+            .ok()?;
+    let note = "crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)";
+    None
+}
+fn evaluate(cache: &ParseCache, context: &Context<'_>) -> Option<Value> {
+    crate::ready::named_paths(&cache.env(), &payload, context.root)?;
+    None
+}
+fn elsewhere(root: &Path) {
+    crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn named() {
+        named_paths(&batten_ambient::host::HostEnv::default(), &body, &dir);
+    }
+}
+"""

@@ -313,13 +313,8 @@ pub fn entry_dir(cache_root: &Path, entry: &Provision) -> PathBuf {
 ///
 /// Propagates [`crate::state::repo_state_dir`]'s failures.
 pub fn cache_root(cache: &crate::config::ParseCache, repo_root: &Path) -> Result<PathBuf> {
-    crate::state::repo_state_dir_in(
-        &cache.env(),
-        &crate::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo_root,
-        ),
-    )
+    let env = cache.env();
+    crate::state::repo_state_dir_in(&env, &crate::git::state_checkout(&env, repo_root))
 }
 
 /// Judge every entry against the cache under `cache_root`.

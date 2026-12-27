@@ -4114,7 +4114,7 @@ fn entry_for(cache: &ParseCache, named: &str, extension: &str) -> Option<std::pa
     // CLOUD-2904): an entry is a function of its key alone, and each case
     // process has its own state root, so keyed per root every case re-parsed the
     // whole authority — 212M of a whole-policy case's 227M Ir.
-    let root = crate::cache::root_under(&crate::state::state_root().ok()?)?;
+    let root = crate::cache::root_under(&crate::state::state_root_in(&cache.env()).ok()?)?;
     Some(root.join("config").join(format!(
         "{}.{extension}",
         blake3::hash(named.as_bytes()).to_hex()
@@ -5800,6 +5800,27 @@ mod tests {
         if cfg!(unix) {
             assert_eq!(slices(), before + 1, "the second answered from the cache");
         }
+    }
+
+    /// A CACHE OWNING NO DIRECTORY FILES ITS ENTRIES UNDER THE RUN'S STATE ROOT
+    /// (27 Dec, CLOUD-2904 AU30), whatever the process's says.
+    ///
+    /// Fails by: `entry_for` placing the entry under the process's state root.
+    #[test]
+    fn an_entry_is_under_the_runs_state_root() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let cache = ParseCache::off().with_host_env(run);
+        let entry = batten_ambient::host::with_env(process, || entry_for(&cache, "named", "cfg"))
+            .expect("an entry path");
+        assert!(
+            entry.starts_with("/run/data"),
+            "the entry is under the run's state root: {}",
+            entry.display()
+        );
     }
 
     /// CLOUD-2608: a recorded digest is what keys an unchanged authority — a
