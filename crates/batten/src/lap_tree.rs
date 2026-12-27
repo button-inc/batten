@@ -323,8 +323,8 @@ pub fn is_lap_tree(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// nothing. `land`'s one write into the owner, following its push
 /// (`gitwrite::follow_branch`), moves only a fast-forward that loses no edit.
 #[must_use]
-pub fn holds(root: &Path) -> bool {
-    is_lap_tree(&batten_ambient::host::current().unwrap_or_default(), root)
+pub fn holds(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    is_lap_tree(env, root)
 }
 
 /// The environment a lap hands its stages from `root` (CLOUD-2971): in a lap
@@ -351,7 +351,9 @@ pub fn stage_env(
         ),
         (
             String::from("BATTEN_TEST_TMPDIR"),
-            lap_scratch(&marker.owner).display().to_string(),
+            lap_scratch(&cache.env(), &marker.owner)
+                .display()
+                .to_string(),
         ),
         (String::from("BATTEN_LAP_BRANCH"), branch.to_owned()),
         (String::from(TREE_VAR), root.display().to_string()),
@@ -390,8 +392,8 @@ pub fn cache_root(env: &batten_ambient::host::HostEnv, repo: &Path) -> PathBuf {
 /// Where a lap's test fixtures are made: the owner's state directory, which
 /// is no repository, so a fixture discovers no checkout above it.
 #[must_use]
-pub fn lap_scratch(owner: &Path) -> PathBuf {
-    crate::state::repo_state_dir(owner).map_or_else(
+pub fn lap_scratch(env: &batten_ambient::host::HostEnv, owner: &Path) -> PathBuf {
+    crate::state::repo_state_dir_in(env, owner).map_or_else(
         |_| std::env::temp_dir().join("batten-lap-scratch"),
         |state| state.join("lap-scratch"),
     )
@@ -432,9 +434,9 @@ pub fn owner_of(env: &batten_ambient::host::HostEnv, repo: &Path) -> PathBuf {
 /// that owns the lap, while that lap's worktree reads [`RUNNING`]; `None`
 /// otherwise.
 #[must_use]
-pub fn live_target(repo: &Path) -> Option<PathBuf> {
-    let owner = owner_of(&batten_ambient::host::current().unwrap_or_default(), repo);
-    of(&batten_ambient::host::current().unwrap_or_default(), &owner)
+pub fn live_target(env: &batten_ambient::host::HostEnv, repo: &Path) -> Option<PathBuf> {
+    let owner = owner_of(env, repo);
+    of(env, &owner)
         .ok()
         .filter(|tree| tree.marker().is_some_and(|marker| marker.state == RUNNING))
         .map(|_| lap_target(&owner))
@@ -651,6 +653,29 @@ mod tests {
         assert!(
             record_key(&fenced, &nested).is_err(),
             "the run's own ceiling fences the repository"
+        );
+    }
+
+    /// A LAP'S FIXTURE SCRATCH IS UNDER THE RUN'S STATE ROOT (27 Dec,
+    /// CLOUD-2904).
+    ///
+    /// Fails by: `lap_scratch` placing the scratch under the process's state
+    /// root instead of the environment it is handed — a run stating its own
+    /// data home then makes its fixtures in another run's.
+    #[test]
+    fn a_laps_scratch_is_under_the_runs_state_root() {
+        let owner = crate::scratch::scratch("lap-scratch-state-root");
+        crate::gitwrite::init_on_main(&owner).unwrap_or_else(|err| panic!("{err}"));
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let scratch = batten_ambient::host::with_env(process, || lap_scratch(&run, &owner));
+        assert!(
+            scratch.starts_with("/run/data"),
+            "the scratch is under the run's state root: {}",
+            scratch.display()
         );
     }
 

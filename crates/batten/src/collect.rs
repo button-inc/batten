@@ -2278,7 +2278,7 @@ pub fn trees(
     prune: &crate::config_model::Prune,
 ) -> Vec<PathBuf> {
     distinct(
-        crate::lap_tree::live_target(repo)
+        crate::lap_tree::live_target(env, repo)
             .into_iter()
             .chain(worktree_trees(
                 env,

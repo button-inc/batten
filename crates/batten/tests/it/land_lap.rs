@@ -2013,7 +2013,8 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     // fixtures discovering the owner's `.git`, is closed where it lives: the
     // suites' scratch (`BATTEN_TEST_TMPDIR`) is outside every checkout.
     assert!(
-        !batten::lap_tree::lap_scratch(&owner).starts_with(&owner),
+        !batten::lap_tree::lap_scratch(&batten_ambient::host::HostEnv::default(), &owner)
+            .starts_with(&owner),
         "a lap's fixture scratch inside the checkout lets its cases discover it"
     );
     assert_eq!(lines[3], "work");

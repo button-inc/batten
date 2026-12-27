@@ -26797,7 +26797,7 @@ fn land_live_in(
         // checkout that started it shares the lock and keeps writing.
         git::worktree_root(dir)
             .ok()
-            .filter(|root| !judged || lap_tree::holds(root))
+            .filter(|root| !judged || lap_tree::holds(&cache.env(), root))
             .map(|root| root.display().to_string())
     })
 }

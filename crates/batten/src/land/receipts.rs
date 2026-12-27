@@ -2080,9 +2080,10 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // store's open arms with no run to hand, so the node mark and the state
     // repository are read from the environment `serve` gave this run.
     let node = fixture.answering().var(crate::step::GRAPH_NODE).is_some();
+    let env = fixture.env();
     let lapping = lapping(
         in_lap() || node,
-        crate::lap_tree::live_target(root).is_some(),
+        crate::lap_tree::live_target(&env, root).is_some(),
     );
     if !arms_here(
         lapping,
@@ -2091,16 +2092,14 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         return;
     }
     let value = fixture.answering().var(crate::session::STATE_REPO_ENV);
-    let origin = crate::git::remotes(&batten_ambient::host::current().unwrap_or_default(), root)
+    let origin = crate::git::remotes(&env, root)
         .unwrap_or_default()
         .into_iter()
         .find_map(|(name, url)| (name == "origin").then_some(url));
     let Remote::At(remote) = state_remote(value.as_deref(), origin.as_deref()) else {
         return;
     };
-    let Ok(repo) =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-    else {
+    let Ok(repo) = crate::git::store_git_dir(&env, root) else {
         return;
     };
     {
