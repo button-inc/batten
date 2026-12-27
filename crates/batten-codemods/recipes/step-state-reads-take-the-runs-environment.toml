@@ -1,0 +1,88 @@
+requires = "^1.22"
+summary = "A step's kept config readings, toolchain line, archive extraction and progress record are found under the run's environment (CLOUD-2904 AU30): `config_kept`, `config_raw_said`, `toolchain_line_in`, `running_argv`, `extract_dir` and `progress_beside` take `env`, handed `&cache.env()` by the holders of the run's cache, the environment the others hold, and a default environment by their cases"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "config_kept",
+    "config_raw_said",
+    "toolchain_line_in",
+    "running_argv",
+    "extract_dir",
+    "progress_beside",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "config_kept",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "config_raw_said",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "extract_dir",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "running_argv",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn config_said(cache: &ParseCache, stores: &dyn Stores, root: &Path) {
+    config_kept(stores, root, ("config-parts/1", oid, parts), || None);
+    config_raw_said(stores, root, oid, read);
+    let note = "config_kept(stores, root)";
+}
+fn config_kept(stores: &dyn Stores, root: &Path, key: (&str, &str, &[String])) -> Option<String> {
+    None
+}
+fn config_raw_said(stores: &dyn Stores, root: &Path, oid: &str) -> Option<String> {
+    config_kept(stores, root, ("config-raw/3", oid, &[]), || None)
+}
+fn run_step_once(cache: &ParseCache, root: &Path) {
+    let running = running_argv(declared_argv, archive, root);
+}
+fn running_argv(declared_run: &[String], archive: Option<&Path>, from: &Path) -> Vec<String> {
+    archive_run_argv(declared_run, archive, extract_dir(from, archive).as_deref())
+}
+fn extract_dir(from: &Path, archive: &Path) -> Option<PathBuf> {
+    None
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let first = config_raw_said(&OnDisk, &root, "blob-one");
+    }
+}
+"""
+after = """
+fn config_said(cache: &ParseCache, stores: &dyn Stores, root: &Path) {
+    config_kept(&cache.env(), stores, root, ("config-parts/1", oid, parts), || None);
+    config_raw_said(&cache.env(), stores, root, oid, read);
+    let note = "config_kept(stores, root)";
+}
+fn config_kept(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, key: (&str, &str, &[String])) -> Option<String> {
+    None
+}
+fn config_raw_said(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, oid: &str) -> Option<String> {
+    config_kept(env, stores, root, ("config-raw/3", oid, &[]), || None)
+}
+fn run_step_once(cache: &ParseCache, root: &Path) {
+    let running = running_argv(&cache.env(), declared_argv, archive, root);
+}
+fn running_argv(env: &batten_ambient::host::HostEnv, declared_run: &[String], archive: Option<&Path>, from: &Path) -> Vec<String> {
+    archive_run_argv(declared_run, archive, extract_dir(env, from, archive).as_deref())
+}
+fn extract_dir(env: &batten_ambient::host::HostEnv, from: &Path, archive: &Path) -> Option<PathBuf> {
+    None
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let first = config_raw_said(&batten_ambient::host::HostEnv::default(), &OnDisk, &root, "blob-one");
+    }
+}
+"""

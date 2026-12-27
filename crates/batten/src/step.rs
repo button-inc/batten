@@ -1969,12 +1969,14 @@ fn config_said(
     // 58M of a held `step check`'s 297M).
     let oid = &fact.entries.first()?.oid;
     match ask {
-        ConfigAsk::Parts(parts) => {
-            config_kept(stores, root, ("config-parts/1", oid, parts), || {
-                config_digest(&read()?, parts)
-            })
-        }
-        ConfigAsk::Raw => config_raw_said(stores, root, oid, read),
+        ConfigAsk::Parts(parts) => config_kept(
+            &cache.env(),
+            stores,
+            root,
+            ("config-parts/1", oid, parts),
+            || config_digest(&read()?, parts),
+        ),
+        ConfigAsk::Raw => config_raw_said(&cache.env(), stores, root, oid, read),
     }
 }
 
@@ -1983,6 +1985,7 @@ fn config_said(
 /// the answer is a pure function of the bytes, so another blob is another
 /// key and a stale answer never serves.
 fn config_kept(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     (format, oid, parts): (&str, &str, &[String]),
@@ -1990,7 +1993,7 @@ fn config_kept(
 ) -> Option<String> {
     let asked = parts.join("\x1f");
     let key = batten_facts::cache::content_key(format, &[oid.as_bytes(), asked.as_bytes()]);
-    let entry = crate::state::repo_state_dir(root)
+    let entry = crate::state::repo_state_dir_in(env, root)
         .ok()
         .map(|dir| dir.join("config-raw").join("authority"));
     if let Some(said) = entry
@@ -2014,12 +2017,13 @@ fn config_kept(
 /// blob is another key, so a stale answer never serves; the text is read only
 /// on a miss.
 fn config_raw_said(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     root: &Path,
     oid: &str,
     read: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    config_kept(stores, root, ("config-raw/3", oid, &[]), || {
+    config_kept(env, stores, root, ("config-raw/3", oid, &[]), || {
         crate::config::config_raw(&read()?).map(|raw| format!("config raw {}", key_of(&raw)))
     })
 }
@@ -2302,12 +2306,17 @@ fn toolchain_line(
             },
             |home| Some(PathBuf::from(home)),
         )?;
-    toolchain_line_in(root, tool, &rustup)
+    toolchain_line_in(&cache.env(), root, tool, &rustup)
 }
 
 /// [`toolchain_line`] with the rustup home `rustup` named, not read from the
 /// environment.
-fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<ToolchainLine> {
+fn toolchain_line_in(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    tool: &[String],
+    rustup: &Path,
+) -> Option<ToolchainLine> {
     let program = tool
         .first()
         .filter(|program| crate::pinned::TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
@@ -2345,7 +2354,7 @@ fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<Tool
             batten_facts::cache::stat_identity(&binary)?.as_bytes(),
         ],
     );
-    let entry = crate::state::repo_state_dir(root)
+    let entry = crate::state::repo_state_dir_in(env, root)
         .ok()?
         .join("tool-lines")
         .join(blake3::hash(argv.as_bytes()).to_hex().as_str());
@@ -3550,7 +3559,7 @@ async fn run_step_once(
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
     let archive = archived.as_ref().map(|(archive, _)| archive.as_path());
-    let running = running_argv(declared_argv, archive, root);
+    let running = running_argv(&cache.env(), declared_argv, archive, root);
     // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
@@ -4269,10 +4278,21 @@ pub(crate) fn journal_for(
 
 /// What a miss spawns: `declared_run` over `archive` where the suite was
 /// archived ([`archive_run_argv`]), else `declared_run` as it is.
-fn running_argv(declared_run: &[String], archive: Option<&Path>, from: &Path) -> Vec<String> {
+fn running_argv(
+    env: &batten_ambient::host::HostEnv,
+    declared_run: &[String],
+    archive: Option<&Path>,
+    from: &Path,
+) -> Vec<String> {
     archive.map_or_else(
         || declared_run.to_vec(),
-        |archive| archive_run_argv(declared_run, archive, extract_dir(from, archive).as_deref()),
+        |archive| {
+            archive_run_argv(
+                declared_run,
+                archive,
+                extract_dir(env, from, archive).as_deref(),
+            )
+        },
     )
 }
 
@@ -4337,16 +4357,18 @@ fn over_archive(
 
 /// Where the archive at `archive` is extracted: the owner's lap target, under
 /// the archive's own directory name, so two suites never share one.
-fn extract_dir(from: &Path, archive: &Path) -> Option<std::path::PathBuf> {
+fn extract_dir(
+    env: &batten_ambient::host::HostEnv,
+    from: &Path,
+    archive: &Path,
+) -> Option<std::path::PathBuf> {
     let name = archive.parent()?.file_name()?;
     let root = crate::git::worktree_root(from).ok()?;
     // ONE EXTRACTION PER RUN (15 Dec): steps sharing one archive shared its
     // directory, so the run that ended first removed the binaries another was
     // still running, and `test:reference-coverage` and `test:skill-contract`
     // were killed (137) the lap the removal shipped.
-    let extracts =
-        crate::lap_tree::cache_root(&batten_ambient::host::current().unwrap_or_default(), &root)
-            .join("nextest-extract");
+    let extracts = crate::lap_tree::cache_root(env, &root).join("nextest-extract");
     // A KILLED RUN NEVER REACHES ITS OWN REMOVAL (16 Dec): the run's end removes
     // its copy, so a run stopped by a signal left `<pid>/` behind, nothing else
     // lists `nextest-extract`, and 9.7 GB of dead runs' copies held the lap
@@ -4724,7 +4746,7 @@ fn after_miss(
     // THE EXTRACTION ENDS WITH ITS RUN (15 Dec): every run re-extracts with
     // `--extract-overwrite`, so a kept copy is never read again, and fourteen
     // suites' 2.7 GB copies left the lap volume under its 2 GB floor.
-    if let Some(dir) = archive.and_then(|archive| extract_dir(root, archive)) {
+    if let Some(dir) = archive.and_then(|archive| extract_dir(&cache.env(), root, archive)) {
         drop(std::fs::remove_dir_all(dir));
     }
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
@@ -4746,16 +4768,14 @@ type MissPlan<'run> = (
 /// [`crate::mutate::schema::PROGRESS_EVERY`] cases, said to stderr. A task
 /// beside the run's child, never a thread (CLOUD-2692), ended with the run.
 /// Built fresh for each run, as a sharded step runs one per shard.
-fn progress_beside(step: &str, root: Option<&Path>) -> Option<crate::exec::Beside> {
+fn progress_beside(
+    env: &batten_ambient::host::HostEnv,
+    step: &str,
+    root: Option<&Path>,
+) -> Option<crate::exec::Beside> {
     #[cfg(target_os = "linux")]
     {
-        let state = root.and_then(|root| {
-            crate::mutate::resume::run_state(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                step,
-            )
-        })?;
+        let state = root.and_then(|root| crate::mutate::resume::run_state(env, root, step))?;
         let step = step.to_owned();
         Some(Box::new(move || {
             Box::pin(async move {
@@ -4773,7 +4793,7 @@ fn progress_beside(step: &str, root: Option<&Path>) -> Option<crate::exec::Besid
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (step, root);
+        let _ = (env, step, root);
         None
     }
 }
@@ -4866,7 +4886,7 @@ async fn run_miss(
     // part 11): a journaled step was silent for its whole run.
     let root = plan.0.map(|(_, root)| root.path());
     run_unwatched((cache, run_suite), running, plan, traced, io, err, &|| {
-        progress_beside(step, root)
+        progress_beside(&cache.env(), step, root)
     })
     .await
 }
@@ -5046,7 +5066,7 @@ async fn run_sharded(
     for k in 1..=shards {
         let argv = shard_argv(
             journaled,
-            (archive, extract_dir(root, archive).as_deref()),
+            (archive, extract_dir(&cache.env(), root, archive).as_deref()),
             k,
             shards,
         );
@@ -8060,24 +8080,73 @@ mod tests {
             crate::config::config_raw(text).map(|raw| format!("config raw {}", key_of(&raw)))
         };
         // Each text under its own blob id; a hit reads no bytes at all.
-        let first = config_raw_said(&batten_facts::unit_store::OnDisk, &root, "blob-one", || {
-            Some(one.to_owned())
-        });
-        let kept = config_raw_said(&batten_facts::unit_store::OnDisk, &root, "blob-one", || {
-            None
-        });
+        let first = config_raw_said(
+            &batten_ambient::host::HostEnv::default(),
+            &batten_facts::unit_store::OnDisk,
+            &root,
+            "blob-one",
+            || Some(one.to_owned()),
+        );
+        let kept = config_raw_said(
+            &batten_ambient::host::HostEnv::default(),
+            &batten_facts::unit_store::OnDisk,
+            &root,
+            "blob-one",
+            || None,
+        );
         assert_eq!(
             (
                 first == derived(one),
                 kept == first,
-                config_raw_said(&batten_facts::unit_store::OnDisk, &root, "blob-two", || {
-                    Some(two.to_owned())
-                }) == derived(two),
+                config_raw_said(
+                    &batten_ambient::host::HostEnv::default(),
+                    &batten_facts::unit_store::OnDisk,
+                    &root,
+                    "blob-two",
+                    || { Some(two.to_owned()) }
+                ) == derived(two),
                 derived(one) != derived(two),
             ),
             (true, true, true, true),
             "each answer is its blob's derivation; a kept one is served unread"
         );
+    }
+
+    /// A KEPT CONFIG LINE IS UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904
+    /// AU30).
+    ///
+    /// Fails by: `config_kept` placing its entry under the process's state
+    /// root — another run then reads this run's line.
+    #[test]
+    fn a_kept_config_line_is_under_the_runs_state_root() {
+        let root = crate::scratch::scratch("step-config-state-root");
+        let stores = batten_facts::unit_store::InMemory::default();
+        let run = |data: &str| {
+            batten_ambient::host::HostEnv::default()
+                .sealed()
+                .set("XDG_DATA_HOME", data)
+        };
+        let (one, other) = (run("/run/one"), run("/run/other"));
+        let ask = |env: &batten_ambient::host::HostEnv, said: Option<&str>| {
+            config_kept(env, &stores, &root, ("config-parts/1", "blob", &[]), || {
+                said.map(str::to_owned)
+            })
+        };
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        batten_ambient::host::with_env(process, || {
+            assert_eq!(ask(&one, Some("kept")).as_deref(), Some("kept"));
+            assert_eq!(
+                ask(&one, None).as_deref(),
+                Some("kept"),
+                "the premise: a run reads back the line it kept"
+            );
+            assert_eq!(
+                ask(&other, None),
+                None,
+                "another run's state root holds none of this run's lines"
+            );
+        });
     }
 
     /// Fails by: a config parts line derived again for a blob and parts already
@@ -8091,6 +8160,7 @@ mod tests {
         };
         let ask = |oid: &str, names: &[String], said: Option<&str>| {
             config_kept(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &root,
                 ("config-parts/1", oid, names),
@@ -8127,7 +8197,15 @@ mod tests {
         )
         .unwrap();
         let tool = [String::from("rustc"), String::from("-vV")];
-        let key = || toolchain_line_in(&root, &tool, &rustup).map(|line| line.key);
+        let key = || {
+            toolchain_line_in(
+                &batten_ambient::host::HostEnv::default(),
+                &root,
+                &tool,
+                &rustup,
+            )
+            .map(|line| line.key)
+        };
         let first = key().expect("a pinned, installed toolchain keys its line");
         let again = key().unwrap();
         std::fs::write(bin.join("rustc"), "a newer build").unwrap();
