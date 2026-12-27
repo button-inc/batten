@@ -74,7 +74,8 @@ fn repo(name: &str) -> PathBuf {
 /// What the authority answers for a body, as `(status, stdout)`.
 fn named(dir: &Path, body: &str) -> (i32, String) {
     let payload = batten_facts::json::Value::String(body.to_owned());
-    batten::ready::named_paths(&payload, dir).expect("the authority could look")
+    batten::ready::named_paths(&batten_ambient::host::HostEnv::default(), &payload, dir)
+        .expect("the authority could look")
 }
 
 /// CARRIES: "bodies here write `git.rs:107`, not `crates/batten-core/src/git.rs`.

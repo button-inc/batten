@@ -1308,7 +1308,7 @@ pub fn lint(
     // EVERY ROW WITH A BODY IS JUDGED (CLOUD-2969), in either dialect and with
     // no cutover: a waived gate is a dead gate. Before the block check, so an
     // unrefined row's dead pointers are found too.
-    check_pointers(payload, root, &mut report);
+    check_pointers(&cache.env(), payload, root, &mut report);
 
     let Some(ready_start) = first_line(&grammar.opener, &lines) else {
         report.findings.push(Finding {
@@ -1990,7 +1990,12 @@ fn claimed_paths(
 ///
 /// Resolved at `HEAD`, the checkout that will build the row: a branch's own
 /// code is not on the trunk yet. The note carries the body line, never the path.
-fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
+fn check_pointers(
+    env: &batten_ambient::host::HostEnv,
+    payload: &Payload,
+    root: &Path,
+    report: &mut Report,
+) {
     let claims = claims_fence(&payload.description)
         .and_then(|source| batten_facts::json::from_str::<batten_facts::json::Value>(source).ok());
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
@@ -2023,12 +2028,7 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
             .next()
             .and_then(|range| range.rsplit('-').next())
             .and_then(|n| n.parse::<usize>().ok());
-        let note = match crate::git::read_at(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            "HEAD",
-            path,
-        ) {
+        let note = match crate::git::read_at(env, root, "HEAD", path) {
             Ok(crate::git::BaseBlob::Found { text, .. }) => {
                 if last.is_none_or(|last| last <= text.lines().count()) {
                     continue;
@@ -2435,11 +2435,13 @@ pub fn adjudicate(
 /// `None` is could-not-look — an unreadable payload, or a tree whose index will
 /// not open. An empty answer is the honest zero and renders as `0`.
 #[must_use]
-pub fn named_paths(payload: &batten_facts::json::Value, root: &Path) -> Option<(i32, String)> {
+pub fn named_paths(
+    env: &batten_ambient::host::HostEnv,
+    payload: &batten_facts::json::Value,
+    root: &Path,
+) -> Option<(i32, String)> {
     let body = body_text(payload)?;
-    let tracked =
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+    let tracked = crate::git::tracked_paths(env, root).ok()?;
     if tracked.is_empty() {
         return None;
     }
@@ -3529,12 +3531,47 @@ mod lint_tests {
         crate::gitwrite::commit_paths(&dir, &owned, "chore: seed").expect("a commit");
         let body = json!({"description": "see a.rs and `land` and dup.md (twice)."});
         assert_eq!(
-            named_paths(&body, &dir),
+            named_paths(&batten_ambient::host::HostEnv::default(), &body, &dir),
             Some((0, "2 mise-tasks/land.sh src/a.rs\n".to_owned()))
         );
         assert_eq!(
-            named_paths(&json!({"description": "nothing"}), &dir),
+            named_paths(
+                &batten_ambient::host::HostEnv::default(),
+                &json!({"description": "nothing"}),
+                &dir
+            ),
             Some((0, "0\n".to_owned()))
+        );
+    }
+
+    /// A BODY'S TRACKED PATHS ARE LISTED UNDER THE RUN'S CEILING (27 Dec,
+    /// CLOUD-2904 AU30): a run fenced above its checkout cannot look.
+    ///
+    /// Fails by: `named_paths` listing the tree under the process slot — the
+    /// fenced run still finds the repository and answers.
+    #[test]
+    fn a_bodys_paths_are_listed_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("ready-named-ceiling");
+        crate::gitwrite::init_on_main(&dir).expect("a repository");
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a directory");
+        std::fs::write(nested.join("c.rs"), "").expect("a file");
+        crate::gitwrite::commit_paths(&dir, &["a/b/c.rs".to_owned()], "chore: seed")
+            .expect("a commit");
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let body = json!({"description": "see c.rs"});
+        assert!(
+            named_paths(&open, &body, &nested).is_some(),
+            "the premise: an unfenced run lists the tree"
+        );
+        assert_eq!(
+            named_paths(&fenced, &body, &nested),
+            None,
+            "a run fenced above its checkout cannot look"
         );
     }
 

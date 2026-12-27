@@ -577,7 +577,7 @@ pub fn evaluate(
                 )?,
                 // The payload IS the subject here, unlike both lease arms: the
                 // question is about the body the tracker stored.
-                Ask::NamedPaths => crate::ready::named_paths(&payload, context.root)?,
+                Ask::NamedPaths => crate::ready::named_paths(&cache.env(), &payload, context.root)?,
                 Ask::ClosingKeys => {
                     let text = as_text(&payload)?;
                     let lines: String = context

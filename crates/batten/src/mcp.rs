@@ -1491,8 +1491,11 @@ const SPAWN_LEDGER: &str = "batten-mcp-spawns";
 /// compares the ledger against the host's connection log, and a second spelling
 /// of the path would be free to drift from the one [`record_spawn`] writes.
 #[must_use]
-pub fn spawn_ledger(root: &Path) -> Option<std::path::PathBuf> {
-    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+pub fn spawn_ledger(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Option<std::path::PathBuf> {
+    crate::git::store_git_dir(env, root)
         .ok()
         .map(|dir| dir.join(SPAWN_LEDGER))
 }
@@ -1517,6 +1520,7 @@ pub fn spawn_ledger(root: &Path) -> Option<std::path::PathBuf> {
 /// read as *the machine was idle*, which is precisely the claim the hypothesis
 /// above turns on.
 fn spawn_record(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     server: &str,
@@ -1526,9 +1530,7 @@ fn spawn_record(
     // Outside a checkout there is nowhere per-clone to keep the ledger, and
     // inventing a path under the temp directory would put it somewhere no gate
     // reads. So this is a launch that records nothing and still launches.
-    let git_dir =
-        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-            .ok()?;
+    let git_dir = crate::git::store_git_dir(env, root).ok()?;
     let ledger = git_dir.join(SPAWN_LEDGER);
     let load = crate::fsio::stream::source_text("/proc/loadavg")
         .ok()
@@ -1576,6 +1578,7 @@ fn siblings_within(files: &dyn crate::fsio::files::Files, ledger: &Path, now: u6
 /// reached the disk.
 #[must_use]
 pub fn record_spawn(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     server: &str,
@@ -1583,7 +1586,7 @@ pub fn record_spawn(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let (ledger, line) = spawn_record(files, root, server, now, std::process::id())?;
+    let (ledger, line) = spawn_record(env, files, root, server, now, std::process::id())?;
     // One write per record and a sync (the seam's `append`, `durable::append` on
     // disk), so concurrent spawns cannot interleave inside a line and a
     // reported record is on disk.
@@ -1968,8 +1971,15 @@ mod tests {
     fn the_record_carries_five_fields() {
         let files = crate::fsio::files::Memory::new();
         let root = ledger_bench(&files, "mcp-record-fields", "");
-        let (ledger, line) =
-            spawn_record(&files, &root, "serena", 2_000_000_000, 4242).expect("a record");
+        let (ledger, line) = spawn_record(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            &root,
+            "serena",
+            2_000_000_000,
+            4242,
+        )
+        .expect("a record");
         assert!(ledger.ends_with(SPAWN_LEDGER));
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(fields.len(), 5, "{fields:?}");
@@ -1987,14 +1997,30 @@ mod tests {
         let files = crate::fsio::files::Memory::new();
         let now = 2_000_000_000;
         let root = ledger_bench(&files, "mcp-sibling-inside", "");
-        let (_, first) = spawn_record(&files, &root, "serena", now, 1).expect("a record");
+        let (_, first) = spawn_record(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            &root,
+            "serena",
+            now,
+            1,
+        )
+        .expect("a record");
         assert!(
             first.trim_end().ends_with("\t0"),
             "a launch never counts itself: {first}"
         );
         let ledger = root.join(".git").join(SPAWN_LEDGER);
         files.replace_at(&ledger, &first).expect("append the first");
-        let (_, second) = spawn_record(&files, &root, "other", now + 1, 2).expect("a record");
+        let (_, second) = spawn_record(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            &root,
+            "other",
+            now + 1,
+            2,
+        )
+        .expect("a record");
         assert!(second.trim_end().ends_with("\t1"), "{second}");
         assert!(
             !ledger.exists(),
@@ -3362,7 +3388,7 @@ mod tests {
     fn the_spawn_ledger_lives_in_the_git_dir() {
         let dir = scratch("spawn-ledger");
         crate::gitwrite::init_on_main(&dir).unwrap();
-        let ledger = spawn_ledger(&dir).unwrap();
+        let ledger = spawn_ledger(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         assert!(
             ledger.ends_with(Path::new(".git").join(SPAWN_LEDGER)),
             "{}",

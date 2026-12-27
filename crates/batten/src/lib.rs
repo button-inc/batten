@@ -6504,7 +6504,7 @@ pub fn mcp_spawn_with(
     overrides: &Overrides,
     become_launch: impl FnOnce(&[String]) -> Result<std::convert::Infallible>,
 ) -> Result<ExitCode> {
-    let record = mcp::record_spawn(cache.files(), root, server);
+    let record = mcp::record_spawn(&cache.env(), cache.files(), root, server);
     let launch = provisioned_launch(cache, answering, command, overrides)
         .unwrap_or_else(|| command.to_vec());
     let failed = become_launch(&launch).map(|never| match never {});
@@ -7044,7 +7044,7 @@ fn run_mcp_posture(
         logs: logs.map(PathBuf::from).or_else(|| mcp_log_root(cache)),
         spawns: spawns
             .map(PathBuf::from)
-            .or_else(|| mcp::spawn_ledger(&repo)),
+            .or_else(|| mcp::spawn_ledger(&cache.env(), &repo)),
     };
     mcp_posture::run(&inputs, &session, err)
 }
