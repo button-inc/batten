@@ -411,7 +411,13 @@ fn embedded_value(
 /// when any single entry matches no file — per entry, never per set, so a dead
 /// glob cannot hide behind the entries that still count. An I/O failure while
 /// walking or reading propagates as an internal error (→ exit `3`).
-pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
+pub fn measure(
+    env: &batten_ambient::host::HostEnv,
+    store: &dyn Files,
+    root: &Path,
+    name: &str,
+    budget: &BudgetSet,
+) -> Result<Report> {
     if budget.files.is_empty() && budget.embedded.is_empty() {
         return Err(UsageError::raise(format!(
             "budget.{name}: neither `files` nor `embedded` declares an entry; a budget over \
@@ -419,11 +425,7 @@ pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -
         )));
     }
 
-    let tree = crate::git::tree_files_in(
-        &batten_ambient::host::current().unwrap_or_default(),
-        store,
-        root,
-    )?;
+    let tree = crate::git::tree_files_in(env, store, root)?;
     // A set, so two entries selecting the same file count it once — a budget is
     // over the content an agent loads, and it loads that file once.
     let mut selected = BTreeSet::new();
@@ -501,13 +503,18 @@ pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -
 /// # Errors
 ///
 /// Propagates [`measure`]'s errors for any declared set.
-pub fn measure_all(files: &dyn Files, root: &Path, budget: Option<&Budget>) -> Result<Vec<Report>> {
+pub fn measure_all(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn Files,
+    root: &Path,
+    budget: Option<&Budget>,
+) -> Result<Vec<Report>> {
     let Some(budget) = budget else {
         return Ok(Vec::new());
     };
     budget
         .sets()
-        .map(|(name, set)| measure(files, root, name, set))
+        .map(|(name, set)| measure(env, files, root, name, set))
         .collect()
 }
 
@@ -715,6 +722,7 @@ mod tests {
         // print `0` — two callers, two honest readings.
         assert!(
             measure_all(
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::files::Memory::new(),
                 &crate::fixture_root::fixture_root(
                     "measuring_no_declared_budget_is_empty_for_check_and_never_an_error"
@@ -767,6 +775,56 @@ mod tests {
         assert_eq!(crate::token_estimate::estimate_tokens_over(12), 3);
     }
 
+    /// A BUDGET LISTS THE TREE UNDER THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904
+    /// AU30): in a lap tree the index is the listing, so an untracked file is
+    /// not measured; a run fenced above the checkout finds no lap and walks.
+    ///
+    /// Fails by: `measure` listing the tree under the process slot — the
+    /// fenced run still finds the lap and answers from its index.
+    #[test]
+    fn a_budget_lists_the_tree_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("budget-measure-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        let nested = dir.join("a").join("b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("c.md"), "tracked\n").unwrap();
+        crate::gitwrite::commit_paths(&dir, &["a/b/c.md".to_owned()], "chore: seed").unwrap();
+        fs::write(nested.join("u.md"), "untracked\n").unwrap();
+        fs::write(
+            dir.join(".git").join(crate::git::MARKER),
+            "running 0000000 /owner\n",
+        )
+        .unwrap();
+        let set = BudgetSet {
+            files: vec!["*.md".to_owned()],
+            max_tokens: 1_000,
+            embedded: Vec::new(),
+        };
+        let listed = |env: &batten_ambient::host::HostEnv| -> Vec<String> {
+            measure(env, &crate::fsio::files::Disk, &nested, "set", &set)
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|file| file.path)
+                .collect()
+        };
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        assert_eq!(
+            listed(&fenced),
+            ["c.md", "u.md"],
+            "a run fenced above the checkout finds no lap and walks"
+        );
+        assert_eq!(
+            listed(&open),
+            ["c.md"],
+            "the premise: in the lap the index is the listing"
+        );
+    }
+
     /// Both loops sum into the totals, and every embedded format is read.
     ///
     /// Fails by: a `+=` over the file or the embedded totals replaced, a format
@@ -797,7 +855,14 @@ mod tests {
                 embedded("e.yaml", "x.y"),
             ],
         };
-        let report = measure(&crate::fsio::files::Disk, &dir, "set", &set).unwrap();
+        let report = measure(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::files::Disk,
+            &dir,
+            "set",
+            &set,
+        )
+        .unwrap();
         let rows: Vec<(&str, usize)> = report
             .files
             .iter()

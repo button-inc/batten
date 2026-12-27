@@ -7884,22 +7884,18 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
         frame(&mut hasher, &format!("admission {name}"), Some(bytes));
     }
     for rev in ["HEAD", "HEAD^2"] {
-        let blocks = crate::git::commit_record(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            rev,
-        )
-        .ok()
-        .map(|record| {
-            let mut text = String::new();
-            for block in crate::admission::blocks(&record.body) {
-                text.push_str(&block.claimed);
-                text.push('\t');
-                text.push_str(&crate::admission::canonical(&block.binding));
-                text.push('\n');
-            }
-            text
-        });
+        let blocks = crate::git::commit_record(&cache.env(), root, rev)
+            .ok()
+            .map(|record| {
+                let mut text = String::new();
+                for block in crate::admission::blocks(&record.body) {
+                    text.push_str(&block.claimed);
+                    text.push('\t');
+                    text.push_str(&crate::admission::canonical(&block.binding));
+                    text.push('\n');
+                }
+                text
+            });
         frame(
             &mut hasher,
             &format!("blocks {rev}"),
@@ -7942,6 +7938,36 @@ pub fn tree_inputs_digest(cache: &crate::config::ParseCache, root: &Path) -> Res
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A TREE'S INPUTS DIGEST READS ITS COMMITS UNDER THE RUN'S CEILING (27
+    /// Dec, CLOUD-2904 AU30): a run fenced above the checkout cannot read
+    /// `HEAD`, so its digest is not the open run's.
+    ///
+    /// Fails by: the commit records read under the process slot — both runs
+    /// read `HEAD`, and the digests agree.
+    #[test]
+    fn a_trees_digest_reads_its_commits_under_the_runs_ceiling() {
+        let dir = crate::scratch::scratch("step-digest-ceiling");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        let nested = dir.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("c.md"), "").unwrap();
+        crate::gitwrite::commit_paths(&dir, &["a/b/c.md".to_owned()], "chore: seed").unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            dir.join("a").display().to_string(),
+        );
+        let digest = |env: batten_ambient::host::HostEnv| {
+            let cache = crate::config::ParseCache::off().with_host_env(env);
+            super::tree_inputs_digest(&cache, &nested).unwrap()
+        };
+        assert_ne!(
+            digest(open),
+            digest(fenced),
+            "a run fenced above the checkout reads no commit"
+        );
+    }
+
     /// THE HOST A RECORD IS SCOPED TO IS THE RUN'S (AU30): two runs stating
     /// different host overrides digest the same step run differently, and a
     /// run stating none digests it as the compiled host, whatever the
