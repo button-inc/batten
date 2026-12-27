@@ -711,25 +711,7 @@ pub struct Index {
     at: PathBuf,
 }
 
-/// The index file's name inside the state directory.
-const INDEX_FILE: &str = "locator-index";
-
 impl Index {
-    /// The index for `repo_root`.
-    ///
-    /// # Errors
-    ///
-    /// When the repository's state directory cannot be resolved.
-    pub fn open(repo_root: &Path) -> Result<Index> {
-        Ok(Index {
-            at: state::repo_state_dir(&crate::git::state_checkout(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo_root,
-            ))?
-            .join(INDEX_FILE),
-        })
-    }
-
     /// The index at an explicit path, for a caller that already resolved one.
     #[must_use]
     pub fn at(path: PathBuf) -> Index {
