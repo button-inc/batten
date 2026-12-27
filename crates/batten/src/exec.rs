@@ -344,12 +344,14 @@ impl GroupDecision {
         Self(opt_in && !marker_present && !session_leader)
     }
 
-    /// [`Self::decide`] over the live process and environment.
+    /// [`Self::decide`] over the live process and the run's environment
+    /// `env` (CLOUD-2904 AU30): the marker an ancestor publishes is read
+    /// where the run states it, never the process slot.
     #[cfg(unix)]
-    fn observe(opt_in: bool) -> Self {
+    fn observe(env: &batten_ambient::host::HostEnv, opt_in: bool) -> Self {
         Self::decide(
             opt_in,
-            batten_ambient::host::var(TASK_PGID_MANAGED_ENV).is_some(),
+            env.var(TASK_PGID_MANAGED_ENV).is_some(),
             is_session_leader(),
         )
     }
@@ -367,7 +369,7 @@ impl GroupDecision {
     /// constructor here would be a second place for the two platforms to
     /// disagree, and `cross-check` would only notice the day it did.
     #[cfg(not(unix))]
-    fn observe(opt_in: bool) -> Self {
+    fn observe(_env: &batten_ambient::host::HostEnv, opt_in: bool) -> Self {
         Self::decide(opt_in, true, true)
     }
 
@@ -2508,7 +2510,7 @@ pub(crate) async fn run_in_with_env_on(
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
-    let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
+    let decided = Decided::observed(&cache.env(), settings, PIPE_DRAIN_TIMEOUT);
     let outcomes = dispatch_on(
         cache,
         repo_root,
@@ -2541,7 +2543,7 @@ pub fn run_in_within(
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
-    let decided = Decided::observed(settings, drain);
+    let decided = Decided::observed(&cache.env(), settings, drain);
     let outcomes = dispatch_decided(
         cache,
         repo_root,
@@ -4181,7 +4183,7 @@ fn dispatch(
     // AND DECLINED OUTRIGHT ABOVE ONE JOB. Batten reports `128 + the signal it
     // received`, which is one answer; owning N groups at once would make it N,
     // and a supervisor that cannot say what it tore down is not one.
-    let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
+    let decided = Decided::observed(&cache.env(), settings, PIPE_DRAIN_TIMEOUT);
     dispatch_decided(
         cache,
         repo_root,
@@ -4211,9 +4213,13 @@ impl Decided {
     /// THE ONE OBSERVATION (CLOUD-427): [`dispatch`] and [`run_in_within`]
     /// both settle a run here, so the group decision is asked in one place
     /// and every later reader takes the value.
-    fn observed(settings: &ExecConfig, drain: Duration) -> Self {
+    fn observed(
+        env: &batten_ambient::host::HostEnv,
+        settings: &ExecConfig,
+        drain: Duration,
+    ) -> Self {
         Self {
-            group: GroupDecision::observe(wants_group(settings)),
+            group: GroupDecision::observe(env, wants_group(settings)),
             drain,
             grace: GROUP_GRACE,
         }
@@ -5352,6 +5358,36 @@ mod tests {
             !GroupDecision::decide(false, false, false).groups(),
             "the residual case is declared, never inferred — off means off"
         );
+    }
+
+    /// THE ANCESTOR'S MARKER IS READ FROM THE RUN (27 Dec, CLOUD-2904 AU30):
+    /// whether an ancestor already manages the group is the run's
+    /// environment's answer, whatever the process's states.
+    ///
+    /// Fails by: `observe` reading the process slot — the run that states no
+    /// marker then declines its group on the process's.
+    #[test]
+    fn the_ancestors_marker_is_read_from_the_runs_environment() {
+        if !cfg!(unix) {
+            return;
+        }
+        assert!(
+            !is_session_leader(),
+            "the premise: the test process leads no session"
+        );
+        let bare = batten_ambient::host::HostEnv::default().sealed();
+        let marked = bare.clone().set(TASK_PGID_MANAGED_ENV, "1");
+        let process = batten_ambient::host::HostEnv::default().set(TASK_PGID_MANAGED_ENV, "1");
+        batten_ambient::host::with_env(process, || {
+            assert!(
+                GroupDecision::observe(&bare, true).groups(),
+                "a run stating no marker owns its group"
+            );
+            assert!(
+                !GroupDecision::observe(&marked, true).groups(),
+                "a run stating the marker declines it"
+            );
+        });
     }
 
     #[test]
