@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "21ad1a7a7a9f699e2c5b9f980892a16a781eb92ad6cb8a5b0c73d8266a1b4549" }
+engine = { source = "096d7672deeae4e517a76de632ed8e034fbb332fdde3ae2ac305871e4e5fb4c4" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23963,6 +23963,10 @@ file = "crates/batten-codemods/recipes/stage-reach-reads-the-runs-environment.to
 [[codemod]]
 name = "ready-and-spawn-ledger-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/ready-and-spawn-ledger-read-the-runs-environment.toml"
+
+[[codemod]]
+name = "transcript-tally-reads-the-runs-environment"
+file = "crates/batten-codemods/recipes/transcript-tally-reads-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

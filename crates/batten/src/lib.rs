@@ -32400,7 +32400,13 @@ fn session_facts(
 ) {
     (
         task_facts(&cache.env(), policy, envelope),
-        extracted_facts(cache.stores(), cache.files(), policy, envelope),
+        extracted_facts(
+            &cache.env(),
+            cache.stores(),
+            cache.files(),
+            policy,
+            envelope,
+        ),
     )
 }
 
@@ -32492,6 +32498,7 @@ pub(crate) fn frontmatter_from(file: impl std::io::Read) -> Option<batten_facts:
 /// so no span of session text is read even internally, which is where rule 4 is
 /// decided for this family.
 fn extracted_facts(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     policy: &hook::Policy,
@@ -32516,7 +32523,7 @@ fn extracted_facts(
     // was parsed on every call — 22 ms at 8.7 MB, growing with the session.
     // `transcript::tally_appended` answers what a whole parse answers, including
     // could-not-look on a line that will not decode.
-    let Some((stream, _)) = transcript::tally_appended(stores, files, Path::new(path), shape)
+    let Some((stream, _)) = transcript::tally_appended(env, stores, files, Path::new(path), shape)
     else {
         return facts::Look::CouldNotLook;
     };
@@ -34836,9 +34843,10 @@ fn unanswered_operator_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let repeats = transcript::tally_appended(stores, files, Path::new(source), shape)?
-        .0
-        .repeats();
+    let repeats =
+        transcript::tally_appended(&cache.env(), stores, files, Path::new(source), shape)?
+            .0
+            .repeats();
     if repeats.unanswered_human_calls == 0 {
         return None;
     }
@@ -34917,7 +34925,8 @@ fn idle_under_lap_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let stream = transcript::tally_appended(stores, files, Path::new(source), shape)?.0;
+    let stream =
+        transcript::tally_appended(&cache.env(), stores, files, Path::new(source), shape)?.0;
     if stream.operator_spoke_this_turn() {
         return None;
     }
@@ -35149,7 +35158,7 @@ fn unread_session_block(
     let hook::TranscriptShape::Surveyed(shape) = policy.harness().transcript_shape() else {
         return None;
     };
-    let (_, read) = transcript::tally_appended(stores, files, Path::new(source), shape)?;
+    let (_, read) = transcript::tally_appended(env, stores, files, Path::new(source), shape)?;
     let git_dir = git::git_dir(&cache.env(), root).ok()?;
     let session = envelope.session.as_deref().unwrap_or("-");
     let receipt = recorder::record_path(&git_dir, REPORT_REFUSED, session, None);

@@ -750,15 +750,21 @@ pub struct Tally {
 /// full re-read from byte zero.
 #[must_use]
 pub fn tally_appended(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     path: &Path,
     shape: RecordShape,
 ) -> Option<(Tally, ReadSessions)> {
-    let cache = crate::state::state_root()
+    tally_under(stores, files, path, shape, tally_partition(env).as_deref())
+}
+
+/// The cache partition a tally is kept under: the run's state root's (27 Dec,
+/// CLOUD-2904 AU30), never the process's.
+fn tally_partition(env: &batten_ambient::host::HostEnv) -> Option<std::path::PathBuf> {
+    crate::state::state_root_in(env)
         .ok()
-        .and_then(|state| crate::cache::root_under(&state));
-    tally_under(stores, files, path, shape, cache.as_deref())
+        .and_then(|state| crate::cache::root_under(&state))
 }
 
 /// [`tally_appended`] with its entry under the cache partition `cache`. No
@@ -2585,6 +2591,26 @@ mod tests {
         r#"{"type":"queue-operation","sessionId":"s-1","content":"ignored"}"#,
     ];
 
+    /// A TALLY IS KEPT UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904 AU30),
+    /// whatever the process's says.
+    ///
+    /// Fails by: `tally_partition` reading the process's state root.
+    #[test]
+    fn a_tally_is_kept_under_the_runs_state_root() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let partition = batten_ambient::host::with_env(process, || super::tally_partition(&run))
+            .expect("a partition");
+        assert!(
+            partition.starts_with("/run/data"),
+            "the partition is under the run's state root: {}",
+            partition.display()
+        );
+    }
+
     /// CLOUD-2315: the incremental reader answers what a whole parse answers as
     /// the file grows, could-not-look on a half-written final line, and starts
     /// over — never trusting its entry — when the file shrank or was replaced.
@@ -2601,6 +2627,7 @@ mod tests {
             written.push('\n');
             files.write_at(&path, &written).expect("append");
             let (tally, _) = tally_appended(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &path,
@@ -2617,6 +2644,7 @@ mod tests {
             .expect("half a line");
         assert!(
             tally_appended(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &path,
@@ -2629,6 +2657,7 @@ mod tests {
         files.write_at(&path, &shorter).expect("truncate");
         assert_eq!(
             tally_appended(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &path,
@@ -2642,6 +2671,7 @@ mod tests {
         files.write_at(&path, &replaced).expect("replace");
         assert_eq!(
             tally_appended(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &path,
@@ -2704,6 +2734,7 @@ mod tests {
             written.push('\n');
             files.write_at(&path, &written).expect("append");
             let (_, reads) = tally_appended(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &path,
