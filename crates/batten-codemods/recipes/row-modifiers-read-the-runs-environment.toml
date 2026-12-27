@@ -1,0 +1,113 @@
+requires = "^1.22"
+summary = "A row's modifiers read git under the run's environment (CLOUD-2904 AU30): `head_unpushed` and `marker_present` take it, `modifier_admits` takes it and hands it down, a `Policy` method hands `&self.env` and a function over a policy `&policy.env`"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "head_unpushed",
+    "marker_present",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::head_on_a_remote",
+    "crate::git::store_git_dir",
+    "crate::git::current_branch",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "head_unpushed",
+    "marker_present",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "modifier_admits",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&self.env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "modifier_admits",
+  ], from = [
+    "&self.env",
+  ], to = "&policy.env", within = [
+    "matching_receipt_rows",
+    "matching_shape_rows",
+    "tool_receipt_rules",
+    "tool_rules",
+    "ceiling_rules",
+    "content_rules",
+  ] },
+]
+
+[[fixtures]]
+before = """
+impl Policy {
+    fn reads_tasks(&self, envelope: &Envelope) -> bool {
+        self.shapes.iter().any(|rule| modifier_admits(rule, envelope))
+    }
+}
+fn tool_rules(policy: &Policy, envelope: &Envelope) -> Decision {
+    if !modifier_admits(rule, envelope) {
+        let note = "modifier_admits(rule, envelope)";
+    }
+}
+fn modifier_admits(rule: &Rule, envelope: &Envelope) -> bool {
+    if rule.while_unpushed {
+        return head_unpushed(Path::new("."));
+    }
+    !marker_present(Path::new("."), marker)
+}
+fn head_unpushed(root: &Path) -> bool {
+    crate::git::head_on_a_remote(&batten_ambient::host::current().unwrap_or_default(), root)
+        != Some(true)
+}
+fn marker_present(root: &Path, marker: &str) -> bool {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+    else {
+        return true;
+    };
+    elsewhere::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root);
+    true
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn admits() {
+        assert!(modifier_admits(&row, &call));
+    }
+}
+"""
+after = """
+impl Policy {
+    fn reads_tasks(&self, envelope: &Envelope) -> bool {
+        self.shapes.iter().any(|rule| modifier_admits(&self.env, rule, envelope))
+    }
+}
+fn tool_rules(policy: &Policy, envelope: &Envelope) -> Decision {
+    if !modifier_admits(&policy.env, rule, envelope) {
+        let note = "modifier_admits(rule, envelope)";
+    }
+}
+fn modifier_admits(env: &batten_ambient::host::HostEnv, rule: &Rule, envelope: &Envelope) -> bool {
+    if rule.while_unpushed {
+        return head_unpushed(env, Path::new("."));
+    }
+    !marker_present(env, Path::new("."), marker)
+}
+fn head_unpushed(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    crate::git::head_on_a_remote(env, root)
+        != Some(true)
+}
+fn marker_present(env: &batten_ambient::host::HostEnv, root: &Path, marker: &str) -> bool {
+    let Ok(git_dir) =
+        crate::git::store_git_dir(env, root)
+    else {
+        return true;
+    };
+    elsewhere::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root);
+    true
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn admits() {
+        assert!(modifier_admits(&batten_ambient::host::HostEnv::default(), &row, &call));
+    }
+}
+"""
