@@ -826,7 +826,8 @@ mod tests {
         .unwrap_or_else(|err| panic!("{err}"));
         let tree = || crate::git::WorktreeRoot::at(&lap).unwrap_or_else(|err| panic!("{err}"));
         let clean =
-            crate::mutate::schema::resource_ids(&tree()).unwrap_or_else(|err| panic!("{err}"));
+            crate::mutate::schema::resource_ids(&batten_ambient::host::HostEnv::default(), &tree())
+                .unwrap_or_else(|err| panic!("{err}"));
         let composed = crate::committed_stages(&crate::config::ParseCache::off(), &top, "HEAD")
             .unwrap_or_else(|err| panic!("{err}"));
 
@@ -849,7 +850,8 @@ mod tests {
             "the lap judges its own tree"
         );
         assert_eq!(
-            crate::mutate::schema::resource_ids(&tree()).unwrap_or_else(|err| panic!("{err}")),
+            crate::mutate::schema::resource_ids(&batten_ambient::host::HostEnv::default(), &tree())
+                .unwrap_or_else(|err| panic!("{err}")),
             clean,
             "the lap's content ids do not see the owner's edits"
         );

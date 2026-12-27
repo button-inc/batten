@@ -1425,7 +1425,7 @@ impl<'a> Journal<'a> {
         splices: &BTreeMap<String, (String, Vec<Modified>)>,
     ) -> Self {
         let root = worktree.path();
-        let resources = crate::mutate::schema::resource_ids(worktree).ok();
+        let resources = crate::mutate::schema::resource_ids(&cache.env(), worktree).ok();
         let build = resources
             .as_ref()
             .and_then(|ids| crate::mutate::resume::build_digest(cache, root, ids));
@@ -4054,8 +4054,11 @@ mod dependency_key_tests {
             "head",
         )
         .unwrap();
-        let resources =
-            schema::resource_ids(&crate::git::WorktreeRoot::at(&root).unwrap()).unwrap();
+        let resources = schema::resource_ids(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::git::WorktreeRoot::at(&root).unwrap(),
+        )
+        .unwrap();
         let format = schema::Format {
             dirs: [(String::from("fix"), String::new())].into(),
             probed: [String::from("src/lib.rs")].into(),
@@ -4139,8 +4142,11 @@ mod dependency_key_tests {
     #[test]
     fn a_held_cases_test_keys_on_its_dependencies() {
         let root = sealed("replay-dependency-keys");
-        let resources =
-            schema::resource_ids(&crate::git::WorktreeRoot::at(&root).unwrap()).unwrap();
+        let resources = schema::resource_ids(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::git::WorktreeRoot::at(&root).unwrap(),
+        )
+        .unwrap();
         let keys = dependency_keys(
             &crate::config::ParseCache::off(),
             &root,

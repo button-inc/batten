@@ -88,6 +88,7 @@ fn selected_repo_sealed(
     let ids = |root: &std::path::Path| {
         crate::common::commit_all(root, "seed");
         batten::mutate::schema::resource_ids(
+            &batten_ambient::host::HostEnv::default(),
             &batten::git::WorktreeRoot::at(root).expect("the fixture's tree"),
         )
         .expect("the fixture's content ids")
@@ -1058,9 +1059,11 @@ fn the_census_reaches_the_lap_record() {
     // census is what `journaled` takes over it, in-process, and the line it
     // says reaches the record through the call `journaled` makes.
     let repo = selected_repo("step-select-census-record");
-    let resources =
-        schema::resource_ids(&batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"))
-            .expect("the fixture's content ids");
+    let resources = schema::resource_ids(
+        &batten_ambient::host::HostEnv::default(),
+        &batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"),
+    )
+    .expect("the fixture's content ids");
     let judged = resume::held_census_with(
         &batten::loader::config::ParseCache::off(),
         &batten_facts::unit_store::OnDisk,

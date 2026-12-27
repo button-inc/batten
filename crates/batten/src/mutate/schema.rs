@@ -9401,8 +9401,7 @@ pub fn resource_digest(
     host_env: &batten_ambient::host::HostEnv,
     live: &std::path::Path,
 ) -> anyhow::Result<String> {
-    let mut paths =
-        crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), live)?;
+    let mut paths = crate::git::tracked_paths(host_env, live)?;
     paths.extend(crate::git::changed_paths(host_env, live)?);
     let mut hasher = blake3::Hasher::new();
     for path in paths.iter().filter(|path| {
@@ -9481,17 +9480,12 @@ fn hash_file(
 ///
 /// The checkout's index or working tree cannot be read.
 pub fn resource_ids(
+    env: &batten_ambient::host::HostEnv,
     live: &crate::git::WorktreeRoot,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
     let live = live.path();
     let mut ids = std::collections::BTreeMap::new();
-    for fact in crate::git::index_facts(
-        &batten_ambient::host::current().unwrap_or_default(),
-        live,
-        &[String::from(".")],
-    )?
-    .into_values()
-    {
+    for fact in crate::git::index_facts(env, live, &[String::from(".")])?.into_values() {
         for entry in fact.entries.into_iter().filter(|entry| entry.stage == 0) {
             ids.insert(entry.path, entry.oid);
         }
@@ -15389,7 +15383,7 @@ fn stable_resources<T>(
 ) -> anyhow::Result<(T, Resources)> {
     let root = tree.path();
     let before = resource_digest(host_env, root)?;
-    let ids = resource_ids(tree)?;
+    let ids = resource_ids(host_env, tree)?;
     let done = during()?;
     anyhow::ensure!(
         resource_digest(host_env, root)? == before,
@@ -16953,8 +16947,7 @@ fn tree_rust_files(
             .is_some_and(|extension| extension == "rs")
     };
     if root.join(".git").exists() {
-        let mut paths =
-            crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)?;
+        let mut paths = crate::git::tracked_paths(host_env, root)?;
         paths.extend(crate::git::changed_paths(host_env, root)?);
         return Ok(paths
             .into_iter()

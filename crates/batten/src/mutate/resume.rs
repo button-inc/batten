@@ -349,7 +349,7 @@ pub fn journaled(
     let root = tree.path();
     enable_shared_store();
     let state = step_state(&cache.env(), root, step_id)?;
-    let resources = schema::resource_ids(tree)?;
+    let resources = schema::resource_ids(&cache.env(), tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
     // comment edit that rebuilds a byte-identical binary keeps its passes.
@@ -709,7 +709,7 @@ pub fn moved_since_start(
     let Ok(start) = crate::fsio::stream::whole_text(start_file(&state, root)) else {
         return Ok(Vec::new());
     };
-    Ok(moved(&start, &schema::resource_ids(tree)?))
+    Ok(moved(&start, &schema::resource_ids(env, tree)?))
 }
 
 /// How many cases the journaled run in the checkout at `root` held from a pass
@@ -862,7 +862,7 @@ pub fn wrap(
     Ok(Wrapped {
         argv: with_config(command, &config.to_string_lossy()),
         run: JournaledRun {
-            promoter: Promoter::new(stores, config_root, state),
+            promoter: Promoter::new(cache.env().into_owned(), stores, config_root, state),
             journal,
             skip: skip.to_vec(),
             unwrapped: unwrapped.to_vec(),
@@ -2415,7 +2415,7 @@ pub fn promote(
 ) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
-    let now = schema::resource_ids(tree)
+    let now = schema::resource_ids(&cache.env(), tree)
         .map(|ids| schema::tree_ids_digest(&ids))
         .ok();
     let mut promoted = 0;
@@ -2451,7 +2451,10 @@ static TREE_MEMO: std::sync::Mutex<Option<TreeMemo>> = std::sync::Mutex::new(Non
 /// stood, 300 whole-tree reads over F6's 300 serial cases. Every path the
 /// last read keyed, and every directory above one (a created or removed file
 /// moves its directory's mtime), is stat'd; any difference reads again.
-fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
+fn stood_digest(
+    env: &batten_ambient::host::HostEnv,
+    tree: &crate::git::WorktreeRoot,
+) -> Option<String> {
     let root = tree.path();
     let stat = |path: &std::path::Path| {
         std::fs::symlink_metadata(path)
@@ -2468,7 +2471,7 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
     {
         return Some(digest.clone());
     }
-    let ids = schema::resource_ids(tree).ok()?;
+    let ids = schema::resource_ids(env, tree).ok()?;
     let digest = schema::tree_ids_digest(&ids);
     let mut paths: std::collections::BTreeSet<std::path::PathBuf> =
         std::collections::BTreeSet::new();
@@ -2503,13 +2506,14 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
 ///
 /// The state cannot be read or written.
 pub fn promote_passed(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
     state: &Path,
 ) -> Result<usize> {
     enable_shared_store();
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
-    let now = stood_digest(tree);
+    let now = stood_digest(env, tree);
     if !stood(started.as_deref(), now.as_deref()) {
         return Ok(0);
     }
@@ -2651,6 +2655,8 @@ pub struct Promoter {
     /// Where the run keeps its unit stores, which its passes are promoted
     /// into (AU31): the run's own, held for the worker's life.
     stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
+    /// The run's environment, under which its tree is keyed (AU30).
+    env: batten_ambient::host::HostEnv,
 }
 
 impl std::fmt::Debug for Promoter {
@@ -2667,6 +2673,7 @@ impl Promoter {
     /// The promoter of the run under `state` in the checkout at `tree`.
     #[must_use]
     pub fn new(
+        env: batten_ambient::host::HostEnv,
         stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
         tree: &Path,
         state: &Path,
@@ -2678,6 +2685,7 @@ impl Promoter {
             worker: crate::exec::Coalesced::new(),
             tail: std::sync::Mutex::new(Vec::new()),
             stores,
+            env,
         })
     }
 
@@ -2712,7 +2720,7 @@ impl Promoter {
                 // end, which a killed long node never reaches. This driver
                 // arms one drainer for the step; its wakes coalesce, so the
                 // pushes follow the push round trip, never one per case.
-                if promote_passed(&*self.stores, &tree, &self.state)
+                if promote_passed(&self.env, &*self.stores, &tree, &self.state)
                     .is_ok_and(|promoted| promoted > 0)
                     && in_this_lap()
                     && let Some(calls) = LAP_CALLS.get()
@@ -3501,7 +3509,7 @@ pub fn flaky_suspects(
 ) -> Option<(Vec<(String, String)>, usize)> {
     let root = tree.path();
     let report = crate::fsio::stream::source_text(report_path(cache, root)?).ok()?;
-    let held = schema::resource_ids(tree)
+    let held = schema::resource_ids(&cache.env(), tree)
         .ok()
         .and_then(|resources| held_cases(cache, stores, root, &resources, "").ok())
         .unwrap_or_default();
@@ -4159,7 +4167,7 @@ pub fn seed_passes(
 ) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
-    let resources = schema::resource_ids(tree)?;
+    let resources = schema::resource_ids(&cache.env(), tree)?;
     seed_passes_in(
         stores,
         &step_states(&cache.env(), root),
@@ -4616,6 +4624,7 @@ mod tests {
             )
             .unwrap();
             super::Promoter::new(
+                batten_ambient::host::HostEnv::default(),
                 std::sync::Arc::new(batten_facts::unit_store::OnDisk),
                 &dir,
                 &state,
@@ -6082,7 +6091,11 @@ mod tests {
                 &snapshot,
             )
             .unwrap();
-            let ids = schema::resource_ids(&crate::git::WorktreeRoot::at(&repo).unwrap()).unwrap();
+            let ids = schema::resource_ids(
+                &batten_ambient::host::HostEnv::default(),
+                &crate::git::WorktreeRoot::at(&repo).unwrap(),
+            )
+            .unwrap();
             unprobed_packages_digest(&snapshot, &ids, &format)
         };
         let held = keyed();
