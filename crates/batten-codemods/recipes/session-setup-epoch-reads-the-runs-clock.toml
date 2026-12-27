@@ -1,0 +1,27 @@
+requires = "^1.23"
+summary = "A session setup's registrations are stamped on the clock it is handed (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/session_setup.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "crate::clock::now_unix",
+  ], to = "clock.unix_seconds", within = [
+    "run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run(clock: &Clock) {
+    let note = "crate::clock::now_unix()";
+    task::register(git_dir, crate::clock::now_unix());
+}
+"""
+after = """
+fn run(clock: &Clock) {
+    let note = "crate::clock::now_unix()";
+    task::register(git_dir, clock.unix_seconds());
+}
+"""

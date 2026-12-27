@@ -148,7 +148,7 @@ fn the_committed_policy_hands_a_gh_read_its_memory() {
     let session = format!(
         "committed-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
+        batten_ambient::clock::real::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos())
     );

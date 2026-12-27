@@ -529,9 +529,9 @@ impl Wake {
 
     /// Park until a registered signal arrives or `deadline` passes, then empty
     /// the pipe so the next wait parks again.
-    fn wait(&self, deadline: std::time::Instant) {
+    fn wait(&self, deadline: &batten_ambient::clock::Deadline) {
         use std::io::Read as _;
-        let mut left = deadline.saturating_duration_since(std::time::Instant::now());
+        let mut left = deadline.left();
         if !cfg!(target_os = "linux") {
             left = left.min(UNWATCHED_WAIT);
         }
@@ -832,17 +832,15 @@ impl Drain {
     /// The tee threads were never the problem and are untouched — one per pipe,
     /// started at spawn time, already concurrent, and `rules/rust.md`'s
     /// concurrency table records that row as staying. What was serial is the
-    /// DEADLINE ACCOUNTING, and this is where it stops being: `started` is taken
+    /// DEADLINE ACCOUNTING, and this is where it stops being: `deadline` is taken
     /// once before the first stream, so the second gets whatever the first left.
     async fn collect_remaining(
         self,
-        started: std::time::Instant,
-        budget: Duration,
+        deadline: &batten_ambient::clock::Deadline,
         stream: Stream,
         report: &mut dyn Write,
     ) -> Result<(Vec<u8>, capture::Spool)> {
-        self.collect_within(budget.saturating_sub(started.elapsed()), stream, report)
-            .await
+        self.collect_within(deadline.left(), stream, report).await
     }
 
     /// [`Self::collect`] with the deadline supplied.
@@ -2174,8 +2172,11 @@ impl Forwarding {
             // and not a poll interval. The last member of an owned group always
             // signals Batten: its parent is Batten, or a member that is still
             // alive, or — reparented — Batten as the subreaper.
-            let deadline = std::time::Instant::now() + grace;
-            while std::time::Instant::now() < deadline {
+            //
+            // THE HOST'S CLOCK, never the run's: the grace bounds a wait on
+            // kernel signals from live processes, which a fake cannot hurry.
+            let deadline = batten_ambient::clock::Clock::host().deadline(grace);
+            while !deadline.passed() {
                 reap_orphans(pgid);
                 if group_is_empty(pgid) {
                     return None;
@@ -2202,7 +2203,7 @@ impl Forwarding {
                 let Some(wake) = &wake else {
                     break;
                 };
-                wake.wait(deadline);
+                wake.wait(&deadline);
             }
             signal_group(pgid, rustix::process::Signal::KILL);
             Some(Escalation::GraceExpired)
@@ -4769,12 +4770,15 @@ async fn run_one(
             escalation.as_str()
         )?;
     }
-    let drain_started = std::time::Instant::now();
+    //
+    // THE HOST'S CLOCK, never the run's: the bound is on a live child's pipe,
+    // which a fake cannot hurry, so a fake would report a leak nobody left.
+    let drained = batten_ambient::clock::Clock::host().deadline(decided.drain);
     let (out_bytes, out_spool) = out_drain
-        .collect_remaining(drain_started, decided.drain, Stream::Stdout, &mut notices)
+        .collect_remaining(&drained, Stream::Stdout, &mut notices)
         .await?;
     let (err_bytes, err_spool) = err_drain
-        .collect_remaining(drain_started, decided.drain, Stream::Stderr, &mut notices)
+        .collect_remaining(&drained, Stream::Stderr, &mut notices)
         .await?;
 
     // Both streams are stored, including an empty one: zero bytes is the real
@@ -5616,13 +5620,14 @@ mod tests {
         use std::io::Write as _;
         let (reader, writer) = Wake::pair().expect("a socket pair");
         let wake = Wake::arm(reader, &writer).expect("armed");
-        let far = std::time::Instant::now() + Duration::from_secs(60);
+        let clock = batten_ambient::clock::Clock::host();
+        let far = clock.deadline(Duration::from_secs(60));
         (&writer).write_all(&[0]).expect("poke");
         // THE RETURN IS THE OUTCOME: a wait the byte did not end would hold
         // until `far`, past the profile's kill, and fail the case as TIMEOUT.
-        wake.wait(far);
+        wake.wait(&far);
         // And a passed deadline returns without a byte.
-        wake.wait(std::time::Instant::now());
+        wake.wait(&clock.deadline(Duration::ZERO));
     }
 
     #[cfg(not(unix))]

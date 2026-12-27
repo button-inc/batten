@@ -180,10 +180,11 @@ fn bound_four_the_policy_authority_is_a_protected_path() {
 // `the_same_instant_yields_the_same_verdict`: an indirect clock read on the
 // evaluation path makes two runs over one tree disagree.
 
-/// The wall-clock read. `Instant::now` is deliberately NOT here: it is monotonic
-/// and answers "how long did that take", which is a measurement rather than an
-/// input to a decision — `rules.rs`'s own cost census uses one.
-const WALL_CLOCK: &str = "SystemTime::now";
+/// The wall-clock reads: std's, and the run clock's two faces that answer a
+/// date. A [`batten_ambient::clock::Mark`] is deliberately NOT here: it is
+/// monotonic and answers "how long did that take", which is a measurement rather
+/// than an input to a decision — `rules.rs`'s own cost census uses one.
+const WALL_CLOCKS: [&str; 3] = ["SystemTime::now", ".wall()", ".unix_seconds()"];
 
 /// The modules that build the policy input and decide over it.
 ///
@@ -214,7 +215,7 @@ fn calls_the_clock(line: &str) -> bool {
     if code.starts_with("//") || code.starts_with('*') {
         return false;
     }
-    line.contains(WALL_CLOCK)
+    WALL_CLOCKS.iter().any(|read| line.contains(read))
 }
 
 #[test]
@@ -258,6 +259,10 @@ fn the_clock_sweep_reaches_the_files_it_claims_to() {
         calls_the_clock("    let now = std::time::SystemTime::now();"),
         "the predicate must recognise a wall-clock call, or the sweep reports clean \
          about a shape it cannot see"
+    );
+    assert!(
+        calls_the_clock("    let now = cache.clock().unix_seconds();"),
+        "the run's own clock is a wall clock too"
     );
     assert!(
         !calls_the_clock("    // the engine calls no SystemTime::now on any path"),

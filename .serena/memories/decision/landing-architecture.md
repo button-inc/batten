@@ -351,7 +351,7 @@ The old second clause — _"no fleet-binding decision rests on one failed read"_
 
 The sleep ban is real and enforced. The clock underneath is not.
 
-**`now_unix()` is `SystemTime::now()` — `CLOCK_REALTIME`, not monotonic.** NTP
+**`Clock::unix_seconds()` is `CLOCK_REALTIME`, not monotonic.** NTP
 step, VM resume and container migration all move it backwards, so a holder that
 beats across a backward step re-mints an EARLIER `expires` than the one already
 published. **And it answers `0` when the clock will not read**, which makes

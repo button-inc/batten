@@ -735,12 +735,12 @@ async fn whole_after(path: &Path, watch: std::os::fd::OwnedFd) -> Option<String>
     let Ok(ready) = compio::runtime::fd::PollFd::new(watch) else {
         return read_trace(path);
     };
-    let until = std::time::Instant::now() + TRACE_GRACE;
+    // THE HOST'S CLOCK: the grace bounds a live tracer's last write.
+    let until = batten_ambient::clock::Clock::host().deadline(TRACE_GRACE);
     wait_whole(
         || read_trace(path),
         async || {
-            let left = until.saturating_duration_since(std::time::Instant::now());
-            let woke = batten_ambient::clock::within(left, ready.read_ready()).await;
+            let woke = batten_ambient::clock::within(until.left(), ready.read_ready()).await;
             let mut events = [0_u8; 1024];
             while rustix::io::read(&ready, &mut events).is_ok_and(|read| read > 0) {}
             woke_by_a_close(woke.as_ref())

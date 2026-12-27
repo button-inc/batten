@@ -569,7 +569,8 @@ pub fn resolve(
             observed
                 .root_commits
                 .clone_from(&record.key_material.root_commits);
-            let migrations = migration_for(&record, &observed, MatchCriterion::Marker);
+            let migrations =
+                migration_for(&cache.clock(), &record, &observed, MatchCriterion::Marker);
             return Ok(Opened::Existing {
                 record,
                 dir: expected,
@@ -600,7 +601,7 @@ pub fn resolve(
     if let Some(record) = read_record(files, &expected) {
         return Ok(match match_criterion(&record.key_material, &observed) {
             Some(criterion) => {
-                let migrations = migration_for(&record, &observed, criterion);
+                let migrations = migration_for(&cache.clock(), &record, &observed, criterion);
                 Opened::Existing {
                     record,
                     dir: expected,
@@ -657,6 +658,7 @@ pub fn resolve(
 
 /// The migration a record needs to catch up with what was observed, if any.
 fn migration_for(
+    clock: &batten_ambient::clock::Clock,
     record: &StoreRecord,
     observed: &KeyMaterial,
     criterion: MatchCriterion,
@@ -666,22 +668,10 @@ fn migration_for(
         return Vec::new();
     }
     vec![Migration {
-        at: now_rfc3339(),
+        at: crate::clock::rfc3339_utc(clock.unix_seconds()),
         criterion,
         changed,
     }]
-}
-
-/// The current time as RFC 3339 UTC, or the epoch when the clock is unreadable.
-///
-/// A timestamp here is a recorded annotation, never an invalidator — nothing in
-/// this module decides anything by comparing it — so an unreadable clock
-/// degrades the annotation rather than failing the write.
-fn now_rfc3339() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    crate::clock::rfc3339_utc(seconds)
 }
 
 /// Mint a store identity.
@@ -689,9 +679,11 @@ fn now_rfc3339() -> String {
 /// Seeded with the repository's own facts *and* a clock and process id, so the
 /// value cannot be recomputed from a path by anyone — including a later run of
 /// this function. That irreproducibility is the property being bought: a derived
-/// id would move when the repository moved.
+/// id would move when the repository moved. ENTROPY, NOT TIME, so it is the
+/// host's clock and never the run's: a case's fake would mint one id twice.
 fn mint(observed: &KeyMaterial) -> StoreId {
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::Clock::host()
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let entropy = format!("{now}:{}", std::process::id());
@@ -1013,7 +1005,11 @@ pub struct Bound {
 /// Returns a [`UsageError`] for [`Opened::Candidate`], which is precisely the
 /// case a human must decide: binding it automatically is what would let a
 /// stranger's store be adopted on a reused path.
-pub fn commit(files: &dyn crate::fsio::files::Files, opened: Opened) -> Result<Bound> {
+pub fn commit(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    opened: Opened,
+) -> Result<Bound> {
     match opened {
         Opened::Existing {
             mut record,
@@ -1063,7 +1059,7 @@ pub fn commit(files: &dyn crate::fsio::files::Files, opened: Opened) -> Result<B
             ));
             if !changed.is_empty() {
                 record.migrations.push(Migration {
-                    at: now_rfc3339(),
+                    at: crate::clock::rfc3339_utc(clock.unix_seconds()),
                     criterion,
                     changed,
                 });
@@ -1212,7 +1208,7 @@ fn adopt_in(
         }
     };
 
-    let bound = commit(files, opened)?;
+    let bound = commit(&cache.clock(), files, opened)?;
     if let Some(note) = bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -1397,16 +1393,6 @@ mod tests {
         // commit by sharing a tree and a second.
         crate::gitwrite::commit_paths(&repo, &[], &format!("root of {name}")).unwrap();
         repo
-    }
-
-    /// Whether `at` has the shape `rfc3339_utc` renders — never its value.
-    fn is_rfc3339(at: &str) -> bool {
-        let bytes = at.as_bytes();
-        bytes.len() == 20
-            && bytes[4] == b'-'
-            && bytes[10] == b'T'
-            && at.ends_with('Z')
-            && bytes[..4].iter().all(u8::is_ascii_digit)
     }
 
     /// Fails by: an id that displays as anything but its own hex, or an
@@ -1650,6 +1636,7 @@ mod tests {
             migrations: Vec::new(),
         };
         let bound = commit(
+            &batten_ambient::clock::Clock::default(),
             &files,
             Opened::Adopted {
                 record: record.clone(),
@@ -1669,6 +1656,7 @@ mod tests {
             ..unchanged
         };
         let bound = commit(
+            &batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH),
             &files,
             Opened::Adopted {
                 record: record.clone(),
@@ -1680,7 +1668,10 @@ mod tests {
         .unwrap();
         assert_eq!(bound.record.migrations.len(), 1);
         assert_eq!(bound.record.migrations[0].changed, vec!["repoName"]);
-        assert!(is_rfc3339(&bound.record.migrations[0].at));
+        assert_eq!(
+            bound.record.migrations[0].at, "1970-01-01T00:00:00Z",
+            "dated on the clock it was handed"
+        );
         assert_eq!(read_record(&files, &dir.join("store")), Some(bound.record));
     }
 
@@ -1702,14 +1693,13 @@ mod tests {
         assert_eq!(observed.root_commits.len(), 1);
         assert_eq!(observed.repo_name, state::derive_repo_name(&repo).unwrap());
 
-        let opened = resolve(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
-            &repo,
-        )
-        .unwrap();
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        let cache = crate::config::ParseCache::off().with_clock(clock.clone());
+        let look = || resolve(&cache, &crate::fsio::files::Disk, &repo).unwrap();
+        let bind = |opened| commit(&clock, &crate::fsio::files::Disk, opened).unwrap();
+        let opened = look();
         assert!(matches!(opened, Opened::Fresh { .. }), "{opened:?}");
-        let minted = commit(&crate::fsio::files::Disk, opened).unwrap();
+        let minted = bind(opened);
         let id = minted.record.id.clone();
         assert_eq!(minted.note, Some(format!("store {id} minted")));
         assert_eq!(
@@ -1718,13 +1708,7 @@ mod tests {
         );
 
         // Found again at its own location, by its marker, with nothing moved.
-        match resolve(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
-            &repo,
-        )
-        .unwrap()
-        {
+        match look() {
             Opened::Existing {
                 record,
                 dir: found,
@@ -1743,22 +1727,20 @@ mod tests {
         let mut text = crate::fsio::stream::source_text(&config).unwrap();
         text.push_str("[remote \"origin\"]\n\turl = https://h/o/r\n");
         std::fs::write(&config, text).unwrap();
-        let opened = resolve(
-            &crate::config::ParseCache::off(),
-            &crate::fsio::files::Disk,
-            &repo,
-        )
-        .unwrap();
+        let opened = look();
         match &opened {
             Opened::Existing { migrations, .. } => {
                 assert_eq!(migrations.len(), 1);
                 assert_eq!(migrations[0].changed, vec!["remotes"]);
                 assert_eq!(migrations[0].criterion, MatchCriterion::Marker);
-                assert!(is_rfc3339(&migrations[0].at));
+                assert_eq!(
+                    migrations[0].at, "1970-01-01T00:00:00Z",
+                    "dated on the run's clock"
+                );
             }
             other => panic!("expected a migrating existing store, got {other:?}"),
         }
-        let migrated = commit(&crate::fsio::files::Disk, opened).unwrap();
+        let migrated = bind(opened);
         assert_eq!(
             migrated.note,
             Some(format!("store {id} migrated (remotes)"))
@@ -1836,6 +1818,7 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         let repo = repo_in(&dir, "proj");
         let minted = commit(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             resolve(
                 &crate::config::ParseCache::off(),
@@ -1892,6 +1875,7 @@ mod tests {
         let one = repo_in(&dir, "one");
         let two = repo_in(&dir, "two");
         let first = commit(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             resolve(
                 &crate::config::ParseCache::off(),
@@ -1902,6 +1886,7 @@ mod tests {
         )
         .unwrap();
         let second = commit(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             resolve(
                 &crate::config::ParseCache::off(),

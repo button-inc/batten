@@ -832,6 +832,7 @@ fn held_slot(
 ) -> Result<Held> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -1168,6 +1169,7 @@ fn attempt(
         };
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
         crate::recorder::record_wait_entry(
+            &cache.clock(),
             &cache.env(),
             cache.stores(),
             cache.files(),
@@ -1246,6 +1248,7 @@ fn publish_slot(
     }
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -1352,6 +1355,7 @@ fn publish_over(
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -2280,7 +2284,7 @@ fn drain(run: &State) {
     // as it was made; the same writes make the same pushes.
     while run.dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
         let push = |only: Option<&Batch>| {
-            let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
+            let seconds = i64::try_from(drain.fixture.clock().unix_seconds()).unwrap_or(i64::MAX);
             match publish_batch(
                 (crate::config::ParseCache::process(), &drain.fixture),
                 run,
@@ -2502,6 +2506,7 @@ pub fn pull_rows(
 ) -> Result<usize> {
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -2544,7 +2549,6 @@ pub fn pull_rows(
     listings.extend(whole);
     blobs.extend(more);
     for (name, tip) in &moved {
-        let tip = tip.as_str();
         let Some(listing) = listings.remove(name) else {
             continue;
         };
@@ -2815,6 +2819,7 @@ pub fn retain_shared(
     for _ in 0..RETAIN_PASSES {
         // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
         crate::recorder::record_wait_entry(
+            &cache.clock(),
             &cache.env(),
             cache.stores(),
             cache.files(),
@@ -2914,6 +2919,7 @@ fn replace_slot(
     };
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),

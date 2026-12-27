@@ -506,7 +506,7 @@ fn the_refusal_carries_no_argument_value() {
 /// one asserting an exact elapsed second and one flaking a `land` lap. `std`'s
 /// own `set_times` rather than a new dependency for two lines.
 fn backdate(path: &Path, seconds: u64) {
-    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    let when = batten_ambient::clock::real::wall() - std::time::Duration::from_secs(seconds);
     let file = std::fs::File::options()
         .write(true)
         .open(path)

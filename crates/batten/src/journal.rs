@@ -139,9 +139,11 @@ impl Format {
 ///
 /// Irreproducible on purpose — a generation must never collide with a previous
 /// one, or a stale cursor would be accepted as current and skip the resync it
-/// exists to force.
+/// exists to force. ENTROPY, NOT TIME, so it is the host's clock and never the
+/// run's.
 fn mint_generation(store_dir: &Path, bump: u64) -> String {
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::Clock::host()
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let seed = format!(

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "de2560f3d7333ca65b050110337886cfe6eb80580a7f3130819b7e2dbee51563" }
+engine = { source = "f124e13bd65a3dadb248f48c0056644f887e2a4ecc693286ff158b4e72db1b8a" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24019,6 +24019,38 @@ file = "crates/batten-codemods/recipes/elapsed-marks-handed-on.toml"
 [[codemod]]
 name = "waiver-today-reads-the-runs-clock"
 file = "crates/batten-codemods/recipes/waiver-today-reads-the-runs-clock.toml"
+
+[[codemod]]
+name = "wait-entry-stamps-the-runs-clock"
+file = "crates/batten-codemods/recipes/wait-entry-stamps-the-runs-clock.toml"
+
+[[codemod]]
+name = "epoch-seconds-read-the-runs-clock"
+file = "crates/batten-codemods/recipes/epoch-seconds-read-the-runs-clock.toml"
+
+[[codemod]]
+name = "session-setup-epoch-reads-the-runs-clock"
+file = "crates/batten-codemods/recipes/session-setup-epoch-reads-the-runs-clock.toml"
+
+[[codemod]]
+name = "store-commit-stamps-the-runs-clock"
+file = "crates/batten-codemods/recipes/store-commit-stamps-the-runs-clock.toml"
+
+[[codemod]]
+name = "a-landings-hold-is-timed-on-the-runs-clock"
+file = "crates/batten-codemods/recipes/a-landings-hold-is-timed-on-the-runs-clock.toml"
+
+[[codemod]]
+name = "a-collections-deadline-is-the-runs-clock"
+file = "crates/batten-codemods/recipes/a-collections-deadline-is-the-runs-clock.toml"
+
+[[codemod]]
+name = "cases-read-the-real-clock-by-name"
+file = "crates/batten-codemods/recipes/cases-read-the-real-clock-by-name.toml"
+
+[[codemod]]
+name = "waits-take-their-runs-clock"
+file = "crates/batten-codemods/recipes/waits-take-their-runs-clock.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

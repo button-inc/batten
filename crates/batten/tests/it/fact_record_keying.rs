@@ -159,7 +159,7 @@ fn records(dir: &Path) -> Vec<String> {
 /// Aged rather than waited on: the property under test is that the bound is READ,
 /// and a case that slept an hour would assert the same thing and cost an hour.
 fn age_records(dir: &Path, seconds: u64) {
-    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    let when = batten_ambient::clock::real::wall() - std::time::Duration::from_secs(seconds);
     for name in records(dir) {
         let path = dir.join(".git/batten-receipts").join(name);
         let file = std::fs::File::options()

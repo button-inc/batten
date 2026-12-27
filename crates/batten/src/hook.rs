@@ -27850,7 +27850,7 @@ deny contains "refused by themodule" if {
             .unwrap();
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(8)).unwrap();
         std::io::Write::write_all(&mut file, b"y").unwrap();
-        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        file.set_modified(batten_ambient::clock::real::wall() + std::time::Duration::from_secs(5))
             .unwrap();
         drop(file);
         let after =

@@ -549,7 +549,7 @@ fn mint_read_receipt(repo: &Path, key: &str, age: u64) {
     let store = repo.join(".git").join("batten-receipts");
     std::fs::create_dir_all(&store).expect("the receipt store is creatable");
     let path = store.join(format!("issue-read.{key}"));
-    let now = std::time::SystemTime::now();
+    let now = batten_ambient::clock::real::wall();
     let stamped = now
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is past the epoch")
@@ -875,7 +875,7 @@ fn a_malformed_instant_is_a_usage_error() {
 /// mint is itself aged relative to now: a fixed instant would drift out of every
 /// bound the moment the suite outlived its own constant.
 fn later(offset: u64) -> String {
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is past the epoch")
         .as_secs();
@@ -1076,7 +1076,7 @@ fn mint_move_receipt(repo: &Path, key: &str, age: u64) {
     let store = repo.join(".git").join("batten-receipts");
     std::fs::create_dir_all(&store).expect("the receipt store is creatable");
     let path = store.join(format!("board-move.{key}"));
-    let now = std::time::SystemTime::now();
+    let now = batten_ambient::clock::real::wall();
     let stamped = now
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is past the epoch")

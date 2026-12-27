@@ -25,8 +25,9 @@
 
 use crate::config_model::{PruneClass, PruneReader};
 use crate::prune::PruneExt as _;
+use batten_ambient::clock::Deadline;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 /// What one collection did, pointer-only: numbers, never paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1156,10 +1157,14 @@ fn whole_units(tree: &Path, wholes: &[PathBuf]) -> Vec<Unit> {
     let mut units = Vec::new();
     for whole in wholes {
         if whole.file_name().is_some_and(|name| name == STAGED) {
+            // Unhalted, so always read whole; a copy no read finished is no unit.
+            let Some(last_use) = newest_write_within(whole, None) else {
+                continue;
+            };
             units.push(Unit {
                 tree: tree.to_path_buf(),
                 profile: whole.clone(),
-                last_use: newest_write_within(whole, None),
+                last_use,
                 fingerprint: whole.clone(),
                 artifacts: Vec::new(),
                 scope: Scope::Whole,
@@ -1256,16 +1261,18 @@ fn mutant_copies(dir: &Path, halt: Halt<'_>, own: &[PathBuf]) -> Vec<Unit> {
             !own.iter().any(|path| path.starts_with(&copy))
         })
         .take_while(|_| !halted(halt))
-        .map(|entry| Unit {
-            tree: dir.to_path_buf(),
-            profile: entry.path(),
-            last_use: newest_write_within(&entry.path(), halt),
-            fingerprint: entry.path(),
-            artifacts: Vec::new(),
-            scope: Scope::Whole,
-            read: false,
-            kept: false,
-            in_graph: false,
+        .filter_map(|entry| {
+            Some(Unit {
+                tree: dir.to_path_buf(),
+                profile: entry.path(),
+                last_use: newest_write_within(&entry.path(), halt)?,
+                fingerprint: entry.path(),
+                artifacts: Vec::new(),
+                scope: Scope::Whole,
+                read: false,
+                kept: false,
+                in_graph: false,
+            })
         })
         .collect()
 }
@@ -1281,17 +1288,17 @@ fn running_from() -> Vec<PathBuf> {
 
 /// The newest mtime anywhere under `path`, never following a link.
 ///
-/// A WALK STOPPED BY `halt` DATES THE COPY NOW (CLOUD-2789): what it has not
-/// read may be newer, so a copy it could not finish reading is never older
-/// than it is.
-fn newest_write_within(path: &Path, halt: Halt<'_>) -> SystemTime {
+/// `None` FOR A WALK STOPPED BY `halt` (CLOUD-2789): what it has not read may be
+/// newer, so a copy it could not finish reading has no date and is no candidate,
+/// rather than one dated by a clock.
+fn newest_write_within(path: &Path, halt: Halt<'_>) -> Option<SystemTime> {
     let mut newest = std::fs::symlink_metadata(path)
         .and_then(|meta| meta.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if halted(halt) {
-            return SystemTime::now();
+            return None;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -1308,7 +1315,7 @@ fn newest_write_within(path: &Path, halt: Halt<'_>) -> SystemTime {
             }
         }
     }
-    newest
+    Some(newest)
 }
 
 /// The newest mtime of `path` and its immediate children: when a cache or a
@@ -1618,8 +1625,9 @@ pub struct Request<'a> {
     pub kept: &'a [Kept],
     /// Bytes to free before stopping.
     pub need_bytes: u64,
-    /// Stop at the first unit boundary past this instant.
-    pub deadline: Option<Instant>,
+    /// Stop at the first unit boundary past this bound, on the clock it was
+    /// taken on.
+    pub deadline: Option<Deadline>,
     /// Wait for another collector's lock rather than skipping the tree: until
     /// its holder releases it, or `stop` is raised.
     pub wait: bool,
@@ -1903,10 +1911,9 @@ fn candidates(
 fn pass_of(request: &Request<'_>) -> (Pass, String) {
     let halt = request.stop;
     // THE PASS ENDS ON ITS DEADLINE OR ITS STOP FLAG, whichever comes first
-    // (CLOUD-2789): the watcher's pass has no deadline, and past(None) alone
+    // (CLOUD-2789): the watcher's pass has no deadline, and a deadline alone
     // let it outlive the run it watched.
-    let past =
-        |deadline: Option<Instant>| halted(halt) || deadline.is_some_and(|at| Instant::now() >= at);
+    let past = || halted(halt) || request.deadline.as_ref().is_some_and(Deadline::passed);
     let mut held = Held::default();
     let (locks, waited) = lock_trees(request.trees, (request.wait, request.trace), halt);
     held.locks = waited;
@@ -1953,7 +1960,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         ..Skipped::default()
     };
     for attempt in &plan.first {
-        if freed >= request.need_bytes || past(request.deadline) {
+        if freed >= request.need_bytes || past() {
             break;
         }
         let unit = &live[attempt.unit];
@@ -2000,7 +2007,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         // (`take` refuses that below); this pass's own stays warm — the plan
         // leaves it out of `below_min`.
         for attempt in &plan.below_min {
-            if freed >= request.need_bytes || past(request.deadline) {
+            if freed >= request.need_bytes || past() {
                 break;
             }
             let unit = &live[attempt.unit];
@@ -2148,7 +2155,7 @@ fn reclaim_before_units(request: &Request<'_>) -> (usize, u64) {
     let (entries, bytes) = reclaim_caches(
         request.caches,
         request.need_bytes.saturating_sub(freed),
-        request.deadline,
+        request.deadline.as_ref(),
     );
     removed += entries;
     freed += bytes;
@@ -2163,7 +2170,11 @@ fn reclaim_before_units(request: &Request<'_>) -> (usize, u64) {
 /// the oldest file is the least recently used one. No lock is taken and no
 /// cache server is stopped: an entry removed under a running cache reads as a
 /// miss, which compiles, whereas a server killed mid-compile fails that compile.
-fn reclaim_caches(caches: &[PathBuf], need_bytes: u64, deadline: Option<Instant>) -> (usize, u64) {
+fn reclaim_caches(
+    caches: &[PathBuf],
+    need_bytes: u64,
+    deadline: Option<&Deadline>,
+) -> (usize, u64) {
     if need_bytes == 0 {
         return (0, 0);
     }
@@ -2192,7 +2203,7 @@ fn reclaim_caches(caches: &[PathBuf], need_bytes: u64, deadline: Option<Instant>
     let mut freed = 0_u64;
     let mut removed = 0_usize;
     for (_, path) in entries {
-        if freed >= need_bytes || deadline.is_some_and(|at| Instant::now() >= at) {
+        if freed >= need_bytes || deadline.is_some_and(Deadline::passed) {
             break;
         }
         let bytes = remove_counted(&path);
@@ -2241,7 +2252,7 @@ pub fn collect_if_pressed(
     prune: &crate::config_model::Prune,
     kept_files: impl FnOnce() -> Vec<Kept>,
     free_mb: &mut dyn FnMut() -> anyhow::Result<u64>,
-    deadline: Option<Instant>,
+    deadline: Option<Deadline>,
     wait: bool,
 ) -> Option<Collected> {
     let (min, _) = prune.free_band()?;
@@ -2335,7 +2346,7 @@ pub fn collect_toward_max(
     kept: &[Kept],
     free: u64,
     free_mb: &mut dyn FnMut() -> anyhow::Result<u64>,
-    (deadline, wait): (Option<Instant>, bool),
+    (deadline, wait): (Option<Deadline>, bool),
 ) -> Option<Collected> {
     collect_toward_max_in(
         settings,
@@ -2358,7 +2369,7 @@ pub(crate) fn collect_toward_max_in(
     prune: &crate::config_model::Prune,
     kept: &[Kept],
     (free, free_mb): (u64, &mut dyn FnMut() -> anyhow::Result<u64>),
-    (deadline, wait, stop): (Option<Instant>, bool, Halt<'_>),
+    (deadline, wait, stop): (Option<Deadline>, bool, Halt<'_>),
     temp: &Path,
 ) -> Option<Collected> {
     if within_mutant_copy(repo) {
@@ -2942,7 +2953,7 @@ mod tests {
 
     /// Date a file: read `read` and written `written` seconds ago.
     fn aged(path: &Path, read: u64, written: u64) {
-        let now = SystemTime::now();
+        let now = batten_ambient::clock::real::wall();
         crate::durable::open_handle(path)
             .expect("open the file to date")
             .set_times(
@@ -2958,8 +2969,8 @@ mod tests {
     /// process table to read it as unused (CLOUD-2789). The clock is the case's
     /// input here, as in [`aged`], never what it asserts.
     fn before_builds(age: u64) -> u64 {
-        let builds = super::live_since(&[]).unwrap_or_else(SystemTime::now);
-        let back = SystemTime::now()
+        let builds = super::live_since(&[]).unwrap_or_else(batten_ambient::clock::real::wall);
+        let back = batten_ambient::clock::real::wall()
             .duration_since(builds)
             .unwrap_or_default()
             .as_secs();
@@ -3098,7 +3109,7 @@ mod tests {
         let mut request = ask(&trees, &[], u64::MAX);
         request.below_min = true;
         request.live_since =
-            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+            Some(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(600));
         let fp = |name: &str, hash: &str| {
             tree.join("debug/.fingerprint")
                 .join(format!("{name}-{hash}"))
@@ -3155,7 +3166,7 @@ mod tests {
         let mut request = ask(&trees, &[], u64::MAX);
         request.below_min = true;
         request.live_since =
-            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+            Some(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(600));
         let pass = super::collect(&request);
         drop(lock);
         assert!(
@@ -3206,7 +3217,7 @@ mod tests {
         let mut request = ask(&trees, &[], u64::MAX);
         request.below_min = true;
         request.live_since =
-            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+            Some(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(600));
         let pass = super::collect(&request);
         drop(lock);
         assert!(writing.exists(), "the unit being written stood: {pass:?}");
@@ -3249,7 +3260,7 @@ mod tests {
         request.below_min = true;
         request.foreign = &foreign;
         request.live_since =
-            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+            Some(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(600));
         let pass = super::collect(&request);
         assert!(
             units[0].exists(),
@@ -3292,7 +3303,7 @@ mod tests {
             let mut request = ask(&trees, &[], u64::MAX);
             request.below_min = true;
             request.live_since =
-                Some(std::time::SystemTime::now() - std::time::Duration::from_secs(600));
+                Some(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(600));
             let pass = super::collect(&request);
             drop(lock);
             pass
@@ -3428,7 +3439,7 @@ mod tests {
         let store =
             super::archive_store_at(&batten_ambient::host::current().unwrap_or_default(), &repo)
                 .expect("the state directory");
-        let now = std::time::SystemTime::now();
+        let now = batten_ambient::clock::real::wall();
         for (name, age) in [("old", 300), ("mid", 200), ("new", 100)] {
             let dir = store.join(name);
             std::fs::create_dir_all(&dir).expect("make the archive");
@@ -3926,7 +3937,7 @@ mod tests {
     /// a deadline an hour off stops nothing, one already reached stops all.
     #[test]
     fn a_pass_stops_at_a_reached_deadline_only() {
-        fn removed(case: &str, ahead: Duration) -> usize {
+        fn removed(case: &str, moved: Duration) -> usize {
             let tree = scratch(case).join("target");
             unit(
                 &tree.join("debug"),
@@ -3938,11 +3949,15 @@ mod tests {
             );
             let trees = [tree];
             let mut request = ask(&trees, &[], u64::MAX);
-            request.deadline = Some(std::time::Instant::now() + ahead);
+            // A FAKE MOVED PAST ITS BOUND, so the pass reads the clock the bound
+            // was taken on and never the host's.
+            let clock = batten_ambient::clock::Clock::fake_at(SystemTime::UNIX_EPOCH);
+            request.deadline = Some(clock.deadline(Duration::from_secs(60)));
+            assert!(clock.advance(moved), "a fake moves");
             super::pass_of(&request).0.removed
         }
-        assert_eq!(removed("deadline-ahead", Duration::from_secs(3600)), 1);
-        assert_eq!(removed("deadline-reached", Duration::ZERO), 0);
+        assert_eq!(removed("deadline-ahead", Duration::from_secs(59)), 1);
+        assert_eq!(removed("deadline-reached", Duration::from_secs(60)), 0);
     }
 
     /// Fails by: a held unit a live build used not reported as the live build
@@ -3964,7 +3979,7 @@ mod tests {
             lock.try_lock().expect("hold the build lock");
             let trees = [tree];
             let mut request = ask(&trees, &[], u64::MAX);
-            request.live_since = Some(since(SystemTime::now()));
+            request.live_since = Some(since(batten_ambient::clock::real::wall()));
             let (pass, _) = super::pass_of(&request);
             drop(lock);
             assert_eq!(pass.removed, 0, "{case}: held");
@@ -3990,7 +4005,7 @@ mod tests {
             );
             let trees = [tree];
             let mut request = ask(&trees, &[], u64::MAX);
-            request.live_since = Some(since(SystemTime::now()));
+            request.live_since = Some(since(batten_ambient::clock::real::wall()));
             let (pass, _) = super::pass_of(&request);
             (pass.removed, pass.held.live)
         }
@@ -4114,7 +4129,7 @@ mod tests {
         let pressed = |free: u64| {
             // BOUNDED, SO NO MUTANT COPY IN THE SHARED TEMP DIRECTORY IS READ
             // ([`a_collection_frees_toward_max_in_mebibytes`], CLOUD-2789).
-            let bound = std::time::Instant::now() + Duration::from_secs(3600);
+            let bound = batten_ambient::clock::Clock::default().deadline(Duration::from_secs(3600));
             super::collect_if_pressed(
                 &Settings::default(),
                 &repo,

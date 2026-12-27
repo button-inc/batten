@@ -38,7 +38,11 @@ batten:
 - Branch on the named `ExitCode` variants in `crates/batten-base/src/exit.rs`,
   never integer literals. `2` is the policy verdict everywhere; `1`/`3` are the
   only codes a Batten failure produces, so no failure path blocks a call.
-- **Mutation of Rust is cargo-mutants, and only cargo-mutants.** No `#MUTANT`
+- **Mutation of Rust is cargo-mutants, and only cargo-mutants.** A Rust
+  change's cases are proven by `batten mutate cargo` over its diff
+  (`BATTEN_LAP_BASE=<base>`): it generates the mutants, and a survivor is a
+  missing case or a dead line. A defect planted by hand proves one guess and
+  stands in for nothing. No `#MUTANT`
   row mutates a Rust source; `mutation_markers.rs` refuses a hand-rolled Rust
   marker at build time. Rows are the non-Rust fallback (rego, YAML, TOML). Read
   <https://mutants.rs/> before changing how it runs.

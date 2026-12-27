@@ -2963,7 +2963,7 @@ mod tests {
         let name = format!(
             "batten-unit-{}-{}",
             std::process::id(),
-            crate::clock::now_unix()
+            batten_ambient::clock::Clock::host().unix_seconds()
         );
         let store = sourced_store_in(
             &crate::config::ParseCache::off(),

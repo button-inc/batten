@@ -124,8 +124,9 @@ struct Sampler<'a> {
     /// What the watched run states ([`DiskWatch::settings`]), handed to every
     /// pass this watcher starts.
     settings: crate::collect::Settings,
-    started: std::time::Instant,
-    last_wake: std::cell::Cell<Option<std::time::Instant>>,
+    /// When the watch opened, on the watched run's clock.
+    started: batten_ambient::clock::Mark,
+    last_wake: std::cell::Cell<Option<batten_ambient::clock::Mark>>,
 }
 
 impl Sampler<'_> {
@@ -202,12 +203,11 @@ impl Sampler<'_> {
     /// One wake: read, record the window's low-water mark, and collect below
     /// the floor.
     fn sample(&self) {
-        let now = std::time::Instant::now();
         if self.settings.trace {
             // THE ACHIEVED PERIOD, per wake: the measurement CLOUD-2782's
             // runtime choice is checked against, recorded and never asserted.
-            if let Some(last) = self.last_wake.replace(Some(now)) {
-                let us = u64::try_from(now.duration_since(last).as_micros()).unwrap_or(u64::MAX);
+            if let Some(last) = self.last_wake.replace(Some(self.settings.clock.mark())) {
+                let us = u64::try_from(last.elapsed().as_micros()).unwrap_or(u64::MAX);
                 trace(&crate::collect::trace_line("disk-wake", &[us]));
             }
         }
@@ -347,8 +347,8 @@ fn watch_on<'scope>(
             pending: std::cell::RefCell::new(None),
             // THE RUN'S OWN STOP: a pass ends the moment the watched run does.
             halt: Arc::clone(stop),
+            started: settings.clock.mark(),
             settings,
-            started: std::time::Instant::now(),
             last_wake: std::cell::Cell::new(None),
         };
         run(&sampler, stop, driver);
@@ -697,7 +697,7 @@ mod tests {
                 Err(why) => panic!("a stop: {why}"),
             }),
             settings: crate::collect::Settings::default(),
-            started: std::time::Instant::now(),
+            started: batten_ambient::clock::Clock::default().mark(),
             last_wake: std::cell::Cell::new(None),
         }
     }
@@ -963,7 +963,7 @@ mod tests {
         let tree = repo.join("target");
         let stale = tree.join("tmp").join("old-fixture");
         std::fs::create_dir_all(&stale).expect("create the stale fixture");
-        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let then = batten_ambient::clock::real::wall() - std::time::Duration::from_secs(7200);
         crate::durable::open_handle(&stale)
             .expect("open the fixture")
             .set_times(
@@ -1033,7 +1033,7 @@ mod tests {
         let repo = crate::scratch::scratch(name);
         let stale = repo.join("target").join("tmp").join("old-fixture");
         std::fs::create_dir_all(&stale).expect("create the stale fixture");
-        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let then = batten_ambient::clock::real::wall() - std::time::Duration::from_secs(7200);
         crate::durable::open_handle(&stale)
             .expect("open the fixture")
             .set_times(
@@ -1226,7 +1226,7 @@ mod tests {
                 if let Ok(mut stamps) = taken.lock()
                     && stamps.len() < SAMPLES
                 {
-                    stamps.push(std::time::Instant::now());
+                    stamps.push(batten_ambient::clock::real::instant());
                     if stamps.len() == SAMPLES {
                         let _ = full.send(());
                     }

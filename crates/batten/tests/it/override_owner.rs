@@ -99,7 +99,7 @@ fn spend(dir: &Path, admission: &str, subject: &str) -> (Option<i32>, String) {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }

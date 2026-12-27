@@ -1479,7 +1479,8 @@ mod tests {
         if let Err(why) = std::fs::write(&file, b"rmeta") {
             panic!("fixture: could not write {}: {why}", file.display());
         }
-        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_seconds);
+        let when =
+            batten_ambient::clock::real::wall() - std::time::Duration::from_secs(age_seconds);
         let stamped = std::fs::File::options()
             .write(true)
             .open(&file)

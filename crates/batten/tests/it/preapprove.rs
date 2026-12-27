@@ -681,7 +681,7 @@ fn a_grant_says_its_definition_once_per_window() {
     let session = format!(
         "grant-once-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
+        batten_ambient::clock::real::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos())
     );
@@ -1551,7 +1551,7 @@ fn a_plan_mode_session_attaches_its_state_repository() {
     let record = |body: String| {
         std::fs::write(git_dir.join("batten-state-repo"), body).expect("the record");
     };
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs();

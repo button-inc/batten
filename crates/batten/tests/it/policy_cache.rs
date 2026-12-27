@@ -418,7 +418,7 @@ fn an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recomp
     let unique = format!(
         "{ANSWERS_EVERY_RULE}\n# {} {:?}\n",
         std::process::id(),
-        std::time::SystemTime::now()
+        batten_ambient::clock::real::wall()
     );
     let root = root_with("rvm-reuse", &unique);
     let first = load(&stores, &root, policy::ModuleChecks::Run);

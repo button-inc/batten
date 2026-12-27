@@ -2862,6 +2862,7 @@ pub(crate) fn hold_decide(
     };
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),

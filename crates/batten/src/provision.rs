@@ -3939,8 +3939,8 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let receipt = credential_receipt_path(&value).expect("tests run inside a checkout");
         fs::create_dir_all(receipt.parent().unwrap()).unwrap();
         fs::write(&receipt, "live\n").unwrap();
-        let aged =
-            std::time::SystemTime::now() - std::time::Duration::from_secs(CREDENTIAL_MAX_AGE);
+        let aged = batten_ambient::clock::real::wall()
+            - std::time::Duration::from_secs(CREDENTIAL_MAX_AGE);
         fs::File::options()
             .write(true)
             .open(&receipt)

@@ -637,7 +637,8 @@ pub fn record(
     configs: &[PathBuf],
     programs: &BTreeSet<String>,
 ) -> bool {
-    // THE HOST'S CLOCK: no run value reaches the record's writers yet (AU30).
+    // THE HOST'S CLOCK, never the run's: it judges whether file times the
+    // kernel stamped have settled, and the kernel stamps by the host's.
     let clock = batten_ambient::clock::Clock::host();
     let (Some((key, stamps)), Some(path)) = (stamped_key(configs, &clock), record_path(env, root))
     else {
@@ -1047,7 +1048,7 @@ mod tests {
             .write(true)
             .open(&configs[0])
             .expect("manifest")
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+            .set_modified(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(10))
             .expect("backdated mtime");
         let stamps = stamped(&configs, later);
         if cfg!(unix) {

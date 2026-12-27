@@ -1,0 +1,23 @@
+requires = "^1.23"
+summary = "A collection's bound is a `Deadline` taken on the run's clock, never a host `Instant` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/collect.rs",
+]
+steps = [
+  { primitive = "rewrite-paths", from = "Instant", to = "Deadline" },
+]
+
+[[fixtures]]
+before = """
+fn collect(deadline: Option<Instant>) {
+    let note = "Option<Instant>";
+    let other: super::Instant = made();
+}
+"""
+after = """
+fn collect(deadline: Option<Deadline>) {
+    let note = "Option<Instant>";
+    let other: super::Instant = made();
+}
+"""

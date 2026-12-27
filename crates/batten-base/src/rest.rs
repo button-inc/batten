@@ -800,7 +800,7 @@ pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
                 body: None,
             },
             None,
-            crate::clock::now_unix(),
+            fixture.clock().unix_seconds(),
         )?;
         return Some((answer.status, answer.body.into_bytes()));
     }
@@ -951,6 +951,21 @@ impl Fixture {
         self
     }
 
+    /// The clock this run states (CLOUD-2904 AU30): what an exchange, a lease
+    /// beat and a receipt drain, each holding this value and no parse cache,
+    /// date themselves on.
+    #[must_use]
+    pub fn clock(&self) -> batten_ambient::clock::Clock {
+        self.answering.clock()
+    }
+
+    /// This run with its clock stated.
+    #[must_use]
+    pub fn with_clock(mut self, clock: batten_ambient::clock::Clock) -> Self {
+        self.answering = self.answering.with_clock(clock);
+        self
+    }
+
     /// Whether this run's effective `nothing_graded` covers `status`
     /// (CLOUD-2080): the declared list, else [`NOTHING_GRADED_DEFAULT`].
     #[must_use]
@@ -987,7 +1002,7 @@ pub fn fixture_get(dir: &std::path::Path, path: &str) -> Option<Answer> {
             body: None,
         },
         None,
-        crate::clock::now_unix(),
+        batten_ambient::clock::Clock::host().unix_seconds(),
     )
 }
 
@@ -1187,7 +1202,7 @@ fn exchange(
     body: Option<&[u8]>,
     chosen: Method,
 ) -> Option<Answer> {
-    let now = crate::clock::now_unix();
+    let now = fixture.clock().unix_seconds();
     let url = format!("{API}/{path}");
     if let Some(dir) = fixture.dir() {
         return from_fixture(
@@ -1256,7 +1271,7 @@ fn answer_of(response: &fetch::Response, now: u64) -> Answer {
 /// (CLOUD-2692). A fan-out of reads is this, never a thread per read.
 #[must_use]
 pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
-    let now = crate::clock::now_unix();
+    let now = fixture.clock().unix_seconds();
     if fixture.dir().is_some() {
         return paths.iter().map(|path| get(fixture, path, None)).collect();
     }
@@ -1349,7 +1364,7 @@ fn backoff_of(header: impl Fn(&str) -> Option<String>, now: u64) -> Option<u64> 
         return None;
     }
     // **A CLOCK THAT DID NOT READ IS NOT AN INSTANT** (review of #848).
-    // `now_unix` answers `0` when `SystemTime::now` fails, and `0` passes the
+    // `unix_seconds` answers `0` when the wall clock fails, and `0` passes the
     // `reset > now` filter — so the subtraction yielded the raw absolute epoch,
     // about 1.79e9 seconds, and `pr_watch::wait_for` deliberately does not clamp
     // a backoff. One failed clock read therefore put a loop this crate documents

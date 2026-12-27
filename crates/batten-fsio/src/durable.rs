@@ -432,23 +432,26 @@ fn resolve(path: &Path) -> PathBuf {
 /// alone did not: macOS `SystemTime` ticks in microseconds, so two threads of one
 /// process drew the same name, and one writer's `create_new` or cleanup hit the
 /// other's temp — `exactly_one_of_many_concurrent_creators_wins` red on macOS CI.
+/// The draw beside it is std's own per-process random seed, never a clock: it
+/// keeps a recycled pid from drawing a name a killed process left behind.
 fn temp_beside(target: &Path) -> PathBuf {
     // PROCESS-WIDE: unique temp names within the process, beside its pid
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
+    let draw = {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        std::hash::RandomState::new().build_hasher().finish()
+    };
     let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    temp_name(target, std::process::id(), nanos, sequence)
+    temp_name(target, std::process::id(), draw, sequence)
 }
 
-/// The temp name for one draw: process, instant and sequence, so a name repeats
+/// The temp name for one draw: process, random draw and sequence, so a name repeats
 /// only if all three do.
-fn temp_name(target: &Path, pid: u32, nanos: u128, sequence: u64) -> PathBuf {
+fn temp_name(target: &Path, pid: u32, draw: u64, sequence: u64) -> PathBuf {
     let name = target
         .file_name()
         .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
-    target.with_file_name(format!(".{name}.{pid}.{nanos}.{sequence}.tmp"))
+    target.with_file_name(format!(".{name}.{pid}.{draw}.{sequence}.tmp"))
 }
 
 /// Whether a file name is one of [`temp_name`]'s: a write in flight, or one a

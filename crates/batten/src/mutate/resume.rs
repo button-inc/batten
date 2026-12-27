@@ -3646,7 +3646,9 @@ fn case_with(
         return Ok(0);
     }
     tally(SPAWNED);
-    let started = std::time::Instant::now();
+    // THE HOST'S CLOCK: this process is a runner's wrapper holding no run, and
+    // what it times is a live child.
+    let started = batten_ambient::clock::Clock::host().mark();
     let (code, said) = run(program, rest)?;
     let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     // ONLY A CASE'S OWN EXIT IS A VERDICT: one killed by a signal (its run

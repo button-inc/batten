@@ -755,7 +755,9 @@ pub fn held_line(head: &str, entry_ms: u128, phases: &[(Step, u128)]) -> String 
 #[derive(Debug)]
 pub struct Hold {
     on: bool,
-    started: std::time::Instant,
+    /// The run's clock, which every phase is timed on.
+    clock: batten_ambient::clock::Clock,
+    started: batten_ambient::clock::Mark,
     entry_ms: Option<u128>,
     phases: Vec<(Step, u128)>,
 }
@@ -763,10 +765,11 @@ pub struct Hold {
 impl Hold {
     /// A landing that began now, held or not.
     #[must_use]
-    pub fn new(on: bool) -> Self {
+    pub fn new(clock: &batten_ambient::clock::Clock, on: bool) -> Self {
         Self {
             on,
-            started: std::time::Instant::now(),
+            started: clock.mark(),
+            clock: clock.clone(),
             entry_ms: None,
             phases: Vec::new(),
         }
@@ -775,15 +778,14 @@ impl Hold {
     /// A lap opens: the entry is the time to the first one, and each lap's
     /// phases start afresh.
     pub fn lap(&mut self) {
-        let started = self.started;
-        self.entry_ms
-            .get_or_insert_with(|| started.elapsed().as_millis());
+        let entry = self.started.elapsed();
+        self.entry_ms.get_or_insert(entry.as_millis());
         self.phases.clear();
     }
 
     /// Run one step, keeping its wall time.
     pub fn time<T>(&mut self, step: Step, run: impl FnOnce() -> T) -> T {
-        let began = std::time::Instant::now();
+        let began = self.clock.mark();
         let answer = run();
         self.phases.push((step, began.elapsed().as_millis()));
         answer
@@ -1306,8 +1308,7 @@ pub fn wait_reading(
         config.repo, config.sha
     );
     let suites = |etag: Option<&str>| crate::rest::get(fixture, &suites_path, etag);
-    // THE HOST'S CLOCK: no run value reaches the wait yet (AU30).
-    let clock = batten_ambient::clock::Clock::host();
+    let clock = fixture.clock();
     raced(
         (config, roster, trunk),
         fresh_ready,
@@ -7736,11 +7737,13 @@ mod tests {
         use crate::exit::ExitCode;
         use crate::pipeline::Step;
         assert_eq!(
-            Hold::new(true).after(Step::Verify, ExitCode::Violation),
+            Hold::new(&batten_ambient::clock::Clock::default(), true)
+                .after(Step::Verify, ExitCode::Violation),
             Some(ExitCode::Violation)
         );
         assert_eq!(
-            Hold::new(false).after(Step::Verify, ExitCode::Success),
+            Hold::new(&batten_ambient::clock::Clock::default(), false)
+                .after(Step::Verify, ExitCode::Success),
             None
         );
     }
@@ -8375,6 +8378,7 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         crate::recorder::record_wait_entry(
+            &batten_ambient::clock::Clock::default(),
             &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &files,
@@ -10046,16 +10050,22 @@ mod hold_tests {
     use super::Hold;
     use crate::pipeline::Step;
     #[cfg(test)]
-    /// Fails by: a lap that keeps the last lap's phases, or records no entry.
+    /// Fails by: a lap that keeps the last lap's phases, records no entry, or
+    /// times either on the host's clock (0 ms, never the 7 s the run's moved).
     #[test]
     fn a_lap_opens_with_its_entry_and_no_phases() {
-        let mut hold = Hold::new(true);
-        hold.time(Step::Verify, || ());
-        assert_eq!(hold.phases.len(), 1);
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        let seven = std::time::Duration::from_secs(7);
+        let mut hold = Hold::new(&clock, true);
+        hold.time(Step::Verify, || {
+            assert!(clock.advance(seven), "a fake moves");
+        });
+        assert_eq!(hold.phases, [(Step::Verify, 7_000)]);
         hold.lap();
         assert!(hold.phases.is_empty(), "each lap's phases start afresh");
-        assert!(
-            hold.entry_ms.is_some(),
+        assert_eq!(
+            hold.entry_ms,
+            Some(7_000),
             "the entry is the time to the first lap"
         );
     }
@@ -10064,7 +10074,7 @@ mod hold_tests {
     /// and each step's cost are not what the record carries.
     #[test]
     fn a_held_line_names_the_head_the_entry_and_each_step() {
-        let mut hold = Hold::new(true);
+        let mut hold = Hold::new(&batten_ambient::clock::Clock::default(), true);
         hold.entry_ms = Some(5);
         hold.phases = vec![(Step::Verify, 7)];
         assert_eq!(
@@ -10077,7 +10087,7 @@ mod hold_tests {
     /// entry and phases.
     #[test]
     fn a_holds_line_is_the_held_line_of_its_entry_and_phases() {
-        let mut hold = Hold::new(true);
+        let mut hold = Hold::new(&batten_ambient::clock::Clock::default(), true);
         hold.entry_ms = Some(7);
         hold.phases = vec![(Step::Verify, 3)];
         assert_eq!(
@@ -10093,15 +10103,18 @@ mod hold_tests {
     fn a_held_lap_ends_on_its_final_verify_and_an_unheld_one_does_not() {
         use crate::exit::ExitCode;
         assert_eq!(
-            Hold::new(true).after(Step::Verify, ExitCode::Success),
+            Hold::new(&batten_ambient::clock::Clock::default(), true)
+                .after(Step::Verify, ExitCode::Success),
             Some(ExitCode::Success)
         );
         assert_eq!(
-            Hold::new(true).after(Step::Verify, ExitCode::Violation),
+            Hold::new(&batten_ambient::clock::Clock::default(), true)
+                .after(Step::Verify, ExitCode::Violation),
             Some(ExitCode::Violation)
         );
         assert_eq!(
-            Hold::new(false).after(Step::Verify, ExitCode::Success),
+            Hold::new(&batten_ambient::clock::Clock::default(), false)
+                .after(Step::Verify, ExitCode::Success),
             None
         );
     }

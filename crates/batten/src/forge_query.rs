@@ -463,7 +463,7 @@ fn walk(
     let cutoff = match &query.since {
         None => None,
         // A CLOCK THAT DID NOT READ IS NOT AN INSTANT, `rest::backoff_of`'s rule:
-        // `now_unix` answers 0 on failure, and a window measured back from the
+        // `unix_seconds` answers 0 on failure, and a window measured back from the
         // epoch would keep nothing and record that as the reading.
         Some(_) if now == 0 => {
             return Ok(Err(String::from(
@@ -726,7 +726,7 @@ pub fn run(
             query,
             &inputs,
             slug.as_deref(),
-            crate::clock::now_unix(),
+            cache.clock().unix_seconds(),
             &git_dir,
             &transport,
         )?,
@@ -752,7 +752,7 @@ pub fn run(
                         &inputs,
                         &members,
                         slug.as_deref(),
-                        crate::clock::now_unix(),
+                        cache.clock().unix_seconds(),
                         &git_dir,
                         &transport,
                     )?,

@@ -576,7 +576,7 @@ pub fn run(
     // A NEW RUN'S OUTCOME REPLACES THE LAST ONE'S, surfaced or not.
     let _ = files.remove_file(&here.join(OUTCOME));
     let _ = files.remove_file(&here.join(SURFACED));
-    task::register(git_dir, TASK, &pid, "start", crate::clock::now_unix());
+    task::register(git_dir, TASK, &pid, "start", clock.unix_seconds());
     // THE SESSION THIS TASK RUNS FOR: the one `SessionStart` last prepared.
     let session = files.source_text(&here.join(SESSION)).unwrap_or_default();
     let _ = files.remove_file(&here.join(DONE));
@@ -593,7 +593,7 @@ pub fn run(
         &pid,
         task::Signal::Phase,
         PARENT_PHASE,
-        crate::clock::now_unix(),
+        clock.unix_seconds(),
     );
     read_parent(host_env, files, git_dir, steps);
 
@@ -608,7 +608,7 @@ pub fn run(
         &pid,
         task::Signal::Phase,
         "install",
-        crate::clock::now_unix(),
+        clock.unix_seconds(),
     );
     install(host_env, files, git_dir, &installs, &session, steps);
 
@@ -617,7 +617,7 @@ pub fn run(
         &pid,
         task::Signal::Phase,
         "handlers",
-        crate::clock::now_unix(),
+        clock.unix_seconds(),
     );
     let (said, handlers_passed) = steps.handlers(&payload_path(host_env, git_dir));
     findings.extend(said);
@@ -630,7 +630,7 @@ pub fn run(
         &pid,
         task::Signal::Phase,
         "repair",
-        crate::clock::now_unix(),
+        clock.unix_seconds(),
     );
     steps.repair(&rest);
 
@@ -639,7 +639,7 @@ pub fn run(
         &pid,
         task::Signal::Phase,
         "health",
-        crate::clock::now_unix(),
+        clock.unix_seconds(),
     );
     let rows_passed = steps.health(rows, &mut findings);
 
@@ -660,7 +660,7 @@ pub fn run(
         &pid,
         task::Signal::Phase,
         last,
-        crate::clock::now_unix(),
+        clock.unix_seconds(),
     );
     task::singleton_release(git_dir, TASK);
     passed

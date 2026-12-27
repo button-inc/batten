@@ -4645,7 +4645,7 @@ fn plant_receipt(dir: &Path, plant: &Plant) {
         }
         Plant::File { name, body } => {
             let base = git_in(dir, &["rev-parse", "origin/main"]).trim().to_owned();
-            let now = std::time::SystemTime::now()
+            let now = batten_ambient::clock::real::wall()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("the clock is past the epoch")
                 .as_secs()

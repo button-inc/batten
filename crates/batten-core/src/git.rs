@@ -1619,8 +1619,8 @@ pub fn tree_files(env: &batten_ambient::host::HostEnv, root: &Path) -> anyhow::R
 }
 
 /// [`tree_files`], its walk memo judged settled against `clock` (AU30): the
-/// host's in production, where no run value reaches `batten-core` yet; a fake a
-/// case moves past the racy window.
+/// host's in production, never the run's, because what it judges is file times
+/// the kernel stamped by it; a fake a case moves past the racy window.
 ///
 /// # Errors
 ///
@@ -9616,7 +9616,7 @@ mod tests {
                     file.set_times(
                         fs::FileTimes::new()
                             .set_accessed(stale)
-                            .set_modified(std::time::SystemTime::now()),
+                            .set_modified(batten_ambient::clock::real::wall()),
                     )
                 })
                 .expect("stamp");
@@ -9820,7 +9820,7 @@ mod tests {
         }
         // A WALL CLOCK PAST THE FIXTURE'S OWN CHANGE TICK: every directory the
         // fixture made is settled, so the memo is kept and believed.
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        let later = batten_ambient::clock::real::wall() + std::time::Duration::from_secs(10);
         let clock = batten_ambient::clock::Clock::fake_at(later);
         let walk = || {
             tree_files_on(&batten_ambient::host::HostEnv::default(), &root, &clock).expect("walk")
@@ -11361,7 +11361,7 @@ mod tests {
             .write(true)
             .open(dir.join("a.txt"))
             .unwrap()
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+            .set_modified(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(10))
             .unwrap();
         let read = |dir: &Path| {
             let before = HASHED.load(std::sync::atomic::Ordering::Relaxed);

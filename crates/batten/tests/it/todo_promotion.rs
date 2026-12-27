@@ -271,7 +271,7 @@ fn a_receipt_that_records_no_verdict_allows() {
     let repo = repo("todo-promotion-five-field-receipt");
     let store = repo.join(".git/batten-receipts");
     std::fs::create_dir_all(&store).expect("the receipt store is creatable");
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is past the epoch")
         .as_secs();

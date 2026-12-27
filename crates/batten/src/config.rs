@@ -5709,7 +5709,7 @@ mod tests {
                 batten_facts::unit_store::InMemory::default(),
             ))
             .with_clock(batten_ambient::clock::Clock::fake_at(
-                std::time::SystemTime::now(),
+                batten_ambient::clock::real::wall(),
             ))
     }
 
@@ -5741,7 +5741,7 @@ mod tests {
         let path = Path::new(HELD_ROOT).join(name).join(CONFIG_FILE);
         write_on(cache, &path, "version = 1\n");
         let named = canonical_source(cache, &path.to_string_lossy());
-        let later = std::time::SystemTime::now() + std::time::Duration::from_hours(1);
+        let later = batten_ambient::clock::real::wall() + std::time::Duration::from_hours(1);
         (path, named, later)
     }
 

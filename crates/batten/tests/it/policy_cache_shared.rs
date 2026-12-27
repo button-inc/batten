@@ -79,7 +79,11 @@ fn a_second_process_deciding_the_module_compiles_nothing() {
     common::scratch_state_root();
     let root = common::scratch("shared-cache");
     common::init_repo(&root);
-    let tag = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
+    let tag = format!(
+        "{}-{:?}",
+        std::process::id(),
+        batten_ambient::clock::real::wall()
+    );
     common::write(&root, "shared.rego", &module(&tag));
     let first = engines_in_a_fresh_process(&root);
     assert!(

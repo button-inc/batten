@@ -684,6 +684,9 @@ pub struct Answering {
     /// bypass list), the trust roots and the bounds (CLOUD-2904 AU30); `None`
     /// reads the process's until every caller states its run's.
     env: Option<batten_ambient::host::HostEnv>,
+    /// The run's clock, which every exchange's age, backoff and drained stamp
+    /// is read on (CLOUD-2904 AU30); `None` is the host's.
+    clock: Option<batten_ambient::clock::Clock>,
 }
 
 impl Answering {
@@ -695,7 +698,21 @@ impl Answering {
             #[cfg(any(test, debug_assertions))]
             remote: None,
             env: None,
+            clock: None,
         }
+    }
+
+    /// This route on the run's clock `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: batten_ambient::clock::Clock) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// The clock this route's run states, else the host's.
+    #[must_use]
+    pub fn clock(&self) -> batten_ambient::clock::Clock {
+        self.clock.clone().unwrap_or_default()
     }
 
     /// This route under the run's environment `env`.
@@ -731,6 +748,7 @@ impl Answering {
         Self {
             remote: Some(std::sync::Arc::from(remote)),
             env: None,
+            clock: None,
         }
     }
 
@@ -743,7 +761,8 @@ impl Answering {
 
 impl PartialEq for Answering {
     /// The same stand-in, by identity: two runs handed one closure are
-    /// answered alike, and a closure has no other equality.
+    /// answered alike, and a closure has no other equality. The clock is not
+    /// compared: it dates an answer and never chooses who gives it.
     fn eq(&self, other: &Self) -> bool {
         #[cfg(any(test, debug_assertions))]
         let remote = match (&self.remote, &other.remote) {

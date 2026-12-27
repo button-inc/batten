@@ -16552,7 +16552,10 @@ const fn engine_id() -> &'static str {
 fn run_id() -> &'static str {
     // PROCESS-WIDE: this process's own identity: its pid and the second it first took a key
     static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    RUN.get_or_init(|| format!("{}@{}", std::process::id(), batten_base::clock::now_unix()))
+    RUN.get_or_init(|| {
+        let first = batten_ambient::clock::Clock::host().unix_seconds();
+        format!("{}@{first}", std::process::id())
+    })
 }
 
 /// The file a case's record holds from its first moment: the reach

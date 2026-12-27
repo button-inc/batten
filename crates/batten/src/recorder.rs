@@ -1017,6 +1017,7 @@ fn append(files: &dyn crate::fsio::files::Files, path: &Path, line: &str) -> Opt
 /// the rest. A detached `HEAD` writes nothing, and so does a record that
 /// cannot be written: the line marks the wait, it never stops it.
 pub fn record_wait_entry(
+    clock: &batten_ambient::clock::Clock,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
@@ -1028,7 +1029,8 @@ pub fn record_wait_entry(
         // took 109–291 s, and the record named its waits (`decide-lock`, `push
         // receipts`, `read receipts`) with no time, so none could be priced.
         // The `at` line goes first, so the wait stays the record's last line.
-        let at = std::time::SystemTime::now()
+        let at = clock
+            .wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
         let _ = append_lap(

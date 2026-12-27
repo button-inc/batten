@@ -787,7 +787,7 @@ fn settle(
 
 /// The default window's start, a day before `now`, stamped and in seconds.
 ///
-/// A CLOCK THAT DID NOT READ IS NOT AN INSTANT: `now_unix` answers 0 on
+/// A CLOCK THAT DID NOT READ IS NOT AN INSTANT: `unix_seconds` answers 0 on
 /// failure, and a window measured back from the epoch is not the day, so `0`
 /// answers `None`. `now` is the caller's reading, so both arms test without a
 /// clock that fails (CLOUD-2509).
@@ -857,7 +857,7 @@ pub fn run_divergence(
         };
         (text.trim().to_owned(), at)
     } else {
-        let Some(window) = day_before(crate::clock::now_unix()) else {
+        let Some(window) = day_before(cache.clock().unix_seconds()) else {
             crate::record::clear_named(&cache.env(), stores, files, DIVERGENCE, DIVERGENCE_FAMILY)?;
             writeln!(
                 err,

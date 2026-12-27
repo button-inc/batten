@@ -421,8 +421,8 @@ fn conditions_of(path: &syn::Path) -> Option<usize> {
     }
 }
 
-/// Whether `expr` reads the clock: `Instant::now` or `SystemTime::now`, any
-/// `.elapsed()`, or a local in `clocked`. A `Duration` alone is a constant, not
+/// Whether `expr` reads the clock: `Instant::now` or `SystemTime::now`, the
+/// cases' `clock::real` spellings of them, any `.elapsed()`, or a local in `clocked`. A `Duration` alone is a constant, not
 /// a reading.
 #[doc(hidden)]
 #[must_use]
@@ -454,7 +454,10 @@ impl<'ast> Visit<'ast> for Reads<'_> {
             .map(|segment| segment.ident.to_string())
             .collect();
         self.found |= match segments.as_slice() {
-            [.., clock, now] => now == "now" && (clock == "Instant" || clock == "SystemTime"),
+            [.., clock, now] => {
+                (now == "now" && (clock == "Instant" || clock == "SystemTime"))
+                    || (clock == "real" && (now == "instant" || now == "wall"))
+            }
             [local] => self.clocked.contains(local),
             [] => false,
         };
@@ -888,6 +891,8 @@ mod tests {
         for condition in [
             "samples.iter().all(|s| s.elapsed() < LIMIT)",
             "(|| Instant::now() < deadline)()",
+            "batten_ambient::clock::real::instant() < deadline",
+            "real::wall() < deadline",
         ] {
             let expr: syn::Expr = syn::parse_str(condition).expect("parse");
             assert!(reads_clock(&expr, &none), "{condition}");

@@ -2452,7 +2452,7 @@ fn run(
     // whole purpose is that arity does not grow per narrowing.
     opts: RunOptions<'_>,
 ) -> anyhow::Result<Scan> {
-    let env = cache.env();
+    let (env, clock) = (cache.env(), cache.clock());
     // WHY THE SURFACE IS HERE AT ALL (CLOUD-1480). `run_static` refuses a
     // spawning KIND before any work, and that read as the whole of §5's
     // read-only promise — but a `Cost::Effect` FACT is not a kind, so
@@ -2472,7 +2472,7 @@ fn run(
     // not acquired at all, and `null_live_keys` nulls what remains.
     let tree_half = half == Some(Half::Tree);
     let recorders = vocabulary.recorders;
-    let (stores, fs) = (cache.stores(), cache.files());
+    let (stores, fs, timed) = (cache.stores(), cache.files(), (&*env, &clock));
     let files = crate::git::tree_files_in(&cache.env(), fs, root)?;
     // The narrowed selection, computed once beside the walk. Every acquisition
     // below still reads the FULL set: a document a rule declares, a derived fact
@@ -2491,7 +2491,7 @@ fn run(
     // than inline only because it put `run` over `too_many_lines`; the reasoning
     // it carries is the callee's own.
     let documents =
-        acquire_declared_measured(&env, census, (stores, fs), rules, root, &files, &scoped)?;
+        acquire_declared_measured(timed, census, (stores, fs), rules, root, &files, &scoped)?;
 
     // WHAT EARLIER RUNS PRODUCED, acquired once for the whole run beside the
     // three above and for the same reason (CLOUD-851). Bounded by DECLARATION —
@@ -2882,7 +2882,7 @@ fn evaluate_due(
     workers: usize,
 ) -> Vec<Evaluated> {
     let one = |rule: &Rule| {
-        let started = std::time::Instant::now();
+        let started = inputs.cache.clock().mark();
         let reads = Reads::counting(inputs.cache.rule_census());
         let mut findings = Vec::new();
         let mut classes = BTreeMap::new();
@@ -4264,7 +4264,10 @@ fn select_declared(
 /// measured it — silently, since a missing census row and a step that cost nothing
 /// read identically.
 fn acquire_declared_measured(
-    env: &batten_ambient::host::HostEnv,
+    (env, clock): (
+        &batten_ambient::host::HostEnv,
+        &batten_ambient::clock::Clock,
+    ),
     census: &RuleCensus,
     (stores, fs): (
         &dyn batten_facts::unit_store::Stores,
@@ -4276,7 +4279,7 @@ fn acquire_declared_measured(
     line_files: &[String],
 ) -> anyhow::Result<BTreeMap<(String, Wanted), Acquired>> {
     census.costs_lock().clear();
-    let started = std::time::Instant::now();
+    let started = clock.mark();
     // The step's own reads, counted apart from any rule's: what it read is
     // what its row reports, never a delta of a total other reads also move.
     let step = Reads::counting(census);
@@ -16916,8 +16919,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             ..blank("p", RuleKind::Policy)
         };
         let census = super::RuleCensus::default();
+        let (env, clock) = (
+            batten_ambient::host::HostEnv::default().sealed(),
+            batten_ambient::clock::Clock::default(),
+        );
         let tree = acquire_declared_measured(
-            &batten_ambient::host::HostEnv::default().sealed(),
+            (&env, &clock),
             &census,
             (&batten_facts::unit_store::OnDisk, &memory),
             &[row(RuleScope::Tree)],
@@ -16935,7 +16942,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "the acquisition is its own cost row"
         );
         let mediated = acquire_declared_measured(
-            &batten_ambient::host::HostEnv::default().sealed(),
+            (&env, &clock),
             &census,
             (&batten_facts::unit_store::OnDisk, &memory),
             &[row(RuleScope::MediatedCall)],

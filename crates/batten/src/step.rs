@@ -465,7 +465,7 @@ fn push_to_supervisor(
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
-    crate::task::push(&git_dir, &pid, signal, value, crate::clock::now_unix());
+    crate::task::push(&git_dir, &pid, signal, value, cache.clock().unix_seconds());
 }
 
 /// The row the keyed tree's own committed `batten.toml` declares for `step`.
@@ -3142,7 +3142,7 @@ fn record_as(
     // THE RUN'S WALL TIME RIDES THE RECEIPT (CLOUD-2776), between the stamp and
     // the key, so a hit can say what the run it stands for cost. The key stays
     // the last field, which is all `stored_key` reads.
-    let stamp = crate::clock::rfc3339_utc(crate::clock::now_unix());
+    let stamp = crate::clock::rfc3339_utc(cache.clock().unix_seconds());
     let mut receipt = elapsed.map_or_else(
         || format!("{stamp} {expected}\n"),
         |elapsed| format!("{stamp} {}ms {expected}\n", elapsed.as_millis()),
@@ -6062,6 +6062,7 @@ fn step_lock_ending(
         }
         if live.is_some() {
             crate::recorder::record_wait_entry(
+                &cache.clock(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -7202,6 +7203,7 @@ fn say_waiting(cache: &crate::config::ParseCache, root: &Path, id: &str) {
         let _ = out.flush();
     }
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),

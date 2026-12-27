@@ -289,7 +289,7 @@ impl OwnScratch {
             let _ = fs::remove_dir_all(own);
             return;
         };
-        let stamp = std::time::SystemTime::now()
+        let stamp = batten_ambient::clock::real::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
         let trash = own.with_file_name(format!("{TRASH_PREFIX}{name}-{stamp}"));
@@ -2953,7 +2953,7 @@ pub(crate) fn owner_admits(dir: &Path, rule: &str, verdict: &str, subject: &str)
         .split(|c: char| c.is_whitespace() || c == ',')
         .next()
         .unwrap_or(subject);
-    let at = std::time::SystemTime::now()
+    let at = batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let entry = batten_facts::json::json!({
@@ -3845,7 +3845,7 @@ fn mark_in_use(template: &Path) {
     let _ = fs::OpenOptions::new()
         .write(true)
         .open(template.join("HEAD"))
-        .and_then(|head| head.set_modified(std::time::SystemTime::now()));
+        .and_then(|head| head.set_modified(batten_ambient::clock::real::wall()));
 }
 
 /// Make `dir` a git repository.
@@ -5925,7 +5925,7 @@ fn adjudicate_scoped(
     payload: &str,
 ) -> (Option<i32>, String, String) {
     let mut harness = batten::config_model::Harness::ExitCode;
-    let mut instant = std::time::SystemTime::now();
+    let mut instant = batten_ambient::clock::real::wall();
     let mut promoted = false;
     let mut words = flags.iter();
     while let Some(flag) = words.next() {

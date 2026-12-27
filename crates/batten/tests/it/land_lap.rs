@@ -1521,7 +1521,7 @@ fn lap_fixture_template() -> Option<&'static std::path::Path> {
             let _ = std::fs::OpenOptions::new()
                 .write(true)
                 .open(published.join(".git/HEAD"))
-                .and_then(|head| head.set_modified(std::time::SystemTime::now()));
+                .and_then(|head| head.set_modified(batten_ambient::clock::real::wall()));
             common::is_template(&published.join(".git")).then_some(published)
         })
         .as_deref()
@@ -2351,13 +2351,18 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
 /// killed waiter queued for is gone with it.
 ///
 /// Fails by: a disk wait with no entry line, a waiter that returns while the
-/// collector still holds its tree, or one that keeps the lock it waited for.
+/// collector still holds its tree, one that keeps the lock it waited for, or
+/// an entry timed on the host's clock.
 #[test]
 fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
     let clone = common::scratch("land-disk-wait");
     quick_checkout(&clone);
+    let clock = batten_ambient::clock::Clock::fake_at(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000),
+    );
     for round in 1..=2 {
         batten::recorder::record_wait_entry(
+            &clock,
             &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -2368,6 +2373,11 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
             lap_record_entries(&clone, "wait disk"),
             round,
             "round {round}: each start records its entry"
+        );
+        assert_eq!(
+            lap_record_entries(&clone, "at 1000000"),
+            round,
+            "round {round}: and when, on the run's clock"
         );
     }
     let tree = clone.join("target");

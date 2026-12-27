@@ -1011,6 +1011,7 @@ mod tests {
             ))
             .unwrap();
         store::commit(
+            &batten_ambient::clock::Clock::default(),
             files,
             store::resolve(&crate::config::ParseCache::off(), files, &repo).unwrap(),
         )

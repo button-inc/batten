@@ -15,6 +15,10 @@
 
 // A measurement program: a failed read is the run's answer, printed and fatal.
 #![allow(clippy::expect_used)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a release-built benchmark: the host's monotonic clock is its subject"
+)]
 
 use std::io::{BufReader, Read, Write};
 

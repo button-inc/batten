@@ -13,7 +13,7 @@
 
 use crate::common;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{stderr, stdout, write};
 
@@ -98,7 +98,7 @@ pub(crate) fn settle(repo: &Path) -> String {
 /// the descriptor is written or dropped.
 fn reader(task: &mut std::process::Child, repo: &Path, gate: &Path) -> rustix::fd::OwnedFd {
     use rustix::fs::{Mode, OFlags};
-    let began = Instant::now();
+    let began = batten_ambient::clock::real::instant();
     while began.elapsed() < SETTLE {
         match rustix::fs::open(
             gate,

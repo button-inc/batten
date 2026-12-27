@@ -150,6 +150,11 @@ disallowed-methods = [
   { path = "std::io::stdout", reason = "a write to stdout goes through `batten::exec::stdout()` (#1276), which lands in an in-process caller's collection when one is open; a direct write escapes it, so the in-process run says less than a spawned one" },
   { path = "std::io::stderr", reason = "a write to stderr goes through `batten::exec::stderr()` (#1276), which lands in an in-process caller's collection when one is open; a direct write escapes it, so the in-process run says less than a spawned one" },
   { path = "std::io::copy", reason = "the one copy loop is `batten::stream::pump` (#1276): it flushes each chunk to every sink before the next read, which `io::copy` does not" },
+  # TIME IS READ ON THE RUN'S CLOCK (CLOUD-2904 AU30), so a case moves it and no
+  # run reads another's. `batten_ambient::clock` holds the one read of each; a case
+  # measuring real time spells `clock::real`, which a release build does not have.
+  { path = "std::time::Instant::now", reason = "time is the run's: `cache.clock().mark()`, or `.deadline(budget)` for a bound; a case measuring real time uses `batten_ambient::clock::real::instant`" },
+  { path = "std::time::SystemTime::now", reason = "time is the run's: `cache.clock().wall()` or `.unix_seconds()`; a case dating a real file uses `batten_ambient::clock::real::wall`" },
   { path = "std::thread::sleep", reason = "a delay is an inventory row (CLOUD-1177): a poll bounded by a real terminal state is legitimate, a timer standing in for an exit condition is not. Annotate the site with #[expect(clippy::disallowed_methods, reason = \"...\")] naming the bound the delay comes from, in backticks" },
   { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`", allow-invalid = true },
   # compio's timers resolve since the disk watcher enabled its `time` feature

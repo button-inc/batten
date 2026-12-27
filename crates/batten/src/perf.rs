@@ -5283,7 +5283,7 @@ mod tests {
         let dir = base_target_dir(perf, sha);
         std::fs::create_dir_all(&dir).expect("sibling");
         std::fs::write(dir.join("marker"), sha).expect("marker");
-        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+        let when = batten_ambient::clock::real::wall() - std::time::Duration::from_secs(age_secs);
         // WINDOWS OPENS A DIRECTORY ONLY WITH BACKUP SEMANTICS, and a plain
         // `File::open` of one fails there — measured red on the `windows` job,
         // green everywhere else. The flag is what `CreateFileW` requires to hand

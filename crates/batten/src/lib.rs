@@ -962,7 +962,9 @@ pub fn run(
     // ITS ENVIRONMENT IS THE RUN'S (CLOUD-2904 AU30): the credential, the
     // fixture directory and the route are read from the run's, never the
     // process's.
-    let forge = forge.with_env(cache.env().into_owned());
+    let forge = forge
+        .with_env(cache.env().into_owned())
+        .with_clock(cache.clock());
     let fixture = &forge;
     // The store's drain, armed when a verb opens it, pushes with this run's
     // credential.
@@ -1075,7 +1077,7 @@ pub fn run(
         }) => run_hook(
             (cache, fixture),
             (&mut input, harness, event.as_deref(), show_input),
-            supplied_instant(instant.as_deref())?,
+            supplied_instant(&cache.clock(), instant.as_deref())?,
             mode,
             &overrides,
             pinned.as_ref(),
@@ -1925,7 +1927,7 @@ fn run_forge_poll(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let clock = &batten_ambient::clock::Clock::host();
+    let clock = &cache.clock();
     let memos = hook_call_memos(crate::config_model::Harness::ExitCode);
     let loads = &memos.0;
     // ZERO IS REFUSED BY THE TYPE, NOT BY A GUARD: a `seconds > 0` guard's
@@ -1949,7 +1951,7 @@ fn run_forge_poll(
     };
     let git_dir = crate::git::store_git_dir(&cache.env(), &root)?;
     let pid = std::process::id().to_string();
-    let now = boundary_epoch();
+    let now = cache.clock().unix_seconds();
     task::register(&git_dir, "forge-poll", &pid, "polling", now);
     let (unregister_dir, unregister_pid) = (git_dir.clone(), pid.clone());
     exec::on_terminate(move || task::unregister(&unregister_dir, &unregister_pid));
@@ -1967,7 +1969,7 @@ fn run_forge_poll(
             &pid,
             task::Signal::Tick,
             &round.to_string(),
-            boundary_epoch(),
+            cache.clock().unix_seconds(),
         );
         pr_watch::pause_until(
             clock,
@@ -2067,7 +2069,7 @@ fn record_forge_refusal(
     // and a refusal no store holds is one the drain can never deliver.
     let recorded = store::resolve(cache, cache.files(), root)
         .ok()
-        .and_then(|opened| store::commit(cache.files(), opened).ok())
+        .and_then(|opened| store::commit(&cache.clock(), cache.files(), opened).ok())
         .map(|bound| bound.dir)
         .zip(git::head_commit(&cache.env(), root).ok())
         .map(|(dir, head)| {
@@ -2741,16 +2743,11 @@ fn distance_bounded(
     // THE BUDGET IS A VALUE EACH READ IS HANDED (CLOUD-2692): every request
     // gets what is left of it and is dropped when it runs out, never left on a
     // thread this caller stopped waiting for.
-    let deadline = std::time::Instant::now() + NOTICE_LOOKUP;
+    let deadline = cache.clock().deadline(NOTICE_LOOKUP);
     // The route is the run's: its proxy, trust roots and bounds (AU30).
     let answering = fetch::Answering::network().with_env(cache.env().into_owned());
     distance(repository, tag, &|url| {
-        fetch::get_within(
-            &answering,
-            url,
-            &[],
-            deadline.saturating_duration_since(std::time::Instant::now()),
-        )
+        fetch::get_within(&answering, url, &[], deadline.left())
     })
     .ok()
 }
@@ -2912,7 +2909,7 @@ fn notice_once(
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
         return clear_outdated(&cache.env(), stores, files, ask);
     };
-    let now = now_unix();
+    let now = cache.clock().unix_seconds();
     let branch = git::current_branch(&cache.env(), &root)?;
     let stamp = notice_stamp(cache, &root, branch.as_deref())?;
     if !notice_due(files, &stamp, now, &tag) {
@@ -3025,7 +3022,7 @@ fn engine_outdated(
             record,
             &tag,
             &found,
-            now_unix(),
+            cache.clock().unix_seconds(),
         )?;
     }
     if found.newer.is_empty() {
@@ -5441,7 +5438,7 @@ fn run_baseline(
             // site upstream gives, and for its reason: this is what `check`
             // does rather than the mediated boundary.
             surface: facts::Surface::Check,
-            now: Some(now_unix()),
+            now: Some(cache.clock().unix_seconds()),
         },
     )?;
 
@@ -6078,7 +6075,11 @@ fn run_state_record(
     let write_lock = take_write_lock(cache, &git_dir.join(DRAIN_LOCK), surface)?;
     let holds_lock = write_lock.is_some();
 
-    let bound = store::commit(cache.files(), store::resolve(cache, cache.files(), &repo)?)?;
+    let bound = store::commit(
+        &cache.clock(),
+        cache.files(),
+        store::resolve(cache, cache.files(), &repo)?,
+    )?;
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -6506,7 +6507,7 @@ pub fn mcp_spawn_with(
     overrides: &Overrides,
     become_launch: impl FnOnce(&[String]) -> Result<std::convert::Infallible>,
 ) -> Result<ExitCode> {
-    let record = mcp::record_spawn(&cache.env(), cache.files(), root, server);
+    let record = mcp::record_spawn((&cache.env(), &cache.clock()), cache.files(), root, server);
     let launch = provisioned_launch(cache, answering, command, overrides)
         .unwrap_or_else(|| command.to_vec());
     let failed = become_launch(&launch).map(|never| match never {});
@@ -8509,7 +8510,7 @@ fn run_landed_abandoned(
                 "landed: cannot read --instant ('{instant}'); expected ISO-8601"
             ))
         })?,
-        None => i64::try_from(now_unix() / 86_400).unwrap_or_default(),
+        None => i64::try_from(cache.clock().unix_seconds() / 86_400).unwrap_or_default(),
     };
     let max_idle_days = match ask.max_idle_days {
         Some(raw) => raw.trim().parse::<i64>().map_err(|_| {
@@ -9102,7 +9103,7 @@ fn carry(
             &carry_attribution(cache, root, overrides)?,
         )?
         .unwrap_or_default();
-        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         let local = land::receipts::produced_by(
             &land::receipts::local_set(cache.files(), &stores, &branch),
             &producer,
@@ -9215,7 +9216,7 @@ fn publish_in_flight(
             &carry_attribution(cache, root, &Overrides::default())?,
         )?
         .unwrap_or_default();
-        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         let records = mutate::schema::in_flight_records(stores, reach);
         land::receipts::publish_reach_in_flight(
             cache,
@@ -9286,6 +9287,7 @@ fn retain_at_entry(
     // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
     // returns leaves `wait retention` as the lap record's last line.
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -9350,7 +9352,7 @@ fn retain_shared_at_entry(
     let Ok(git_dir) = git::store_git_dir(&cache.env(), root) else {
         return;
     };
-    let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     match land::receipts::retain_shared(
         cache,
         fixture,
@@ -9533,7 +9535,7 @@ fn run_task(
                 &task,
                 &pid,
                 phase.as_deref().unwrap_or("starting"),
-                boundary_epoch(),
+                cache.clock().unix_seconds(),
             );
             Ok(ExitCode::Success)
         }
@@ -9543,16 +9545,28 @@ fn run_task(
                 &pid,
                 task::Signal::Phase,
                 &value,
-                boundary_epoch(),
+                cache.clock().unix_seconds(),
             );
             Ok(ExitCode::Success)
         }
         TaskCommand::Tick { pid, value } => {
-            task::push(&git_dir, &pid, task::Signal::Tick, &value, boundary_epoch());
+            task::push(
+                &git_dir,
+                &pid,
+                task::Signal::Tick,
+                &value,
+                cache.clock().unix_seconds(),
+            );
             Ok(ExitCode::Success)
         }
         TaskCommand::Sig { pid, value } => {
-            task::push(&git_dir, &pid, task::Signal::Sig, &value, boundary_epoch());
+            task::push(
+                &git_dir,
+                &pid,
+                task::Signal::Sig,
+                &value,
+                cache.clock().unix_seconds(),
+            );
             Ok(ExitCode::Success)
         }
         TaskCommand::Unregister { pid } => {
@@ -9592,7 +9606,7 @@ fn run_task(
             let reading = task::alive(
                 &git_dir,
                 task::Alive {
-                    now: supplied_epoch(instant.as_deref())?,
+                    now: supplied_epoch(&cache.clock(), instant.as_deref())?,
                 },
             );
             task::report(&reading, out, err)
@@ -9676,26 +9690,21 @@ fn run_singleton(
     }
 }
 
-/// The boundary's own clock, as whole seconds since the epoch.
+/// The instant a reader measures ages against: supplied, or the run clock's.
 ///
 /// A READER at the boundary may take a clock; the decision path may not
 /// (`ambient_authority.rs` is the gate on that, and it names `facts.rs`,
 /// `rules.rs` and `policy.rs`). What this feeds is a rendered age, never a
 /// verdict — and `--instant` is what lets a caller take the clock out even of
 /// that, so two calls over one registry state produce identical bytes.
-fn boundary_epoch() -> u64 {
-    clock::now_unix()
-}
-
-/// The instant a reader measures ages against: supplied, or the boundary's.
 ///
 /// [`supplied_instant`]'s sibling in whole seconds. Separate rather than shared
 /// because that one answers in a `SystemTime` for `receipt::verdicts`, and this
 /// one in the epoch seconds a registry record is written in — converting between
 /// them at the call site would be a second spelling of one value.
-fn supplied_epoch(raw: Option<&str>) -> Result<u64> {
+fn supplied_epoch(clock: &batten_ambient::clock::Clock, raw: Option<&str>) -> Result<u64> {
     let Some(raw) = raw else {
-        return Ok(boundary_epoch());
+        return Ok(clock.unix_seconds());
     };
     raw.trim()
         .parse::<u64>()
@@ -10714,7 +10723,7 @@ fn run_claim_bot(
         &branch,
         &attested,
         Some(base.as_str()),
-        &crate::clock::rfc3339_utc(now_unix()),
+        &crate::clock::rfc3339_utc(cache.clock().unix_seconds()),
     )?;
     output::message(
         mode,
@@ -11321,7 +11330,7 @@ pub fn board_check_over(
             text,
             cites,
             refs,
-            now: boundary_epoch(),
+            now: cache.clock().unix_seconds(),
         },
         &board_check::Declared {
             board: config.board.as_ref(),
@@ -12086,7 +12095,7 @@ fn claim_check_judged(
             &verdict,
             request,
             Some(base.as_str()),
-            &crate::clock::rfc3339_utc(now_unix()),
+            &crate::clock::rfc3339_utc(cache.clock().unix_seconds()),
         )?;
         // After the mint, so the entries key on the claim the receipt just recorded.
         record_decided_mechanisms(cache, repo, &branch, &issues, !json, mode, out)?;
@@ -12346,8 +12355,6 @@ pub fn claim_issues(text: &str) -> Result<Vec<claim::Issue>> {
 }
 
 use claim::RECEIPT_DIR;
-
-use clock::now_unix;
 use config::anchor_at;
 use lease::identity as lease_identity;
 pub use policy::case as policy_case;
@@ -14209,7 +14216,7 @@ fn admission_anchor(
             // Latent only while no `[[rule.minted]]` row is declared, which is
             // the same reason the sibling site was called latent and fixed
             // anyway.
-            now: Some(now_unix()),
+            now: Some(cache.clock().unix_seconds()),
         },
     ) else {
         return head();
@@ -15255,7 +15262,7 @@ fn run_lease(
             return Ok(ExitCode::Internal);
         }
     };
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     match command {
         // FAIL OPEN, and only here. Both `Err` arms below run rather than stop.
         cli::LeaseCommand::Authorises { branch } => {
@@ -15612,6 +15619,7 @@ pub fn install_process_hooks() {
     // disk until the output wait is handed the run's sink (AU30).
     exec::install_output_wait(|root, line| {
         recorder::record_wait_entry(
+            &batten_ambient::clock::Clock::host(),
             &batten_ambient::host::current().unwrap_or_default(),
             &batten_facts::unit_store::OnDisk,
             &fsio::files::Disk,
@@ -16038,7 +16046,7 @@ fn wait_out_the_lease(
     root: &Path,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let clock = &batten_ambient::clock::Clock::host();
+    let clock = &cache.clock();
     let pause = lease_wait_pause(cache, root);
     writeln!(
         out,
@@ -16152,7 +16160,7 @@ impl LandSingleton<'_> {
     /// round, so it carries the lap number and therefore always differs. Pushing
     /// only the phase would leave `tick_at` frozen through six steps of one lap.
     fn phase(&self, phase: &str, lap: u32) {
-        let now = boundary_epoch();
+        let now = self.cache.clock().unix_seconds();
         task::push(&self.git_dir, &self.pid, task::Signal::Phase, phase, now);
         task::push(
             &self.git_dir,
@@ -16304,6 +16312,7 @@ fn run_land_singleton<'run>(
     // production takes the default, as `singleton_acquire`'s own doc states.
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -16348,7 +16357,13 @@ fn run_land_singleton<'run>(
     // THE REGISTRATION, so `alive` can answer. After the lock rather than before:
     // a registration by a process that then loses the race is an entry naming a
     // lap that never ran.
-    task::register(&git_dir, LAND_TASK, &pid, "lap", boundary_epoch());
+    task::register(
+        &git_dir,
+        LAND_TASK,
+        &pid,
+        "lap",
+        cache.clock().unix_seconds(),
+    );
     Ok(Some(LandSingleton {
         cache,
         git_dir,
@@ -16688,7 +16703,7 @@ fn run_land_lap(
     let env = cache.env();
     // THE LANDING'S FIRST INSTANT, so a held lap can say what its entry cost
     // before the first step (CLOUD-2783).
-    let hold = land::Hold::new(hold);
+    let hold = land::Hold::new(&cache.clock(), hold);
     // ARMED ONCE, BEFORE THE ENGINE IS BUILT (CLOUD-2991), so the build runs
     // inside the leaf; on the resolved root, never the dispatch's `.`.
     let resolved =
@@ -17698,6 +17713,7 @@ fn provision_the_lap(
     // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
     // that never returns leaves `wait worktree` as the record's last line.
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -17851,7 +17867,7 @@ fn run_on_stop(
     let holder = lease_identity(&cache.env(), cache.files(), root)
         .ok()
         .map(|(_, holder)| holder);
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     let mine = match (&holder, lease::terms(&cache.env(), root)) {
         // THROUGH `lease::holds_now`, the one reading of "is it still mine": a
         // released or expired lease is not held (review of #848).
@@ -18143,7 +18159,7 @@ fn bet_liveness(
     let Ok(observed) = lease::observe(fixture, &terms) else {
         return speculation::Live::Unreadable;
     };
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     // LIVE ONLY (CLOUD-2242): an expired or released body names nobody landing.
     let Some(body) = observed.state(now).live() else {
         // Nobody holds it. Holding no lease with the base not yet on the trunk
@@ -18781,7 +18797,7 @@ fn holder_head(
     // A LIVE HOLD ONLY (CLOUD-2242). Every lap of #1132 speculated on a branch
     // whose lease had lapsed hours before, because a parsed body was read as a
     // holder; the state makes `Live` the only spelling that bets.
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     let body = observed.state(now).live()?;
     // WHOSE HOLD IS THIS (CLOUD-1779). `speculation::bettable` carries both
     // conjuncts — a different branch AND a different holder — because asking
@@ -18879,7 +18895,7 @@ fn run_land_lease(
             return Ok(ExitCode::Internal);
         }
     };
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     run_lease_acquire((cache, files, fixture), root, &terms, branch, now, out, err)
 }
 
@@ -19139,7 +19155,6 @@ fn run_land_fast_forward(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let clock = &batten_ambient::clock::Clock::host();
     let workflow = cache.lap_var(lap_env::WORKFLOW).unwrap_or_default();
     if workflow.trim().is_empty() {
         writeln!(
@@ -19190,6 +19205,7 @@ fn run_land_fast_forward(
     // THE POLL'S ENTRY IS RECORDED (CLOUD-2970 part 9), before the ask, so a
     // lap killed anywhere in the poll resumes from this line.
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -19212,7 +19228,7 @@ fn run_land_fast_forward(
     // `crate::clock::rfc3339_utc` rather than a second formatter: it is already the
     // crate's one epoch-to-ISO-8601 spelling and its tests pin the instants a
     // hand-rolled one gets wrong (leap years, the 2100 non-leap century).
-    let since = crate::clock::rfc3339_utc(now_unix());
+    let since = crate::clock::rfc3339_utc(cache.clock().unix_seconds());
 
     match fast_forward::ask(fixture, &ask)? {
         fast_forward::Asked::Refused(status) => {
@@ -19266,7 +19282,7 @@ fn run_land_fast_forward(
                 // escape. It paces a poll whose exit is the bot's answer.
                 || {
                     crate::pr_watch::pause_until(
-                        clock,
+                        &cache.clock(),
                         fast_forward::ANSWER_POLL_SECONDS,
                         &answer_poll_stop,
                     );
@@ -20003,7 +20019,7 @@ fn guard_compile(cache: &config::ParseCache, rustc_args: &[std::ffi::OsString]) 
     else {
         return;
     };
-    let deadline = std::time::Instant::now() + disk_watch::HOOK_COLLECT_DEADLINE;
+    let deadline = cache.clock().deadline(disk_watch::HOOK_COLLECT_DEADLINE);
     let _ = collect::collect_if_pressed(
         &collect::Settings::of(cache),
         &repo,
@@ -20819,7 +20835,7 @@ fn report_guard(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let clock = &batten_ambient::clock::Clock::host();
+    let clock = &fixture.clock();
     let why = match guarded {
         lease::Guarded::Run { why } => {
             writeln!(out, "lease-precondition: {why}")?;
@@ -20997,7 +21013,7 @@ fn run_lease_guard_unleased(
     let authority = match &carries {
         lease::Carries::Stale { .. } => None,
         lease::Carries::Current | lease::Carries::Unknown { .. } => {
-            let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+            let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
             lease::terms_from_environment(|name: &str| cache.env().var(name)).map(|terms| {
                 let observed = lease::observe(fixture, &terms).ok();
                 lease::authorises(observed.as_ref(), branch, now)
@@ -21688,7 +21704,7 @@ fn hand_back_the_lease(
     let Ok((_, holder)) = lease_identity(&cache.env(), files, root) else {
         return;
     };
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     lease_hand_back(cache, files, fixture, root, &terms, &holder, now);
     let _ = writeln!(out, "land: handed the landing lease back after {branch}");
 }
@@ -21856,6 +21872,7 @@ fn run_land_wait(
         return Ok((ExitCode::Internal, None, None));
     };
     crate::recorder::record_wait_entry(
+        &cache.clock(),
         &env,
         cache.stores(),
         cache.files(),
@@ -22245,7 +22262,9 @@ impl<'clone> Heartbeat<'clone> {
         let Some(terms) = self.terms.as_ref() else {
             return;
         };
-        let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        // ONE READING FOR THE BEAT AND ITS SIGNAL, on the run's clock (AU30).
+        let epoch = self.fixture.clock().unix_seconds();
+        let now = i64::try_from(epoch).unwrap_or(i64::MAX);
         if now.saturating_sub(self.last.load(std::sync::atomic::Ordering::Relaxed)) < terms.beat {
             return;
         }
@@ -22256,7 +22275,7 @@ impl<'clone> Heartbeat<'clone> {
                 &self.pid.to_string(),
                 task::Signal::Sig,
                 &observed.to_string(),
-                boundary_epoch(),
+                epoch,
             );
         }
         let progress = self.progress();
@@ -22515,7 +22534,7 @@ fn lease_reading(
     let terms = lease::terms(&cache.env(), root).ok()?;
     let (_, holder) = lease_identity(&cache.env(), files, root).ok()?;
     let observed = lease::observe(fixture, &terms).ok()?;
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     Some((observed, holder, now))
 }
 
@@ -23277,7 +23296,7 @@ fn run_lease_hold(
             std::time::Duration::from_secs(u64::try_from(terms.beat).unwrap_or(30)),
             None,
         );
-        let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         // BEFORE ANYTHING ELSE EACH BEAT: a heartbeat whose land is gone must not
         // renew a lease for nobody. A kill, an OOM, and an un-reaped task stop all
         // skip the land's own trap, and an orphan that keeps renewing blocks every
@@ -24103,7 +24122,7 @@ fn run_reach_seed(
         mutate::resume::SEED_TASK,
         &pid,
         "reach",
-        boundary_epoch(),
+        cache.clock().unix_seconds(),
     );
     // THE SAME RUNNER PROBE AS THE SWEEP (CLOUD-2881): the seed lists and builds
     // the schema too, so a missing nextest is could-not-look before either.
@@ -24457,7 +24476,7 @@ fn run_mutate_cargo(
     after_the_sweep(cache, cache.stores(), root, out)?;
     let code = recorded(stores, pass.as_ref(), mutate::schema::exit_of(swept.code));
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
-        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         since::record(cache.files(), &store, MUTANT_CHANGED, &head, seconds)?;
     }
     Ok(code)
@@ -24520,7 +24539,7 @@ fn run_test_replay(
         .and_then(Path::parent)
         .is_some_and(|state| state.join("replay").exists());
     if matches!(code, ExitCode::Success) && judged {
-        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         since::record(cache.files(), &store, step, &head, seconds)?;
     }
     Ok(code)
@@ -24882,7 +24901,7 @@ fn run_mutate_sweep(
         pass.record(cache);
     }
     if matches!(swept, Ok(ExitCode::Success)) && whole_range {
-        let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+        let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         since::record(
             cache.files(),
             &mutate_store(cache, root)?,
@@ -24964,6 +24983,7 @@ fn disk_admits(
         // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), against the root
         // this step was handed, never the working directory (CLOUD-2904).
         crate::recorder::record_wait_entry(
+            &cache.clock(),
             &cache.env(),
             cache.stores(),
             cache.files(),
@@ -25963,11 +25983,15 @@ impl ReceiptLedger {
 
     /// Write a receipt for every judged commit no finding names. Best effort:
     /// a receipt not written costs a re-judge, never a verdict.
-    fn settle(&self, refused: &std::collections::BTreeSet<String>) {
+    fn settle(
+        &self,
+        clock: &batten_ambient::clock::Clock,
+        refused: &std::collections::BTreeSet<String>,
+    ) {
         let Some(units) = self.units.as_ref() else {
             return;
         };
-        let stamp = crate::clock::rfc3339_utc(crate::clock::now_unix());
+        let stamp = crate::clock::rfc3339_utc(clock.unix_seconds());
         for (commit, key) in &self.keys {
             let Some(key) = key else {
                 continue;
@@ -26169,7 +26193,7 @@ fn run_commit_check(
             .iter()
             .map(|finding| finding.label.clone())
             .collect();
-        ledger.settle(&refused);
+        ledger.settle(&cache.clock(), &refused);
         writeln!(err, "commit check: {}", ledger.line())?;
         writeln!(err, "step counters commits_visited={}", ledger.visited())?;
     }
@@ -26345,7 +26369,7 @@ fn run_attribution_check(
             .iter()
             .map(|finding| finding.label.clone())
             .collect();
-        ledger.settle(&refused);
+        ledger.settle(&cache.clock(), &refused);
         writeln!(err, "attribution check: {}", ledger.line())?;
     }
 
@@ -27027,7 +27051,7 @@ fn state_repo_for(
         &git_dir,
         &value,
         origin.as_deref(),
-        now_unix(),
+        cache.clock().unix_seconds(),
         |url| land::receipts::access(fixture, url),
     )
 }
@@ -33670,7 +33694,7 @@ fn record_history_reads(
     let Ok(head) = git::show(&cache.env(), root, "HEAD", crate::config_model::CONFIG_FILE) else {
         return;
     };
-    let now = boundary_epoch();
+    let now = cache.clock().unix_seconds();
     for id in ids {
         let id = if history::owned_text(&head, &id).is_some() {
             id
@@ -35994,7 +36018,7 @@ fn filed_here_rows(
             // site upstream gives, and for its reason: this is what `check`
             // does rather than the mediated boundary.
             surface: facts::Surface::Check,
-            now: Some(now_unix()),
+            now: Some(cache.clock().unix_seconds()),
         },
     )
     .ok()?;
@@ -36783,7 +36807,12 @@ fn resolve_backgrounded(
         return;
     };
     let transcript = envelope.transcript.as_deref().map(Path::new);
-    for (pending, stdout) in background::resolve(cache.files(), &git_dir, transcript, now_unix()) {
+    for (pending, stdout) in background::resolve(
+        cache.files(),
+        &git_dir,
+        transcript,
+        cache.clock().unix_seconds(),
+    ) {
         let result = batten_facts::json::json!({"stdout": stdout, "stderr": ""});
         // The replayed call decoded as the hook decodes a live one: its command
         // resolved once to the connector call it mediates (CLOUD-2789).
@@ -36987,7 +37016,7 @@ fn write_records_for(
     // crate is: `evaluate` stays a pure function of its inputs, and one instant
     // per invocation is what makes two columns grading the same lease agree with
     // each other.
-    let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     let append =
         |tool: &str, input: &batten_facts::json::Value, result: &batten_facts::json::Value| {
             let context = crate::recorder::Context {
@@ -37056,7 +37085,7 @@ fn defer_backgrounded(
         cache,
         root,
         branch: None,
-        now: i64::try_from(now_unix()).unwrap_or(i64::MAX),
+        now: i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX),
         lease: crate::lease::Paired::default(),
     };
     // THE MEDIATED CALL IS SELECTED AS THE DIRECT ONE (CLOUD-2789): its rows
@@ -37671,7 +37700,7 @@ fn pending_for(
     background::Pending {
         tool: raw_tool.to_owned(),
         input: input.clone(),
-        at: now_unix(),
+        at: cache.clock().unix_seconds(),
         head: git::resolve_ref(&cache.env(), root, "HEAD").ok().flatten(),
     }
 }
@@ -38022,7 +38051,7 @@ fn collect_before_admitting(
     };
     let before = if trace { free().unwrap_or(0) } else { 0 };
     let collected = band.and_then(|prune| {
-        let deadline = std::time::Instant::now() + disk_watch::HOOK_COLLECT_DEADLINE;
+        let deadline = cache.clock().deadline(disk_watch::HOOK_COLLECT_DEADLINE);
         collect::collect_if_pressed(
             &collect::Settings::of(cache),
             &repo,
@@ -39584,7 +39613,11 @@ fn register_advisories(
     let context = findings::Context::new(format!("refs/heads/{branch}"));
     let commit = git::head_commit(&cache.env(), root)?;
 
-    let bound = store::commit(cache.files(), store::resolve(cache, cache.files(), &repo)?)?;
+    let bound = store::commit(
+        &cache.clock(),
+        cache.files(),
+        store::resolve(cache, cache.files(), &repo)?,
+    )?;
     if let Some(note) = &bound.note {
         writeln!(err, "batten: {note}")?;
     }
@@ -41569,9 +41602,12 @@ fn run_check(
 /// holds, but refusing it here would be this function inventing a policy about
 /// what an instant may MEAN, where its whole job is deciding whether the caller
 /// supplied an integer. What the instant means is the declaring row's question.
-fn supplied_instant(raw: Option<&str>) -> Result<std::time::SystemTime> {
+fn supplied_instant(
+    clock: &batten_ambient::clock::Clock,
+    raw: Option<&str>,
+) -> Result<std::time::SystemTime> {
     let Some(raw) = raw else {
-        return Ok(std::time::SystemTime::now());
+        return Ok(clock.wall());
     };
     let seconds: i64 = raw.trim().parse().map_err(|_| {
         UsageError::raise(format!(
@@ -42129,7 +42165,7 @@ fn run_rules(
         // The BOUNDARY's clock, read here and handed over, because `rules.rs`
         // holds the projection and may read none (CLOUD-1170's stated division,
         // gated by `the_evaluation_path_reads_no_wall_clock`).
-        now: Some(now_unix()),
+        now: Some(cache.clock().unix_seconds()),
     };
     let scan = runner(
         cache,
@@ -47655,6 +47691,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A PASS LOST TO THE LANDING LEASE WAITS ON THE RUN'S CLOCK (AU30): the
+    /// declared pause moves the fake by itself.
+    ///
+    /// Fails by: the pause held on the host's clock, which leaves the fake
+    /// where it stood.
+    #[test]
+    fn a_lost_lease_is_waited_out_on_the_runs_clock() {
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        let env = batten_ambient::host::HostEnv::default().set("LAND_LEASE_WAIT_SECONDS", "4");
+        let cache = crate::config::ParseCache::off()
+            .with_host_env(env)
+            .with_clock(clock.clone());
+        wait_out_the_lease(&cache, Path::new("/nowhere"), &mut Vec::new()).unwrap();
+        assert_eq!(clock.unix_seconds(), 4);
+    }
+
+    /// A LAP'S BEAT IS SPACED ON ITS RUN'S CLOCK (AU30), reached through the
+    /// forge the lap carries: silent until the run's clock has moved a beat,
+    /// then stamped with it.
+    ///
+    /// Fails by: the beat read off the host's clock, whose date is always past
+    /// the first beat, so it is stamped at once and with another time.
+    #[test]
+    fn a_laps_beat_is_spaced_on_the_runs_clock() {
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        let fixture = crate::rest::Fixture::live().with_clock(clock.clone());
+        let root = crate::scratch::scratch("beat-clock");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let files = crate::fsio::files::Memory::new();
+        let cache = crate::config::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default());
+        let mut heartbeat = Heartbeat::for_clone(&cache, &files, &fixture, &root);
+        heartbeat.terms = Some(lease::Terms {
+            remote: String::from("not a remote"),
+            beat: 60,
+            ..lease::Terms::default()
+        });
+        heartbeat.git_dir = None;
+        let last = || heartbeat.last.load(std::sync::atomic::Ordering::Relaxed);
+        heartbeat.beat(1);
+        assert_eq!(last(), 0, "no beat is due yet");
+        assert!(clock.advance(std::time::Duration::from_secs(90)), "a fake");
+        heartbeat.beat(2);
+        assert_eq!(last(), 90, "stamped on the run's clock");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Fails by: the claim's step receipt read off the disk, so a receipt only
     /// the run's filesystem holds reads as absent and every claim as `land`
     /// (AU31).
@@ -48421,6 +48504,7 @@ mod tests {
         };
         let occurrences = || {
             let store = super::store::commit(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 super::store::resolve(
                     &crate::config::ParseCache::off(),

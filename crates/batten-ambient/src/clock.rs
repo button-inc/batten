@@ -50,9 +50,63 @@ impl Mark {
     }
 }
 
+/// A bound on a wait, taken on a [`Clock`] and measured on it: what an
+/// `Instant::now() + budget` is on the host, on the run's clock instead, so a
+/// case moves a fake past a bound and never waits for one.
+#[derive(Clone, Debug)]
+pub struct Deadline {
+    from: Mark,
+    budget: Duration,
+}
+
+impl Deadline {
+    /// What is left of the budget; zero once it has passed.
+    #[must_use]
+    pub fn left(&self) -> Duration {
+        self.budget.saturating_sub(self.from.elapsed())
+    }
+
+    /// Whether the budget is spent.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.left().is_zero()
+    }
+}
+
 /// The host's monotonic clock, read in this module alone.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one clock: every other reader takes a run's `Clock`"
+)]
 fn host_instant() -> std::time::Instant {
     std::time::Instant::now()
+}
+
+/// The host's wall clock, read in this module alone.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one clock: every other reader takes a run's `Clock`"
+)]
+fn host_wall() -> SystemTime {
+    SystemTime::now()
+}
+
+/// The host's clock for a CASE that measures real time or dates a real file.
+/// COMPILED INTO DEBUG BUILDS ALONE, so a production reader of it fails the
+/// release check rather than slipping past the clippy ban on the std names.
+#[cfg(any(test, debug_assertions))]
+pub mod real {
+    /// The host's monotonic clock.
+    #[must_use]
+    pub fn instant() -> std::time::Instant {
+        super::host_instant()
+    }
+
+    /// The host's wall clock.
+    #[must_use]
+    pub fn wall() -> std::time::SystemTime {
+        super::host_wall()
+    }
 }
 
 /// Where a [`Clock`]'s time comes from.
@@ -98,7 +152,7 @@ impl Clock {
     #[must_use]
     pub fn wall(&self) -> SystemTime {
         match &self.source {
-            Source::Host => wall(),
+            Source::Host => host_wall(),
             #[cfg(any(test, debug_assertions))]
             Source::Fake(slot) => fake::lock(slot).now,
         }
@@ -114,6 +168,24 @@ impl Clock {
             Source::Host => Mark(Point::Host(host_instant())),
             #[cfg(any(test, debug_assertions))]
             Source::Fake(slot) => Mark(Point::Fake(Arc::clone(slot), fake::lock(slot).now)),
+        }
+    }
+
+    /// The wall clock in whole seconds since the epoch; `0` before it, so a
+    /// time nobody can produce is recorded as one rather than refused.
+    #[must_use]
+    pub fn unix_seconds(&self) -> u64 {
+        self.wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
+
+    /// `budget` from now, on this clock.
+    #[must_use]
+    pub fn deadline(&self, budget: Duration) -> Deadline {
+        Deadline {
+            from: self.mark(),
+            budget,
         }
     }
 
@@ -198,12 +270,6 @@ impl Clock {
 )]
 pub async fn pause_for(duration: Duration) {
     compio::time::sleep(duration).await;
-}
-
-/// The host's wall clock.
-#[must_use]
-pub fn wall() -> SystemTime {
-    SystemTime::now()
 }
 
 /// `event`'s output, or `None` when `bound` passes first on the host's clock.
@@ -347,15 +413,20 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     const STEP: Duration = Duration::from_millis(5);
+    /// A bound no scenario reaches, on the host's clock or a fake's.
+    const FAR: Duration = Duration::from_secs(3_600);
 
     /// What each timed wait answers, as a reader of it sees: whether the
     /// clock moved by at least the wait, and which side of a bound won.
-    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> [bool; 5] {
+    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> [bool; 7] {
         let before = clock.wall();
         let mark = clock.mark();
+        let (near, far) = (clock.deadline(STEP), clock.deadline(FAR));
         clock.hold(STEP, Some(runtime));
         let held = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
         let measured = mark.elapsed() >= STEP;
+        let bounded = near.passed() && near.left().is_zero();
+        let ahead = !far.passed() && far.left() <= FAR.saturating_sub(STEP);
         let ready = runtime.block_on(clock.within(STEP, async { 1 })) == Some(1);
         let outrun = runtime
             .block_on(clock.within(STEP, clock.pause_for(STEP * 10)))
@@ -363,15 +434,16 @@ mod tests {
         let before = clock.wall();
         runtime.block_on(clock.pause_for(STEP));
         let paused = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
-        [held, ready, outrun, paused, measured]
+        [held, ready, outrun, paused, measured, bounded, ahead]
     }
 
     // CONTRACT: clock_fake
     /// THE FAKE CLOCK ANSWERS AS THE HOST'S DOES (AU6): the same waits, run on
     /// the host's clock and on a fake one, give the same answers: a hold and a
     /// pause move the clock by their duration, an event already done wins its
-    /// bound, a bound shorter than a pause wins over it, and a mark taken
-    /// before a hold measures at least the hold.
+    /// bound, a bound shorter than a pause wins over it, a mark taken before a
+    /// hold measures at least the hold, and a deadline as long as the hold has
+    /// passed after it where a longer one has not.
     ///
     /// Fails by: the fake moving time without the wait (a hold that returns
     /// with the clock unmoved), firing timers out of deadline order (the
@@ -386,7 +458,7 @@ mod tests {
             &runtime,
         );
         assert_eq!(fake, real, "the fake clock answers as the host's does");
-        assert_eq!(real, [true; 5], "the host clock itself answers each wait");
+        assert_eq!(real, [true; 7], "the host clock itself answers each wait");
     }
 
     /// A RUN'S CLOCK IS ITS OWN (AU30): moving one fake, or holding on it,

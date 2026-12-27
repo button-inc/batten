@@ -28,8 +28,8 @@ Each external boundary is finished — cases moved — before the next starts:
    written here only with the reason at the code. The slice's task note records
    that search BEFORE any code. Hand-rolling what the ecosystem ships is the
    failure this step exists to stop.
-5. **Contract** — real and double over the recorded base, compared; shown red
-   with a planted defect; listed in `binary_spawn_ratchet.rs` `FAKES`, with
+5. **Contract** — real and double over the recorded base, compared; cargo-mutants
+   over the double leaves no survivor; listed in `binary_spawn_ratchet.rs` `FAKES`, with
    `RECORDINGS`, and `UNRECORDED` only shrinking.
 6. **Gates, one per way it can regress** — the type system (only the real
    implementation and the double implement the seam), clippy bans of the direct
@@ -87,7 +87,7 @@ pub struct OnDisk { root: PathBuf }                 // carried by the run
 #[derive(Default)]
 pub struct InMemory { cells: Mutex<BTreeMap<String, Vec<u8>>> }
 // contract: the same script of get/put against both, outputs compared;
-// planted defect: InMemory::put keeps the first value -> red
+// proof: `batten mutate cargo` over the change, every mutant caught
 
 // 2. A count on the value the case owns, never `static PARSES: AtomicU32`.
 pub struct Loader<'a> { files: &'a dyn Files, parses: Cell<u32> }

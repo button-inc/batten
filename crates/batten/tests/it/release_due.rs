@@ -111,7 +111,7 @@ fn repo(name: &str) -> PathBuf {
 
 /// An RFC 3339 instant `seconds` before the real clock.
 fn ago(seconds: u64) -> String {
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock reads")
         .as_secs();

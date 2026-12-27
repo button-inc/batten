@@ -150,7 +150,7 @@ fn receipt(repo: &Path, key: &str, status: &str, taken: u64) {
 
 /// Seconds since the epoch, for a receipt written "just now".
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }

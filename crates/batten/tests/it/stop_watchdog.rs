@@ -121,7 +121,7 @@ fn hook(repo: &Path, home: &Path, payload: &batten_facts::json::Value) -> Output
 
 /// Now, as the epoch second a receipt written now carries.
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs()

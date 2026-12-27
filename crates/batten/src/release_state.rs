@@ -862,7 +862,7 @@ pub fn run_in_flight(
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(fixture, path, None);
-    let now = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
+    let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
     let flight = trunk(cache, here)
         .and_then(|(_, short)| read_flight(&slug, (&short, workflows), now, LAND_HOLD_SECS, &get));
     match flight.map(|flight| in_flight(&flight)) {

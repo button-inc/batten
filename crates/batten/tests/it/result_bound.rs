@@ -528,7 +528,7 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
     std::fs::File::options()
         .write(true)
         .open(&row_less_path)
-        .and_then(|file| file.set_modified(std::time::SystemTime::now() - age))
+        .and_then(|file| file.set_modified(batten_ambient::clock::real::wall() - age))
         .expect("age the row-less record");
     let read = batten::capture::store_in(
         &batten::fsio::files::Disk,

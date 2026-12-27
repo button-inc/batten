@@ -1490,7 +1490,7 @@ mod tests {
         let again = identity(file);
         let written = files.replace(file, b"three").map_err(|error| error.kind());
         let after = identity(file);
-        let now = std::time::SystemTime::now();
+        let now = batten_ambient::clock::real::wall();
         let recent = files.modified(file).is_some_and(|at| {
             let gap = now
                 .duration_since(at)

@@ -473,7 +473,7 @@ fn publish_ref(dir: &Path, name: &str, target: &str, when: Published<'_>) {
     let stamp = match when {
         Published::BeforeTheCall => {
             common::git_in(dir, &["update-ref", "-d", name]);
-            let now = std::time::SystemTime::now()
+            let now = batten_ambient::clock::real::wall()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();

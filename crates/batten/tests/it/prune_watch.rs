@@ -12,7 +12,7 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use batten::config_model::Prune;
 
@@ -36,7 +36,7 @@ fn artifact(deps: &Path, stem: &str, hash: &str, age: u64) {
     std::fs::create_dir_all(deps).unwrap();
     let path = deps.join(format!("lib{stem}-{hash}.rlib"));
     std::fs::write(&path, b"artifact").unwrap();
-    let when = SystemTime::now() - Duration::from_secs(age);
+    let when = batten_ambient::clock::real::wall() - Duration::from_secs(age);
     std::fs::File::options()
         .write(true)
         .open(&path)
@@ -75,12 +75,12 @@ fn unit(profile: &Path, name: &str, hash: &str, age: u64, bytes: usize) -> PathB
     std::fs::create_dir_all(&fingerprint).unwrap();
     let file = fingerprint.join(format!("lib-{name}"));
     std::fs::write(&file, b"fingerprint").unwrap();
-    let when = SystemTime::now() - Duration::from_secs(age);
+    let when = batten_ambient::clock::real::wall() - Duration::from_secs(age);
     common::set_times(
         &file,
         std::fs::FileTimes::new()
             .set_accessed(when)
-            .set_modified(SystemTime::now() - Duration::from_secs(age + 10)),
+            .set_modified(batten_ambient::clock::real::wall() - Duration::from_secs(age + 10)),
     );
     let deps = profile.join("deps");
     std::fs::create_dir_all(&deps).unwrap();
@@ -128,7 +128,7 @@ fn request<'a>(
 /// since is its own, as a running suite's is.
 fn request_under_a_live_build(trees: &[PathBuf], need: u64) -> batten::collect::Request<'_> {
     let mut ask = request(trees, &[], need);
-    ask.live_since = Some(SystemTime::now() - Duration::from_secs(60));
+    ask.live_since = Some(batten_ambient::clock::real::wall() - Duration::from_secs(60));
     ask.fixtures_since = ask.live_since;
     ask
 }
@@ -139,7 +139,7 @@ fn aged_dir(dir: &Path, age: u64) {
     std::fs::create_dir_all(dir).unwrap();
     let file = dir.join("payload");
     std::fs::write(&file, vec![7_u8; 64 * 1024]).unwrap();
-    let when = SystemTime::now() - Duration::from_secs(age);
+    let when = batten_ambient::clock::real::wall() - Duration::from_secs(age);
     for path in [&file, dir] {
         common::set_times(
             path,
@@ -472,7 +472,7 @@ fn a_test_binary_a_live_run_built_is_never_collected() {
     unit(&profile, "stale", "ffffffffffffffff", 3 * 3600, 4096);
     let trees = [root.join("target")];
     let mut ask = request(&trees, &[], u64::MAX);
-    ask.live_since = Some(SystemTime::now() - Duration::from_hours(2));
+    ask.live_since = Some(batten_ambient::clock::real::wall() - Duration::from_hours(2));
     let pass = batten::collect::collect(&ask);
     assert_eq!(pass.removed, 1, "only the unit no live run reads goes");
     assert!(present(&profile, "in-use", "eeeeeeeeeeeeeeee"));
@@ -491,7 +491,7 @@ fn a_library_a_finished_compile_used_is_collected_under_a_live_run() {
     unit(&profile, "linted", "abcdabcdabcdabcd", 3600, 4096);
     let trees = [root.join("target")];
     let mut ask = request(&trees, &[], u64::MAX);
-    ask.live_since = Some(SystemTime::now() - Duration::from_hours(2));
+    ask.live_since = Some(batten_ambient::clock::real::wall() - Duration::from_hours(2));
     let pass = batten::collect::collect(&ask);
     assert_eq!(pass.removed, 1, "no lock holds it, and no run launches it");
     assert!(!present(&profile, "linted", "abcdabcdabcdabcd"));
@@ -519,8 +519,8 @@ fn with_no_live_build_a_recent_unit_is_collected() {
 /// temp directory is shared: a stale copy a nested sweep left there was
 /// collected by a case that never made it, and freed first, it decided what
 /// else the pass took (CLOUD-2789). Bounded, a pass reads no copies.
-fn unreached() -> std::time::Instant {
-    std::time::Instant::now() + Duration::from_secs(3600)
+fn unreached() -> batten_ambient::clock::Deadline {
+    batten_ambient::clock::Clock::default().deadline(Duration::from_secs(3600))
 }
 
 #[test]
@@ -568,7 +568,7 @@ fn a_unit_just_rebuilt_is_not_least_recently_used() {
         .write(true)
         .open(&fingerprint)
         .unwrap()
-        .set_modified(SystemTime::now())
+        .set_modified(batten_ambient::clock::real::wall())
         .unwrap();
     unit(&two.join("debug"), "idle", "4444444444444444", 1800, 4096);
     let trees = [one.clone(), two.clone()];
@@ -2007,7 +2007,7 @@ fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
         .spawn()
         .expect("the suite runs");
     // Written after the suite started, and dated so: the suite roots it.
-    let written = SystemTime::now();
+    let written = batten_ambient::clock::real::wall();
     let live = tree.join("tmp").join("live");
     let stale = tree.join("tmp").join("stale");
     std::fs::create_dir_all(&live).unwrap();
@@ -2023,7 +2023,7 @@ fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     let kept = batten::collect::engine_kept(&cache);
     // A bounded pass, as a hook's or a compile's is: it reads no mutant copy
     // from the shared temp directory.
-    let bound = std::time::Instant::now() + Duration::from_secs(3600);
+    let bound = unreached();
     let done = batten::collect::collect_toward_max(
         &batten::collect::Settings::default(),
         &repo,

@@ -37,7 +37,7 @@ fn bench(name: &str, extra: &str) -> PathBuf {
 fn record(dir: &Path, answer: &str) {
     let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
         .expect("the bench has a git dir");
-    let now = std::time::SystemTime::now()
+    let now = batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs();

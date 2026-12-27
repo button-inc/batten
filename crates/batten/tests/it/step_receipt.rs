@@ -1359,7 +1359,7 @@ fn held_step(repo: &Repo) -> (Output, u64) {
             .write(true)
             .open(&fill)
             .expect("the step opens the gate's read end");
-        let opened = std::time::Instant::now();
+        let opened = batten_ambient::clock::real::instant();
         // Enough bytes that the span is milliseconds on any host: a pipe
         // moves them only as fast as the command drains them.
         let chunk = vec![0_u8; 1 << 20];

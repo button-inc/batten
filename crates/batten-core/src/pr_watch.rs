@@ -523,8 +523,7 @@ pub fn watch(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    // THE HOST'S CLOCK: no run value reaches the watch yet (AU30).
-    let clock = batten_ambient::clock::Clock::host();
+    let clock = fixture.clock();
     watch_with(
         config,
         roster,

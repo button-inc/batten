@@ -1578,12 +1578,16 @@ fn siblings_within(files: &dyn crate::fsio::files::Files, ledger: &Path, now: u6
 /// reached the disk.
 #[must_use]
 pub fn record_spawn(
-    env: &batten_ambient::host::HostEnv,
+    (env, clock): (
+        &batten_ambient::host::HostEnv,
+        &batten_ambient::clock::Clock,
+    ),
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     server: &str,
 ) -> Option<SpawnRecord> {
-    let now = std::time::SystemTime::now()
+    let now = clock
+        .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let (ledger, line) = spawn_record(env, files, root, server, now, std::process::id())?;

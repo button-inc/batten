@@ -450,7 +450,8 @@ fn write(
     tasks: &BTreeMap<String, Option<Vec<String>>>,
     bodies: &BTreeMap<String, Vec<String>>,
 ) -> bool {
-    // THE HOST'S CLOCK: no run value reaches the record's writers yet (AU30).
+    // THE HOST'S CLOCK, never the run's: it judges whether file times the
+    // kernel stamped have settled, and the kernel stamps by the host's.
     let clock = batten_ambient::clock::Clock::host();
     let (Some((key, stamps)), Some(path)) = (
         crate::pinned::stamped_key(configs, &clock),
