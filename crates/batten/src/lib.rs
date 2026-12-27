@@ -34353,7 +34353,7 @@ fn record_state(cache: &config::ParseCache, root: &Path, overrides: &Overrides) 
     // The marker the child reads to know it is a drain rather than the verb: a
     // drain that loses the race exits quietly, where the verb a human ran must
     // wait its turn and do the work.
-    exec::detached(&exe, &args, &[(DRAIN_MARKER, "1")]);
+    exec::detached(&cache.env(), &exe, &args, &[(DRAIN_MARKER, "1")]);
 }
 
 /// Whether a Stop starts the tree-scan drain, from the working tree's

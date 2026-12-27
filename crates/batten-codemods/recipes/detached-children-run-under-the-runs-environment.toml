@@ -1,0 +1,85 @@
+requires = "^1.22"
+summary = "A detached child runs under the run's environment (CLOUD-2904 AU30): `exec::detached`, `detached_in` and `spawn_detached` take it as `host`, `request_seed` and `record_state` hand `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/session_setup.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "detached",
+    "detached_in",
+    "spawn_detached",
+    "super::spawn_detached",
+    "exec::detached",
+    "crate::exec::detached",
+    "crate::exec::detached_in",
+  ], param = "host: &batten_ambient::host::HostEnv", arg = "host", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "exec::detached",
+    "crate::exec::detached",
+  ], from = [
+    "host",
+  ], to = "&cache.env()", within = [
+    "request_seed",
+    "record_state",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn detached(program: &Path, args: &[String], env: &[(&str, &str)]) {
+    let _ = spawn_detached(program, args, env, None);
+}
+fn spawn_detached(program: &Path, args: &[String], env: &[(&str, &str)], dir: Option<&Path>) -> Option<u32> {
+    let note = "detached(program)";
+    None
+}
+pub(crate) fn detached_in(program: &Path, args: &[String], env: &[(&str, &str)], dir: &Path) -> Option<u32> {
+    spawn_detached(program, args, env, Some(dir))
+}
+fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+    crate::exec::detached(&exe, &[], &[(SEED_ENV, "1")]);
+    Seeded::Spawned
+}
+fn record_state(cache: &config::ParseCache, root: &Path) {
+    exec::detached(&exe, &args, &[(DRAIN_MARKER, "1")]);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn starts() {
+        let pid = crate::exec::detached_in(Path::new("true"), &[], &[], &git_dir);
+        let other = super::spawn_detached(Path::new("/bin/sh"), &[], &[], None);
+    }
+}
+"""
+after = """
+pub(crate) fn detached(host: &batten_ambient::host::HostEnv, program: &Path, args: &[String], env: &[(&str, &str)]) {
+    let _ = spawn_detached(host, program, args, env, None);
+}
+fn spawn_detached(host: &batten_ambient::host::HostEnv, program: &Path, args: &[String], env: &[(&str, &str)], dir: Option<&Path>) -> Option<u32> {
+    let note = "detached(program)";
+    None
+}
+pub(crate) fn detached_in(host: &batten_ambient::host::HostEnv, program: &Path, args: &[String], env: &[(&str, &str)], dir: &Path) -> Option<u32> {
+    spawn_detached(host, program, args, env, Some(dir))
+}
+fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
+    crate::exec::detached(&cache.env(), &exe, &[], &[(SEED_ENV, "1")]);
+    Seeded::Spawned
+}
+fn record_state(cache: &config::ParseCache, root: &Path) {
+    exec::detached(&cache.env(), &exe, &args, &[(DRAIN_MARKER, "1")]);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn starts() {
+        let pid = crate::exec::detached_in(&batten_ambient::host::HostEnv::default(), Path::new("true"), &[], &[], &git_dir);
+        let other = super::spawn_detached(&batten_ambient::host::HostEnv::default(), Path::new("/bin/sh"), &[], &[], None);
+    }
+}
+"""

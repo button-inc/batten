@@ -2969,6 +2969,7 @@ fn request_seed(cache: &crate::config::ParseCache, root: &Path) -> Seeded {
         return Seeded::Covered;
     };
     crate::exec::detached(
+        &cache.env(),
         &exe,
         &[String::from("mutate"), String::from("cargo")],
         &[(SEED_ENV, "1"), (schema::PHASE, "reach")],

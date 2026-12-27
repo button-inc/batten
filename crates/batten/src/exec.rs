@@ -3860,17 +3860,23 @@ fn piped_child(
 /// Silent: no `Result`, because there is no caller that could act on the
 /// difference. A boundary that cannot start its own background work must not
 /// turn that into a verdict about the call it was mediating.
-pub(crate) fn detached(program: &Path, args: &[String], env: &[(&str, &str)]) {
-    let _ = spawn_detached(program, args, env, None);
+pub(crate) fn detached(
+    host: &batten_ambient::host::HostEnv,
+    program: &Path,
+    args: &[String],
+    env: &[(&str, &str)],
+) {
+    let _ = spawn_detached(host, program, args, env, None);
 }
 
 fn spawn_detached(
+    host: &batten_ambient::host::HostEnv,
     program: &Path,
     args: &[String],
     env: &[(&str, &str)],
     dir: Option<&Path>,
 ) -> Option<u32> {
-    let mut builder = batten_ambient::process::declared(program.as_os_str());
+    let mut builder = batten_ambient::process::declared_in(host, program.as_os_str());
     if let Some(dir) = dir {
         builder.current_dir(dir);
     }
@@ -4998,12 +5004,13 @@ impl Streamed for std::process::Command {
 /// cases still need a child they can name.
 #[cfg(test)]
 pub(crate) fn detached_in(
+    host: &batten_ambient::host::HostEnv,
     program: &Path,
     args: &[String],
     env: &[(&str, &str)],
     dir: &Path,
 ) -> Option<u32> {
-    spawn_detached(program, args, env, Some(dir))
+    spawn_detached(host, program, args, env, Some(dir))
 }
 
 #[cfg(test)]
@@ -6350,7 +6357,12 @@ mod tests {
     fn detached_group(dir: &Path, trap: &str) -> Group {
         let pid = Fifo::at(dir.join("pid"));
         let script = format!("{trap} {}; {}", pid.write("$$"), spin());
-        detached(Path::new("/bin/sh"), &["-c".to_owned(), script], &[]);
+        detached(
+            &batten_ambient::host::HostEnv::default(),
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script],
+            &[],
+        );
         // THE EVENT, NOT A CLOCK: the child's pid arrives once it runs with its
         // trap set; `detached` that starts nothing leaves this read waiting.
         Group {
@@ -6443,6 +6455,37 @@ mod tests {
         assert!(!escalate_group(&pid), "nor anything to escalate");
     }
 
+    /// THE CHILD READS THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904 AU30): a
+    /// detached child sees what the run states, whatever the process's scope
+    /// states.
+    ///
+    /// Fails by: `spawn_detached` building its child from the process's scope.
+    #[test]
+    fn a_detached_child_runs_under_the_runs_environment() {
+        const PROBE: &str = "BATTEN_DETACHED_PROBE";
+        // The child is a shell, which only unix runs here; off unix the run's
+        // environment is carried by the same builder.
+        if !cfg!(unix) {
+            return;
+        }
+        let root = contained("exec-detached-env");
+        let seen = Fifo::at(root.join("seen"));
+        let script = seen.write(&format!("${PROBE}"));
+        let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
+        let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
+        batten_ambient::host::with_env(process, || {
+            detached_in(
+                &run,
+                Path::new("/bin/sh"),
+                &["-c".to_owned(), script],
+                &[],
+                &root,
+            )
+        })
+        .expect("the child starts");
+        assert_eq!(seen.awaited(), "run");
+    }
+
     /// Fails by: `detached_in` answering a pid that is not its child's, so the
     /// task the hook registers names another process (CLOUD-2789).
     #[test]
@@ -6451,6 +6494,7 @@ mod tests {
         if !cfg!(unix) {
             assert!(
                 detached_in(
+                    &batten_ambient::host::HostEnv::default(),
                     Path::new("cmd"),
                     &["/c".to_owned(), "exit".to_owned()],
                     &[],
@@ -6463,8 +6507,14 @@ mod tests {
         }
         let pid = Fifo::at(root.join("pid"));
         let script = format!("{}; {}", pid.write("$$"), spin());
-        let answered = detached_in(Path::new("/bin/sh"), &["-c".to_owned(), script], &[], &root)
-            .expect("the child starts");
+        let answered = detached_in(
+            &batten_ambient::host::HostEnv::default(),
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script],
+            &[],
+            &root,
+        )
+        .expect("the child starts");
         // ASKED OF THE KERNEL BEFORE THE PIPE IS READ: a pid that names no
         // child started here answers at once, where waiting on the pipe for a
         // child that never ran would hang the case to its bound.
@@ -6916,8 +6966,14 @@ mod tests {
             GroupDecision::OWNED,
             GROUP_GRACE,
             || {
-                super::spawn_detached(Path::new("/bin/sh"), &["-c".to_owned(), script], &[], None)
-                    .ok_or_else(|| anyhow::anyhow!("the detached group did not start"))
+                super::spawn_detached(
+                    &batten_ambient::host::HostEnv::default(),
+                    Path::new("/bin/sh"),
+                    &["-c".to_owned(), script],
+                    &[],
+                    None,
+                )
+                .ok_or_else(|| anyhow::anyhow!("the detached group did not start"))
             },
             term_self,
         )

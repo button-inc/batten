@@ -845,7 +845,13 @@ mod tests {
             return;
         }
         let git_dir = crate::scratch::scratch("session-setup-zombie");
-        let Some(pid) = crate::exec::detached_in(Path::new("true"), &[], &[], &git_dir) else {
+        let Some(pid) = crate::exec::detached_in(
+            &batten_ambient::host::HostEnv::default(),
+            Path::new("true"),
+            &[],
+            &[],
+            &git_dir,
+        ) else {
             panic!("premise: `true` spawns");
         };
         let pid = pid.to_string();
