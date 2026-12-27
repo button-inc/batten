@@ -6832,7 +6832,8 @@ fn run_session(
     watch.ring = Some(dir.join("seen"));
     // THE ONE CLOCK (`batten_ambient::clock`), not a waived sleep: the poll is
     // bounded by each child's terminal state, and could-not-look ends it.
-    let mut wait = |delay| batten_ambient::clock::hold(delay, None);
+    let clock = parse_cache.clock();
+    let mut wait = |delay| clock.hold(delay, None);
     let Some((reports, ending)) = session_watch::run(&mut watch, &mut source, &cache, &mut wait)
     else {
         writeln!(
@@ -23275,7 +23276,7 @@ fn run_lease_hold(
         // the lease ceasing to be this clone's — or `misses` reaching three, which
         // is the point past which the remaining TTL runs out anyway. Not a timer:
         // there is nothing here a wall clock is standing in for.
-        batten_ambient::clock::hold(
+        cache.clock().hold(
             std::time::Duration::from_secs(u64::try_from(terms.beat).unwrap_or(30)),
             None,
         );
@@ -47519,6 +47520,50 @@ mod tests {
             &note,
         );
         assert!(marker.exists(), "stopping a stalled lander is");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A HOLD BEATS ON THE RUN'S CLOCK (27 Dec, CLOUD-2904 AU30): three
+    /// hour-long beats that cannot renew are three moves of the run's fake
+    /// clock, never three hours of the host's.
+    ///
+    /// Fails by: the beat held on the host's clock, so the case sleeps its
+    /// hours and is cut, and the fake clock counts no hold.
+    #[test]
+    fn a_hold_beats_on_the_runs_clock() {
+        let root = crate::scratch::scratch("lease-hold-clock");
+        crate::gitwrite::init_on_main(&root).unwrap();
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        let cache = crate::config::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default())
+            .with_clock(clock.clone());
+        let terms = lease::Terms {
+            remote: String::from("not a remote"),
+            beat: 3600,
+            ..lease::Terms::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_lease_hold(
+            &cache,
+            &crate::fsio::files::Memory::new(),
+            &crate::rest::Fixture::live(),
+            &root,
+            &terms,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(
+            code,
+            ExitCode::Violation,
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        assert_eq!(
+            clock.held(),
+            3,
+            "each unrenewed beat is one hold of the run's clock"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
