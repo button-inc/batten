@@ -14648,9 +14648,10 @@ fn run_policy_test(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let stores = cache.stores();
+    let env = cache.env();
     let config = resolve::resolve(cache, root, overrides)?;
     let bundles = policy::load(
-        (&cache.env(), cache.census(), stores, cache.files()),
+        (&env, cache.census(), stores, cache.files()),
         root,
         &config.rules,
         policy::Vocabulary {
@@ -14743,7 +14744,7 @@ fn run_policy_test(
             bundle,
             &input,
             rule.scope == crate::preset_catalog::RuleScope::MediatedCall,
-            Some(root),
+            Some((&env, root)),
         )? {
             facts::Look::Is(suite) => {
                 swept += suite.swept;

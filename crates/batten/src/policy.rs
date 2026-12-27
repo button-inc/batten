@@ -2725,6 +2725,11 @@ pub type Run<'a> = (
     &'a dyn crate::fsio::files::Files,
 );
 
+/// Where a suite's compiled program is cached, if anywhere: the run's
+/// environment, which places the state root (AU30), and the checkout whose
+/// state directory holds it. `None` compiles every time and writes nothing.
+pub type SuiteCache<'a> = Option<(&'a batten_ambient::host::HostEnv, &'a Path)>;
+
 /// Count one verdict evaluation of `bundle`, in the census it carries.
 fn record_execution(bundle: &Bundle) {
     bundle.census.record(&bundle.id, bundle.execution());
@@ -8073,16 +8078,12 @@ impl SuiteProgram {
         built: &AtomicUsize,
         id: &str,
         (engine, ast): (&regorus::Engine, Option<&Ast>),
-        root: Option<&Path>,
+        cache: SuiteCache<'_>,
     ) -> std::result::Result<Self, (Fallback, String)> {
         let key = suite_key(id, engine);
-        let path = root.zip(key.as_deref()).and_then(|(root, key)| {
-            cache_path(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                &format!("{key}\0suite"),
-            )
-        });
+        let path = cache
+            .zip(key.as_deref())
+            .and_then(|((env, root), key)| cache_path(env, root, &format!("{key}\0suite")));
         if let (Some(path), Some(key)) = (path.as_deref(), key.as_deref())
             && let Some(program) = Self::read(stores, path, key, engine)
         {
@@ -8466,7 +8467,7 @@ pub fn test(
     bundle: &Bundle,
     input: &str,
     mediated: bool,
-    cache: Option<&Path>,
+    cache: SuiteCache<'_>,
 ) -> Result<Look<Suite>> {
     let Some(described) = bundle.described() else {
         return Ok(Look::CouldNotLook);
@@ -8622,7 +8623,7 @@ fn verdicts(
     engine: &regorus::Engine,
     document: &regorus::Value,
     discovered: &[(TestId, String)],
-    cache: Option<&Path>,
+    cache: SuiteCache<'_>,
 ) -> (Vec<TestId>, Vec<TestId>) {
     // A TEST THAT ANSWERS ANYTHING BUT `true` HAS FAILED. `false` and undefined
     // are one answer here, and an evaluation that errors is a third spelling of
@@ -9170,12 +9171,13 @@ pub fn case(
         &tracked,
     )?;
     let (input, _) = suite_input(rule, &documents, &tracked)?;
+    let env = cache.env();
     let crate::facts::Look::Is(suite) = test(
         stores,
         bundle,
         &input,
         rule.scope == crate::preset_catalog::RuleScope::MediatedCall,
-        Some(root),
+        Some((&env, root)),
     )?
     else {
         return Ok(None);
@@ -9777,33 +9779,52 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
     }
 
     /// Fails by: a suite program not written to its cache, so every run
-    /// compiles it again.
+    /// compiles it again; or the cache placed under the process's state root,
+    /// so another run reads this run's program.
     #[test]
     fn a_suite_program_is_read_back_from_its_cache() {
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let engine = bundle.evaluator.engine().expect("an interpreter");
         let root = crate::scratch::scratch("policy-suite-cache");
         let stores = batten_facts::unit_store::InMemory::default();
-        let Ok(first) = SuiteProgram::load(
-            &stores,
-            &bundle.engines,
-            "row",
-            (engine, bundle.ast()),
-            Some(&root),
-        ) else {
+        let run = |data: &str| {
+            batten_ambient::host::HostEnv::default()
+                .sealed()
+                .set("XDG_DATA_HOME", data)
+        };
+        let (one, other) = (run("/run/one"), run("/run/other"));
+        let load = |env: &batten_ambient::host::HostEnv| {
+            SuiteProgram::load(
+                &stores,
+                &bundle.engines,
+                "row",
+                (engine, bundle.ast()),
+                Some((env, &root)),
+            )
+        };
+        // Every load under one process scope: only the run's own environment
+        // can place the cache apart.
+        let process =
+            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+        let (first, second, elsewhere) =
+            batten_ambient::host::with_env(process, || (load(&one), load(&one), load(&other)));
+        let Ok(first) = first else {
             panic!("the suite program compiles");
         };
         assert!(!first.cached, "THE PREMISE: an empty cache holds nothing");
-        let Ok(second) = SuiteProgram::load(
-            &stores,
-            &bundle.engines,
-            "row",
-            (engine, bundle.ast()),
-            Some(&root),
-        ) else {
+        let Ok(second) = second else {
             panic!("the suite program loads");
         };
         assert!(second.cached);
+        // THE CACHE IS UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904 AU30):
+        // another run's holds none of this run's programs.
+        let Ok(elsewhere) = elsewhere else {
+            panic!("the suite program compiles under another run");
+        };
+        assert!(
+            !elsewhere.cached,
+            "another run's state root holds none of this run's programs"
+        );
     }
 
     /// Fails by: a split invented, or a case-only rule taken as an entry, in
@@ -10706,13 +10727,14 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let root = dir.join("repo");
         std::fs::create_dir_all(&root).unwrap();
         let bundle = bundle_of("suite-cached", &[("policy/a.rego", MODULE)]);
+        let env = batten_ambient::host::HostEnv::default();
         for _ in 0..2 {
             test(
                 &batten_facts::unit_store::OnDisk,
                 &bundle,
                 "{}",
                 false,
-                Some(&root),
+                Some((&env, &root)),
             )
             .unwrap();
         }
