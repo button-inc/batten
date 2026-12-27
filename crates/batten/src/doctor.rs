@@ -3227,6 +3227,7 @@ pub fn has_session_start_reader(fact: crate::facts::Fact) -> bool {
 /// `config` check is what says so, and reporting every rule as unminted over an
 /// unreadable config would bury that.
 fn unminted_facts(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
@@ -3250,7 +3251,7 @@ fn unminted_facts(
     }
     // A census of its own: doctor reports no evaluator census.
     let Ok(bundles) = crate::policy::load(
-        (&std::sync::Arc::default(), stores, files),
+        (env, &std::sync::Arc::default(), stores, files),
         dir,
         &mediated,
         crate::policy::Vocabulary {
@@ -3484,7 +3485,13 @@ pub fn diagnose_session(cache: &crate::config::ParseCache, dir: &Path) -> Sessio
     // computing this only on the readable path would hide it in exactly the
     // container it exists to report.
     let resolved = resolve::resolve(cache, dir, &crate::Overrides::default()).ok();
-    let unminted = unminted_facts(cache.stores(), cache.files(), dir, resolved.as_ref());
+    let unminted = unminted_facts(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        dir,
+        resolved.as_ref(),
+    );
     let unreadable = SessionReport {
         version: config::VERSION,
         open: None,

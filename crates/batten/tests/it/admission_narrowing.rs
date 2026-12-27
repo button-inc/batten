@@ -100,6 +100,7 @@ fn load_fixture(root: &Path, rows: &[Rule]) -> Vec<Bundle> {
     let verdicts = common::verdicts_in(root);
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -274,6 +275,7 @@ fn bundles_over_the_tree() {
     // config, so a module path resolves against the repository root.
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

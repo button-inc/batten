@@ -734,6 +734,7 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
             .expect("the row the committed config declares");
         batten::policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
                 &batten::fsio::files::Disk,

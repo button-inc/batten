@@ -234,6 +234,7 @@ fn a_preset_predicate_denies_and_is_green_by_turns() {
     let root = scratch("denies");
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -283,6 +284,7 @@ fn the_commit_hygiene_preset_decides_both_ways() {
     let root = scratch("hygiene");
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -321,6 +323,7 @@ fn the_mise_preset_names_the_task_and_fails_open_on_a_stale_receipt() {
     let root = scratch("mise");
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -408,6 +411,7 @@ fn an_unknown_preset_name_is_refused_at_load() {
     let root = scratch("unknown");
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -436,6 +440,7 @@ fn enabling_no_preset_yields_no_preset_predicates() {
     let root = scratch("opt-in");
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -480,6 +485,7 @@ fn a_preset_id_colliding_with_an_in_repo_id_is_refused_at_load() {
 
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -686,6 +692,7 @@ fn preset_suite_problems(root: &std::path::Path, name: &str) -> Vec<String> {
         // scope fails here (CLOUD-1269/1279).
         let bundles = policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
                 &batten::fsio::files::Disk,
@@ -795,6 +802,7 @@ fn loaded(name: &str, row: Rule) -> policy::Bundle {
     let root = scratch(name);
     let mut bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1092,6 +1100,7 @@ fn a_mediated_module_reading_a_tree_key_is_refused_at_load() {
 
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1126,6 +1135,7 @@ fn a_mediated_module_reading_a_tree_key_is_refused_at_load() {
     .expect("a tree row");
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1169,6 +1179,7 @@ fn a_tree_module_reading_a_call_fact_is_refused_at_load() {
 
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1194,6 +1205,7 @@ fn a_tree_module_reading_a_call_fact_is_refused_at_load() {
     // `facts`, loads — so this refuses a wrong surface rather than a fact.
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1592,6 +1604,7 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
 
     let collision = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1610,6 +1623,7 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
 
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1631,6 +1645,7 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
     .expect("extend the copy");
     let added = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1650,6 +1665,7 @@ fn an_except_naming_no_module_is_refused_at_load() {
     let root = scratch("except-unknown");
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1674,6 +1690,7 @@ fn an_except_naming_no_module_is_refused_at_load() {
     assert!(
         policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
                 &batten::fsio::files::Disk
@@ -1778,6 +1795,7 @@ fn ejecting_plan_mode_refuses_writes_carries_its_call_closure() {
     );
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

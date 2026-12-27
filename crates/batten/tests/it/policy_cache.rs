@@ -100,6 +100,7 @@ fn load(
     );
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             stores,
             &batten::fsio::files::Disk,
@@ -158,6 +159,7 @@ fn load_as(
     };
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             stores,
             &batten::fsio::files::Disk,
@@ -587,6 +589,7 @@ fn mediated_row_answers_alike(slot: usize) {
     let load_at = |checks| {
         policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &stores,
                 &batten::fsio::files::Disk,

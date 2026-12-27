@@ -385,6 +385,7 @@ fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
     };
     let bundles = batten::policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

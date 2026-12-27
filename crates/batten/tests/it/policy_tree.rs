@@ -496,6 +496,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
 
     let err = batten::policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -554,6 +555,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture z probe"} if 
 
     batten::policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -702,6 +704,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
 
     let err = batten::policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -743,6 +746,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
 
     batten::policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

@@ -14126,7 +14126,7 @@ fn admission_anchor(
         // set that will not load leaves no honest way to ask who publishes the
         // predicate, and `head()` is never weaker than what shipped.
         let Ok(bundles) = policy::load(
-            (cache.census(), cache.stores(), cache.files()),
+            (&cache.env(), cache.census(), cache.stores(), cache.files()),
             root,
             &policy_rows,
             policy::Vocabulary::from(config),
@@ -14639,7 +14639,7 @@ fn run_policy_test(
     let stores = cache.stores();
     let config = resolve::resolve(cache, root, overrides)?;
     let bundles = policy::load(
-        (cache.census(), stores, cache.files()),
+        (&cache.env(), cache.census(), stores, cache.files()),
         root,
         &config.rules,
         policy::Vocabulary {
@@ -35886,7 +35886,7 @@ fn filed_here_rows(
         .cloned()
         .collect();
     let bundles = policy::load(
-        (cache.census(), stores, cache.files()),
+        (&cache.env(), cache.census(), stores, cache.files()),
         root,
         &policy_rows,
         policy::Vocabulary::from(&config),

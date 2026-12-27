@@ -72,6 +72,7 @@ fn the_whole_policy_set_loads_under_run_on_bytecode() {
     let (repo, resolved) = policy_rows::resolved();
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -127,6 +128,7 @@ fn row_at_every_load(slot: usize) {
     {
         let bundles = policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
                 &batten::fsio::files::Disk,
@@ -307,6 +309,7 @@ fn preset_bundles(slot: usize, label: &str) -> Option<Vec<policy::Bundle>> {
     // A selection with nothing in it is the loader's refusal to make.
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -329,6 +332,7 @@ fn row_answers_alike(slot: usize, half: usize) {
     };
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -413,6 +417,7 @@ fn localise_parity_splits() {
     let data = batten::pattern::data_document(&resolved.patterns);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -498,6 +503,7 @@ fn every_shipped_preset_module_decides_on_bytecode() {
             // not this case's: no module, nothing to evaluate.
             let Ok(bundles) = policy::load(
                 (
+                    &batten_ambient::host::HostEnv::default(),
                     &std::sync::Arc::default(),
                     &batten_facts::unit_store::OnDisk,
                     &batten::fsio::files::Disk,
@@ -645,6 +651,7 @@ fn a_runs_census_counts_only_its_own_loads() {
     let load = |census: &std::sync::Arc<policy::Census>| {
         policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 census,
                 &batten_facts::unit_store::InMemory::default(),
                 &files,
@@ -823,6 +830,7 @@ fn row_cases_alike(slot: usize) {
     };
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

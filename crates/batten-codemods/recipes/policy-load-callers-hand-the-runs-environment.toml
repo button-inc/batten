@@ -1,0 +1,47 @@
+requires = "^1.22"
+summary = "Every policy load outside the loader hands the run's environment in the run it passes: cache holders `&cache.env()`, cases a default one (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/lint.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/tests",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "policy::load",
+    "crate::policy::load",
+    "batten::policy::load",
+    "policy::load_from",
+    "crate::policy::load_from",
+    "batten::policy::load_from",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "join-tuple-argument", functions = [
+    "policy::load",
+    "crate::policy::load",
+    "batten::policy::load",
+    "policy::load_from",
+    "crate::policy::load_from",
+    "batten::policy::load_from",
+  ], first = "env", at = 0 },
+]
+
+[[fixtures]]
+before = """
+fn caller(cache: &ParseCache, root: &Path) {
+    let note = "policy::load((cache.census(), cache.stores(), cache.files()), root)";
+    let _ = policy::load((cache.census(), cache.stores(), cache.files()), root);
+    let _ = crate::policy::load_from((cache.census(), cache.stores(), cache.files()), root);
+    let _ = other::load((cache.census(), cache.stores(), cache.files()), root);
+}
+"""
+after = """
+fn caller(cache: &ParseCache, root: &Path) {
+    let note = "policy::load((cache.census(), cache.stores(), cache.files()), root)";
+    let _ = policy::load((&cache.env(), cache.census(), cache.stores(), cache.files()), root);
+    let _ = crate::policy::load_from((&cache.env(), cache.census(), cache.stores(), cache.files()), root);
+    let _ = other::load((cache.census(), cache.stores(), cache.files()), root);
+}
+"""

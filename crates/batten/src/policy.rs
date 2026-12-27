@@ -1131,7 +1131,7 @@ fn source_key(rule: &Rule) -> Result<&str> {
 /// at the gate, which is the whole reason this function drives a query it throws
 /// away.
 pub fn load(
-    run: Run<'_>,
+    (env, census, stores, files): Run<'_>,
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1139,7 +1139,7 @@ pub fn load(
     reference: Option<&str>,
 ) -> Result<Vec<Bundle>> {
     load_from(
-        run,
+        (env, census, stores, files),
         root,
         rules,
         vocabulary,
@@ -1335,7 +1335,7 @@ fn load_checked(
 /// As [`load`]: a [`UsageError`] (exit `1`) for any module that will not read,
 /// compile or validate where it was read from.
 pub fn load_from(
-    (census, stores, files): Run<'_>,
+    (env, census, stores, files): Run<'_>,
     root: &Path,
     rules: &[Rule],
     vocabulary: Vocabulary<'_>,
@@ -1479,8 +1479,8 @@ pub fn load_from(
             continue;
         }
 
-        let paths = rule_paths(files, root, rule, reference)?;
-        let sources = read_sources(files, root, &paths, reference, &rule.id, checks)?;
+        let paths = rule_paths(env, files, root, rule, reference)?;
+        let sources = read_sources(env, files, root, &paths, reference, &rule.id, checks)?;
         if checks != ModuleChecks::SkipOnHotPath {
             check_finding_ids(&sources, words, &tokens)?;
         }
@@ -1544,6 +1544,7 @@ fn claim_scope<'a>(
 /// member of its `bundle` root at `reference`. Lifted out of [`load_from`] for
 /// `clippy::too_many_lines`.
 fn rule_paths(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     rule: &Rule,
@@ -1551,7 +1552,7 @@ fn rule_paths(
 ) -> Result<Vec<String>> {
     Ok(match (rule.module.as_deref(), rule.bundle.as_deref()) {
         (Some(module), _) => vec![module.to_owned()],
-        (None, Some(bundle)) => bundle_members(files, root, bundle, reference, &rule.id)?,
+        (None, Some(bundle)) => bundle_members(env, files, root, bundle, reference, &rule.id)?,
         (None, None) => Vec::new(),
     })
 }
@@ -1900,6 +1901,7 @@ fn ejected_originals(
 }
 
 fn read_sources(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     paths: &[String],
@@ -1910,13 +1912,7 @@ fn read_sources(
     let mut sources = Vec::new();
     for path in paths {
         let source = match reference {
-            Some(reference) => crate::git::show(
-                &batten_ambient::host::current().unwrap_or_default(),
-                root,
-                reference,
-                path,
-            )
-            .map_err(|_| {
+            Some(reference) => crate::git::show(env, root, reference, path).map_err(|_| {
                 UsageError::raise(format!(
                     "rule `{rule_id}` registers `{path}`, which is absent at {reference}"
                 ))
@@ -2711,9 +2707,11 @@ impl Census {
     }
 }
 
-/// What a policy load reads through and counts into: the run's census, unit
-/// stores and filesystem (AU30, AU31) — every one the run's value.
+/// What a policy load reads through and counts into: the run's environment
+/// (git, for a load at a reference), census, unit stores and filesystem (AU30,
+/// AU31) — every one the run's value.
 pub type Run<'a> = (
+    &'a batten_ambient::host::HostEnv,
     &'a std::sync::Arc<Census>,
     &'a dyn batten_facts::unit_store::Stores,
     &'a dyn crate::fsio::files::Files,
@@ -4974,6 +4972,7 @@ pub fn sources_in_tree(files: &dyn crate::fsio::files::Files, root: &Path, rule:
 /// reading in the config as a configured gate, which is the shape house style §8
 /// refuses everywhere else.
 fn bundle_members(
+    env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
     root: &Path,
     bundle: &str,
@@ -4987,13 +4986,7 @@ fn bundle_members(
         // tree's module SET — an agent could add a module and change what the
         // base policy decides, which is precisely the influence that flag exists
         // to exclude, arriving through the folder instead of through a file.
-        crate::git::list_tree(
-            &batten_ambient::host::current().unwrap_or_default(),
-            root,
-            reference,
-            prefix,
-        )
-        .map_err(|_| {
+        crate::git::list_tree(env, root, reference, prefix).map_err(|_| {
             UsageError::raise(format!(
                 "rule `{rule_id}` enables `{prefix}`, which cannot be listed at {reference}"
             ))
@@ -9118,7 +9111,7 @@ pub fn case(
     // collapse) to the unnarrowed run every `verify` makes: a case is a
     // question about one module, which those cannot change.
     let bundles = load(
-        (cache.census(), stores, cache.files()),
+        (&cache.env(), cache.census(), stores, cache.files()),
         root,
         std::slice::from_ref(rule),
         Vocabulary {
@@ -9231,7 +9224,7 @@ pub(crate) fn policy_rule_verdict(
     }
     let config = crate::resolve::resolve(cache, root, &crate::resolve::Overrides::default())?;
     let bundles = load(
-        (cache.census(), stores, cache.files()),
+        (&cache.env(), cache.census(), stores, cache.files()),
         root,
         &config.rules,
         Vocabulary {
@@ -9450,6 +9443,7 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
             .collect();
         paths.sort();
         read_sources(
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::files::Disk,
             &root,
             &paths,
@@ -11078,8 +11072,16 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let text = "package p\n\ntest_one if {\n\ttrue\n}\n\nkept := 1\n";
         files.replace_at(root.join("policy/t.rego"), text).unwrap();
         let read = |path: &str, checks| {
-            read_sources(&files, &root, &[path.to_owned()], None, "row", checks)
-                .map(|mut s| s.remove(0).1)
+            read_sources(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                &root,
+                &[path.to_owned()],
+                None,
+                "row",
+                checks,
+            )
+            .map(|mut s| s.remove(0).1)
         };
         assert_eq!(read("policy/t.rego", ModuleChecks::Run).unwrap(), text);
         assert_eq!(
@@ -11159,12 +11161,40 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             files.replace(&dir.join(name), b"package x\n").unwrap();
         }
         assert_eq!(
-            bundle_members(&files, root, "set/", None, "row").unwrap(),
+            bundle_members(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                root,
+                "set/",
+                None,
+                "row"
+            )
+            .unwrap(),
             vec!["set/a.rego".to_owned(), "set/b.rego".to_owned()]
         );
         files.create_dir_all(&root.join("empty")).unwrap();
-        assert!(bundle_members(&files, root, "empty", None, "row").is_err());
-        assert!(bundle_members(&files, root, "absent", None, "row").is_err());
+        assert!(
+            bundle_members(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                root,
+                "empty",
+                None,
+                "row"
+            )
+            .is_err()
+        );
+        assert!(
+            bundle_members(
+                &batten_ambient::host::HostEnv::default(),
+                &files,
+                root,
+                "absent",
+                None,
+                "row"
+            )
+            .is_err()
+        );
     }
 
     /// A bundle's members are read from the run's filesystem: a tree only the
@@ -11180,10 +11210,65 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             .unwrap();
         let rule = policy_row("held", "mediated_call", "bundle = \"set/\"", "");
         assert!(sources_in_tree(&files, root, &rule));
-        let paths = rule_paths(&files, root, &rule, None).unwrap();
+        let paths = rule_paths(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            root,
+            &rule,
+            None,
+        )
+        .unwrap();
         assert_eq!(paths, vec!["set/held.rego".to_owned()]);
-        let sources = read_sources(&files, root, &paths, None, "held", ModuleChecks::Run).unwrap();
+        let sources = read_sources(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            root,
+            &paths,
+            None,
+            "held",
+            ModuleChecks::Run,
+        )
+        .unwrap();
         assert_eq!(sources[0].1, "package batten.held\n");
+    }
+
+    /// A LOAD AT A REFERENCE READS UNDER THE RUN'S CEILING (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `read_sources` handing git the process slot instead of the
+    /// environment its run carries — the fenced run then reads a module from
+    /// a repository its run cannot see.
+    #[test]
+    fn a_module_at_a_reference_is_read_under_the_runs_ceiling() {
+        let top = crate::scratch::scratch("policy-sources-ceiling");
+        crate::gitwrite::init_on_main(&top).unwrap();
+        std::fs::write(top.join("held.rego"), "package batten.held\n").unwrap();
+        crate::gitwrite::commit_paths(&top, &["held.rego".to_owned()], "module").unwrap();
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            top.join("a").display().to_string(),
+        );
+        let read_under = |env: &batten_ambient::host::HostEnv| {
+            read_sources(
+                env,
+                &crate::fsio::files::Disk,
+                &nested,
+                &["held.rego".to_owned()],
+                Some("HEAD"),
+                "held",
+                ModuleChecks::Run,
+            )
+        };
+        assert!(
+            read_under(&open).is_ok(),
+            "the premise: an unfenced run reads the module at HEAD"
+        );
+        assert!(
+            read_under(&fenced).is_err(),
+            "the run's own ceiling fences the repository"
+        );
     }
 
     /// Two tree modules, one reading a provider's language, and one mediated.

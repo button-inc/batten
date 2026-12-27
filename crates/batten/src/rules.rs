@@ -2097,7 +2097,7 @@ fn run_static_inner(
         }
     }
     let bundles = crate::policy::load(
-        (cache.census(), cache.stores(), cache.files()),
+        (&cache.env(), cache.census(), cache.stores(), cache.files()),
         root,
         rules,
         vocabulary,
@@ -2183,7 +2183,7 @@ pub fn run_recorded(
         .partition(|rule| !rule.kind.carries_ambient_authority());
     let evaluable: Vec<Rule> = evaluable.into_iter().cloned().collect();
     let bundles = crate::policy::load(
-        (cache.census(), cache.stores(), cache.files()),
+        (&cache.env(), cache.census(), cache.stores(), cache.files()),
         root,
         &evaluable,
         vocabulary,
@@ -2302,7 +2302,7 @@ fn run_all_inner(
         }
     }
     let bundles = crate::policy::load(
-        (cache.census(), cache.stores(), cache.files()),
+        (&cache.env(), cache.census(), cache.stores(), cache.files()),
         root,
         rules,
         vocabulary,

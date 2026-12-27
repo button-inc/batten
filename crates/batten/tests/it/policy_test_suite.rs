@@ -696,6 +696,7 @@ fn a_registered_module_with_tests_still_loads_and_denies() {
     fs::write(dir.join("probe.rego"), CORRECT).expect("write module");
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

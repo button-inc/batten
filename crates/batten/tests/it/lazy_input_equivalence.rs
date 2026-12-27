@@ -60,6 +60,7 @@ fn every_committed_module_decides_alike_over_the_lazy_document_over_the_tree() {
     );
     let bundles = batten::policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

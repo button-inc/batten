@@ -65,6 +65,7 @@ fn load(
     let (root, module) = tree(name, source);
     policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -365,6 +366,7 @@ fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
     .expect("a preset row the loader accepts");
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

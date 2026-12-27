@@ -291,6 +291,7 @@ fn a_load_describes_each_bundle_once() {
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -316,6 +317,7 @@ fn a_module_denies_on_a_fact_and_is_silent_otherwise() {
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -353,6 +355,7 @@ fn an_unparseable_input_is_could_not_look_and_never_an_empty_deny_set() {
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -382,6 +385,7 @@ fn a_cyclic_module_is_refused_at_load() {
     let path = module_file(&root, "cyclic.rego", CYCLIC);
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -416,6 +420,7 @@ fn a_module_that_cannot_be_read_is_refused_at_load() {
     let root = scratch("absent");
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -439,6 +444,7 @@ fn two_rows_registering_one_module_are_refused_at_load() {
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -506,6 +512,7 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     let inline = module_file(&root, "inline.rego", INLINE_REGEX);
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -536,6 +543,7 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     let declared = module_file(&root, "declared.rego", DECLARED_REGEX);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -562,6 +570,7 @@ fn a_regex_written_inline_is_refused_and_a_declared_one_decides() {
     let smuggled = module_file(&root, "smuggled.rego", SMUGGLED_REGEX);
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -588,6 +597,7 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -655,6 +665,7 @@ fn no_evaluator_feature_admits_io() {
     let included = module_file(&root, "included.rego", REACHES_AN_INCLUDED_BUILTIN);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -680,6 +691,7 @@ fn no_evaluator_feature_admits_io() {
     let network = module_file(&root, "network.rego", REACHES_THE_NETWORK);
     match policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -715,6 +727,7 @@ fn no_evaluator_feature_admits_io() {
     let schema = module_file(&root, "schema.rego", REACHES_JSONSCHEMA);
     match policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -756,6 +769,7 @@ fn one_module_carries_two_predicates_that_deny_under_their_own_ids() {
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -821,6 +835,7 @@ fn a_bare_string_deny_still_reports_under_the_registering_row() {
     let path = module_file(&root, "writes.rego", DENIES_WRITES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -861,6 +876,7 @@ fn an_undeclared_violation_id_is_refused_at_load() {
     let path = module_file(&root, "undeclared.rego", UNDECLARED_ID);
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -902,6 +918,7 @@ fn two_modules_declaring_one_id_are_refused_at_load() {
     let second = module_file(&root, "collide-b.rego", DECLARES_SHARED_ID_B);
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -941,6 +958,7 @@ fn a_waiver_over_one_predicate_does_not_suppress_its_sibling() {
     let path = module_file(&root, "two.rego", TWO_PREDICATES);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1004,6 +1022,7 @@ violation contains {"rule": "only-on-a-write", "verdict": "reached later probe"}
     let path = module_file(&root, "late.rego", source);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1047,6 +1066,7 @@ fn a_predicate_severity_naming_an_unpublished_id_is_refused_at_load() {
     );
     let err = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1082,6 +1102,7 @@ fn severity_resolves_per_predicate_and_falls_back_to_the_row() {
     );
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
@@ -1149,6 +1170,7 @@ violation contains {"rule": "trunk push forced", "verdict": "trunk push forced"}
     let path = module_file(&root, "git.rego", source);
     let bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,

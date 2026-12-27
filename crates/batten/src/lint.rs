@@ -709,6 +709,7 @@ pub fn smells(
 /// verb under the pinned release, cannot pass any module, added or modified,
 /// that release cannot load: the install gate calling the library, absent on main.
 fn loaded_from_tree(
+    env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
@@ -716,7 +717,7 @@ fn loaded_from_tree(
 ) -> Result<Vec<crate::policy::Bundle>> {
     // A census of its own: `config lint` reports no evaluator census.
     let bundles = crate::policy::load_from(
-        (&std::sync::Arc::default(), stores, files),
+        (env, &std::sync::Arc::default(), stores, files),
         dir,
         config.rules(),
         crate::policy::Vocabulary::from(config),
@@ -812,7 +813,7 @@ pub fn run(
     // to load; `smells` refuses it below with its own message.
     let bundles = match config::parse(cache, &text, &path.display().to_string()) {
         Err(_) => Vec::new(),
-        Ok(config) => loaded_from_tree(cache.stores(), cache.files(), dir, &config)?,
+        Ok(config) => loaded_from_tree(&cache.env(), cache.stores(), cache.files(), dir, &config)?,
     };
     let found = smells(
         cache,
@@ -2240,6 +2241,7 @@ mod tests {
                     text + &row(name)
                 });
             loaded_from_tree(
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &dir,
@@ -2260,6 +2262,7 @@ mod tests {
         let config = config::parse(&crate::config::ParseCache::off(), &text, "test").unwrap();
         let bundles = crate::policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,

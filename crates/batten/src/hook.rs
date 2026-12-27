@@ -4671,24 +4671,14 @@ impl Policy {
             // reported.
             // A census of its own: a mediated call reports no evaluator census.
             bundles: crate::policy::load(
-                (&std::sync::Arc::default(), cache.stores(), cache.files()),
+                (
+                    &cache.env(),
+                    &std::sync::Arc::default(),
+                    cache.stores(),
+                    cache.files(),
+                ),
                 root,
-                &resolved
-                    .rules
-                    .iter()
-                    .filter(|rule| rule.scope == RuleScope::MediatedCall)
-                    // A CONDITIONAL PRESET OUT OF FORCE DECIDES NOTHING HERE
-                    // (18 Dec): its rows stay valid and checked everywhere,
-                    // and are simply not loaded where its activation fails.
-                    .filter(|rule| {
-                        crate::preset_catalog::in_force(
-                            rule.preset.as_deref(),
-                            Some(harness),
-                            &|key| cache.env().var(key),
-                        )
-                    })
-                    .cloned()
-                    .collect::<Vec<Rule>>(),
+                &mediated_rows_in_force(cache, resolved, harness),
                 crate::policy::Vocabulary {
                     patterns: &resolved.patterns,
                     verdicts: &resolved.verdicts,
@@ -4721,7 +4711,32 @@ impl Policy {
             root: Some(root.to_path_buf()),
         })
     }
+}
 
+/// The mediated-call rows a policy loads: those of a preset in force. A
+/// CONDITIONAL PRESET OUT OF FORCE DECIDES NOTHING HERE (18 Dec): its rows stay
+/// valid and checked everywhere, and are simply not loaded where its
+/// activation fails. Lifted out of [`Policy::from_resolved`] for
+/// `clippy::too_many_lines`.
+fn mediated_rows_in_force(
+    cache: &crate::config::ParseCache,
+    resolved: &Resolved,
+    harness: Harness,
+) -> Vec<Rule> {
+    resolved
+        .rules
+        .iter()
+        .filter(|rule| rule.scope == RuleScope::MediatedCall)
+        .filter(|rule| {
+            crate::preset_catalog::in_force(rule.preset.as_deref(), Some(harness), &|key| {
+                cache.env().var(key)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+impl Policy {
     /// The host capability row this policy is being evaluated against
     /// (CLOUD-779, CLOUD-601).
     ///
@@ -18505,6 +18520,7 @@ mod tests {
             programs: std::collections::BTreeMap::new(),
             bundles: crate::policy::load(
                 (
+                    &batten_ambient::host::HostEnv::default(),
                     &std::sync::Arc::default(),
                     &batten_facts::unit_store::OnDisk,
                     &crate::fsio::files::Disk,
@@ -26155,6 +26171,7 @@ deny contains "refused by themodule" if {
         }
         let bundles = crate::policy::load(
             (
+                &batten_ambient::host::HostEnv::default(),
                 &std::sync::Arc::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::files::Disk,

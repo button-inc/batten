@@ -48,6 +48,7 @@ fn loaded(name: &str) -> policy::Bundle {
     }
     let mut bundles = policy::load(
         (
+            &batten_ambient::host::HostEnv::default(),
             &std::sync::Arc::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::files::Disk,
