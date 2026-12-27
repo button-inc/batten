@@ -96,11 +96,14 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
         batten_facts::json::json!({"id": "gate", "hook": "check", "required": ["batten-check"]}),
     )
     .expect("the query a row declares");
-    let Look::Is(planned) = hk::acquire(
-        &batten_ambient::host::HostEnv::default().sealed(),
-        &root,
-        &query,
-    ) else {
+    // THE RUN STATES WHERE ITS PROGRAMS ARE (27 Dec, CLOUD-2904 AU30): hk is
+    // spawned under the run's environment, so a sealed run names the host's
+    // `PATH` and `HOME` or it has no hk to plan with.
+    let run = ["PATH", "HOME"].into_iter().fold(
+        batten_ambient::host::HostEnv::default().sealed(),
+        |run, name| run.set(name, batten_ambient::host::var(name).unwrap_or_default()),
+    );
+    let Look::Is(planned) = hk::acquire(&run, &root, &query) else {
         panic!("the pinned runner plans this checkout")
     };
     assert_eq!(planned.hook, "check");

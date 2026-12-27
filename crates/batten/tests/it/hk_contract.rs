@@ -943,7 +943,12 @@ fn the_committed_contract_is_the_one_the_binary_derives() {
 /// caller's `HK_SKIP_STEPS` removed, so a skipping caller sees the config's plan.
 #[test]
 fn a_caller_suppressing_steps_does_not_drift_the_contract() {
-    let command = hk::plan_command(&common::at_root("."), hk::SURFACES[0], &[]);
+    let command = hk::plan_command(
+        &batten_ambient::host::HostEnv::default(),
+        &common::at_root("."),
+        hk::SURFACES[0],
+        &[],
+    );
     assert!(
         command
             .get_envs()
@@ -951,4 +956,24 @@ fn a_caller_suppressing_steps_does_not_drift_the_contract() {
         "the plan inherits a caller's {}",
         hk::CALLER_SKIP
     );
+}
+
+/// THE PLAN RUNS UNDER THE RUN'S ENVIRONMENT (27 Dec, CLOUD-2904 AU30): what
+/// the run states reaches hk's child, whatever the process's scope states.
+///
+/// Fails by: `plan_command` building its child from the process's scope.
+#[test]
+fn the_plan_runs_under_the_runs_environment() {
+    const PROBE: &str = "BATTEN_PLAN_ENV_PROBE";
+    let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
+    let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
+    let command = batten_ambient::host::with_env(process, || {
+        hk::plan_command(&run, &common::at_root("."), hk::SURFACES[0], &[])
+    });
+    let stated: Vec<_> = command
+        .get_envs()
+        .filter(|(key, _)| *key == PROBE)
+        .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+        .collect();
+    assert_eq!(stated, [Some(std::ffi::OsString::from("run"))]);
 }

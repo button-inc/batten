@@ -573,8 +573,8 @@ fn compare_surface(committed: &Surface, current: &Surface) -> Vec<Drift> {
 /// Its own spawn rather than a field read out of the plan, because the plan
 /// carries no version at all — and inferring one from its shape would be
 /// exactly the unrecorded dependency [`Contract::agrees_with`] guards against.
-fn version(root: &Path) -> Look<String> {
-    let spawned = batten_ambient::process::command(&batten_ambient::process::Program::Hk)
+fn version(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<String> {
+    let spawned = batten_ambient::process::command_in(env, &batten_ambient::process::Program::Hk)
         .arg("--version")
         .current_dir(root)
         .stdout(std::process::Stdio::piped())
@@ -619,8 +619,14 @@ fn profile_words(profiles: &[String]) -> Vec<String> {
 /// drifts the contract, and that is decided here, not by the runner.
 #[doc(hidden)]
 #[must_use]
-pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {
-    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Hk);
+pub fn plan_command(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    surface: &[&str],
+    extra: &[String],
+) -> std::process::Command {
+    let mut command =
+        batten_ambient::process::command_in(env, &batten_ambient::process::Program::Hk);
     command
         .args(surface)
         .args(extra)
@@ -634,8 +640,13 @@ pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::pro
 
 /// Ask the pinned binary for one surface's plan, with any extra words the
 /// declared query adds (its `--profile` pairs).
-fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<batten_facts::json::Value> {
-    let spawned = plan_command(root, surface, extra)
+fn plan(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    surface: &[&str],
+    extra: &[String],
+) -> Look<batten_facts::json::Value> {
+    let spawned = plan_command(env, root, surface, extra)
         // Both streams captured, NEITHER forwarded: the runner narrates its file
         // walk on stderr, and echoing a child's stream would put output Batten
         // never shaped onto Batten's own.
@@ -665,8 +676,12 @@ fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<batten_facts::j
 /// One surface's plan, exactly as the pinned binary emits it — the value
 /// [`project`] reduces (CLOUD-2904's `hk plan`).
 #[must_use]
-pub fn plan_of(root: &Path, surface: &[&str]) -> Look<batten_facts::json::Value> {
-    plan(root, surface, &[])
+pub fn plan_of(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    surface: &[&str],
+) -> Look<batten_facts::json::Value> {
+    plan(env, root, surface, &[])
 }
 
 /// Resolve the whole contract by running the pinned binary once per surface.
@@ -675,13 +690,13 @@ pub fn plan_of(root: &Path, surface: &[&str]) -> Look<batten_facts::json::Value>
 /// a projection missing a surface is one against which that surface's drift can
 /// never be found, and it would commit clean.
 #[must_use]
-pub fn resolve(root: &Path) -> Look<Contract> {
-    let Look::Is(tool_version) = version(root) else {
+pub fn resolve(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<Contract> {
+    let Look::Is(tool_version) = version(env, root) else {
         return Look::CouldNotLook;
     };
     let mut surfaces = Vec::with_capacity(SURFACES.len());
     for argv in SURFACES {
-        let Look::Is(value) = plan(root, argv, &[]) else {
+        let Look::Is(value) = plan(env, root, argv, &[]) else {
             return Look::CouldNotLook;
         };
         let Look::Is(surface) = project(&value) else {
@@ -959,14 +974,14 @@ pub fn acquire(
     let Some(argv) = SURFACES.iter().find(|argv| hook_of(argv) == query.hook) else {
         return Look::CouldNotLook;
     };
-    let Look::Is(tool_version) = version(root) else {
+    let Look::Is(tool_version) = version(env, root) else {
         return Look::CouldNotLook;
     };
     let Look::Is(fingerprint) = fingerprint(env, root) else {
         return Look::CouldNotLook;
     };
     let extra = profile_words(&query.profile);
-    let Look::Is(value) = plan(root, argv, &extra) else {
+    let Look::Is(value) = plan(env, root, argv, &extra) else {
         return Look::CouldNotLook;
     };
     let (Some(hook), Some(run_type)) = (
@@ -1231,7 +1246,7 @@ pub fn observe(
         .source_text(&root.join(ARTIFACT))
         .ok()
         .and_then(|text| Contract::parse(&text).ok());
-    let current = match resolve(root) {
+    let current = match resolve(&cache.env(), root) {
         Look::Is(contract) => Some(contract),
         _ => None,
     };

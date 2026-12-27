@@ -1,0 +1,109 @@
+requires = "^1.22"
+summary = "hk's version probe and plan run under the run's environment (CLOUD-2904 AU30): `version`, `plan_command`, `plan`, `plan_of`, `resolve` and `run_hk_plan` take it, `run_hk` and `observe` hand `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/hk.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/hk_contract.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "version",
+    "plan_command",
+    "plan",
+    "plan_of",
+    "resolve",
+    "run_hk_plan",
+    "hk::plan_command",
+    "hk::plan_of",
+    "hk::resolve",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "run_hk_plan",
+    "hk::resolve",
+    "resolve",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "run_hk",
+    "observe",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn version(root: &Path) -> Look<String> {
+    let note = "version(root)";
+    let spawned = command.version(root);
+    Look::IsNot
+}
+pub fn resolve(root: &Path) -> Look<Contract> {
+    let Look::Is(tool_version) = version(root) else {
+        return Look::IsNot;
+    };
+    config::resolve(root);
+    Look::IsNot
+}
+pub fn acquire(env: &HostEnv, root: &Path) -> Look<Planned> {
+    let Look::Is(tool_version) = version(root) else {
+        return Look::IsNot;
+    };
+    Look::IsNot
+}
+fn observe(cache: &ParseCache, root: &Path) {
+    let current = match resolve(root) {
+        _ => (),
+    };
+}
+fn run_hk(cache: &ParseCache, root: &Path) {
+    run_hk_plan(root, surface, out, err);
+    let facts::Look::Is(current) = hk::resolve(root) else {
+        return;
+    };
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plans() {
+        hk::plan_command(&root, hk::SURFACES[0], &[]);
+    }
+}
+"""
+after = """
+fn version(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<String> {
+    let note = "version(root)";
+    let spawned = command.version(root);
+    Look::IsNot
+}
+pub fn resolve(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<Contract> {
+    let Look::Is(tool_version) = version(env, root) else {
+        return Look::IsNot;
+    };
+    config::resolve(root);
+    Look::IsNot
+}
+pub fn acquire(env: &HostEnv, root: &Path) -> Look<Planned> {
+    let Look::Is(tool_version) = version(env, root) else {
+        return Look::IsNot;
+    };
+    Look::IsNot
+}
+fn observe(cache: &ParseCache, root: &Path) {
+    let current = match resolve(&cache.env(), root) {
+        _ => (),
+    };
+}
+fn run_hk(cache: &ParseCache, root: &Path) {
+    run_hk_plan(&cache.env(), root, surface, out, err);
+    let facts::Look::Is(current) = hk::resolve(&cache.env(), root) else {
+        return;
+    };
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plans() {
+        hk::plan_command(&batten_ambient::host::HostEnv::default(), &root, hk::SURFACES[0], &[]);
+    }
+}
+"""

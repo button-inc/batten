@@ -5223,6 +5223,7 @@ fn run_init(
 ///
 /// `surface` names no runner surface, or `out` or `err` cannot be written.
 fn run_hk_plan(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     surface: &str,
     out: &mut dyn Write,
@@ -5236,7 +5237,7 @@ fn run_hk_plan(
             "hk plan: `{surface}` is not a runner surface (check, fix, pre-commit)"
         )));
     };
-    let facts::Look::Is(value) = hk::plan_of(root, argv) else {
+    let facts::Look::Is(value) = hk::plan_of(env, root, argv) else {
         writeln!(
             err,
             "::error:: hk: the pinned `{tool}` produced no readable plan for `{surface}`",
@@ -5303,9 +5304,9 @@ fn run_hk(
         return Ok(ExitCode::Success);
     }
     if let HkCommand::Plan { surface } = &command {
-        return run_hk_plan(root, surface, out, err);
+        return run_hk_plan(&cache.env(), root, surface, out, err);
     }
-    let facts::Look::Is(current) = hk::resolve(root) else {
+    let facts::Look::Is(current) = hk::resolve(&cache.env(), root) else {
         writeln!(
             err,
             "::error:: hk: the pinned `{tool}` produced no readable plan, so the contract could not be taken",
