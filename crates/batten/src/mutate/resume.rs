@@ -3086,7 +3086,7 @@ pub fn config_text(
     let profile = journal_profile(cache);
     let mut stanza = String::new();
     if report_name(cache, &doc).is_none() {
-        let report = owned_report(root);
+        let report = owned_report(&cache.env(), root);
         let has_junit = doc
             .get("profile")
             .and_then(|profiles| profiles.get(&profile))
@@ -3209,9 +3209,10 @@ const REPORT: &str = "junit.xml";
 /// store leaves as it is. A relative name landed under the workspace's
 /// `target/nextest`, which for a step declaring its package as input is
 /// inside that input, so the engine refused the run its own report moved.
-/// [`REPORT`] relative to the store where `root` has no state directory.
-fn owned_report(root: &Path) -> String {
-    crate::state::repo_state_dir(root).map_or_else(
+/// [`REPORT`] relative to the store where `root` has no state directory. The
+/// state directory is the run's (27 Dec, CLOUD-2904 AU30), never the process's.
+fn owned_report(env: &batten_ambient::host::HostEnv, root: &Path) -> String {
+    crate::state::repo_state_dir_in(env, root).map_or_else(
         |_| REPORT.to_owned(),
         |state| {
             state
@@ -3276,7 +3277,7 @@ pub(crate) fn report_path(cache: &crate::config::ParseCache, root: &Path) -> Opt
         );
     // THE JOURNAL'S OWN REPORT is absolute ([`owned_report`]); a join keeps
     // it as it is, and a name the repository's profile gives stays relative.
-    let name = report_name(cache, &doc).unwrap_or_else(|| owned_report(root));
+    let name = report_name(cache, &doc).unwrap_or_else(|| owned_report(&cache.env(), root));
     Some(store.join(journal_profile(cache)).join(name))
 }
 
@@ -4393,6 +4394,29 @@ pub fn case_target(program: &str, package_dir: &Path, digest: Option<&str>) -> R
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A JOURNAL'S OWN REPORT IS UNDER THE RUN'S STATE DIRECTORY (27 Dec,
+    /// CLOUD-2904 AU30), whatever the process's state root says.
+    ///
+    /// Fails by: `owned_report` resolving the process's state directory.
+    #[test]
+    fn a_journals_report_is_under_the_runs_state_directory() {
+        let scratch = crate::scratch::scratch("resume-owned-report");
+        let repo = scratch.join("repo");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", scratch.join("run").display().to_string());
+        let process = batten_ambient::host::HostEnv::default().set(
+            "XDG_DATA_HOME",
+            scratch.join("process").display().to_string(),
+        );
+        let report = batten_ambient::host::with_env(process, || super::owned_report(&run, &repo));
+        assert!(
+            std::path::Path::new(&report).starts_with(scratch.join("run")),
+            "the report is under the run's state directory: {report}"
+        );
+    }
+
     /// Fails by: a run that holds a case, over a repository whose nextest
     /// config has no `[profile]` of its own, writing a config nextest cannot
     /// parse — the held filter's profile made inline, then extended by the
