@@ -5246,7 +5246,7 @@ fn cargo_document(
         super::Program::Cargo,
         args,
         &[],
-        super::runner_bound(),
+        super::runner_bound(host_env),
         super::Said::Captured,
         RECORD_SCRUB,
     )
@@ -5676,7 +5676,7 @@ fn judge_run(
         &args,
         &env,
         std::time::Duration::from_secs_f64(run_bound(cases, judging.seconds, fail_fast))
-            .min(super::runner_bound()),
+            .min(super::runner_bound(&cache.env())),
         super::Said::Kept,
     );
     let xml = crate::fsio::stream::source_text(store.join(JUDGE_PROFILE).join(JUDGE_REPORT)).ok();
@@ -7005,7 +7005,7 @@ fn record_into(
             super::Program::Tracer(strace),
             &trace::trace_args(&trace, program, rest),
             &env,
-            super::runner_bound(),
+            super::runner_bound(host_env),
             super::Said::Streamed,
         ),
         None => super::spawn_as(
@@ -7014,7 +7014,7 @@ fn record_into(
             super::Program::Test(program),
             rest,
             &env,
-            super::runner_bound(),
+            super::runner_bound(host_env),
             super::Said::Streamed,
         ),
     };
@@ -8983,7 +8983,7 @@ impl Suite for Cargo {
             super::Program::Command(&runner),
             &args,
             &[],
-            super::runner_bound(),
+            super::runner_bound(&self.env()),
         )?;
         anyhow::ensure!(
             ran.passed(),
@@ -9005,7 +9005,7 @@ impl Suite for Cargo {
             super::Program::Cargo,
             args,
             env,
-            super::runner_bound(),
+            super::runner_bound(&self.env()),
         )
     }
 
@@ -9053,7 +9053,7 @@ impl Suite for Cargo {
             super::Program::Cargo,
             &args,
             env,
-            super::build_bound(),
+            super::build_bound(&self.env()),
         )
     }
 
@@ -9070,7 +9070,7 @@ impl Suite for Cargo {
                 super::Program::Cargo,
                 args,
                 env,
-                super::build_bound(),
+                super::build_bound(&self.env()),
             )
             .ok()
             .filter(super::Ran::passed)?;
@@ -9107,7 +9107,7 @@ impl Suite for Cargo {
             &self.env(),
             (work, super::Program::Cargo, args),
             env,
-            super::runner_bound(),
+            super::runner_bound(&self.env()),
             (super::Said::Streamed, watching),
         )
     }
@@ -14769,7 +14769,7 @@ fn judge_handbacks(
                 verdicts.push((id, Verdict::Unjudged));
                 continue;
             }
-            let bound = case_bound(ran, judging.seconds).min(super::runner_bound());
+            let bound = case_bound(ran, judging.seconds).min(super::runner_bound(&cache.env()));
             // SYNCED BEFORE EVERY RUN (W4), AND A FAULT IS THIS MUTANT'S
             // `error`, never the sweep's: a mirror that cannot be synced or a
             // run that cannot be spawned throws away no other verdict.

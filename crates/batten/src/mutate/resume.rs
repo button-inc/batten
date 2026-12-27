@@ -4310,7 +4310,7 @@ fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
             rest,
         ),
         case_plan(super::inherited(&own)),
-        super::runner_bound(),
+        super::runner_bound(&own),
         (super::Said::Streamed, None),
     )?;
     Ok(match ran.outcome {

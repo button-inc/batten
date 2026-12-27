@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "02f790ae631d734ba7fe567d074ebe315029a91203f99843d9d993ce362e53fe" }
+engine = { source = "bfa79b680caf68ac35576f6746c26d61dd96b67d47d0fe275e8345d7f5f73cca" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23895,6 +23895,10 @@ file = "crates/batten-codemods/recipes/receipt-object-reads-take-the-runs-enviro
 [[codemod]]
 name = "lease-object-read-cases-hand-a-default-environment"
 file = "crates/batten-codemods/recipes/lease-object-read-cases-hand-a-default-environment.toml"
+
+[[codemod]]
+name = "sweep-bounds-read-the-runs-environment"
+file = "crates/batten-codemods/recipes/sweep-bounds-read-the-runs-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

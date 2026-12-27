@@ -1838,7 +1838,7 @@ fn run_command(
         Program::Command(program),
         &args,
         &[],
-        runner_bound(),
+        runner_bound(host_env),
     )?;
     let verdict = command_verdict(&ran);
     Ok(verdict.is_finding().then(|| Finding {
@@ -1950,9 +1950,9 @@ const fn shard_bounded(k: usize, n: usize) -> Option<(usize, usize)> {
 }
 
 /// How long one registered run over one source may take: a build per mutant.
-fn runner_bound() -> std::time::Duration {
+fn runner_bound(env: &batten_ambient::host::HostEnv) -> std::time::Duration {
     std::time::Duration::from_secs(
-        batten_ambient::host::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
+        env.var("BATTEN_MUTATE_RUNNER_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(21_600),
@@ -2838,9 +2838,9 @@ fn suite_bound(cache: &crate::config::ParseCache, suite: &Suite) -> std::time::D
 /// warm cache. Measured twice on one branch, first as `names-no-case` on every
 /// row, then as `suite-did-not-run` on the first row alone. The build is paid
 /// once, here, under a bound sized for a build rather than for one case.
-fn build_bound() -> std::time::Duration {
+fn build_bound(env: &batten_ambient::host::HostEnv) -> std::time::Duration {
     std::time::Duration::from_secs(
-        batten_ambient::host::var("BATTEN_MUTATE_BUILD_TIMEOUT")
+        env.var("BATTEN_MUTATE_BUILD_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(1800),
@@ -3615,7 +3615,7 @@ fn run_row_suite(
             Program::Suite("tofu"),
             &init,
             &env,
-            build_bound(),
+            build_bound(&cache.env()),
         );
     }
     // THE DECLARED SUITE'S OWN BINARY, read off the recorded `cargo metadata`,
@@ -7076,7 +7076,7 @@ pub fn cargo_mutant_in_place(
         Program::Command(&runner),
         &args,
         &[],
-        runner_bound(),
+        runner_bound(host_env),
         Said::Streamed,
     )?;
     Ok(ran.outcome)
@@ -7739,6 +7739,27 @@ mod tests {
         assert_eq!(names, vec!["NEXTEST_PROFILE".to_owned()]);
     }
 
+    /// A SWEEP'S BOUNDS ARE THE RUN'S (27 Dec, CLOUD-2904 AU30): the runner and
+    /// build timeouts are read from the environment the run hands in, whatever
+    /// the process's environment states.
+    ///
+    /// Fails by: `runner_bound` or `build_bound` reading the process slot — the
+    /// run's stated bound is then the process's.
+    #[test]
+    fn a_sweeps_bounds_are_read_from_the_runs_environment() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("BATTEN_MUTATE_RUNNER_TIMEOUT", "7")
+            .set("BATTEN_MUTATE_BUILD_TIMEOUT", "11");
+        let process = batten_ambient::host::HostEnv::default()
+            .set("BATTEN_MUTATE_RUNNER_TIMEOUT", "70")
+            .set("BATTEN_MUTATE_BUILD_TIMEOUT", "110");
+        let (runner, build) =
+            batten_ambient::host::with_env(process, || (runner_bound(&run), build_bound(&run)));
+        assert_eq!(runner, std::time::Duration::from_secs(7));
+        assert_eq!(build, std::time::Duration::from_secs(11));
+    }
+
     /// The staged copy is trusted, beside whatever the caller already trusted.
     ///
     /// Fails by: the staged root dropped, or an inherited list replaced.
@@ -8397,7 +8418,7 @@ mod tests {
                     Program::Command("env"),
                     &[],
                     &[],
-                    runner_bound(),
+                    runner_bound(&batten_ambient::host::HostEnv::default()),
                     Said::Captured,
                     suite_scrubbed,
                 )

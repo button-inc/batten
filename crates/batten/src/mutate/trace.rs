@@ -1195,7 +1195,7 @@ mod tests {
                     crate::mutate::Program::Tracer(&strace),
                     &args,
                     &[(TRACED_PROBE.to_owned(), String::from("1"))],
-                    crate::mutate::runner_bound(),
+                    crate::mutate::runner_bound(&batten_ambient::host::HostEnv::default()),
                 )
                 .unwrap();
                 assert!(
