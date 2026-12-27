@@ -90,9 +90,11 @@ fn fixture(case: &str) -> (PathBuf, PathBuf) {
 /// Land a sibling commit on the bare remote's `feat`, touching its own file.
 fn sibling_push(bare: &Path, n: u32) {
     let tip = ref_id(bare, "refs/heads/feat").unwrap();
-    let (_, body) = lease::odb_object(bare, &tip).unwrap();
+    let (_, body) =
+        lease::odb_object(&batten_ambient::host::HostEnv::default(), bare, &tip).unwrap();
     let tree = lease::commit_tree(&body).unwrap();
-    let (_, listing) = lease::odb_object(bare, &tree).unwrap();
+    let (_, listing) =
+        lease::odb_object(&batten_ambient::host::HostEnv::default(), bare, &tree).unwrap();
     let blob = written(
         bare,
         &[lease::hashed(

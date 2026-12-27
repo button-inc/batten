@@ -968,9 +968,12 @@ pub fn commit_tree(body: &[u8]) -> Result<String> {
 ///
 /// A repository that will not open, an id that is not hex, or an object the
 /// odb does not hold.
-pub fn odb_object(repo: &Path, id: &str) -> Result<(ObjectKind, Vec<u8>)> {
-    let opened =
-        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), repo)?;
+pub fn odb_object(
+    env: &batten_ambient::host::HostEnv,
+    repo: &Path,
+    id: &str,
+) -> Result<(ObjectKind, Vec<u8>)> {
+    let opened = crate::git::open_fresh(env, repo)?;
     let oid = gix::hash::ObjectId::from_hex(id.as_bytes())?;
     let found = opened
         .find_object(oid)
@@ -4044,11 +4047,7 @@ fn fetch_advertised(
         });
     }
     let haves = if negotiate {
-        crate::git::recent_commits(
-            &batten_ambient::host::current().unwrap_or_default(),
-            repo,
-            HAVE_WINDOW,
-        )
+        crate::git::recent_commits(&env, repo, HAVE_WINDOW)
     } else {
         Vec::new()
     };
@@ -8090,6 +8089,35 @@ mod file_remote {
 
     /// Fails by: an absent ref answering anything but ZERO, which is the empty
     /// hold the state repository relies on.
+    /// A LOCAL OBJECT IS READ UNDER THE RUN'S CEILING (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `odb_object` opening the repository under the process's
+    /// environment instead of the one it is handed — a fenced run then reads
+    /// an object out of a repository its run cannot see.
+    #[test]
+    fn a_local_object_is_read_under_the_runs_ceiling() {
+        let top = crate::scratch::scratch("lease-odb-ceiling");
+        crate::gitwrite::init_on_main(&top).expect("init");
+        std::fs::write(top.join("seed"), "one\n").expect("seed");
+        crate::gitwrite::commit_paths(&top, &["seed".to_owned()], "seed").expect("commit");
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let head = crate::git::head_commit(&open, &top).expect("head");
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("a nested directory");
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            top.join("a").display().to_string(),
+        );
+        assert!(
+            odb_object(&open, &nested, &head).is_ok(),
+            "the premise: an unfenced read finds the commit"
+        );
+        assert!(
+            odb_object(&fenced, &nested, &head).is_err(),
+            "the run's own ceiling fences the repository"
+        );
+    }
+
     /// A FILE REMOTE IS OPENED UNDER ITS RUN'S CEILING (26 Dec, ring LE1,
     /// CLOUD-2904): the repository a `file://` remote names is discovered by
     /// the environment of the run whose fixture drives the lease, whatever the

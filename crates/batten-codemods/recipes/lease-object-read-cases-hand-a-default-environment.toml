@@ -1,0 +1,25 @@
+requires = "^1.22"
+summary = "The entry-publish cases hand the local object read a default environment (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/tests/it/land_entry_publish.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lease::odb_object",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn case(bare: &Path, tip: &str) {
+    let note = "lease::odb_object(bare, &tip)";
+    let (_, body) = lease::odb_object(bare, &tip).unwrap();
+    let kept = other::odb_object(bare, &tip);
+}
+"""
+after = """
+fn case(bare: &Path, tip: &str) {
+    let note = "lease::odb_object(bare, &tip)";
+    let (_, body) = lease::odb_object(&batten_ambient::host::HostEnv::default(), bare, &tip).unwrap();
+    let kept = other::odb_object(bare, &tip);
+}
+"""

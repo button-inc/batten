@@ -772,6 +772,7 @@ fn pulled_ref(store: &str, name: &str) -> String {
 /// An object's body, from the fetched pack or, where the odb already had it,
 /// from the odb.
 fn body_of(
+    env: &batten_ambient::host::HostEnv,
     fetched: &BTreeMap<String, Object>,
     repo: &Path,
     id: &str,
@@ -786,7 +787,7 @@ fn body_of(
         }
         return Ok(found.body.clone());
     }
-    let (found, data) = lease::odb_object(repo, id).map_err(|err| {
+    let (found, data) = lease::odb_object(env, repo, id).map_err(|err| {
         anyhow::anyhow!("receipt: {id} is in neither the answer nor the odb: {err}")
     })?;
     if found != kind {
@@ -859,10 +860,16 @@ fn held_slot(
         .into_iter()
         .map(|object| (object.id.clone(), object))
         .collect();
-    let commit = body_of(&objects, repo, &fetched.head, lease::ObjectKind::Commit)?;
+    let commit = body_of(
+        &cache.env(),
+        &objects,
+        repo,
+        &fetched.head,
+        lease::ObjectKind::Commit,
+    )?;
     let root = lease::commit_tree(&commit)
         .map_err(|err| anyhow::anyhow!("receipt: the published commit will not parse: {err}"))?;
-    let read = |id: &str, kind| body_of(&objects, repo, id, kind);
+    let read = |id: &str, kind| body_of(&cache.env(), &objects, repo, id, kind);
     let (set, mut known) = walk_published(&root, read, keep)?;
     known.insert(fetched.head.clone());
     Ok(Held {
@@ -1281,11 +1288,14 @@ fn publish_over(
     // commit is in the odb, and objects are content-addressed, so the odb's
     // copy is the slot's. Fetching it cost a second advertisement and a pack
     // per push, which is what made a lap's traffic follow its push count.
+    let body = |objects: &BTreeMap<String, Object>, id: &str, kind| {
+        body_of(&cache.env(), objects, repo, id, kind)
+    };
     let local_root = (observed != ZERO)
-        .then(|| body_of(&BTreeMap::new(), repo, observed, lease::ObjectKind::Commit).ok())
+        .then(|| body(&BTreeMap::new(), observed, lease::ObjectKind::Commit).ok())
         .flatten()
         .and_then(|commit| lease::commit_tree(&commit).ok())
-        .filter(|root| body_of(&BTreeMap::new(), repo, root, lease::ObjectKind::Tree).is_ok());
+        .filter(|root| body(&BTreeMap::new(), root, lease::ObjectKind::Tree).is_ok());
     let (head, root, fetched) = if observed == ZERO {
         (ZERO.to_owned(), None, BTreeMap::new())
     } else if let Some(root) = local_root {
@@ -1302,13 +1312,13 @@ fn publish_over(
             .into_iter()
             .map(|object| (object.id.clone(), object))
             .collect();
-        let commit = body_of(&objects, repo, &fetched.head, lease::ObjectKind::Commit)?;
+        let commit = body(&objects, &fetched.head, lease::ObjectKind::Commit)?;
         let root = lease::commit_tree(&commit).map_err(|err| {
             anyhow::anyhow!("receipt: the published commit will not parse: {err}")
         })?;
         (fetched.head, Some(root), objects)
     };
-    let read = |id: &str| body_of(&fetched, repo, id, lease::ObjectKind::Tree);
+    let read = |id: &str| body(&fetched, id, lease::ObjectKind::Tree);
     let items: Vec<(&str, &Vec<u8>)> = entries
         .iter()
         .filter(|(path, _)| path.contains('/'))
@@ -2526,7 +2536,7 @@ pub fn pull_rows(
         .filter(|(name, _)| {
             listings
                 .get(name)
-                .is_some_and(|listing| blob_gap(listing, &blobs, repo, units))
+                .is_some_and(|listing| blob_gap(&cache.env(), listing, &blobs, repo, units))
         })
         .cloned()
         .collect();
@@ -2559,7 +2569,7 @@ pub fn pull_rows(
             }
             if let Some(held) = units.row(table, &key).ok().flatten()
                 && !closes_owed(table, &held.value, || {
-                    body_of(&blobs, repo, &id, lease::ObjectKind::Blob)
+                    body_of(&cache.env(), &blobs, repo, &id, lease::ObjectKind::Blob)
                         .ok()
                         .and_then(|body| batten_facts::unit_store::decode_row(&body))
                         .map(|row| row.value)
@@ -2575,7 +2585,7 @@ pub fn pull_rows(
                 continue;
             }
             missing += 1;
-            if let Ok(body) = body_of(&blobs, repo, &id, lease::ObjectKind::Blob) {
+            if let Ok(body) = body_of(&cache.env(), &blobs, repo, &id, lease::ObjectKind::Blob) {
                 by_table.entry(table.to_owned()).or_default().push(body);
             } else {
                 unread += 1;
@@ -2588,7 +2598,7 @@ pub fn pull_rows(
         let settled = mutable
             .iter()
             .filter(|(_, table, _, id)| {
-                body_of(&blobs, repo, id, lease::ObjectKind::Blob)
+                body_of(&cache.env(), &blobs, repo, id, lease::ObjectKind::Blob)
                     .ok()
                     .and_then(|body| batten_facts::unit_store::decode_row(&body))
                     .is_some_and(|row| {
@@ -2642,6 +2652,7 @@ fn closes_owed(table: &str, held: &[u8], pulled: impl FnOnce() -> Option<Vec<u8>
 /// or this store does not hold its key. A held key in an immutable table is
 /// never read, so its blob's absence is no gap.
 fn blob_gap(
+    env: &batten_ambient::host::HostEnv,
     listing: &BTreeMap<String, String>,
     blobs: &BTreeMap<String, Object>,
     repo: &Path,
@@ -2658,7 +2669,7 @@ fn blob_gap(
                 || units.row(table, &key).ok().flatten().is_none_or(|held| {
                     closes_owed(table, &held.value, || Some(b"owed 0".to_vec()))
                 });
-        needed && !blobs.contains_key(id) && lease::odb_object(repo, id).is_err()
+        needed && !blobs.contains_key(id) && lease::odb_object(env, repo, id).is_err()
     })
 }
 
@@ -2740,7 +2751,7 @@ fn slot_listings(
         .collect();
     let listings = slots
         .iter()
-        .map(|(name, tip)| Ok((name.clone(), slot_walk(&objects, repo, tip)?)))
+        .map(|(name, tip)| Ok((name.clone(), slot_walk(env, &objects, repo, tip)?)))
         .collect::<Result<_>>()?;
     Ok((listings, objects))
 }
@@ -2748,18 +2759,19 @@ fn slot_listings(
 /// Every blob path under the slot commit `head` with its object id, read from
 /// `objects` first and the local odb after.
 fn slot_walk(
+    env: &batten_ambient::host::HostEnv,
     objects: &BTreeMap<String, Object>,
     repo: &Path,
     head: &str,
 ) -> Result<BTreeMap<String, String>> {
-    let commit = body_of(objects, repo, head, lease::ObjectKind::Commit)?;
+    let commit = body_of(env, objects, repo, head, lease::ObjectKind::Commit)?;
     let root = lease::commit_tree(&commit)
         .map_err(|err| anyhow::anyhow!("receipt: the slot commit will not parse: {err}"))?;
     let mut listing = BTreeMap::new();
     let mut pending = vec![(String::new(), root)];
     while let Some((prefix, id)) = pending.pop() {
         for (name, child, nested) in
-            entries(&body_of(objects, repo, &id, lease::ObjectKind::Tree)?)?
+            entries(&body_of(env, objects, repo, &id, lease::ObjectKind::Tree)?)?
         {
             let path = if prefix.is_empty() {
                 name
@@ -4472,18 +4484,36 @@ mod tests {
             (STEP, b"held", &held),
         ]);
         assert!(
-            !super::blob_gap(&covered, &answer, &repo, &units),
+            !super::blob_gap(
+                &batten_ambient::host::HostEnv::default(),
+                &covered,
+                &answer,
+                &repo,
+                &units
+            ),
             "every needed blob is in the answer or the odb, and a held key's absent blob is never read"
         );
         let missing = listing(&[(STEP, b"ans", &in_answer), (STEP, b"gone", &nowhere)]);
         assert!(
-            super::blob_gap(&missing, &answer, &repo, &units),
+            super::blob_gap(
+                &batten_ambient::host::HostEnv::default(),
+                &missing,
+                &answer,
+                &repo,
+                &units
+            ),
             "a missing key whose blob is nowhere is a gap"
         );
         let mutable = listing(&[(CLAIM, b"held", &held)]);
         units.import(CLAIM, &body(b"held")).unwrap();
         assert!(
-            super::blob_gap(&mutable, &answer, &repo, &units),
+            super::blob_gap(
+                &batten_ambient::host::HostEnv::default(),
+                &mutable,
+                &answer,
+                &repo,
+                &units
+            ),
             "a held key in a MUTABLE table is still read, so its absent blob is a gap"
         );
     }

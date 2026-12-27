@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "26373c4227c61e5473bafeb63bb06a110a583f5488bda0317052aca5dd1521ee" }
+engine = { source = "02f790ae631d734ba7fe567d074ebe315029a91203f99843d9d993ce362e53fe" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23883,6 +23883,18 @@ file = "crates/batten-codemods/recipes/wiring-at-load-callers-hand-the-runs-envi
 [[codemod]]
 name = "wiring-at-load-cases-hand-a-default-environment"
 file = "crates/batten-codemods/recipes/wiring-at-load-cases-hand-a-default-environment.toml"
+
+[[codemod]]
+name = "lease-object-read-takes-the-environment-handed"
+file = "crates/batten-codemods/recipes/lease-object-read-takes-the-environment-handed.toml"
+
+[[codemod]]
+name = "receipt-object-reads-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/receipt-object-reads-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "lease-object-read-cases-hand-a-default-environment"
+file = "crates/batten-codemods/recipes/lease-object-read-cases-hand-a-default-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"
