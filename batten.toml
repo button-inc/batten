@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "2d233f267f1fd69b79a978abd5974316a9a20013f8351ce7474211146822bc5c" }
+engine = { source = "5b1f52cf3116f639365395a88f163894d91b4a1ebede40bda023b141d4e8cd52" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23995,6 +23995,10 @@ file = "crates/batten-codemods/recipes/detached-children-run-under-the-runs-envi
 [[codemod]]
 name = "singleton-waits-on-the-runs-clock"
 file = "crates/batten-codemods/recipes/singleton-waits-on-the-runs-clock.toml"
+
+[[codemod]]
+name = "call-log-lock-waits-on-the-runs-clock"
+file = "crates/batten-codemods/recipes/call-log-lock-waits-on-the-runs-clock.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

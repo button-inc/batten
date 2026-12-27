@@ -445,6 +445,7 @@ fn store_call(store: &Path, tool: &str, body: &str) -> String {
     )
     .expect("store the response");
     batten::capture::record_call_in(
+        &batten_ambient::clock::Clock::default(),
         &batten::fsio::files::Disk,
         store,
         &batten::capture::CallRow {

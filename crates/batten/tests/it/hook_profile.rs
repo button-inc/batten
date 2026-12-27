@@ -331,8 +331,15 @@ fn this_repositorys_two_tier_gate_is_wired_today() {
     let query = |value: batten_facts::json::Value| -> batten::config_model::PlanQuery {
         batten_facts::json::from_value(value).expect("a query a row declares")
     };
+    // THE RUN STATES WHERE ITS PROGRAMS ARE (27 Dec, CLOUD-2904 AU30): hk is
+    // spawned under the run's environment, so a sealed run names the host's
+    // `PATH` and `HOME` or it has no hk to plan with.
+    let run = ["PATH", "HOME"].into_iter().fold(
+        batten_ambient::host::HostEnv::default().sealed(),
+        |run, name| run.set(name, batten_ambient::host::var(name).unwrap_or_default()),
+    );
     let Look::Is(fast) = hk::acquire(
-        &batten_ambient::host::HostEnv::default().sealed(),
+        &run,
         &root,
         &query(
             batten_facts::json::json!({"id": "gate-fast", "hook": "check", "profile": ["!slow"]}),
@@ -341,7 +348,7 @@ fn this_repositorys_two_tier_gate_is_wired_today() {
         panic!("the pinned runner plans this checkout with the tier off")
     };
     let Look::Is(full) = hk::acquire(
-        &batten_ambient::host::HostEnv::default().sealed(),
+        &run,
         &root,
         &query(batten_facts::json::json!({"id": "gate", "hook": "check"})),
     ) else {

@@ -3446,7 +3446,12 @@ pub fn evict_to_budget(
     repo_root: &Path,
     config: Option<&CaptureConfig>,
 ) -> Result<usize> {
-    evict_to_budget_in(files, &captures_dir(cache, repo_root)?, config)
+    evict_to_budget_in(
+        &cache.clock(),
+        files,
+        &captures_dir(cache, repo_root)?,
+        config,
+    )
 }
 
 /// [`evict_to_budget`] over a store directory named outright — [`store_in`]'s
@@ -3456,11 +3461,12 @@ pub fn evict_to_budget(
 ///
 /// As [`evict_to_budget`].
 pub fn evict_to_budget_in(
+    clock: &batten_ambient::clock::Clock,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     config: Option<&CaptureConfig>,
 ) -> Result<usize> {
-    evict_to_budget_in_keeping(files, dir, config, None)
+    evict_to_budget_in_keeping(clock, files, dir, config, None)
 }
 
 /// [`evict_to_budget_in`], never evicting `keep`: the digest the calling call
@@ -3470,6 +3476,7 @@ pub fn evict_to_budget_in(
 ///
 /// As [`evict_to_budget`].
 pub(crate) fn evict_to_budget_in_keeping(
+    clock: &batten_ambient::clock::Clock,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     config: Option<&CaptureConfig>,
@@ -3483,7 +3490,7 @@ pub(crate) fn evict_to_budget_in_keeping(
         .unwrap_or(DEFAULT_RESPONSE_MAX_RECORDS);
     // FIRST, because the blob budget below can be satisfied while the log is
     // not: see `bound_calls`. This is the only trim, and it is unconditional.
-    bound_calls(files, dir, max_records)?;
+    bound_calls(clock, files, dir, max_records)?;
     let held: Vec<Capture> = list_in(files, dir)?
         .into_iter()
         .filter(|record| {
@@ -3717,7 +3724,7 @@ pub fn record_call(
     repo_root: &Path,
     row: &CallRow,
 ) -> Result<()> {
-    record_call_in(files, &captures_dir(cache, repo_root)?, row)
+    record_call_in(&cache.clock(), files, &captures_dir(cache, repo_root)?, row)
 }
 
 /// [`record_call`] at a chosen [`crate::durable::Persist`] tier (CLOUD-2315):
@@ -3733,7 +3740,13 @@ pub fn record_call_as(
     row: &CallRow,
     persist: crate::durable::Persist,
 ) -> Result<()> {
-    record_call_in_as(files, &captures_dir(cache, repo_root)?, row, persist)
+    record_call_in_as(
+        &cache.clock(),
+        files,
+        &captures_dir(cache, repo_root)?,
+        row,
+        persist,
+    )
 }
 
 /// [`record_call`] into a store directory named outright — [`store_in`]'s seam.
@@ -3742,14 +3755,16 @@ pub fn record_call_as(
 ///
 /// As [`record_call`].
 pub fn record_call_in(
+    clock: &batten_ambient::clock::Clock,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     row: &CallRow,
 ) -> Result<()> {
-    record_call_in_as(files, dir, row, crate::durable::Persist::Synced)
+    record_call_in_as(clock, files, dir, row, crate::durable::Persist::Synced)
 }
 
 fn record_call_in_as(
+    clock: &batten_ambient::clock::Clock,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
     row: &CallRow,
@@ -3758,7 +3773,7 @@ fn record_call_in_as(
     let dir = dir.to_path_buf();
     create_store_dir(files, &dir)?;
     let path = dir.join("calls");
-    let Some(lock) = take_call_lock(files, &dir)? else {
+    let Some(lock) = take_call_lock(clock, files, &dir)? else {
         anyhow::bail!(
             "the call log lock in {} stayed held; the row was not recorded",
             dir.display()
@@ -3809,6 +3824,7 @@ fn append_private(
 /// Returns an error when the lock file cannot be opened, or when the lock call
 /// itself fails for a reason other than contention.
 fn take_call_lock(
+    clock: &batten_ambient::clock::Clock,
     files: &dyn crate::fsio::files::Files,
     dir: &Path,
 ) -> Result<Option<crate::fsio::files::Held>> {
@@ -3819,7 +3835,7 @@ fn take_call_lock(
             .with_context(|| format!("take the call log lock {}", lock_path.display()))?
         {
             Some(held) => return Ok(Some(held)),
-            None => batten_ambient::clock::hold(CALL_LOCK_BACKOFF, None),
+            None => clock.hold(CALL_LOCK_BACKOFF, None),
         }
     }
     Ok(None)
@@ -3851,7 +3867,12 @@ const MIN_CALL_ROW_BYTES: u64 = 64;
 /// # Errors
 ///
 /// Returns an error when the log cannot be read, rewritten, or published.
-fn bound_calls(files: &dyn crate::fsio::files::Files, dir: &Path, max_records: u64) -> Result<()> {
+fn bound_calls(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    max_records: u64,
+) -> Result<()> {
     let allowed = max_records.saturating_mul(4);
     let path = dir.join("calls");
     let Ok(metadata) = files.meta(&path) else {
@@ -3861,7 +3882,7 @@ fn bound_calls(files: &dyn crate::fsio::files::Files, dir: &Path, max_records: u
     if metadata.len <= allowed.saturating_mul(MIN_CALL_ROW_BYTES) {
         return Ok(());
     }
-    let Some(lock) = take_call_lock(files, dir)? else {
+    let Some(lock) = take_call_lock(clock, files, dir)? else {
         // An untrimmed log is not a failure — the next call tries again, and the
         // holder that refused this lock is itself a writer. Failing here would
         // turn contention into a reported storage error.
@@ -4483,6 +4504,7 @@ mod tests {
         let root = scratch_store("call-order");
         for _ in 0..3 {
             record_call_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &root,
                 &row("alpha", Some("aa"), None),
@@ -4490,6 +4512,7 @@ mod tests {
             .unwrap();
         }
         record_call_in(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             &root,
             &row("beta", Some("bb"), None),
@@ -4521,12 +4544,14 @@ mod tests {
         let second = store_in(&crate::fsio::files::Disk, &root, Stream::Response, b"same").unwrap();
         assert_eq!(first.digest, second.digest);
         record_call_in(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             &root,
             &row("s", Some(&first.digest), None),
         )
         .unwrap();
         record_call_in(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             &root,
             &row("s", Some(&second.digest), None),
@@ -4552,8 +4577,15 @@ mod tests {
         let root = scratch_store("call-stable");
         let mut stamped = row("s", Some("cc"), None);
         stamped.seen_at = Some("2026-08-23T00:00:00Z".to_owned());
-        record_call_in(&crate::fsio::files::Disk, &root, &stamped).unwrap();
         record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &crate::fsio::files::Disk,
+            &root,
+            &stamped,
+        )
+        .unwrap();
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             &root,
             &row("s", Some("dd"), None),
@@ -4581,7 +4613,13 @@ mod tests {
             max_records: Some(1),
         };
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, Some(&tight)).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                Some(&tight)
+            )
+            .unwrap(),
             0
         );
         assert_eq!(
@@ -4620,6 +4658,7 @@ mod tests {
         .unwrap();
         for digest in [&old.digest, &mid.digest, &new.digest] {
             record_call_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &root,
                 &row("s", Some(digest), None),
@@ -4633,7 +4672,13 @@ mod tests {
             max_records: Some(2),
         };
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, Some(&two)).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                Some(&two)
+            )
+            .unwrap(),
             1
         );
         let left: Vec<String> = list_in(&crate::fsio::files::Disk, &root)
@@ -4668,6 +4713,7 @@ mod tests {
         .unwrap();
         for digest in [&reread.digest, &other.digest, &reread.digest] {
             record_call_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &root,
                 &row("s", Some(digest), None),
@@ -4681,7 +4727,13 @@ mod tests {
             max_records: Some(1),
         };
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, Some(&one)).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                Some(&one)
+            )
+            .unwrap(),
             1
         );
         let left: Vec<String> = list_in(&crate::fsio::files::Disk, &root)
@@ -4710,7 +4762,13 @@ mod tests {
         store_in(&crate::fsio::files::Disk, &root, Stream::Response, b"small").unwrap();
         // Well inside the default, so nothing goes...
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, None).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                None
+            )
+            .unwrap(),
             0
         );
         // ...and the default is a real bound rather than "no bound": the same
@@ -4723,7 +4781,13 @@ mod tests {
             max_records: Some(0),
         };
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, Some(&one)).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                Some(&one)
+            )
+            .unwrap(),
             1
         );
     }
@@ -4743,12 +4807,14 @@ mod tests {
         let new = store_in(&crate::fsio::files::Disk, &root, Stream::Response, b"newer").unwrap();
         // The OLDER call belongs to the session whose id sorts LAST.
         record_call_in(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             &root,
             &row("zzz", Some(&old.digest), None),
         )
         .unwrap();
         record_call_in(
+            &batten_ambient::clock::Clock::default(),
             &crate::fsio::files::Disk,
             &root,
             &row("aaa", Some(&new.digest), None),
@@ -4761,7 +4827,13 @@ mod tests {
             max_records: Some(1),
         };
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, Some(&one)).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                Some(&one)
+            )
+            .unwrap(),
             1
         );
         let left: Vec<String> = list_in(&crate::fsio::files::Disk, &root)
@@ -4775,6 +4847,31 @@ mod tests {
             "the newest capture was evicted because its session name sorted first"
         );
         assert!(!left.contains(&old.digest));
+    }
+
+    /// THE BACKOFF IS THE RUN'S CLOCK (27 Dec, CLOUD-2904 AU30): a call log
+    /// lock another holder keeps is asked for again after a hold of the run's
+    /// clock, once between each pair of asks.
+    ///
+    /// Fails by: the backoff held on the host's clock, so the run's fake
+    /// counts no hold.
+    #[test]
+    fn the_call_log_lock_backs_off_on_the_runs_clock() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::files::Memory::new();
+        let dir = Path::new("/store");
+        files.create_dir_all(dir).unwrap();
+        let _other = files
+            .try_lock(&dir.join("calls.lock"))
+            .unwrap()
+            .expect("the other holder takes the lock first");
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        assert!(
+            super::take_call_lock(&clock, &files, dir)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(clock.held(), super::CALL_LOCK_ATTEMPTS);
     }
 
     #[test]
@@ -4799,12 +4896,19 @@ mod tests {
         // Well past `max_records * 4` rows, all naming the one deduplicated blob.
         for _ in 0..12 {
             record_call_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &root,
                 &row("s", Some(&stored.digest), None),
             )
             .unwrap();
-            evict_to_budget_in(&crate::fsio::files::Disk, &root, Some(&one)).unwrap();
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &root,
+                Some(&one),
+            )
+            .unwrap();
         }
         let rows = calls_in(&crate::fsio::files::Disk, &root).unwrap();
         assert!(
@@ -4841,6 +4945,7 @@ mod tests {
         .unwrap();
         for digest in [&older.digest, &kept.digest] {
             record_call_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &root,
                 &row("s", Some(digest), None),
@@ -4855,6 +4960,7 @@ mod tests {
         };
         assert_eq!(
             evict_to_budget_in_keeping(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &root,
                 Some(&none),
@@ -5790,6 +5896,7 @@ mod tests {
         let dir = filled("capture-evict-bytes", 3);
         assert_eq!(
             evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &dir,
                 Some(&config(Some(250), None))
@@ -5801,6 +5908,7 @@ mod tests {
         let dir = filled("capture-evict-records", 3);
         assert_eq!(
             evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &dir,
                 Some(&config(None, Some(1)))
@@ -5811,7 +5919,13 @@ mod tests {
         // Inside both: nothing goes.
         let dir = filled("capture-evict-none", 3);
         assert_eq!(
-            evict_to_budget_in(&crate::fsio::files::Disk, &dir, None).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &crate::fsio::files::Disk,
+                &dir,
+                None
+            )
+            .unwrap(),
             0
         );
         // A store exactly at the byte budget sits inside it, and one byte more
@@ -5819,6 +5933,7 @@ mod tests {
         let dir = filled("capture-evict-boundary", 3);
         assert_eq!(
             evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &dir,
                 Some(&config(Some(300), None))
@@ -5829,6 +5944,7 @@ mod tests {
         store_in(&crate::fsio::files::Disk, &dir, Stream::Response, b"y").unwrap();
         assert_eq!(
             evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
                 &crate::fsio::files::Disk,
                 &dir,
                 Some(&config(Some(300), None))

@@ -37787,6 +37787,7 @@ fn capture_response(
     // stored is kept (CLOUD-2302): this call's pointer names it.
     let evicted = capture::captures_dir(cache, &root).and_then(|dir| {
         capture::evict_to_budget_in_keeping(
+            &cache.clock(),
             files,
             &dir,
             capture_budget(cache, loads).as_ref(),

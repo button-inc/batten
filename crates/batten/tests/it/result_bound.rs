@@ -538,6 +538,7 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
     )
     .expect("store the read");
     batten::capture::record_call_in(
+        &batten_ambient::clock::Clock::default(),
         &batten::fsio::files::Disk,
         &store,
         &CallRow {
@@ -561,8 +562,13 @@ fn evict_beside_a_read(name: &str, age: std::time::Duration) -> (bool, bool) {
         inline_max_bytes: None,
         result_max_tokens: None,
     };
-    batten::capture::evict_to_budget_in(&batten::fsio::files::Disk, &store, Some(&one))
-        .expect("evict");
+    batten::capture::evict_to_budget_in(
+        &batten_ambient::clock::Clock::default(),
+        &batten::fsio::files::Disk,
+        &store,
+        Some(&one),
+    )
+    .expect("evict");
     (
         row_less_path.exists(),
         store.join(format!("response-{}", read.digest)).exists(),
