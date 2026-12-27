@@ -1790,8 +1790,8 @@ fn transcript_reason(cache: &crate::config::ParseCache, root: &Path) -> Option<C
 /// change what every one of its callers decides, including the repair whose
 /// narrowness is what bounds its cost. Asked here as its own question, over the
 /// same file, with no spawn: `doctor` is a `read` verb and may not ask the pin.
-fn record_is_absent(root: &Path) -> bool {
-    !crate::pinned::record_exists(root)
+fn record_is_absent(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    !crate::pinned::record_exists(env, root)
 }
 
 /// Whether the project's pin provides this program (CLOUD-1324).
@@ -1808,9 +1808,9 @@ fn record_is_absent(root: &Path) -> bool {
 /// A record that cannot answer leaves the program to the `PATH` probe alone,
 /// which is the conservative direction: it reports a program the spawn might
 /// still recover, rather than hiding one that is genuinely gone.
-fn provided_by_pin(dir: &Path, program: &str) -> bool {
+fn provided_by_pin(env: &batten_ambient::host::HostEnv, dir: &Path, program: &str) -> bool {
     matches!(
-        crate::pinned::cached(dir),
+        crate::pinned::cached(env, dir),
         crate::facts::Look::Is(ref programs) if programs.contains(program)
     )
 }
@@ -1827,7 +1827,9 @@ fn provided_by_pin(dir: &Path, program: &str) -> bool {
 ///   `PATH` — nor should it be — and without this arm every pinned program
 ///   reads as missing and the whole check is noise.
 fn command_program_resolves(cache: &crate::config::ParseCache, dir: &Path, program: &str) -> bool {
-    crate::rules::is_own_image(program) || on_path(cache, program) || provided_by_pin(dir, program)
+    crate::rules::is_own_image(program)
+        || on_path(cache, program)
+        || provided_by_pin(&cache.env(), dir, program)
 }
 
 /// Whether a handler's declared program is something that could be spawned.
@@ -1940,9 +1942,9 @@ pub fn diagnose(cache: &crate::config::ParseCache, dir: &Path) -> Report {
     // that stopped validating is repaired by re-resolving it, and one that never
     // existed in a session that needs it means the session-start resolution did
     // not happen or was undone. Same channel, different first move.
-    checks.push(if crate::pinned::record_is_stale(dir) {
+    checks.push(if crate::pinned::record_is_stale(&cache.env(), dir) {
         Check::failed(PIN_RECORD, "pin-record-stale")
-    } else if record_is_absent(dir) && !unreachable_names.is_empty() {
+    } else if record_is_absent(&cache.env(), dir) && !unreachable_names.is_empty() {
         Check::failed_naming(PIN_RECORD, "pin-record-absent", unreachable_names)
     } else {
         Check::passed(PIN_RECORD)
@@ -3182,12 +3184,22 @@ pub struct Unminted {
 /// pairing between the two is the thing that can drift, and the safe direction is
 /// to speak. `every_session_start_fact_has_a_reader` is the gate that keeps the
 /// arm unreachable.
-fn minted(fact: crate::facts::Fact, root: &Path) -> Option<bool> {
+fn minted(
+    env: &batten_ambient::host::HostEnv,
+    fact: crate::facts::Fact,
+    root: &Path,
+) -> Option<bool> {
     use crate::facts::{Fact, Look};
 
     match fact {
-        Fact::Pinned => Some(!matches!(crate::pinned::cached(root), Look::CouldNotLook)),
-        Fact::Tasks => Some(!matches!(crate::taskset::cached(root), Look::CouldNotLook)),
+        Fact::Pinned => Some(!matches!(
+            crate::pinned::cached(env, root),
+            Look::CouldNotLook
+        )),
+        Fact::Tasks => Some(!matches!(
+            crate::taskset::cached(env, root),
+            Look::CouldNotLook
+        )),
         _ => None,
     }
 }
@@ -3205,6 +3217,7 @@ fn minted(fact: crate::facts::Fact, root: &Path) -> Option<bool> {
 #[must_use]
 pub fn has_session_start_reader(fact: crate::facts::Fact) -> bool {
     minted(
+        &batten_ambient::host::HostEnv::default(),
         fact,
         Path::new("/nonexistent/batten-session-start-reader-probe"),
     )
@@ -3273,7 +3286,7 @@ fn unminted_facts(
     for bundle in &bundles {
         for token in bundle.session_start_facts() {
             let reads = crate::facts::Fact::from_token(token);
-            if reads.and_then(|fact| minted(fact, dir)) != Some(true) {
+            if reads.and_then(|fact| minted(env, fact, dir)) != Some(true) {
                 found.push(Unminted {
                     rule: bundle.id().to_owned(),
                     fact: token,
@@ -5513,28 +5526,84 @@ mod probe_tests {
     #[test]
     fn the_pin_record_answers_presence_and_the_programs_it_provides() {
         let root = repository("doctor-pin-record", None);
-        assert!(record_is_absent(&root));
-        assert!(!provided_by_pin(&root, "tool"));
-        assert_eq!(minted(crate::facts::Fact::Pinned, &root), Some(false));
+        assert!(record_is_absent(
+            &batten_ambient::host::HostEnv::default(),
+            &root
+        ));
+        assert!(!provided_by_pin(
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            "tool"
+        ));
+        assert_eq!(
+            minted(
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Pinned,
+                &root
+            ),
+            Some(false)
+        );
         let manifest = root.join("tools.toml");
         std::fs::write(&manifest, "[tools]\n").expect("the manifest");
         let programs = std::collections::BTreeSet::from(["tool".to_owned()]);
-        assert!(crate::pinned::record(&root, &[manifest], &programs));
-        assert!(!record_is_absent(&root));
-        assert!(provided_by_pin(&root, "tool"));
-        assert!(!provided_by_pin(&root, "other"));
-        assert_eq!(minted(crate::facts::Fact::Pinned, &root), Some(true));
+        assert!(crate::pinned::record(
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            &[manifest],
+            &programs
+        ));
+        assert!(!record_is_absent(
+            &batten_ambient::host::HostEnv::default(),
+            &root
+        ));
+        assert!(provided_by_pin(
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            "tool"
+        ));
+        assert!(!provided_by_pin(
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            "other"
+        ));
+        assert_eq!(
+            minted(
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Pinned,
+                &root
+            ),
+            Some(true)
+        );
     }
 
     #[test]
     fn the_task_record_is_minted_once_written() {
         let root = repository("doctor-task-record", None);
-        assert_eq!(minted(crate::facts::Fact::Tasks, &root), Some(false));
+        assert_eq!(
+            minted(
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Tasks,
+                &root
+            ),
+            Some(false)
+        );
         let manifest = root.join("tasks.toml");
         std::fs::write(&manifest, "[tasks.a]\nrun = \"x\"\n").expect("the manifest");
         let tasks = std::collections::BTreeMap::from([("a".to_owned(), None)]);
-        assert!(crate::taskset::record(&root, &[manifest], &tasks));
-        assert_eq!(minted(crate::facts::Fact::Tasks, &root), Some(true));
+        assert!(crate::taskset::record(
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            &[manifest],
+            &tasks
+        ));
+        assert_eq!(
+            minted(
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Tasks,
+                &root
+            ),
+            Some(true)
+        );
         assert!(has_session_start_reader(crate::facts::Fact::Pinned));
         assert!(has_session_start_reader(crate::facts::Fact::Tasks));
         assert!(!has_session_start_reader(crate::facts::Fact::Keys));

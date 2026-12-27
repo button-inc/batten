@@ -1,0 +1,38 @@
+requires = "^1.22"
+summary = "The pinned-programs and task-set integration cases hand the records' readers and writers a default environment (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/land_stage_direct.rs",
+  "crates/batten/tests/it/task_receipt.rs",
+  "crates/batten/tests/it/doctor_session.rs",
+  "crates/batten/tests/it/pinned_programs.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::taskset::refresh",
+    "batten::taskset::record",
+    "batten::pinned::record",
+    "pinned::record",
+    "pinned::cached",
+    "pinned::record_exists",
+    "pinned::record_is_stale",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn case(repo: &Path) {
+    let note = "pinned::cached(&repo)";
+    assert!(pinned::record(repo, &configs(repo), &set));
+    let kept = pinned::repaired(&env, &memo, repo);
+    assert!(!pinned::record_exists(&repo));
+}
+"""
+after = """
+fn case(repo: &Path) {
+    let note = "pinned::cached(&repo)";
+    assert!(pinned::record(&batten_ambient::host::HostEnv::default(), repo, &configs(repo), &set));
+    let kept = pinned::repaired(&env, &memo, repo);
+    assert!(!pinned::record_exists(&batten_ambient::host::HostEnv::default(), &repo));
+}
+"""

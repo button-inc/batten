@@ -1,0 +1,49 @@
+requires = "^1.22"
+summary = "The pinned-programs record is found under the environment it is handed: its path, read, staleness, existence, lapse and write take `env` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/pinned.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_path",
+    "cached",
+    "record_is_stale",
+    "record_exists",
+    "record_lapsed",
+    "record",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "record_path",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn record_path(root: &Path) -> Option<PathBuf> {
+    let note = "record_path(root)";
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+pub fn record_exists(root: &Path) -> bool {
+    record_path(root).is_some_and(|path| path.is_file())
+}
+pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let kept = other::record_exists(root);
+    record_exists(root)
+}
+"""
+after = """
+fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    let note = "record_path(root)";
+    crate::git::store_git_dir(env, root).ok()
+}
+pub fn record_exists(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    record_path(env, root).is_some_and(|path| path.is_file())
+}
+pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let kept = other::record_exists(root);
+    record_exists(env, root)
+}
+"""

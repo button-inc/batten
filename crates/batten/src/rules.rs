@@ -5598,7 +5598,7 @@ pub fn symbols_launcher(
     // ladder's lazy retry rebuilds the record on the first spawn that fails
     // anywhere, and the next census reads it. Recovering a fact one run later is
     // cheap; making every fixture pay two runner spawns is not.
-    let read = crate::pinned::cached(root);
+    let read = crate::pinned::cached(&cache.env(), root);
     let pinned = match read {
         crate::facts::Look::CouldNotLook => {
             crate::pinned::repaired(&cache.env(), cache.pins_memo(), root)
@@ -9052,8 +9052,8 @@ pub(crate) fn spawn_resolving<T>(
     let memo = cache.pins_memo();
     let toolchain = Toolchain {
         cached: crate::pinned::cached,
-        repaired: &|root| crate::pinned::repaired(&cache.env(), memo, root),
-        re_resolved: &|root| crate::pinned::re_resolved(&cache.env(), memo, root),
+        repaired: &|env, root| crate::pinned::repaired(env, memo, root),
+        re_resolved: &|env, root| crate::pinned::re_resolved(env, memo, root),
         outside: crate::pinned::outside,
         routed: crate::pinned::routed,
     };
@@ -9071,9 +9071,9 @@ pub(crate) fn spawn_resolving<T>(
 /// The two repairs are borrowed closures, so the real ones bind the run's pin
 /// memo ([`crate::config::ParseCache::pins_memo`], AU30).
 struct Toolchain<'memo> {
-    cached: fn(&Path) -> crate::pinned::PinnedFacts,
-    repaired: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
-    re_resolved: &'memo dyn Fn(&Path) -> crate::pinned::PinnedFacts,
+    cached: fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
+    repaired: &'memo dyn Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
+    re_resolved: &'memo dyn Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
     /// Whether this process stands outside the pinned toolchain
     /// ([`crate::pinned::outside`]).
     outside: fn(&batten_ambient::host::HostEnv, &Path) -> bool,
@@ -9139,14 +9139,16 @@ fn spawn_resolving_pinned<T>(
     // per spawn, and a path that was not found re-asked it with a `mise env`.
     let by_path = program.contains(['/', '\\']);
     let pin_root = root.filter(|_| !by_path);
-    let read = pin_root.map_or(crate::facts::Look::CouldNotLook, toolchain.cached);
+    let read = pin_root.map_or(crate::facts::Look::CouldNotLook, |root| {
+        (toolchain.cached)(&cache.env(), root)
+    });
     // Kept as a bool rather than by cloning the set: the retry below asks only
     // whether the CHEAP reading could answer, and a clone here would copy every
     // pinned program's name on the ordinary path to serve one branch that rarely
     // runs.
     let unread = !by_path && matches!(read, crate::facts::Look::CouldNotLook);
     let pinned = match (&read, pin_root) {
-        (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
+        (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(&cache.env(), root),
         _ => read,
     };
     let path = cache.env().var("PATH").map(std::ffi::OsString::from);
@@ -9222,7 +9224,7 @@ fn spawn_resolving_pinned<T>(
         && unread
         && let Some(root) = root
     {
-        let afresh = (toolchain.re_resolved)(root);
+        let afresh = (toolchain.re_resolved)(&cache.env(), root);
         if matches!(&afresh, crate::facts::Look::Is(programs) if programs.contains(program)) {
             // The imageless arity, because rung -1 already had its turn: this
             // retry is reached only once the ladder itself failed, and
@@ -15486,12 +15488,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     const PIN_ONLY: &str = "batten-pin-only-program";
 
     /// The pin's answer naming [`PIN_ONLY`].
-    fn pins_it(_: &Path) -> crate::pinned::PinnedFacts {
+    fn pins_it(_: &batten_ambient::host::HostEnv, _: &Path) -> crate::pinned::PinnedFacts {
         crate::facts::Look::Is(std::iter::once(PIN_ONLY.to_owned()).collect())
     }
 
     /// The pin's answer when its record cannot be read.
-    fn unread(_: &Path) -> crate::pinned::PinnedFacts {
+    fn unread(_: &batten_ambient::host::HostEnv, _: &Path) -> crate::pinned::PinnedFacts {
         crate::facts::Look::CouldNotLook
     }
 
@@ -15523,7 +15525,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     }
 
     /// The pin's answer naming `sh`, which every `PATH` here resolves.
-    fn pins_sh(_: &Path) -> crate::pinned::PinnedFacts {
+    fn pins_sh(_: &batten_ambient::host::HostEnv, _: &Path) -> crate::pinned::PinnedFacts {
         crate::facts::Look::Is(std::iter::once(String::from("sh")).collect())
     }
 
@@ -15585,7 +15587,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// `mise env`.
     #[test]
     fn a_program_named_by_its_path_asks_no_pin() {
-        fn refuses(_: &Path) -> crate::pinned::PinnedFacts {
+        fn refuses(_: &batten_ambient::host::HostEnv, _: &Path) -> crate::pinned::PinnedFacts {
             panic!("a path-named program read the pin")
         }
         let cache = crate::config::ParseCache::off();

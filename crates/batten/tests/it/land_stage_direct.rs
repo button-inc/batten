@@ -62,6 +62,7 @@ fn root() -> std::path::PathBuf {
     }
     common::init_repo(&root);
     let minted = batten::taskset::refresh(
+        &batten_ambient::host::HostEnv::default(),
         &root,
         &[batten::facts::TaskQuery {
             manifest: String::from("mise.toml"),

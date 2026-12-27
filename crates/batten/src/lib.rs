@@ -28042,8 +28042,7 @@ fn dispatch_envelope(
     // `manifest_for` asks the row table first, so a repository declaring no
     // `tracked-artifacts` ceiling — which is every repository today — spawns no
     // git and opens nothing. `None` is could-not-look and allows.
-    let ((tasks, task_bodies), extracted) =
-        session_facts(cache.stores(), cache.files(), policy, &envelope);
+    let ((tasks, task_bodies), extracted) = session_facts(cache, policy, &envelope);
     let call = call_facts(cache, fixture, policy, &envelope, harness);
     let stop = stop::StopFacts::default();
     let facts = hook::Facts {
@@ -32376,8 +32375,7 @@ fn report_contract_drift(
 /// arbitrary: a task receipt is minted once per session and a transcript is the
 /// session's own record, so neither is a property of the call being judged.
 fn session_facts(
-    stores: &dyn batten_facts::unit_store::Stores,
-    files: &dyn crate::fsio::files::Files,
+    cache: &config::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> (
@@ -32385,8 +32383,8 @@ fn session_facts(
     facts::Look<std::collections::BTreeMap<String, usize>>,
 ) {
     (
-        task_facts(policy, envelope),
-        extracted_facts(stores, files, policy, envelope),
+        task_facts(&cache.env(), policy, envelope),
+        extracted_facts(cache.stores(), cache.files(), policy, envelope),
     )
 }
 
@@ -32541,19 +32539,20 @@ fn extracted_facts(
 /// row that NAMED a manifest reads it, so a repository with mediated modules and
 /// no `[[rule.tasks]]` opens nothing.
 fn task_facts(
+    env: &batten_ambient::host::HostEnv,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> (taskset::TaskFacts, taskset::TaskBodies) {
     if envelope.event == crate::config_model::Event::SessionStart {
         // Returned rather than discarded: the session that mints it may as well
         // have it, and a caller that ignores it is not paying for the read twice.
-        let tasks = taskset::refresh(hook_authority_root(), &policy.declared_tasks());
-        return (tasks, taskset::cached_bodies(hook_authority_root()));
+        let tasks = taskset::refresh(env, hook_authority_root(), &policy.declared_tasks());
+        return (tasks, taskset::cached_bodies(env, hook_authority_root()));
     }
     if !policy.reads_tasks(envelope) {
         return (facts::Look::CouldNotLook, facts::Look::CouldNotLook);
     }
-    taskset::cached_with_bodies(hook_authority_root())
+    taskset::cached_with_bodies(env, hook_authority_root())
 }
 
 fn manifest_for(

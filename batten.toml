@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e04898ced4e33e8d432cacd2ab20a4dd066fe811982d601edb64ec911be82775" }
+engine = { source = "e4174616527f72f88d08fa67db8c8cc928d61e7ad5f4af7480b38f5f95cbb503" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -23843,6 +23843,26 @@ file = "crates/batten-codemods/recipes/decision-log-reads-the-environment-handed
 [[codemod]]
 name = "decision-log-cases-hand-a-default-environment"
 file = "crates/batten-codemods/recipes/decision-log-cases-hand-a-default-environment.toml"
+
+[[codemod]]
+name = "pinned-record-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/pinned-record-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "taskset-record-reads-the-environment-handed"
+file = "crates/batten-codemods/recipes/taskset-record-reads-the-environment-handed.toml"
+
+[[codemod]]
+name = "session-facts-read-the-task-set-under-the-runs-environment"
+file = "crates/batten-codemods/recipes/session-facts-read-the-task-set-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "doctor-pin-readers-take-the-runs-environment"
+file = "crates/batten-codemods/recipes/doctor-pin-readers-take-the-runs-environment.toml"
+
+[[codemod]]
+name = "pinned-and-task-set-cases-hand-a-default-environment"
+file = "crates/batten-codemods/recipes/pinned-and-task-set-cases-hand-a-default-environment.toml"
 
 [[codemod]]
 name = "lib-slot-readers-take-the-runs-cache-3"

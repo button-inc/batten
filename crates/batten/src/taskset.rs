@@ -127,8 +127,8 @@ struct Record {
 }
 
 /// Where the record lives for `root`'s checkout.
-fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    crate::git::store_git_dir(env, root)
         .ok()
         .map(|dir| dir.join(crate::pinned::STORE).join(RECORD))
 }
@@ -150,21 +150,24 @@ fn record_path(root: &Path) -> Option<PathBuf> {
 /// discriminates the two: it records over a manifest that is not valid TOML, so a
 /// read that parsed would answer could-not-look and a read that digests answers.
 #[must_use]
-pub fn cached(root: &Path) -> TaskFacts {
-    read(root).map_or(Look::CouldNotLook, |record| Look::Is(record.tasks))
+pub fn cached(env: &batten_ambient::host::HostEnv, root: &Path) -> TaskFacts {
+    read(env, root).map_or(Look::CouldNotLook, |record| Look::Is(record.tasks))
 }
 
 /// The recorded task bodies, or could-not-look — the same one-file read as
 /// [`cached`], under the same refusals.
 #[must_use]
-pub fn cached_bodies(root: &Path) -> TaskBodies {
-    read(root).map_or(Look::CouldNotLook, |record| answers(record).1)
+pub fn cached_bodies(env: &batten_ambient::host::HostEnv, root: &Path) -> TaskBodies {
+    read(env, root).map_or(Look::CouldNotLook, |record| answers(record).1)
 }
 
 /// [`cached`] and [`cached_bodies`] from one read of the record.
 #[must_use]
-pub fn cached_with_bodies(root: &Path) -> (TaskFacts, TaskBodies) {
-    read(root).map_or((Look::CouldNotLook, Look::CouldNotLook), answers)
+pub fn cached_with_bodies(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> (TaskFacts, TaskBodies) {
+    read(env, root).map_or((Look::CouldNotLook, Look::CouldNotLook), answers)
 }
 
 /// What a record that stands answers: its tasks, and its bodies where it
@@ -177,8 +180,8 @@ fn answers(record: Record) -> (TaskFacts, TaskBodies) {
 
 /// The record, when it is about the manifest as it stands; `None` for every
 /// refusal [`cached`] names.
-fn read(root: &Path) -> Option<Record> {
-    let path = record_path(root)?;
+fn read(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Record> {
+    let path = record_path(env, root)?;
     // THE CAP IS CHECKED BEFORE THE READ, which is the only order that bounds
     // anything: reading first and measuring after has already spent the bytes.
     let Ok(meta) = std::fs::metadata(&path) else {
@@ -214,7 +217,11 @@ fn read(root: &Path) -> Option<Record> {
 /// resolved set, and the next session resolves again, which is the same
 /// could-not-look the reader already handles.
 #[must_use]
-pub fn refresh(root: &Path, declared: &[TaskQuery]) -> TaskFacts {
+pub fn refresh(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    declared: &[TaskQuery],
+) -> TaskFacts {
     if declared.is_empty() {
         // NOBODY ASKED, which is could-not-look and not an empty task table: a
         // repository that declares no manifest has not established that it
@@ -228,7 +235,7 @@ pub fn refresh(root: &Path, declared: &[TaskQuery]) -> TaskFacts {
         // gives: a guard comparing against no tasks permits every substitution.
         return Look::CouldNotLook;
     }
-    let _recorded = write(root, &configs, &tasks, &bodies);
+    let _recorded = write(env, root, &configs, &tasks, &bodies);
     Look::Is(tasks)
 }
 
@@ -422,15 +429,17 @@ fn graph_groups(line: &str) -> Vec<&str> {
 /// "resolved", which a caller asserting the first should not have to infer.
 #[must_use]
 pub fn record(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     configs: &[PathBuf],
     tasks: &BTreeMap<String, Option<Vec<String>>>,
 ) -> bool {
-    write(root, configs, tasks, &BTreeMap::new())
+    write(env, root, configs, tasks, &BTreeMap::new())
 }
 
 /// [`record`], with the bodies [`cached_bodies`] reads back.
 fn write(
+    env: &batten_ambient::host::HostEnv,
     root: &Path,
     configs: &[PathBuf],
     tasks: &BTreeMap<String, Option<Vec<String>>>,
@@ -440,7 +449,7 @@ fn write(
     let clock = batten_ambient::clock::Clock::host();
     let (Some((key, stamps)), Some(path)) = (
         crate::pinned::stamped_key(configs, &clock),
-        record_path(root),
+        record_path(env, root),
     ) else {
         return false;
     };
@@ -878,6 +887,7 @@ run = ["batten", "check"]
         // every substitution it exists to refuse.
         assert!(matches!(
             refresh(
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fixture_root::fixture_root(
                     "no_declaration_is_could_not_look_rather_than_an_empty_table"
                 ),
@@ -943,21 +953,43 @@ run = ["batten", "check"]
             "the premise: the manifest yields no stamps"
         );
         let small = sized(&configs, 1024);
-        assert!(record(&dir, &configs, &small));
-        assert!(matches!(cached(&dir), Look::Is(read) if read == small));
+        assert!(record(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &configs,
+            &small
+        ));
+        assert!(
+            matches!(cached(&batten_ambient::host::HostEnv::default(), &dir), Look::Is(read) if read == small)
+        );
         let at_cap = sized(&configs, CAP);
         assert!(
-            record(&dir, &configs, &at_cap),
+            record(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &configs,
+                &at_cap
+            ),
             "a record at the cap is written"
         );
-        assert!(matches!(cached(&dir), Look::Is(read) if read == at_cap));
+        assert!(
+            matches!(cached(&batten_ambient::host::HostEnv::default(), &dir), Look::Is(read) if read == at_cap)
+        );
         let over = sized(&configs, CAP + 1);
         assert!(
-            !record(&dir, &configs, &over),
+            !record(
+                &batten_ambient::host::HostEnv::default(),
+                &dir,
+                &configs,
+                &over
+            ),
             "one byte past it is refused"
         );
         std::fs::write(&manifest, "[tasks]\n").unwrap();
-        assert!(matches!(cached(&dir), Look::CouldNotLook));
+        assert!(matches!(
+            cached(&batten_ambient::host::HostEnv::default(), &dir),
+            Look::CouldNotLook
+        ));
     }
 }
 

@@ -154,7 +154,12 @@ fn completed_task(dir: &Path) {
 fn mint(dir: &Path) {
     let programs: BTreeSet<String> = ["jq".to_owned()].into_iter().collect();
     assert!(
-        batten::pinned::record(dir, &[dir.join("mise.toml")], &programs),
+        batten::pinned::record(
+            &batten_ambient::host::HostEnv::default(),
+            dir,
+            &[dir.join("mise.toml")],
+            &programs
+        ),
         "the fixture must be able to mint the fact it then asserts is minted"
     );
 }

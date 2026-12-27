@@ -284,7 +284,12 @@ fn the_mediated_call_digests_the_manifest_and_never_parses_it() {
         Some(vec![String::from("probe-tool"), String::from("--strict")]),
     );
     assert!(
-        batten::taskset::record(&dir, &[dir.join("manifest.toml")], &tasks),
+        batten::taskset::record(
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &[dir.join("manifest.toml")],
+            &tasks
+        ),
         "the module's own writer must be able to record"
     );
 

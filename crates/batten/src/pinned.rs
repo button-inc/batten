@@ -348,8 +348,8 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
 }
 
 /// Where the record lives for `root`'s checkout.
-fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
+fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    crate::git::store_git_dir(env, root)
         .ok()
         .map(|dir| dir.join(STORE).join(RECORD))
 }
@@ -361,8 +361,8 @@ fn record_path(root: &Path) -> Option<PathBuf> {
 /// trusted a little — it is an answer about a different toolchain, and reading
 /// it would be the fact model's own could-not-look-as-a-pass failure.
 #[must_use]
-pub fn cached(root: &Path) -> PinnedFacts {
-    let Some(path) = record_path(root) else {
+pub fn cached(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
+    let Some(path) = record_path(env, root) else {
         return Look::CouldNotLook;
     };
     let Ok(text) = crate::fsio::stream::source_text(path) else {
@@ -406,8 +406,8 @@ pub fn cached(root: &Path) -> PinnedFacts {
 /// A record that cannot be located at all is not stale: it is absent, which this
 /// reports as `false` for the same reason the fact allows on could-not-look.
 #[must_use]
-pub fn record_is_stale(root: &Path) -> bool {
-    record_exists(root) && matches!(cached(root), Look::CouldNotLook)
+pub fn record_is_stale(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    record_exists(env, root) && matches!(cached(env, root), Look::CouldNotLook)
 }
 
 // THE OBLIGATION IS BOUND HERE, AND THE SWEEP NOW APPLIES IT (CLOUD-1371, then
@@ -437,8 +437,8 @@ pub fn record_is_stale(root: &Path) -> bool {
 /// the same file through the same helper rather than spelling the path a second
 /// time. Never spawns and never parses: presence is all it claims.
 #[must_use]
-pub fn record_exists(root: &Path) -> bool {
-    record_path(root).is_some_and(|path| path.is_file())
+pub fn record_exists(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    record_path(env, root).is_some_and(|path| path.is_file())
 }
 
 /// Ask the pin, record the answer, and return it. Spawns.
@@ -455,12 +455,12 @@ pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts 
         // failure to answer. The caller still gets the resolved set, and the next
         // session resolves again — which is the same could-not-look the reader
         // already handles.
-        let recorded = record(root, &configs(env, root), programs);
+        let recorded = record(env, root, &configs(env, root), programs);
         // A RECORD THAT CANNOT BE REWRITTEN IS REMOVED, never left stale: it
         // already answers nothing, and a stale one reads as a lapse to repair
         // on every later spawn (CLOUD-2904, once `resolve` read the install
         // store and stopped failing where nothing could key a record).
-        if !recorded && let Some(path) = record_path(root) {
+        if !recorded && let Some(path) = record_path(env, root) {
             let _removed = std::fs::remove_file(path);
         }
     }
@@ -532,7 +532,7 @@ pub fn repaired(
     // as absent for the rest of the session. That case is [`re_resolved`]'s, off
     // a spawn that has already failed, where the cost is bounded by rarity
     // instead of by this guard.
-    if !(record_is_stale(root) || record_lapsed(root)) {
+    if !(record_is_stale(env, root) || record_lapsed(env, root)) {
         return Look::CouldNotLook;
     }
     re_resolved(env, memo, root)
@@ -548,8 +548,9 @@ pub fn repaired(
 /// absent record because a fixture has none and asking there stormed the
 /// suite; a fixture has no [`STORE`] directory either, so the store's
 /// existence is what separates the two without a spawn.
-fn record_lapsed(root: &Path) -> bool {
-    record_path(root).is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir))
+fn record_lapsed(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    record_path(env, root)
+        .is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir))
 }
 
 /// [`refresh`] behind the shared per-root memo.
@@ -605,7 +606,7 @@ fn memoised(
     // engine bookkeeping under `$GIT_DIR`, keyed so a non-matching one is never
     // read, and the next resolvable state writes a fresh one.
     if matches!(resolved, Look::CouldNotLook)
-        && let Some(path) = record_path(root)
+        && let Some(path) = record_path(env, root)
     {
         // Discarded for `record`'s reason: a file that could not be removed is
         // not a failure to answer. The reading stays could-not-look either way.
@@ -630,10 +631,15 @@ fn memoised(
 /// difference between "recorded" and "resolved", and a caller asserting the first
 /// should not have to infer it.
 #[must_use]
-pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> bool {
+pub fn record(
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    configs: &[PathBuf],
+    programs: &BTreeSet<String>,
+) -> bool {
     // THE HOST'S CLOCK: no run value reaches the record's writers yet (AU30).
     let clock = batten_ambient::clock::Clock::host();
-    let (Some((key, stamps)), Some(path)) = (stamped_key(configs, &clock), record_path(root))
+    let (Some((key, stamps)), Some(path)) = (stamped_key(configs, &clock), record_path(env, root))
     else {
         return false;
     };
@@ -761,7 +767,7 @@ pub fn routed(root: &Path, program: &str) -> Option<Route> {
 /// meaning, minted or not, for `doctor`.
 #[must_use]
 pub fn provided(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
-    match cached(root) {
+    match cached(env, root) {
         Look::CouldNotLook => {
             let installed = installed_programs(&installs_dir(env));
             if installed.is_empty() {
@@ -1244,19 +1250,52 @@ mod tests {
         let config = root.join("pin.toml");
         std::fs::write(&config, "before").expect("config");
         assert!(record(
+            &batten_ambient::host::HostEnv::default(),
             &root,
             std::slice::from_ref(&config),
             &BTreeSet::from(["tool".to_owned()])
         ));
         std::fs::write(&config, "after").expect("config");
-        assert!(record_is_stale(&root), "the premise: the record is stale");
+        assert!(
+            record_is_stale(&batten_ambient::host::HostEnv::default(), &root),
+            "the premise: the record is stale"
+        );
         let _ = repaired(
             &batten_ambient::host::HostEnv::default().sealed(),
             &std::sync::Mutex::default(),
             &root,
         );
-        assert!(!record_is_stale(&root));
+        assert!(!record_is_stale(
+            &batten_ambient::host::HostEnv::default(),
+            &root
+        ));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// THE RECORD IS FOUND UNDER THE RUN'S CEILING (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `record_path` discovering the repository under the process's
+    /// environment instead of the one it is handed — a run fencing its walk
+    /// with `GIT_CEILING_DIRECTORIES` then reads another repository's record.
+    #[test]
+    fn the_record_is_found_under_the_runs_ceiling() {
+        let top = crate::scratch::scratch("pinned-record-ceiling");
+        crate::gitwrite::init_on_main(&top).expect("init");
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("nested");
+        let open = batten_ambient::host::HostEnv::default();
+        let fenced = open
+            .clone()
+            .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
+        assert!(
+            record_path(&open, &nested).is_some(),
+            "the premise: unfenced, the walk finds the repository"
+        );
+        assert!(
+            record_path(&fenced, &nested).is_none(),
+            "under the run's ceiling the walk stops short of the repository"
+        );
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// An absent record beside other filed facts is a lapsed mint, and one
@@ -1269,18 +1308,24 @@ mod tests {
     fn an_absent_record_beside_filed_facts_is_lapsed() {
         let root = crate::scratch::scratch("pinned-lapsed");
         crate::gitwrite::init_on_main(&root).expect("init");
-        assert!(!record_lapsed(&root), "no store: a fixture, not a lapse");
-        let store = record_path(&root)
+        assert!(
+            !record_lapsed(&batten_ambient::host::HostEnv::default(), &root),
+            "no store: a fixture, not a lapse"
+        );
+        let store = record_path(&batten_ambient::host::HostEnv::default(), &root)
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .expect("the store");
         std::fs::create_dir_all(&store).expect("store");
         std::fs::write(store.join("task-argv"), "").expect("a sibling fact");
         assert!(
-            record_lapsed(&root),
+            record_lapsed(&batten_ambient::host::HostEnv::default(), &root),
             "a store with no record: a failed mint"
         );
         std::fs::write(store.join(RECORD), "").expect("the record");
-        assert!(!record_lapsed(&root), "a record on disk is not lapsed");
+        assert!(
+            !record_lapsed(&batten_ambient::host::HostEnv::default(), &root),
+            "a record on disk is not lapsed"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
