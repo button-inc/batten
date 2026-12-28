@@ -397,7 +397,7 @@ pub fn cache_root(env: &batten_ambient::host::HostEnv, repo: &Path) -> PathBuf {
 #[must_use]
 pub fn lap_scratch(env: &batten_ambient::host::HostEnv, owner: &Path) -> PathBuf {
     crate::state::repo_state_dir_in(env, owner).map_or_else(
-        |_| std::env::temp_dir().join("batten-lap-scratch"),
+        |_| env.temp_dir().join("batten-lap-scratch"),
         |state| state.join("lap-scratch"),
     )
 }

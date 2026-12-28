@@ -99,6 +99,7 @@ etcetera.workspace = true
 blake3.workspace = true
 roxmltree.workspace = true
 getrandom.workspace = true
+tempfile.workspace = true
 gix.workspace = true
 gix-diff.workspace = true
 gix-packetline.workspace = true

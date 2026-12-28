@@ -3097,6 +3097,31 @@ fn record(
     )
 }
 
+/// [`record`] a pass that took `elapsed`, its success line and then any refusal
+/// said on `err`.
+fn record_pass_said(
+    cache: &crate::run_cache::ParseCache,
+    step: &str,
+    (args, command): (&[String], &[String]),
+    artifacts: Option<&Artifacts>,
+    elapsed: std::time::Duration,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let mut recorded = Vec::new();
+    let mut refused = Vec::new();
+    let kept = record(
+        cache,
+        step,
+        args,
+        (Some(command), artifacts),
+        Some(elapsed),
+        &mut recorded,
+        &mut refused,
+    );
+    let _ = err.write_all(&[recorded, refused].concat());
+    kept
+}
+
 /// [`record`], of a failure when `failed` names one (CLOUD-2253): the same key,
 /// the same refusals, the same slot, so a pass and a failure replace each other.
 fn record_as(
@@ -3631,22 +3656,16 @@ async fn run_step_once(
         LintStop::Go => {}
     }
     if passed && answer.recording().is_some() {
-        // A record that refuses or fails here — the inputs moved while the
-        // command ran, the store would not take the write — costs the next run
-        // a re-derive and says so on stderr. Its `Result` is discarded, never
-        // `?`-propagated: a passing step stays a passing step.
-        let mut recorded = Vec::new();
-        let mut refused = Vec::new();
-        let _ = record(
-            cache,
-            step,
-            args,
-            (Some(command), artifacts),
-            Some(elapsed),
-            &mut recorded,
-            &mut refused,
-        );
-        let _ = err.write_all(&[recorded, refused].concat());
+        // A record that REFUSES here, the inputs having moved while the command
+        // ran, costs the next run a re-derive and says so on stderr: a passing
+        // step stays a passing step.
+        let kept = record_pass_said(cache, step, (args, command), artifacts, elapsed, err);
+        // A STORE THAT WOULD NOT TAKE THE RECEIPT FAILS THE STEP (conformance
+        // T6): nothing that follows is kept either, so its unit stays owed and
+        // the next run, with room again, runs it.
+        if matches!(kept, Ok(ExitCode::Internal)) {
+            return kept;
+        }
         // AFTER `record`, which recomputes the key against the pending one:
         // kept first, the narrowed set would refuse this run's own record.
         keep_config_reads(cache, root, step, command);

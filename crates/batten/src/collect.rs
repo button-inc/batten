@@ -2366,7 +2366,7 @@ pub fn collect_toward_max(
         kept,
         (free, free_mb),
         (deadline, wait, None),
-        &std::env::temp_dir(),
+        &settings.env.temp_dir(),
     )
 }
 

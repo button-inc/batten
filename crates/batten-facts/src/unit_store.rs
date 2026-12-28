@@ -488,7 +488,75 @@ impl Stores for OnDisk {
 /// owned by this value, so two runs share nothing.
 #[derive(Debug, Default)]
 pub struct InMemory {
-    held: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<Units>>>,
+    held: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Held>>,
+    /// Whether the volume is full ([`InMemory::set_full`]).
+    full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// One in-memory store: its bytes, and the handle a run holds open on them.
+#[derive(Debug)]
+struct Held {
+    bytes: std::sync::Arc<redb::backends::InMemoryBackend>,
+    open: Option<std::sync::Arc<Units>>,
+}
+
+impl InMemory {
+    /// Whether every later write is refused as a full volume refuses it: what
+    /// is already stored still reads.
+    pub fn set_full(&self, full: bool) {
+        self.full.store(full, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Close every handle and keep the bytes, as the end of a process leaves
+    /// its files: the next [`Stores::open`] reads what was committed.
+    pub fn process_ended(&self) {
+        if let Ok(mut held) = self.held.lock() {
+            for store in held.values_mut() {
+                store.open = None;
+            }
+        }
+    }
+}
+
+/// redb's own in-memory backend, its bytes shared with the store's later opens
+/// and its writes refused while the volume is full.
+#[derive(Debug)]
+struct Volume {
+    bytes: std::sync::Arc<redb::backends::InMemoryBackend>,
+    full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Volume {
+    fn room(&self) -> Result<(), redb::BackendError> {
+        if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+        }
+        Ok(())
+    }
+}
+
+impl redb::StorageBackend for Volume {
+    fn len(&self) -> Result<u64, redb::BackendError> {
+        self.bytes.len()
+    }
+
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), redb::BackendError> {
+        self.bytes.read(offset, out)
+    }
+
+    fn set_len(&self, len: u64) -> Result<(), redb::BackendError> {
+        self.room()?;
+        self.bytes.set_len(len)
+    }
+
+    fn sync_data(&self) -> Result<(), redb::BackendError> {
+        self.bytes.sync_data()
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), redb::BackendError> {
+        self.room()?;
+        self.bytes.write(offset, data)
+    }
 }
 
 impl Stores for InMemory {
@@ -497,11 +565,21 @@ impl Stores for InMemory {
             .held
             .lock()
             .map_err(|_| OpenError::Other("the in-memory stores are poisoned".to_owned()))?;
-        if let Some(units) = held.get(path) {
+        let store = held.entry(path.to_path_buf()).or_insert_with(|| Held {
+            bytes: std::sync::Arc::default(),
+            open: None,
+        });
+        if let Some(units) = &store.open {
             return Ok(std::sync::Arc::clone(units));
         }
-        let units = std::sync::Arc::new(open_in_memory(&path.to_string_lossy())?);
-        held.insert(path.to_path_buf(), std::sync::Arc::clone(&units));
+        let units = std::sync::Arc::new(open_over(
+            &path.to_string_lossy(),
+            Volume {
+                bytes: std::sync::Arc::clone(&store.bytes),
+                full: std::sync::Arc::clone(&self.full),
+            },
+        )?);
+        store.open = Some(std::sync::Arc::clone(&units));
         Ok(units)
     }
 
@@ -590,9 +668,14 @@ pub fn open(path: &Path) -> Result<Units, OpenError> {
 ///
 /// [`OpenError::Other`] where the backend will not create a database.
 pub fn open_in_memory(name: &str) -> Result<Units, OpenError> {
+    open_over(name, redb::backends::InMemoryBackend::new())
+}
+
+/// [`open_in_memory`] over `backend`.
+fn open_over(name: &str, backend: impl redb::StorageBackend) -> Result<Units, OpenError> {
     let path = std::path::PathBuf::from(format!("memory:{name}"));
     let db = Builder::new()
-        .create_with_backend(redb::backends::InMemoryBackend::new())
+        .create_with_backend(backend)
         .map_err(|other| OpenError::Other(other.to_string()))?;
     Ok(Units {
         db,
@@ -1738,6 +1821,37 @@ mod tests {
         let memory = store_transcript(&super::InMemory::default(), &path);
         assert_eq!(memory, disk, "the in-memory stores answer as the disk's");
         assert!(!path.exists(), "the in-memory stores made no file");
+    }
+
+    /// Fails by: a full volume taking a write, losing a row it already held,
+    /// or refusing writes once there is room again.
+    #[test]
+    fn a_full_volume_refuses_a_write_and_keeps_what_it_held() {
+        use super::Stores as _;
+        let stores = super::InMemory::default();
+        let path = std::path::Path::new("full/units.redb");
+        let put = |key: &[u8]| {
+            stores
+                .open(path)
+                .expect("open")
+                .put(super::STEP, key, b"passed", "c")
+        };
+        let held = |key: &[u8]| {
+            stores
+                .open(path)
+                .expect("open")
+                .get(super::STEP, key)
+                .expect("get")
+        };
+        put(b"before").expect("put with room");
+        stores.set_full(true);
+        assert!(put(b"full").is_err(), "a full volume refuses the write");
+        stores.set_full(false);
+        stores.process_ended();
+        assert_eq!(held(b"before"), Some(b"passed".to_vec()));
+        assert_eq!(held(b"full"), None);
+        put(b"after").expect("put with room again");
+        assert_eq!(held(b"after"), Some(b"passed".to_vec()));
     }
 
     /// An in-memory store holds what a file store holds (CLOUD-2904): a put

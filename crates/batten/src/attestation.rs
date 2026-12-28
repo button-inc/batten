@@ -190,7 +190,10 @@ fn produce(
             None => return could("no tag was given and no latest release could be read"),
         },
     };
-    let scratch = std::env::temp_dir().join(format!("batten-attestation-{}", std::process::id()));
+    let scratch = cache
+        .env()
+        .temp_dir()
+        .join(format!("batten-attestation-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     if std::fs::create_dir_all(&scratch).is_err() {
         return could("no scratch directory could be made to download into");

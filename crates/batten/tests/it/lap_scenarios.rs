@@ -333,15 +333,21 @@ fn a_config_table_edit_stays_within_its_ceiling() {
 /// tightens it to the exact p line).
 #[test]
 fn the_pin_flip_stays_within_its_ceiling() {
-    // A `source` pin, so no lap fetches a release the fixture cannot reach.
-    let (from, to) = ("0".repeat(64), "1".repeat(64));
-    let dir = fixture(
-        "pin",
-        &rows(),
-        &format!("engine = {{ source = \"{from}\" }}\n"),
-    );
+    // FROM NO PIN TO THE ENGINE UNDER TEST'S OWN SOURCE: a pin naming any other
+    // engine is refused before a step runs, and a release pin is fetched. ITS
+    // STAMP ANSWERS BEFORE THE DIGEST IT WAS BUILT FROM, as the engine reads it.
+    let from = "# no engine pin\n";
+    let digest = batten::engine::stamp_of(Path::new(common::batten_exe()))
+        .or_else(|| batten::engine::built_digest().map(str::to_owned))
+        .expect("the build under test names its digest");
+    let dir = fixture("pin", &rows(), from);
     green(&lap(&dir));
-    edit(&dir, "batten.toml", &from, &to);
+    edit(
+        &dir,
+        "batten.toml",
+        from,
+        &format!("engine = {{ source = \"{digest}\" }}\n"),
+    );
     let out = lap(&dir);
     green(&out);
     let (steps, _, _, _, _) = counts(&out);
@@ -680,10 +686,13 @@ const GROUPED: [&str; 5] = [
 /// started, which `; :` keeps the shell from `exec`ing into.
 #[cfg(target_os = "linux")]
 fn only_child(parent: u32) -> i32 {
-    batten::fsio::stream::source_text(format!("/proc/{parent}/task/{parent}/children"))
-        .expect("read the shell's children")
-        .split_whitespace()
-        .next()
+    // EVERY THREAD'S CHILDREN: `/proc` lists a child under the thread that
+    // started it, and the helper parent runs its body off its main thread.
+    std::fs::read_dir(format!("/proc/{parent}/task"))
+        .expect("list the parent's threads")
+        .filter_map(Result::ok)
+        .filter_map(|thread| batten::fsio::stream::source_text(thread.path().join("children")).ok())
+        .find_map(|children| children.split_whitespace().next().map(str::to_owned))
         .expect("the shell has started land")
         .parse()
         .expect("a pid")

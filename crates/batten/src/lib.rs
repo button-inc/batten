@@ -4327,20 +4327,6 @@ fn run_artifacts_write(
     Ok(ExitCode::Success)
 }
 
-/// A scratch directory that removes itself, however its owner leaves.
-///
-/// `Drop` rather than a call before each `return`, because [`run_bench`] has
-/// several exits and one of them is a `?` — a path that no explicit cleanup
-/// line can be on.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Best effort: a directory that will not remove is not a reason to fail
-        // a measurement that already concluded, and the next run gets its own.
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 /// Judge the committed table against a fresh render.
 ///
 /// **Split out of [`run_bench`] rather than annotated**, for the reason
@@ -4453,19 +4439,19 @@ fn run_bench(
     // asserted-instead-of-measured claim this whole subject exists to refuse, so
     // the fix is isolation rather than a lock: nothing here needs to be
     // serialised, it only needs its own directory.
-    let scratch = root.join(format!("target/token-bench-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).map_err(|_| {
-        UsageError::raise(String::from(
-            "bench tokens: could not create the scratch root",
-        ))
-    })?;
-    // SWEPT ON THE WAY OUT, because the name no longer repeats: a fixed path was
-    // self-cleaning by being reused, and a per-process one would otherwise leave
-    // a directory per run under `target/`.
-    let _sweep = Scratch(scratch.clone());
+    //
+    // A FRESH NAME, NEVER THE PROCESS ID: two runs in one process share an id.
+    // Dropping it removes the directory on every exit, a `?` included.
+    let scratch = tempfile::Builder::new()
+        .prefix("token-bench-")
+        .tempdir_in(root.join("target"))
+        .map_err(|_| {
+            UsageError::raise(String::from(
+                "bench tokens: could not create the scratch root",
+            ))
+        })?;
 
-    let measured = tokens::measure(cache, root, &binary, &scratch)?;
+    let measured = tokens::measure(cache, root, &binary, scratch.path())?;
     let rendered = tokens::render(root, &measured)?;
     let committed = root.join(tokens::RESULTS);
 
@@ -15424,11 +15410,11 @@ fn clear_leftovers(
         }
     }
     // A KILLED RUN'S EXTRACTION, OUTSIDE EVERY COLLECTED ROOT (plan G2/D3).
-    for path in collect::reap_orphan_extractions(&std::env::temp_dir()) {
+    for path in collect::reap_orphan_extractions(&cache.env().temp_dir()) {
         writeln!(err, "land: cleared {}", path.display())?;
     }
     // A STOPPED SUITE'S SCRATCH, proven dead by pid (9 Dec).
-    let (roots, bytes) = batten_facts::scratch::reap_dead_roots();
+    let (roots, bytes) = batten_facts::scratch::reap_dead_roots_in(&cache.env().temp_dir());
     if roots > 0 {
         writeln!(
             err,
@@ -19600,7 +19586,7 @@ fn disk_watcher<'a>(
         config,
         free_mb: Box::new(free_mb),
         kept: collect::engine_kept(cache),
-        copies: std::env::temp_dir(),
+        copies: cache.env().temp_dir(),
         record: None,
         settings: collect::Settings::of(cache),
     })

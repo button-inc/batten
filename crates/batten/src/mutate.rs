@@ -6810,7 +6810,7 @@ impl Machine {
     /// The temp volume's free space cannot be read.
     pub fn probe(host_env: &batten_ambient::host::HostEnv, floor_mb: u64) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let free_mb = crate::prune::sampler(host_env, std::env::temp_dir(), None)?()?;
+        let free_mb = crate::prune::sampler(host_env, host_env.temp_dir(), None)?()?;
         let meminfo = crate::fsio::stream::whole_text("/proc/meminfo").unwrap_or_default();
         let available = mem_available_mb(&meminfo);
         let own = crate::fsio::stream::whole_text("/proc/self/cgroup").unwrap_or_default();

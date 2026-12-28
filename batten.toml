@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "8e391d69d12fd8c3c385ac5e081100948a9b61a39004edf61a9acd6f730863ed" }
+engine = { source = "2d336ae47b390d34b0803a526e5ab6fe560f09588536e59d76e4f816cb86abdf" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24251,3 +24251,7 @@ file = "crates/batten-codemods/recipes/the-authority-is-found-through-the-runs-f
 [[codemod]]
 name = "hook-read-bench-reads-the-hosts-clock-through-its-owner"
 file = "crates/batten-codemods/recipes/hook-read-bench-reads-the-hosts-clock-through-its-owner.toml"
+
+[[codemod]]
+name = "the-temp-directory-is-the-runs"
+file = "crates/batten-codemods/recipes/the-temp-directory-is-the-runs.toml"

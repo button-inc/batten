@@ -869,6 +869,15 @@ pub(crate) fn wired_in_process(
     )
 }
 
+/// The accountable identity a wired run stamps: a publish names its producer,
+/// and a sealed run has no global git config to take one from.
+const PRODUCER: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "Fixture Producer"),
+    ("GIT_AUTHOR_EMAIL", "producer@example.invalid"),
+    ("GIT_COMMITTER_NAME", "Fixture Producer"),
+    ("GIT_COMMITTER_EMAIL", "producer@example.invalid"),
+];
+
 /// [`wired_in_process`] with `suite` as the run's suite tool (AU15).
 pub(crate) fn wired_in_process_on(
     suite: batten::mutate::schema::RunSuite,
@@ -887,7 +896,10 @@ pub(crate) fn wired_in_process_on(
     // case's run-wrapper, so each case ran libtest over 8,742 names, matched
     // none and passed without running (N1: started 30, ran 0).
     batten::own_image::run_as(Path::new(common::batten_exe()));
-    let mut hosted = batten_ambient::host::HostEnv::default()
+    // SEALED AS THE SPAWNED DOOR IS: a step's key reads `CARGO_*` and `RUST*`,
+    // and a lap that inherited this harness's own keyed the same unit apart
+    // from a spawned lap beside it, so neither reused the other's receipt.
+    let mut hosted = common::case_env()
         .with_stops(host.stops().clone())
         .set(
             batten::session::STATE_REPO_ENV,
@@ -903,6 +915,9 @@ pub(crate) fn wired_in_process_on(
         .unset("CI");
     for (name, value) in batten::testing::state_pins(state) {
         hosted = hosted.set(name, value.display().to_string());
+    }
+    for (name, value) in PRODUCER {
+        hosted = hosted.set(name, value);
     }
     // WHAT THE SPAWNED COMMAND SETS ON ITSELF, PUBLISHED TO EVERY CHILD TOO:
     // the lap's verify and its steps are processes, and a value held only in
@@ -936,7 +951,9 @@ pub(crate) fn wired_in_process_on(
         let path =
             std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
                 .expect("join PATH");
-        published.push((String::from("PATH"), path.to_string_lossy().into_owned()));
+        let path = path.to_string_lossy().into_owned();
+        hosted = hosted.set("PATH", path.clone());
+        published.push((String::from("PATH"), path));
     }
     for (name, value) in envs {
         hosted = hosted.set(name, *value);
@@ -1376,7 +1393,7 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = batten::land_verify_in(
-        &batten::run_cache::ParseCache::off(),
+        &batten::run_cache::ParseCache::off().with_host_env(common::case_env()),
         &batten::rest::Fixture::live(),
         &batten::mutate::schema::RunSuite::real(),
         dir,
@@ -1574,20 +1591,26 @@ fn case_p6(case: &Case) -> Outcome {
         .count();
     // THE SWAP'S RECEIPTS ARE MINTED FIRST, UNWIRED, so no writer runs
     // a unit while the reader is measured: only the push is held.
+    // IN A FRESH PROCESS: the wired lap's store handle still wakes that lap's
+    // publisher, which pushed these receipts before the swap was held.
+    common::fresh_process();
     let minted = lap(&one, &mark);
     assert!(minted.status.success(), "{}", stderr(&minted));
     // THE HELD WRITER IN PROCESS: its swap is read and never answered, and
     // the in-memory host's held reply stops it there, so the store is what a
     // reader pulling during the hold saw (`the_in_memory_store_holds_what_the_real_one_does`
     // holds the held push to the real host's).
+    let asked = host.requests().len();
     host.fault_on("/git-receive-pack", Fault::NeverAnswer);
     let swapping = crate::common::state_host::held(|| {
         lap_wired(&one, &mark, (&host, &states.0), &["receipt", "publish"])
     });
     assert!(
         swapping.is_err(),
-        "the writer stopped on its held swap; the host saw {:?}\n{}",
-        &host.requests()[before..],
+        "the writer stopped on its held swap; the host saw {:?} after {asked}, the unwired lap \
+         said {}\n{}",
+        &host.requests()[asked..],
+        stderr(&minted),
         swapping.as_ref().map_or_else(|_| String::new(), stderr)
     );
     host.await_request_count("/git-receive-pack", before + 1);
@@ -3320,9 +3343,13 @@ fn wired_lap_stopped_by(point: &str, args: &[&str], how: StopBy) -> (Option<i32>
         }
     }
     let again = lap_wired_env(&dir, &tag, (&pool.host, &state), args, &[gates]);
+    // WHAT IS LEFT TO PUSH, at the publish's own point: a lap pushes as each
+    // unit passes, beside the next one, so how many units a kill in that push
+    // finds done is the scheduler's, on both sides.
+    let left = if point == "K15" { "unpushed" } else { "keys" };
     (
         again.status.code(),
-        engine_counters(&again).get("keys").cloned(),
+        engine_counters(&again).get(left).cloned(),
     )
 }
 
@@ -3807,6 +3834,17 @@ fn laps_at_once(case: &Case) -> Outcome {
         .insert(String::from("ran"), total.to_string());
     if total > UNITS.len() + 1 {
         outcome.broken.insert(String::from("ran"));
+        // WHAT EACH LAP SAID AND WHAT THE STORE WAS ASKED, in order: a count
+        // alone never said whether the first lap's receipt left late or never.
+        outcome.counters.insert(
+            String::from("seen"),
+            format!(
+                "host {:?} || held {} || second {}",
+                pool.host.requests(),
+                stderr(&held_ran),
+                stderr(&out)
+            ),
+        );
     }
     if !finished.success() || !out.status.success() {
         outcome.broken.insert(String::from("behaviour"));
@@ -5043,8 +5081,19 @@ fn await_record_last(dir: &Path, line: &str, child: &mut std::process::Child) ->
 #[cfg(target_os = "linux")]
 fn disk_fills(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let first = lap(&dir, &case.id);
+    // THE VOLUME IS THE CASE'S (rules/rust/tests.md: an I/O failure is driven
+    // at the seam): the laps keep their unit stores in memory, and it fills
+    // while the unit runs, so the write refused is the unit's own receipt.
+    let volume = std::sync::Arc::new(batten_facts::unit_store::InMemory::default());
+    let lapped = || {
+        lap_command(common::batten(), &dir, &case.id, None, &[])
+            .stores(volume.clone())
+            .streamed_output()
+            .expect("run the lap")
+    };
+    let first = lapped();
     assert!(first.status.success(), "{}", stderr(&first));
+    volume.process_ended();
     commit_file(&dir, "a.txt", "a changed\n");
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let (report, go) = (root.join("report"), root.join("go"));
@@ -5052,34 +5101,33 @@ fn disk_fills(case: &Case) -> Outcome {
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
     let (child_ran, ()) = batten_ambient::thread::both(
-        || lap_held_out(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[]),
         || {
-            let pid = batten::fsio::stream::source_text(&report).expect("the held unit reports");
-            let stat = batten::fsio::stream::source_text(format!("/proc/{}/stat", pid.trim()))
-                .expect("the held unit's stat");
-            let parent: i32 = stat
-                .rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-                .and_then(|field| field.parse().ok())
-                .expect("the held unit's parent");
-            rustix::process::prlimit(
-                rustix::process::Pid::from_raw(parent),
-                rustix::process::Resource::Fsize,
-                rustix::process::Rlimit {
-                    current: Some(1),
-                    maximum: None,
-                },
-            )
-            .expect("limit the step's file size");
+            let held =
+                lap_held_command(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[])
+                    .stores(volume.clone())
+                    .streamed_output()
+                    .expect("run the held lap");
+            unheld(&report);
+            held
+        },
+        || {
+            batten::fsio::stream::source_text(&report).expect("the held unit reports");
+            volume.set_full(true);
             std::fs::write(&go, "go\n").expect("release the held unit");
         },
     );
+    volume.set_full(false);
+    volume.process_ended();
     let full = child_ran.status;
     let from = ran(&ledger, 0).len();
-    let out = lap(&dir, &case.id);
+    let out = lapped();
     let mut outcome = measure(&out, &ledger, from);
     if full.success() || !out.status.success() || ran(&ledger, from) != ["f-a"] {
         outcome.broken.insert(String::from("behaviour"));
+        outcome.counters.insert(
+            String::from("full"),
+            format!("{full:?} {} || {}", stderr(&child_ran), stderr(&out)),
+        );
     }
     outcome
 }
@@ -7921,8 +7969,9 @@ fn writes_of(dir: &Path) -> u64 {
 fn in_process_lap(dir: &Path, stops: &Stops) -> bool {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for unit in &UNITS {
-            // The host's environment, as `common::run_in` hands it, and the stop.
-            let env = batten_ambient::host::HostEnv::open().with_stops(stops.clone());
+            // The sealed environment, never this machine's (its free disk ended
+            // a lap here), and the stop.
+            let env = common::case_env().with_stops(stops.clone());
             let cache = batten::run_cache::ParseCache::process()
                 .for_one_run()
                 .with_host_env(env);
@@ -10042,7 +10091,7 @@ fn local_kind(case: &Case, label: &'static str) -> (Option<String>, bool, Option
         (
             (!again.status.success()).then(|| {
                 let said = stderr(&again);
-                let tail: String = said.lines().rev().take(6).collect::<Vec<_>>().join(" | ");
+                let tail: String = said.lines().rev().take(40).collect::<Vec<_>>().join(" | ");
                 format!("{label}: {tail}")
             }),
             engine_counters(&again).get("unpushed").map(String::as_str) != Some("0"),
@@ -11609,8 +11658,10 @@ fn case_n2(case: &Case) -> Outcome {
     let passed = ran(&ledger, from).len();
     let pending = tally_under(&state, "pending");
     let owed = PROMISE_UNITS - passed;
+    // THE SAME REAL SUITE AS THE KILLED LAP: its passes are keyed on the real
+    // binary's digest, which no faked lap reads.
     let mut outcome = promise_lap_by(
-        Lap::Faked,
+        Lap::Verify,
         (&dir, &ledger, &host, &state),
         &case.id,
         owed,

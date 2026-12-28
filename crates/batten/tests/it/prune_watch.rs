@@ -2081,6 +2081,10 @@ fn a_wrapped_compile_collects_under_pressure() {
             .arg(&rustc)
             .args(["--crate-name", "probe", "--out-dir"])
             .arg(&out_dir)
+            .env("BATTEN_DISK_TRACE", "1")
+            // Its own temp directory: a dead sibling's scratch in the shared
+            // one is taken before any unit, and would meet the need.
+            .env("TMPDIR", dir.join("tmp"))
             .env("TARGET_PRUNE_FREE_MB", free)
             .stdin(std::process::Stdio::null())
             .streamed_output_keeping(batten::capture::Keep {
@@ -2105,7 +2109,8 @@ fn a_wrapped_compile_collects_under_pressure() {
     );
     assert!(
         !present(&dir.join("target/debug"), "aged", "dddddddddddddddd"),
-        "below min_free_mb the unit went before the compile"
+        "below min_free_mb the unit went before the compile: {}",
+        common::stderr(&ran)
     );
     // Anti-vacuity: with room, the compile runs and nothing is collected.
     let (roomy, ran, _) = compile("rustc-wrapped-roomy", "500");
@@ -2210,6 +2215,8 @@ fn a_wrapped_compile_in_a_worktree_reads_the_worktrees_prune() {
         .arg("--out-dir")
         .arg(&out_dir)
         .env("TARGET_PRUNE_FREE_MB", "50")
+        .env("TMPDIR", base.join("tmp"))
+        .env("BATTEN_DISK_TRACE", "1")
         .stdin(std::process::Stdio::null())
         .streamed_output_keeping(batten::capture::Keep {
             stdin: true,
@@ -2220,7 +2227,10 @@ fn a_wrapped_compile_in_a_worktree_reads_the_worktrees_prune() {
     assert_eq!(ran.status.code(), Some(0), "{}", common::stderr(&ran));
     assert!(
         !present(&linked.join("target/debug"), "aged", "dddddddddddddddd"),
-        "the worktree's own [prune] band armed the collection"
+        "the worktree's own [prune] band armed the collection; a live build since {:?}, now {:?}: {}",
+        batten::collect::live_since(&[linked.join("target")]),
+        batten_ambient::clock::real::wall(),
+        common::stderr(&ran)
     );
 }
 

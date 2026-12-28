@@ -333,9 +333,17 @@ impl ParseCache {
     }
 
     /// This run handing `pairs` to its children and answering them itself
-    /// (AU30), as a spawned engine's environment would hold them.
+    /// (AU30), as a spawned engine's environment would hold them: the run's own
+    /// environment states each pair, so a reader handed only that environment
+    /// (`land::in_this_lap`) answers as it does in a child.
     #[must_use]
     pub fn with_published(mut self, pairs: Vec<(String, String)>) -> Self {
+        let env = pairs
+            .iter()
+            .fold(self.env().into_owned(), |env, (name, value)| {
+                env.set(name, value.clone())
+            });
+        self.env = Some(env);
         self.published = pairs;
         self
     }

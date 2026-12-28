@@ -233,21 +233,14 @@ fn reap_the_dead(root: &Path) -> (usize, u64) {
     reaped
 }
 
-/// Every dead process's subtree under the shared scratch parent, removed:
-/// how many, and the bytes they held.
+/// Every dead process's subtree under the scratch parent in `temp`, removed:
+/// how many, and the bytes they held. `temp` is the run's temp directory, so
+/// a collector case reaps only its own, never a sibling test's.
 ///
 /// FOR A DISK COLLECTOR (9 Dec): the reap otherwise runs only when some
 /// process next ACQUIRES scratch, so a stopped suite's roots stand until the
 /// next test does — 46 of them, 17 GB, stopped a lap at its disk floor with
 /// its collector "unable to free more" (#1276). Proven dead by pid, as above.
-#[must_use]
-pub fn reap_dead_roots() -> (usize, u64) {
-    reap_dead_roots_in(&std::env::temp_dir())
-}
-
-/// [`reap_dead_roots`] under `temp` standing in for the process's temp
-/// directory, so a collector case reaps only its own directory, never the
-/// roots of sibling tests that have just exited.
 #[must_use]
 pub fn reap_dead_roots_in(temp: &Path) -> (usize, u64) {
     reap_the_dead(&temp.join(SCRATCH_ROOT))

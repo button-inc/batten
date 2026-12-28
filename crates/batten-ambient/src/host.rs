@@ -114,6 +114,17 @@ impl HostEnv {
         std::env::var_os(name)
     }
 
+    /// The temp directory this scope states in `$TMPDIR`, else the platform's.
+    ///
+    /// `$TMPDIR` is unix's name for it. Windows answers through its own call,
+    /// which reads the process, so there the scope's word is taken first too.
+    #[must_use]
+    pub fn temp_dir(&self) -> std::path::PathBuf {
+        self.var_os("TMPDIR")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+    }
+
     /// Every name this scope states, `Some(value)` set and `None` unset: what a
     /// spawned child's environment takes.
     #[must_use]
@@ -221,6 +232,16 @@ mod tests {
         assert_eq!(other.var("BATTEN_HOST_ENV_CASE").as_deref(), Some("other"));
         assert_eq!(other.var("PATH"), None, "a sealed value reads only its own");
         assert_eq!(mine.var("PATH"), host, "an open value reads the host");
+    }
+
+    /// The temp directory is the one the scope states, and the platform's where
+    /// it states none or an empty one.
+    #[test]
+    fn a_scope_states_its_own_temp_directory() {
+        let stated = |dir: &str| HostEnv::default().set("TMPDIR", dir).sealed().temp_dir();
+        assert_eq!(stated("/case/tmp"), std::path::PathBuf::from("/case/tmp"));
+        assert_eq!(stated(""), std::env::temp_dir());
+        assert_eq!(HostEnv::default().sealed().temp_dir(), std::env::temp_dir());
     }
 
     /// A SEALED SCOPE IS THE WHOLE ENVIRONMENT (AU14): a name the host holds

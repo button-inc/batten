@@ -865,7 +865,7 @@ fn resolved_path(
         // no variable for. `temp_dir` reads the platform's own answer rather
         // than this crate spelling `/tmp`, which would be wrong on Windows and
         // a literal path in a config either way.
-        (Some(Base::Temp), _) => std::env::temp_dir(),
+        (Some(Base::Temp), _) => env.temp_dir(),
         // A ROOT THIS HOST DOES NOT SET IS NOT AN ABSENT FILE, and empty
         // counts as unset: an empty variable resolves the row against the
         // process's working directory, which is a different file on every

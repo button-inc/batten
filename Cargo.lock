@@ -281,6 +281,7 @@ dependencies = [
  "sysctl",
  "sysinfo",
  "tar",
+ "tempfile",
  "tiktoken-rs",
  "toml",
  "toml_edit",

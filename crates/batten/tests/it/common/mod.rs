@@ -1431,6 +1431,9 @@ impl Settled {
     }
 }
 
+/// The free space every case runs with, as the engine reads it: 1 TB.
+pub(crate) const ROOM: (&str, &str) = ("TARGET_PRUNE_FREE_MB", "1000000");
+
 /// The command [`batten_as`] spawns, configured and not yet run. Private, so
 /// its only callers are that door and [`hook_env`], which reads it.
 fn hook_command(program: &Path) -> Batten {
@@ -1505,6 +1508,10 @@ fn hook_command(program: &Path) -> Batten {
     // fails the fetch at once; a case that wants a release serves its own and
     // sets this after, as the engine suites do.
     command.env("BATTEN_RELEASES", "https://127.0.0.1:9/no-release-host");
+    // NOR THE HOST'S FREE DISK: a lap refuses to start under `[prune]
+    // min_free_mb`, so a case answered by how full this machine is. A case
+    // whose subject is a full disk states its own reading after this.
+    command.env(ROOM.0, ROOM.1);
     // THE CASE'S OWN FIXTURE BY DEFAULT (D3, CLOUD-2904): a spawn given no
     // directory inherited the case's, the crate directory inside the checkout,
     // and read the real checkout's HEAD, refs and receipts — 181 cases of one
@@ -1625,6 +1632,8 @@ pub(crate) struct Batten(
     Option<batten::rest::Fixture>,
     /// Where an in-process run stops ([`Batten::stops`]).
     batten_ambient::stops::Stops,
+    /// Where an in-process run keeps its unit stores ([`Batten::stores`]).
+    Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
 );
 
 impl std::ops::Deref for Batten {
@@ -1775,6 +1784,7 @@ impl Batten {
             false,
             None,
             batten_ambient::stops::Stops::none(),
+            None,
         )
     }
 
@@ -1916,7 +1926,23 @@ impl Batten {
         if let Some(forge) = &self.3 {
             run = run.forge(forge);
         }
+        if let Some(stores) = &self.5 {
+            run = run.stores(std::sync::Arc::clone(stores));
+        }
         run.stops(&self.4).streamed_output()
+    }
+
+    /// The in-process run keeps its unit stores in `stores`, a case's double
+    /// with it. A spawned door's child cannot be handed a value, so it is
+    /// refused there.
+    #[track_caller]
+    pub(crate) fn stores(
+        &mut self,
+        stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
+    ) -> &mut Self {
+        assert!(self.2, "a spawned engine reads no value of this process");
+        self.5 = Some(stores);
+        self
     }
 
     /// The in-process run stops as `stops` says; a spawned one is stopped by
@@ -6769,6 +6795,8 @@ pub(crate) struct InProcess {
     stdin: Option<String>,
     /// The forge the run reads ([`Self::forge`]); the live forge where none.
     forge: Option<batten::rest::Fixture>,
+    /// Where the run keeps its unit stores ([`Self::stores`]); disk where none.
+    stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
 }
 
 /// A builder for one in-process call ([`InProcess`]), its scope starting as
@@ -6865,10 +6893,20 @@ pub(crate) fn in_process() -> InProcess {
         dir,
         stdin: None,
         forge: None,
+        stores: None,
     }
 }
 
 impl InProcess {
+    /// The run keeps its unit stores in `stores`.
+    pub(crate) fn stores(
+        mut self,
+        stores: std::sync::Arc<dyn batten_facts::unit_store::Stores>,
+    ) -> Self {
+        self.stores = Some(stores);
+        self
+    }
+
     /// The run reads `forge`, its own stand-in included ([`batten::Entry::with_forge`],
     /// AU27): a case's remote answers this run, never the process.
     pub(crate) fn forge(mut self, forge: &batten::rest::Fixture) -> Self {
@@ -7003,7 +7041,11 @@ impl InProcess {
             entry = entry.with_forge(forge);
         }
         // THE CASE'S ENVIRONMENT ON ITS RUN (AU30), where every reader reads it.
-        entry = entry.with_parse_cache(run_under(self.env));
+        let mut cache = run_under(self.env);
+        if let Some(stores) = self.stores {
+            cache = std::sync::Arc::new(cache.as_ref().clone().with_stores(stores));
+        }
+        entry = entry.with_parse_cache(cache);
         let ran = run_in_entry(&dir, &args, entry);
         Ok(Output {
             status: exit_status(ran.code),

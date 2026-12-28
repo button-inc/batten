@@ -846,6 +846,9 @@ object = { version = "0.37", default-features = false, features = ["read_core", 
 # and must resolve the same major of it. Bump them together or not at all.
 sha2 = "0.11"
 toml = "1.1"
+# A scratch directory with a name no other run holds, removed when dropped. In
+# the shipped graph already, through `gix-tempfile`.
+tempfile = "3.27"
 # Format-preserving TOML WRITES (CLOUD-1575), beside `toml` rather than in place
 # of it. `toml` is serde-shaped: a `Value` round-trip drops comments, blank lines
 # and key order, so a `fix` written through it rewrites the file it repairs, and a
