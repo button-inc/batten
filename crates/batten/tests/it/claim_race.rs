@@ -1123,12 +1123,11 @@ fn raced(repo: &std::path::Path, forge: &std::path::Path) -> Ran {
 /// `BATTEN_REST_FIXTURE` naming `forge` would answer it, and the speculative
 /// base handed in as the dispatch hands in `BATTEN_SPEC_BASE`.
 fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&str>) -> Ran {
-    std::env::set_current_dir(repo).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let answered = {
         let fixture = batten::rest::Fixture::at(forge);
         batten::run_claim_race(
-            (&batten::run_cache::ParseCache::off(), &fixture),
+            (&crate::common::standing_in(repo), &fixture),
             repo,
             published,
             batten::Mode::default(),

@@ -201,7 +201,6 @@ fn every_spawn_scrubs_the_host_session_the_engine_reads() {
     );
 }
 
-// PROCESS-BOUNDARY: another engine binary is the subject
 /// THE MUTANT SWITCH REACHES EVERY ENGINE SPAWN (#1276): a schema judge
 /// exports [`batten::mutate::schema::ACTIVE`] to the cases it runs, and a site
 /// that only a spawned `batten` reaches is judged through that child. Scrubbed

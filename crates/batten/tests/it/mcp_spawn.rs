@@ -110,7 +110,8 @@ fn bench(name: &str) -> (PathBuf, PathBuf, PathBuf) {
 /// wherever the parser guessed could silently drop its first word, and the ledger
 /// would record a launch of something else.
 fn spawn(dir: &Path, server: &str, launcher: &Path, args: &[&str]) -> std::process::Output {
-    let mut command = batten();
+    // PROCESS-BOUNDARY: exec replacing the process is the subject; pid identity cannot be shown in process
+    let mut command = common::spawned_batten();
     command.arg("mcp").arg("spawn").arg(server).arg("--");
     command.arg(launcher);
     command.args(args);
@@ -184,7 +185,6 @@ fn the_server_is_this_process_after_one_record_and_owns_stdout() {
         return;
     }
     let (dir, launcher, ledger) = bench("one-exec");
-    // PROCESS-BOUNDARY: exec replacing this process is the subject; pid identity cannot be shown in process
     let output = spawn(
         &dir,
         "serena",

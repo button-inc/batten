@@ -16,6 +16,7 @@ use batten_ambient::stdio::{Console, Streams};
 use batten_facts::unit_store::{OnDisk, OpenError, Stores, Units};
 use batten_fsio::disk::Disk;
 use batten_fsio::files::Files;
+use batten_fsio::standing::Standing;
 
 use crate::lap_env::LapEnv;
 use crate::low_water::LowWater;
@@ -42,6 +43,8 @@ pub struct ParseCache {
     shares: bool,
     /// The run's filesystem (AU31), `None` being the disk.
     files: Option<Arc<dyn Files>>,
+    /// That filesystem read from `cwd`, `None` for a run told no directory.
+    stood: Option<Arc<dyn Files>>,
     /// Where the run keeps its unit stores (AU31), `None` being the disk. The
     /// parse cache files its own entries there too, so a case holding an
     /// in-memory set caches no parse on the disk.
@@ -110,6 +113,7 @@ impl ParseCache {
             dir: None,
             shares: false,
             files: None,
+            stood: None,
             stores: None,
             clock: None,
             env: None,
@@ -231,20 +235,36 @@ impl ParseCache {
     #[must_use]
     pub fn with_files(mut self, files: Arc<dyn Files>) -> Self {
         self.files = Some(files);
+        self.stand();
         self
     }
 
-    /// The run's filesystem: the one handed, else the disk.
+    /// The run's filesystem: the one handed, else the disk, its relative paths
+    /// taken from where the run stands ([`Self::with_cwd`]).
     #[must_use]
     pub fn files(&self) -> &dyn Files {
-        self.files.as_deref().unwrap_or(&Disk)
+        self.stood
+            .as_deref()
+            .or(self.files.as_deref())
+            .unwrap_or(&Disk)
     }
 
     /// The same filesystem as a shared handle, for a value that outlives a
     /// borrow of this one (a store kept across polls).
     #[must_use]
     pub fn shared_files(&self) -> Arc<dyn Files> {
-        self.files.clone().unwrap_or_else(|| Arc::new(Disk))
+        self.stood
+            .clone()
+            .or_else(|| self.files.clone())
+            .unwrap_or_else(|| Arc::new(Disk))
+    }
+
+    /// The filesystem read from the run's directory, for a run told one.
+    fn stand(&mut self) {
+        self.stood = self.cwd.clone().map(|dir| {
+            let beneath = self.files.clone().unwrap_or_else(|| Arc::new(Disk));
+            Arc::new(Standing::new(dir, beneath)) as Arc<dyn Files>
+        });
     }
 
     /// This run keeping its unit stores in `stores` rather than on disk (AU31):
@@ -420,6 +440,7 @@ impl ParseCache {
         };
         self.cwd = Some(dir);
         self.anchored = Arc::default();
+        self.stand();
         Ok(self)
     }
 

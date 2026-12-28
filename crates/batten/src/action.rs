@@ -157,13 +157,14 @@ pub fn fire(
         // a program a config names, so it meets Windows' two refusals as a
         // `command` checker does — and a "could not spawn" line below is the
         // only trace, on a path that by construction cannot fail the call, so an
-        // unresolved action would be the quietest of the lot. `.` is where this
-        // spawn resolves a relative name, no `current_dir` being set.
+        // unresolved action would be the quietest of the lot. The run's directory
+        // is where a relative name resolves and where the action runs.
         let status =
             crate::rules::spawn_resolving(cache, Some(cache.cwd()), program, |program, extra| {
                 batten_ambient::process::declared_in(&cache.env(), program)
                     .args(extra)
                     .args(args)
+                    .current_dir(cache.cwd())
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

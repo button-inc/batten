@@ -7431,7 +7431,7 @@ fn collect_on_demand(
     )?;
     let now = free()?;
     let kept = collect::engine_kept(cache);
-    let temp = disk.map_or_else(std::env::temp_dir, |(_, temp)| temp.to_path_buf());
+    let temp = disk.map_or_else(|| cache.env().temp_dir(), |(_, temp)| temp.to_path_buf());
     let collected = collect::collect_toward_max_in(
         &collect::Settings::of(cache),
         here,
@@ -7933,7 +7933,7 @@ fn board_authority(files: &dyn crate::fsio::files::Files, root: &Path) -> PathBu
 /// The two board verbs judge a payload rather than a tree, so an unresolvable
 /// root is not a refusal — it only means the side effects have nowhere to land.
 fn board_root(root: &Path) -> PathBuf {
-    git::repo_root(root).unwrap_or_else(|_| PathBuf::from("."))
+    git::repo_root(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
 /// Read a caller-supplied evidence file into a key set.
@@ -19776,20 +19776,29 @@ pub fn rustc_wrapped(
     guard_compile(cache, &args[2..]);
     // THE SHARED TARGET'S LEASE (CLOUD-2907): the lap and the checkout build
     // one at a time, and a handover drops the workspace units the two alias.
-    // Reached here only by a raw `cargo`, whose plan is already made, so that
-    // one build fails asking for a rerun; a batten entry took the lease first.
+    // Reached here only by a raw `cargo`, whose plan is already made and which
+    // holds the target's own lock, so it never waits: that one build fails
+    // asking for a rerun; a batten entry took the lease first.
     #[cfg(unix)]
     if let Some(target) = out_dir(&args[2..]).and_then(|dir| build_lease::target_root(&dir)) {
         let cargo = rustix::process::getppid()
             .and_then(|pid| u32::try_from(pid.as_raw_nonzero().get()).ok())
             .unwrap_or(0);
-        if let Ok(build_lease::Taken::HandedOver) =
-            build_lease::take(&target, build_lease::Side::current(&cache.env()), cargo)
-        {
-            let _ = writeln!(
-                cache.stderr(),
-                "batten: the shared target was last built by the other side (the lap or the checkout); its workspace units are invalidated, so run the build again"
-            );
+        let side = build_lease::Side::current(&cache.env());
+        let refused = match build_lease::attempt(&target, side, cargo) {
+            Ok(build_lease::Attempt::Busy(holder)) => Some(format!(
+                "batten: process {holder} is building into the shared target for the other side (the lap or the checkout), and its cargo waits for this one's lock; run the build again when it has finished"
+            )),
+            Ok(build_lease::Attempt::Taken(build_lease::Taken::HandedOver)) => Some(String::from(
+                "batten: the shared target was last built by the other side (the lap or the checkout); its workspace units are invalidated, so run the build again",
+            )),
+            Ok(build_lease::Attempt::Taken(
+                build_lease::Taken::Kept | build_lease::Taken::Joined,
+            ))
+            | Err(_) => None,
+        };
+        if let Some(why) = refused {
+            let _ = writeln!(cache.stderr(), "{why}");
             return Some(Compile::Answered(COMPILE_REFUSED));
         }
     }
@@ -27596,7 +27605,7 @@ fn run_hook(
 ) -> Result<ExitCode> {
     let memos = hook_call_memos(harness);
     let loads = &memos.0;
-    let Some(payload) = read_payload(cache.shared_files(), input, mode, err)? else {
+    let Some(payload) = read_payload(cache, input, mode, err)? else {
         return Ok(ExitCode::Success);
     };
     // THE FOLLOW, BEFORE THIS BUILD READS THE PAYLOAD FOR ITSELF. An answer the
@@ -27684,7 +27693,7 @@ pub fn adjudicate_payload_promoted(
     let memos = hook_call_memos(harness);
     let loads = &memos.0;
     let mode = Mode::default();
-    let spool = std::env::temp_dir().join(format!(
+    let spool = cache.env().temp_dir().join(format!(
         "batten-hook-{}-{}",
         std::process::id(),
         cache
@@ -28754,17 +28763,21 @@ fn answer_permission_event(
 /// allow — the false green this engine exists to catch, in the one place nobody
 /// would think to look.
 fn read_payload(
-    files: std::sync::Arc<dyn crate::fsio::files::Files>,
+    cache: &crate::run_cache::ParseCache,
     input: &mut input::Input,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<Option<Payload>> {
+    let files = cache.shared_files();
     // STREAMED, NEVER HELD WHOLE (CLOUD-2224). Measured: reading a 50 MB payload
     // whole peaked at 150 MiB; streamed, at the process baseline. The bound is
     // the default one, because the configured bound lives under the authority
     // root, which is pinned from this very envelope (CLOUD-2204): a leaf over the
     // default spills, and `rewrite_post_tool` points at it.
-    let spool = std::env::temp_dir().join(format!("batten-hook-{}", std::process::id()));
+    let spool = cache
+        .env()
+        .temp_dir()
+        .join(format!("batten-hook-{}", std::process::id()));
     // SPILLED AT THE RESULT BOUND, so a result over it never enters memory
     // whole (CLOUD-2224). Measured by this row's cold read: a floor of a
     // million tokens held every result between the bound and ~4 MB whole. The
@@ -29255,7 +29268,7 @@ fn config_write_breaks(
         .wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let scratch = std::env::temp_dir().join(format!(
+    let scratch = cache.env().temp_dir().join(format!(
         "batten-config-probe-{}-{nanos}",
         std::process::id()
     ));
@@ -38296,7 +38309,7 @@ fn place_call(
         .cwd
         .clone()
         .filter(|dir| cache.files().is_dir(dir))
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(|| cache.cwd().to_path_buf());
     let start_root = authority_placed(cache, &start);
     let home = session_home(
         cache,
@@ -48301,7 +48314,7 @@ mod tests {
     #[test]
     fn the_landing_remote_is_named_by_the_runs_environment() {
         let dir = crate::scratch::scratch("lib-land-remote");
-        gix::init(&dir).expect("a scratch repository");
+        crate::gitwrite::init_on_main(&dir).expect("a scratch repository");
         crate::fsio::files::Files::append(
             &crate::fsio::disk::Disk,
             &dir.join(".git/config"),
@@ -48384,7 +48397,7 @@ mod tests {
     #[test]
     fn a_provision_sites_home_is_the_runs() {
         let dir = crate::scratch::scratch("lib-provision-home");
-        gix::init(&dir).expect("a scratch repository");
+        crate::gitwrite::init_on_main(&dir).expect("a scratch repository");
         std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
         let site_with = |env: batten_ambient::host::HostEnv| {
             let cache = crate::run_cache::ParseCache::off().with_host_env(env);

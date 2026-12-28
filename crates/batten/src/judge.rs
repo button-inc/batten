@@ -244,6 +244,7 @@ pub fn invoke(
             batten_ambient::process::declared_in(&cache.env(), program)
                 .args(extra)
                 .args(arguments)
+                .current_dir(cache.cwd())
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

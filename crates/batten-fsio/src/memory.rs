@@ -239,6 +239,10 @@ impl Memory {
 }
 
 impl Files for Memory {
+    fn absolute(&self, path: &Path) -> PathBuf {
+        Path::new("/").join(path)
+    }
+
     fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
         Ok(Box::new(self.opened(path)?))
     }

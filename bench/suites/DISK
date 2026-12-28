@@ -4,7 +4,7 @@ crates/batten-base/src/config_reads.rs 2
 crates/batten-base/src/rest.rs 8
 crates/batten-base/src/task.rs 22
 crates/batten-base/src/tools.rs 1
-crates/batten-core/src/git.rs 60
+crates/batten-core/src/git.rs 59
 crates/batten-core/src/gitwrite.rs 50
 crates/batten-core/src/lease.rs 2
 crates/batten-facts/src/cache.rs 8
@@ -13,7 +13,7 @@ crates/batten-facts/src/scratch.rs 15
 crates/batten-facts/src/unit_store.rs 7
 crates/batten/src/admission.rs 3
 crates/batten/src/artifact.rs 2
-crates/batten/src/attestation.rs 10
+crates/batten/src/attestation.rs 7
 crates/batten/src/build_lease.rs 11
 crates/batten/src/capture.rs 17
 crates/batten/src/collect.rs 53
@@ -49,7 +49,7 @@ crates/batten/src/reclaim.rs 1
 crates/batten/src/record.rs 8
 crates/batten/src/replay.rs 33
 crates/batten/src/rules.rs 9
-crates/batten/src/sbom.rs 10
+crates/batten/src/sbom.rs 7
 crates/batten/src/secrets.rs 3
 crates/batten/src/semver.rs 9
 crates/batten/src/session_setup.rs 2

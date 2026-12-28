@@ -545,14 +545,12 @@ reason = "dispatch the code-review skill"
         .build();
     std::fs::write(dir.join("lib.rs"), "fn a() {}\n").expect("the change");
     crate::common::commit_all(&dir, "change");
-    // nextest runs each case in its own process, so the move is this case's:
-    // the receipt store is read from the working directory, as on a lap.
-    std::env::set_current_dir(&dir).expect("enter the fixture");
     // No row here declares a `max_age`, so the instant decides nothing; a fixed
     // one keeps the clock out of the assertion.
     let now = std::time::UNIX_EPOCH;
 
-    let cache = batten::run_cache::ParseCache::off();
+    // The receipt store is read from where the run stands, as on a lap.
+    let cache = common::standing_in(&dir);
     let owed = batten::land_ready_owes(&cache, &dir, now)
         .expect("the authority resolves")
         .expect("an unreviewed change owes its review");
@@ -612,7 +610,6 @@ reason = "dispatch the code-review skill"
         .file("lib.rs", "fn a() {}\n")
         .work_commit()
         .build();
-    std::env::set_current_dir(&dir).expect("enter the fixture");
     let now = std::time::UNIX_EPOCH;
     let local = "local-head";
     let found = |draft: bool, head: &str| batten::PushRead::Found {
@@ -623,7 +620,7 @@ reason = "dispatch the code-review skill"
             head: head.to_owned(),
         },
     };
-    let cache = batten::run_cache::ParseCache::off();
+    let cache = common::standing_in(&dir);
     let gate = |read: batten::PushRead| {
         batten::land_push_gate(&cache, &dir, now, Some(local), read)
             .expect("the authority resolves")

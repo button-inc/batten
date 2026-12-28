@@ -846,7 +846,6 @@ fn restage(dir: &Path, input: &str) {
 /// `step run mystep -- env STUB_CODE=<code> bin/fail`, in process in `dir`:
 /// the exit the binary reports and what it said.
 fn run_failing(dir: &Path, code: &str) -> (i32, String) {
-    std::env::set_current_dir(dir).expect("enter the fixture");
     let command = vec![
         "env".to_owned(),
         format!("STUB_CODE={code}"),
@@ -854,7 +853,7 @@ fn run_failing(dir: &Path, code: &str) -> (i32, String) {
     ];
     let mut err = Vec::new();
     let exit = match batten::step::run_step(
-        &batten::run_cache::ParseCache::off(),
+        &common::standing_in(dir),
         &batten::mutate::schema::RunSuite::default(),
         "mystep",
         (&[], None),
@@ -918,13 +917,8 @@ fn a_failing_command_passes_its_code_through_and_records_no_pass() {
         "the receipt keeps the raw code: {receipts:?}"
     );
     let mut out = Vec::new();
-    batten::step::run_check(
-        &batten::run_cache::ParseCache::off(),
-        "mystep",
-        &[],
-        &mut out,
-    )
-    .expect("a check answers");
+    batten::step::run_check(&common::standing_in(&dir), "mystep", &[], &mut out)
+        .expect("a check answers");
     assert_eq!(
         String::from_utf8_lossy(&out).split_whitespace().next(),
         Some("miss")

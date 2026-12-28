@@ -63,8 +63,15 @@ impl std::fmt::Debug for Held {
     }
 }
 
-/// The filesystem a run reads and writes. Every method takes an absolute path.
+/// The filesystem a run reads and writes. A relative path is taken as
+/// [`Files::absolute`] takes it.
 pub trait Files: Send + Sync + std::fmt::Debug {
+    /// `path` in full, a relative one taken from where this filesystem is
+    /// read: the process's directory on the disk, the root in memory, the
+    /// run's own under [`crate::standing::Standing`]. Lexical: nothing is
+    /// looked up, and no link is followed.
+    fn absolute(&self, path: &Path) -> PathBuf;
+
     /// The file at `path`, streamed.
     ///
     /// # Errors
@@ -874,6 +881,21 @@ mod tests {
             .create_dir_all(&root)
             .expect("the memory side's directory");
         assert_eq!(transcript(&memory, &root), disk);
+        // The same answers to RELATIVE paths, read from the run's directory.
+        let beneath = Memory::new();
+        beneath
+            .create_dir_all(&root)
+            .expect("the standing side's directory");
+        let stood =
+            crate::standing::Standing::new(root.clone(), std::sync::Arc::new(beneath.clone()));
+        assert_eq!(transcript(&stood, Path::new("")), disk);
+        stood
+            .replace(Path::new("probe"), b"x")
+            .expect("a relative write");
+        assert!(
+            beneath.is_file(&root.join("probe")),
+            "what it wrote is under the run's directory"
+        );
     }
 
     /// Every path under `root` with its bytes, sorted: what a tree holds.

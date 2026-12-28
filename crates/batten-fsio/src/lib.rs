@@ -30,6 +30,7 @@ pub mod durable;
 pub mod files;
 #[cfg(feature = "memory")]
 pub mod memory;
+pub mod standing;
 pub mod stream;
 
 use std::path::Path;

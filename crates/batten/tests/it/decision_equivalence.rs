@@ -55,8 +55,8 @@ fn bash(command: &str) -> String {
 
 /// One line per payload: its label, the verdict word (or `-` for silence),
 /// and the refusing rule's finding line.
-fn line(label: &str, raw: &str) -> String {
-    let decided = common::decided(raw);
+fn line_by(policy: &batten::hook::Policy, label: &str, raw: &str) -> String {
+    let decided = common::decided_by(policy, raw);
     let (word, reason) = decided.as_ref().map_or(("-", ""), |(word, reason)| {
         (word.as_str(), reason.lines().next().unwrap_or_default())
     });
@@ -71,7 +71,8 @@ fn every_committed_row_decides_as_it_did() {
     // ran. A fixture on `main` with no marker answers alike everywhere.
     let checkout = common::scratch(&format!("decision-equivalence-{}", std::process::id()));
     common::init_repo(&checkout);
-    std::env::set_current_dir(&checkout).expect("enter the fixture");
+    let policy = common::committed_policy_for(&common::standing_in(&checkout));
+    let line = |label: &str, raw: &str| line_by(&policy, label, raw);
     let config: toml::Table =
         toml::from_str(&common::committed_config()).expect("the committed config is TOML");
     let mut lines = Vec::new();

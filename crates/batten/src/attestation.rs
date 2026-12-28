@@ -190,16 +190,14 @@ fn produce(
             None => return could("no tag was given and no latest release could be read"),
         },
     };
-    let scratch = cache
-        .env()
-        .temp_dir()
-        .join(format!("batten-attestation-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    if std::fs::create_dir_all(&scratch).is_err() {
+    // Fresh per run, and removed however this returns.
+    let Ok(scratch) = tempfile::Builder::new()
+        .prefix("batten-attestation-")
+        .tempdir_in(cache.env().temp_dir())
+    else {
         return could("no scratch directory could be made to download into");
-    }
-    let verdicts = archive_verdicts(cache, root, &scratch, &slug, &tag, binary, verifier);
-    let _ = std::fs::remove_dir_all(&scratch);
+    };
+    let verdicts = archive_verdicts(cache, root, scratch.path(), &slug, &tag, binary, verifier);
     match verdicts {
         Ok(lines) => Produced::Recorded(format!("posture\t200\n{lines}")),
         Err(why) => Produced::CouldNotLook(why),

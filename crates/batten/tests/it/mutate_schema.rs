@@ -382,12 +382,7 @@ fn a_sweep_under_a_supervising_task_moves_its_signal() {
         "{}",
         common::stderr(&registered)
     );
-    // PROCESS-BOUNDARY: the sweep's progress names its task in the repository
-    // at the process's working directory (`step::advanced` reads `.`), so in
-    // process the signal lands in the checkout running the tests, never the
-    // fixture's task. Moves in process with task 58's root-as-a-value (the 50
-    // `progress!` sites in 27 functions, by recipe).
-    let output = crate::common::spawned_batten()
+    let output = crate::common::batten()
         .args(["__mutate-schema", &file, "2"])
         .env("BATTEN_TASK_PID", "515151")
         .current_dir(&repo)

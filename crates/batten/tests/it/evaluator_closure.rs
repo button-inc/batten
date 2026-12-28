@@ -59,8 +59,9 @@ use common::{init_repo, run, run_with_stdin, scratch, write};
 /// A repository registering the real module against the declared family.
 fn repo(name: &str) -> std::path::PathBuf {
     let dir = scratch(&format!("evaluator-closure-{name}"));
-    let module = batten::fsio::stream::source_text("../../policy/evaluator-closure.rego")
-        .expect("the module this tier exists for");
+    let module =
+        batten::fsio::stream::source_text(crate::common::at_root("policy/evaluator-closure.rego"))
+            .expect("the module this tier exists for");
     write(&dir, "policy/evaluator-closure.rego", &module);
     write(
         &dir,

@@ -6872,12 +6872,15 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
     }
     // A SIGKILLED SEED ENDS THIS SUITE (F7): the recorder, not the case
     // wrapper, is what nextest runs while reach is recorded.
-    super::watch_owner_as("record");
+    let owner = super::watch_owner_as("record");
     let code = record_verb(
         &batten_ambient::host::HostEnv::open(),
         args.get(1..).unwrap_or_default(),
         &mut crate::exec::stderr(),
     );
+    if owner.is_some_and(|owner| owner.gone()) {
+        return Some(crate::ExitCode::Internal.into());
+    }
     Some(std::process::ExitCode::from(code))
 }
 

@@ -248,21 +248,27 @@ fn a_warm_load_compiles_no_engine() {
     }
 }
 
-/// The hook loads with the root `.`, and a cache keyed by the repository's
-/// directory name must resolve that too, or every live call is a miss.
+/// The hook loads with a RELATIVE root (`.`), and a cache keyed by the
+/// repository's directory name must resolve that too, or every live call is a
+/// miss. Spelled here from where this process stands, which never moves.
 #[test]
 fn a_warm_load_from_the_working_directory_compiles_no_engine() {
     let stores = batten_facts::unit_store::InMemory::default();
     let root = root_with("cwd", ANSWERS_EVERY_RULE);
-    // nextest runs each case in its own process, so the move is this case's.
-    std::env::set_current_dir(&root).expect("enter the scratch root");
-    let here = std::path::Path::new(".");
-    let _cold = load(&stores, here, policy::ModuleChecks::SkipOnHotPath);
-    let warm = load(&stores, here, policy::ModuleChecks::SkipOnHotPath);
+    let standing = std::env::current_dir().expect("this process's directory");
+    let up: std::path::PathBuf = standing
+        .components()
+        .filter(|part| matches!(part, std::path::Component::Normal(_)))
+        .map(|_| "..")
+        .collect();
+    let here = up.join(root.strip_prefix("/").expect("an absolute scratch root"));
+    assert!(here.is_relative() && here.is_dir(), "{}", here.display());
+    let _cold = load(&stores, &here, policy::ModuleChecks::SkipOnHotPath);
+    let warm = load(&stores, &here, policy::ModuleChecks::SkipOnHotPath);
     assert_eq!(
         warm.engines(),
         0,
-        "a load rooted at `.` must find the entry its previous load wrote"
+        "a load at a relative root must find the entry its previous load wrote"
     );
     assert!(warm.is_bytecode());
 }

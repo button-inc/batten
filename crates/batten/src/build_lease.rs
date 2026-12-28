@@ -13,9 +13,9 @@
 //! it deletes the workspace crates' fingerprints, so cargo rebuilds those few
 //! units from the taking side's sources; registry units are untouched and stay
 //! shared. A batten entry point (a lap stage, `step run`) takes the lease before
-//! cargo plans, so the rebuild is silent; a raw `cargo` reaches it only at
-//! `batten rustc`, after cargo planned, and that one build fails asking for a
-//! rerun ([`Taken::HandedOver`]).
+//! cargo plans, so it waits its turn and the rebuild is silent. A raw `cargo`
+//! reaches it only at `batten rustc`, after cargo planned and took its own lock,
+//! so it never waits ([`attempt`]): that build fails, asking for a rerun.
 
 use std::path::{Path, PathBuf};
 
@@ -71,51 +71,78 @@ pub fn target_root(from: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// What one look at the lease found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Attempt {
+    /// The lease was free to take, or this side's already.
+    Taken(Taken),
+    /// The other side's live process holds it.
+    Busy(u32),
+}
+
 /// Take the lease on `target` for `side`, held by process `pid`.
 ///
 /// Waits, on the holder's exit and never a clock, while the other side's
 /// holder is alive. Keeps a live holder of the same side in place, so a stage's
 /// own `cargo` calls do not hand the record to a cargo that exits between them.
 ///
+/// Only for a caller holding no cargo lock: see [`attempt`].
+///
 /// # Errors
 ///
 /// The record's lock or file cannot be read or written.
 pub fn take(target: &Path, side: Side, pid: u32) -> std::io::Result<Taken> {
     loop {
-        let lock = target.join(format!("{RECORD}.lock"));
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock)?;
-        let batten_ambient::lock_wait::Taken::Held(held) = batten_ambient::lock_wait::acquire(
-            file,
-            &lock,
-            batten_ambient::lock_wait::Mode::Exclusive,
-            None,
-        )?
-        else {
-            return Err(std::io::Error::other(
-                "the build lease's lock was not taken",
-            ));
-        };
-        match read(target) {
-            Some((holder, owner)) if holder != side && crate::collect::process_alive(owner) => {
-                drop(held);
-                wait_for(owner);
-            }
-            Some((holder, _)) if holder != side => {
-                invalidate(target);
-                write(target, side, pid)?;
-                return Ok(Taken::HandedOver);
-            }
-            Some((_, owner)) if owner != pid && crate::collect::process_alive(owner) => {
-                return Ok(Taken::Joined);
-            }
-            _ => {
-                write(target, side, pid)?;
-                return Ok(Taken::Kept);
-            }
+        match attempt(target, side, pid)? {
+            Attempt::Taken(taken) => return Ok(taken),
+            Attempt::Busy(owner) => wait_for(owner),
+        }
+    }
+}
+
+/// [`take`] without the wait, for a compile cargo started.
+///
+/// That cargo holds the target's own lock, and the lease holder's next cargo
+/// waits on it: a wait here for the holder's exit is a deadlock (28 Dec: a lap
+/// and a test build stood 45 minutes, until the build was stopped).
+///
+/// # Errors
+///
+/// The record's lock or file cannot be read or written.
+pub fn attempt(target: &Path, side: Side, pid: u32) -> std::io::Result<Attempt> {
+    let lock = target.join(format!("{RECORD}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)?;
+    let batten_ambient::lock_wait::Taken::Held(_held) = batten_ambient::lock_wait::acquire(
+        file,
+        &lock,
+        batten_ambient::lock_wait::Mode::Exclusive,
+        None,
+    )?
+    else {
+        return Err(std::io::Error::other(
+            "the build lease's lock was not taken",
+        ));
+    };
+    match read(target) {
+        Some((holder, owner)) if holder != side && crate::collect::process_alive(owner) => {
+            Ok(Attempt::Busy(owner))
+        }
+        Some((holder, _)) if holder != side => {
+            invalidate(target);
+            write(target, side, pid)?;
+            Ok(Attempt::Taken(Taken::HandedOver))
+        }
+        Some((_, owner)) if owner != pid && crate::collect::process_alive(owner) => {
+            Ok(Attempt::Taken(Taken::Joined))
+        }
+        _ => {
+            write(target, side, pid)?;
+            Ok(Attempt::Taken(Taken::Kept))
         }
     }
 }
@@ -288,5 +315,24 @@ mod tests {
         assert!(!fingerprints.join("batten-fsio-3b50a339aa3987db").exists());
         assert!(fingerprints.join("serde-1111111111111111").exists());
         assert_eq!(target_root(&fingerprints), Some(target));
+    }
+
+    /// Fails by: an attempt that waits for the other side's live holder, takes
+    /// the lease from it, or drops a unit it is building.
+    #[test]
+    fn an_attempt_on_a_lease_the_other_side_holds_is_busy_and_changes_nothing() {
+        let target = target("busy");
+        let me = std::process::id();
+        assert_eq!(take(&target, Side::Lap, me).expect("take"), Taken::Kept);
+        assert_eq!(
+            attempt(&target, Side::Checkout, 0).expect("look"),
+            Attempt::Busy(me)
+        );
+        assert_eq!(read(&target), Some((Side::Lap, me)));
+        assert!(
+            target
+                .join("debug/.fingerprint/batten-fsio-3b50a339aa3987db")
+                .exists()
+        );
     }
 }

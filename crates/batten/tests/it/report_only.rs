@@ -193,9 +193,7 @@ fn a_config_with_no_lap_groups_cannot_be_judged_and_says_so() {
 
 #[test]
 fn the_repos_real_manifest_and_workflows_are_clean_today() {
-    // PROCESS-BOUNDARY: the one case that parses the real files, judged under
-    // the scrubbed environment a spawned engine gets; in process the session's
-    // own variables reach the verb and it refuses before judging.
+    // The one case that parses the real files.
     let output = common::run(
         common::committed_repo(),
         &["check", "--rule", "gate report silent"],

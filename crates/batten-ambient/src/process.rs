@@ -11,6 +11,21 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+/// Move THIS PROCESS to `dir`. No verb does: a run's directory is a value it
+/// carries. The test suite does, once and before any run, to a scratch in no
+/// repository, so a reader left on the process's own directory finds nothing.
+///
+/// # Errors
+///
+/// `dir` cannot be entered.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one door: `clippy.toml` bans moving the process everywhere else"
+)]
+pub fn stand_in(dir: &std::path::Path) -> std::io::Result<()> {
+    std::env::set_current_dir(dir)
+}
+
 /// Every program Batten runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Program {

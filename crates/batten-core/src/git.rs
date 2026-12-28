@@ -4077,34 +4077,21 @@ pub fn objects_missing(
     Ok(out)
 }
 
-/// The trailers of a message that is on disk and not yet committed.
-///
-/// `git interpret-trailers --parse` applies git's own rules for where the
-/// trailer block starts, so nothing here re-derives them and this cannot
-/// disagree with what [`commit_record`] reports once the commit exists.
-///
-/// # Errors
-///
-/// Raises a [`UsageError`] (exit `1`) when the message cannot be parsed.
-pub fn message_trailers(dir: &Path, message: &Path) -> Result<Vec<String>> {
-    let _ = dir;
-    // A COMMIT MESSAGE IS A RECORD, read under a bound (CLOUD-3134).
-    let body = crate::fsio::stream::whole_text(message)
-        .map(String::into_bytes)
-        .map_err(|_| {
-            UsageError::raise("could not parse the pending message's trailers".to_owned())
-        })?;
+/// The trailers of a message not yet committed, by git's own rules for where
+/// the trailer block starts.
+#[must_use]
+pub fn message_trailers(message: &str) -> Vec<String> {
     // The SAME parser `commit_record` reads a committed message with, which is
     // what the `interpret-trailers` shell-out bought and what would otherwise be
     // re-derived here: where a trailer block starts is git's rule, and a second
     // implementation of it could disagree with what `commit_record` reports once
     // the commit exists.
-    let message = gix::objs::commit::MessageRef::from_bytes(&body);
-    Ok(message.body().map_or_else(Vec::new, |body| {
+    let message = gix::objs::commit::MessageRef::from_bytes(message.as_bytes());
+    message.body().map_or_else(Vec::new, |body| {
         body.trailers()
             .map(|trailer| format!("{}: {}", trailer.token, trailer.value))
             .collect()
-    }))
+    })
 }
 
 /// One config value as git *resolves* it, across every scope.
@@ -10283,9 +10270,9 @@ mod tests {
         let home = std::env::current_dir().expect("cwd");
         let _scope = open_scope();
         open_upwards(&dir, Vec::new()).expect("read");
-        std::env::set_current_dir(&elsewhere).expect("move");
+        batten_ambient::process::stand_in(&elsewhere).expect("move");
         let second = open_upwards(&dir, Vec::new());
-        std::env::set_current_dir(&home).expect("move back");
+        batten_ambient::process::stand_in(&home).expect("move back");
         second.expect("read from elsewhere");
         assert_eq!(
             with_opens(|opens| opens.0.len()),
@@ -11842,10 +11829,8 @@ mod tests {
     #[test]
     fn a_pending_commit_reads_its_trailers_and_each_roles_identity() {
         let (dir, _) = history("pending");
-        let message = dir.join("MESSAGE");
-        fs::write(&message, "subject\n\nA body.\n\nSigned-off-by: a <b@c>\n").unwrap();
         assert_eq!(
-            message_trailers(&dir, &message).unwrap(),
+            message_trailers("subject\n\nA body.\n\nSigned-off-by: a <b@c>\n"),
             ["Signed-off-by: a <b@c>"]
         );
         set_config_local(

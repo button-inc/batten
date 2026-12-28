@@ -128,14 +128,17 @@ fn a_gate_s_output_is_stored_and_pointed_at() {
 ///
 /// Fails by: the in-process log carrying only the graph's verdict lines, or
 /// the collection leaking the gate's output into the caller's stream.
-// PROCESS-BOUNDARY: the spawned lap is the reference the in-process one is held to.
 // CONTRACT: collecting_streams
 #[test]
 fn an_in_process_lap_stores_what_a_spawned_one_does() {
     let spawned_dir = repo("land-verify-contract-spawned", false);
     let gate = failing_gate(&spawned_dir, "payload-line-from-the-gate");
     common::declare_land_gate(&spawned_dir, &gate);
-    let spawned = crate::common::batten()
+    // PROCESS-BOUNDARY: the spawned lap is the reference the in-process one is held to.
+    let mut lap = crate::common::spawned_batten();
+    // The gate's row names `batten`, which a spawned lap finds on its `PATH`.
+    crate::lap_scenarios::batten_on_path(&mut lap);
+    let spawned = lap
         .args(["land", "verify"])
         .current_dir(&spawned_dir)
         .streamed_output()

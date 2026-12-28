@@ -207,12 +207,11 @@ fn board_check(dir: &Path, config: &Path, args: &[&str], input: &str) -> Ran {
         args.iter().all(|arg| ["--cites", "--refs"].contains(arg)),
         "board check takes no {args:?} in process"
     );
-    std::env::set_current_dir(dir).expect("enter the fixture");
     let mut overrides = batten::Overrides::default();
     overrides.config_in = Some(config.display().to_string());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = match batten::board_check_over(
-        (&batten::run_cache::ParseCache::off(), dir),
+        (&common::standing_in(dir), dir),
         input,
         args.contains(&"--cites"),
         args.contains(&"--refs"),

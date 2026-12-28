@@ -11,11 +11,16 @@ steps = [
   ] },
   { primitive = "respell-expression", from = "std::env::temp_dir()", to = "host_env.temp_dir()", within = [
     "probe",
+    "spawn_command",
   ] },
   { primitive = "respell-expression", from = "std::env::temp_dir()", to = "cache.env().temp_dir()", within = [
     "clear_leftovers",
     "disk_watcher",
     "produce",
+    "adjudicate_payload_promoted",
+    "read_payload",
+    "config_write_breaks",
+    "run_row_suite",
   ] },
 ]
 

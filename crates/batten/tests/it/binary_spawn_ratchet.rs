@@ -277,7 +277,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("memory_host", "memory_host", "https_host"),
     ("PromiseSuite", "PromiseSuite", "seed_reach"),
     ("kill_point", "Armed", "Killed"),
-    ("collecting_streams", "verify", "batten"),
+    ("collecting_streams", "verify", "spawned_batten"),
     ("host_env", "HostEnv", "env_child"),
     ("git_cli", "run_with", "scripted_fixture_read_only"),
     ("smart_http", "answer", "scripted_fixture_writable"),

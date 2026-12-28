@@ -185,6 +185,14 @@ impl Write for Console {
         }
     }
 
+    /// ONE FORMATTED LINE IS ONE WRITE: std hands each fragment over as it is
+    /// formatted, so a `writeln!` reached the stream as its text and then its
+    /// newline, and two steps sharing a pipe ran their lines together
+    /// (`stage fmt ran 0.018stage pin ran 0.023`), which no reader could split.
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        self.write_all(args.to_string().as_bytes())
+    }
+
     fn flush(&mut self) -> std::io::Result<()> {
         if self.stderr {
             std::io::stderr().flush()
@@ -294,6 +302,36 @@ mod tests {
         assert_eq!(one.collected(), Collected::default(), "taken once");
         assert!(one.stderr().is_collected() && !one.stderr().is_terminal());
         assert!(one.stderr().is_stderr() && !one.stdout().is_stderr());
+    }
+
+    /// Says a line of its own on the same stream while it is being formatted:
+    /// the second step writing between the first one's fragments, placed by the
+    /// case instead of by the scheduler.
+    struct Interrupts(Console);
+
+    impl std::fmt::Display for Interrupts {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let mut same = self.0.clone();
+            writeln!(same, "stage pin ran 0.023").map_err(|_| std::fmt::Error)?;
+            f.write_str("fmt")
+        }
+    }
+
+    /// Fails by: a formatted line reaching the stream in fragments, so another
+    /// writer's line lands inside it.
+    #[test]
+    fn a_formatted_line_is_one_write() {
+        let run = Streams::collecting();
+        let step = Interrupts(run.stderr());
+        writeln!(run.stderr(), "stage {step} ran 0.018").unwrap();
+        // Through `dyn Write`, as every verb is handed its stream.
+        let through: &mut dyn Write = &mut run.stderr();
+        writeln!(through, "stage {step} hit 0.018").unwrap();
+        assert_eq!(
+            String::from_utf8(run.collected().stderr).unwrap(),
+            "stage pin ran 0.023\nstage fmt ran 0.018\n\
+             stage pin ran 0.023\nstage fmt hit 0.018\n"
+        );
     }
 
     /// Fails by: a run's own streams reading as collected, or handing back

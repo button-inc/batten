@@ -1307,27 +1307,14 @@ fn derive_tree_inner(
     Ok(metadata)
 }
 
-/// A scratch directory that removes itself however its owner leaves.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    /// A fresh directory under the system temp dir.
-    fn new(purpose: &str) -> Result<Self> {
-        let dir =
-            std::env::temp_dir().join(format!("batten-{VERB}-{purpose}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| anyhow::anyhow!("create scratch {}: {error}", dir.display()))?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // Best effort: a scratch that will not remove is not a reason to fail a
-        // reading that already concluded.
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// A fresh directory under the run's temp directory, removed however its owner
+/// leaves.
+fn scratch(cache: &crate::run_cache::ParseCache, purpose: &str) -> Result<tempfile::TempDir> {
+    let temp = cache.env().temp_dir();
+    tempfile::Builder::new()
+        .prefix(&format!("batten-{VERB}-{purpose}-"))
+        .tempdir_in(&temp)
+        .map_err(|error| anyhow::anyhow!("create scratch under {}: {error}", temp.display()))
 }
 
 /// Scan a built binary: write its asset, and record the asset's name and one
@@ -1348,8 +1335,8 @@ fn derive_binary(
         std::fs::create_dir_all(parent)
             .map_err(|error| anyhow::anyhow!("create {}: {error}", parent.display()))?;
     }
-    let scratch = Scratch::new("binary")?;
-    let scan = scratch.0.join("scan.json");
+    let scratch = scratch(cache, "binary")?;
+    let scan = scratch.path().join("scan.json");
     let args = [
         "scan".to_owned(),
         binary_source(binary),
@@ -1645,11 +1632,11 @@ fn record_inventory(
             "{VERB} --record: [sbom] declares no `inventory` tool row to record under"
         )));
     };
-    let scratch = Scratch::new("record")?;
+    let scratch = scratch(cache, "record")?;
     let mut runs = Vec::new();
     for run in ["one", "two"] {
         let (spdx, cdx) = tree_names(
-            &scratch.0.join(run).display().to_string(),
+            &scratch.path().join(run).display().to_string(),
             &declared.subject,
         );
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
@@ -1725,9 +1712,9 @@ fn record_conformance(
             ));
         }
     }
-    let scratch = Scratch::new("conformance")?;
+    let scratch = scratch(cache, "conformance")?;
     let (spdx, cdx) = tree_names(
-        &scratch.0.join("sbom").display().to_string(),
+        &scratch.path().join("sbom").display().to_string(),
         &declared.subject,
     );
     let derived = PathBuf::from(spdx);
@@ -1754,7 +1741,7 @@ fn record_conformance(
         .map_or_default(|name| name.to_string_lossy().into_owned());
     let mut body = format!("document\t{name}\nspdx-version\t{version}\n");
     for standard in &conformance.standards {
-        let report = scratch.0.join(format!("report-{standard}.json"));
+        let report = scratch.path().join(format!("report-{standard}.json"));
         let document = spdx.display().to_string();
         let output = report.display().to_string();
         let args = [
@@ -1905,13 +1892,19 @@ mod tests {
         );
     }
 
+    /// Two derivations at once share no scratch, and each is under the temp
+    /// directory its run states.
     #[test]
-    fn a_scratch_directory_is_removed_when_dropped() {
-        let scratch = Scratch::new("drop").unwrap_or_else(|err| panic!("scratch: {err}"));
-        let dir = scratch.0.clone();
-        assert!(dir.is_dir());
-        drop(scratch);
-        assert!(!dir.exists());
+    fn a_scratch_directory_is_the_runs_own_and_fresh_each_time() {
+        let temp = crate::scratch::scratch("sbom-run-temp");
+        let env = batten_ambient::host::HostEnv::default()
+            .set("TMPDIR", temp.to_string_lossy())
+            .sealed();
+        let cache = crate::run_cache::ParseCache::off().with_host_env(env);
+        let make = || scratch(&cache, "twice").unwrap_or_else(|err| panic!("scratch: {err}"));
+        let (one, two) = (make(), make());
+        assert_eq!(one.path().parent(), Some(temp.as_path()));
+        assert_ne!(one.path(), two.path());
     }
 
     #[test]

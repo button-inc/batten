@@ -224,12 +224,8 @@ fn the_helper_waits_in_the_waiters_own_mode() {
         return;
     }
     let (path, file) = lock_file("lock-helper-mode");
-    let mut holder = Some(reopen(&path));
-    holder
-        .as_ref()
-        .unwrap()
-        .try_lock()
-        .expect("free in a fresh fixture");
+    let holder = reopen(&path);
+    holder.try_lock().expect("free in a fresh fixture");
     // What the wait asked its spawner for, recorded at the ask: never read
     // back off the helper's `/proc/<pid>/cmdline`, which is EMPTY while the
     // helper's exec is still replacing its image — the read raced the exec and
@@ -239,11 +235,14 @@ fn the_helper_waits_in_the_waiters_own_mode() {
         asked.set(Some(mode));
         helper(path, mode)
     };
+    // THE HOLDER BECOMES A READER AND STAYS ONE: a shared helper is let in
+    // beside it, and one asking exclusively waits on it for good.
     let taken = wait_with_helper(&file, &path, Mode::Shared, None, &spawn, &mut |_| {
-        drop(holder.take());
+        holder.try_lock_shared().expect("turn reader");
     })
     .expect("the wait ends");
-    assert!(taken);
+    assert!(taken, "a reader admits a reader");
+    drop(holder);
     assert_eq!(
         asked.get(),
         Some(Mode::Shared),

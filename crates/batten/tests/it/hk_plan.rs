@@ -317,8 +317,8 @@ mod over_the_tree {
     #[ignore = "whole-tree: the `tree-gates` step runs it at verify (CLOUD-2904)"]
     fn this_repositorys_plan_row_is_clean_today() {
         let root = common::committed_repo().to_path_buf();
-        // PROCESS-BOUNDARY: the row's effect claim is the exit code `enforce`
-        // returns over the committed checkout.
+        // The row's effect claim is the exit code `enforce` returns over the
+        // committed checkout.
         let output = common::run(&root, &["enforce", "--rule", "plan require missing"]);
         assert_eq!(
             output.status.code(),

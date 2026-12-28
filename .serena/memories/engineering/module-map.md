@@ -190,6 +190,7 @@ row here, so a new module lands with its line.
 - `stream.rs` (crate `batten-fsio`) — lazy reads (CLOUD-3134): open, bound or fold a file; never load it whole.
 - `files.rs` (crate `batten-fsio`) — `Files`, the filesystem seam a run carries; names neither implementation (CLOUD-2904).
 - `disk.rs` (crate `batten-fsio`) — `Disk`, the seam's production side over `stream.rs` and `durable.rs`.
+- `standing.rs` (crate `batten-fsio`) — `Standing`, any `Files` read from a run's own directory: a relative path resolves there, never against the process.
 - `memory.rs` (crate `batten-fsio`, feature `memory`) — `Memory`, the seam's in-memory double over `vfs`'s `MemoryFS`, held to the disk's answers by a contract case.
 - `durable.rs` (crate `batten-fsio`) — the ONE place this crate mutates a file (CLOUD-1919): `append` is one `write(2)` plus `fsync`, and `replace` is temp, `fsync`, `rename`, then a directory `fsync`; `create_empty` and `open_handle` too (CLOUD-2361).
 - `unit_store.rs` (crate `batten-facts`) — the one embedded store for unit results (CLOUD-2979): redb, `MultiWriter`, one table per kind.

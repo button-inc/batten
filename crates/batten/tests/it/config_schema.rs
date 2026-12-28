@@ -338,8 +338,6 @@ fn every_verb_that_reads_config_reports_a_too_old_build() {
         // program alike, and this case failed that way under `verify` three laps
         // running while passing alone, so the bare `expect` could not tell the
         // two concurrency failures apart.
-        // PROCESS-BOUNDARY: the floor is read by `enter` before any verb
-        // parses, and an in-process run starts past it (`Entry::in_process`).
         let output = batten()
             .args(args)
             .current_dir(&dir)

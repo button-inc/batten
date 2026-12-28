@@ -11456,20 +11456,16 @@ fn call_stage<'a>(
 impl Stage<'_> {
     /// Whether an earlier stage writes `path`.
     fn wrote(&self, path: &Path) -> bool {
-        let key = written_key(path);
+        let key = written_key(self.files, path);
         self.written.contains(&key)
     }
 }
 
 /// One spelling for a path a stage writes or runs: absolute against the
-/// call's directory, `.` and `..` folded lexically, so `cd t && … > ../x`
+/// run's directory, `.` and `..` folded lexically, so `cd t && … > ../x`
 /// and `x` name one file.
-fn written_key(path: &Path) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(path)
-    };
+fn written_key(files: &dyn crate::fsio::files::Files, path: &Path) -> PathBuf {
+    let absolute = files.absolute(path);
     let mut key = PathBuf::new();
     for part in absolute.components() {
         match part {
@@ -11837,7 +11833,7 @@ fn reach_into(
                 .collect();
             for target in writes {
                 if let Some(path) = stage_path(&target, here.as_deref()) {
-                    written.push(written_key(&path));
+                    written.push(written_key(base.files, &path));
                 }
             }
             if !is_cd_segment(argv) {
@@ -12311,7 +12307,7 @@ fn stage_script(operand: &str, stage: Stage<'_>) -> Result<(String, String, bool
             trusted: false,
         });
     }
-    let trusted = tracked_clean(stage.env, &path);
+    let trusted = tracked_clean(stage.env, &files.absolute(&path));
     match script_file_text(files, &source) {
         Some(text) => Ok((source, text, trusted)),
         None => Err(Spawned::Opaque { source, trusted }),

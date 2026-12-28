@@ -131,8 +131,6 @@ fn a_floor_above_this_build_is_reported_on_load() {
         "floor-above",
         "version = 1\nmin_batten_version = \"999.0.0\"\n",
     );
-    // PROCESS-BOUNDARY: the floor is read by `enter` before any verb parses,
-    // and an in-process run starts past it (`Entry::in_process`).
     let output = common::batten()
         .arg("check")
         .current_dir(&dir)

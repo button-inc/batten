@@ -2951,7 +2951,7 @@ fn request_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> Seeded {
             &published,
         );
         let said = ran.as_ref().map_or_else(
-            || String::from("reach seed: inline, could not start"),
+            || String::from("reach seed: inline, not started, or ended before it could exit"),
             |(code, out)| {
                 let tail: Vec<&str> = out.lines().rev().take(5).collect();
                 let tail: Vec<&str> = tail.into_iter().rev().collect();

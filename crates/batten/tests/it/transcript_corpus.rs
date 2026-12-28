@@ -62,8 +62,9 @@ use common::{init_repo, run, run_with_stdin, scratch, write};
 /// A repository registering the real module against the declared family.
 fn repo(name: &str) -> std::path::PathBuf {
     let dir = scratch(&format!("transcript-corpus-{name}"));
-    let module = batten::fsio::stream::source_text("../../policy/transcript-corpus.rego")
-        .expect("the module this tier exists for");
+    let module =
+        batten::fsio::stream::source_text(common::at_root("policy/transcript-corpus.rego"))
+            .expect("the module this tier exists for");
     write(&dir, "policy/transcript-corpus.rego", &module);
     write(
         &dir,

@@ -141,21 +141,15 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     let Some(batten::cli::Command::Record { command }) = parsed.command else {
         panic!("`record` parses as the record verb");
     };
-    std::env::set_current_dir(dir).expect("enter the fixture");
+    let run = common::standing_in(dir);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     // `record census` is dispatched by the crate root, as `real_main` does.
     if let batten::cli::RecordCommand::Census { command } = command {
-        let answered = batten::reclaim::run(
-            &batten::run_cache::ParseCache::off(),
-            command,
-            boot,
-            &mut out,
-            &mut err,
-        );
+        let answered = batten::reclaim::run(&run, command, boot, &mut out, &mut err);
         return common::Ran::of(answered, &out, &err);
     }
     let answered = batten::record::run(
-        &batten::run_cache::ParseCache::off(),
+        &run,
         &batten::rest::Fixture::live(),
         command,
         &batten::Overrides::default(),

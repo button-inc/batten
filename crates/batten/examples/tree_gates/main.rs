@@ -51,18 +51,18 @@ const PLUMBING: &[&str] = &[
 /// This crate's closure bounds. Re-record `deepest` or `root` only for a module
 /// added on purpose; `middle` is empty on the corrected graph.
 ///
-/// RE-RECORDED FOR TWO LEAVES ADDED ON PURPOSE (CLOUD-2904): `token_estimate`
-/// (0785d6976, the estimate out of `budget`) and `input` (1e6cc561d, the
-/// thread-scoped stdin seam), each reaching no other module. Every closure
-/// reaching one counts it once: `step` 95 -> 96, the root 128 -> 130, and
-/// `budget` 9 -> 10, the same code it reached before the split, so the plumbing
-/// ceiling is 10 and `budget` stays held as plumbing.
+/// Every closure reaching an added module counts it once. Added on purpose
+/// (CLOUD-2904): the leaves `token_estimate` and `input`, and under the root
+/// `build_lease`, `codemod_recipe`, `directive_journal`, `file_types`,
+/// `forge_catalog`, `frontmatter`, `hook_work`, `own_image`, `rule_loaders` and
+/// `session_reads`, each one concern split out of a larger file. No other
+/// module's depth moved for them, which is what `deepest` holds.
 const BOUNDS: Closure<'static> = Closure {
     plumbing_ceiling: 10,
     core_floor: 24,
     plumbing: PLUMBING,
     deepest: 96,
-    root: 130,
+    root: 140,
     middle: &[],
 };
 

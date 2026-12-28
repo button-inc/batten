@@ -107,6 +107,9 @@ disallowed-methods = [
   { path = "std::env::var", reason = "read through `batten_facts::host::var`, which answers a stated scope first" },
   { path = "std::env::var_os", reason = "read through `batten_facts::host::var`, which answers a stated scope first" },
   { path = "std::env::vars_os", reason = "read through `batten_ambient::host::vars_os`, which answers a stated scope first" },
+  # A RUN STANDS WHERE IT IS TOLD, as a value (CLOUD-2904): moving the process
+  # moves every other run in it.
+  { path = "std::env::set_current_dir", reason = "a run's directory is its own: `ParseCache::with_cwd`" },
   { path = "std::env::vars", reason = "read through `batten_ambient::host::vars_os`, which answers a stated scope first" },
   # ONE RULE INTERFACE (CLOUD-2633): a line the agent reads comes off a declared
   # verdict, through `Advice::finding`. `Advice::rendered` takes text its caller

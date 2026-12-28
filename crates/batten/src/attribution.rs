@@ -406,7 +406,7 @@ pub fn read_message(
         label: "pending".to_owned(),
         author: git::stamped_identity(env, dir, "GIT_AUTHOR_IDENT")?,
         committer: git::stamped_identity(env, dir, "GIT_COMMITTER_IDENT")?,
-        trailers: git::message_trailers(dir, message)?,
+        trailers: git::message_trailers(&body),
         body,
     })
 }

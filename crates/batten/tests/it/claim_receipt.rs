@@ -216,10 +216,9 @@ fn verdict(dir: &Path, path: &str) -> Option<i32> {
 /// `receipt status <check>` under `key`, in process: its exit, stdout and
 /// stderr, an error mapped to its code as the binary's boundary maps it.
 fn status(dir: &Path, check: &str, key: ReceiptKey) -> (Option<i32>, String, String) {
-    std::env::set_current_dir(dir).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = match batten::receipt::run_status_any(
-        &batten::run_cache::ParseCache::off(),
+        &common::standing_in(dir),
         &[check.to_owned()],
         key,
         None,

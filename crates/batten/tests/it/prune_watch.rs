@@ -2163,6 +2163,62 @@ fn a_wrapped_compile_in_process_answers_as_the_binary() {
     assert_eq!(compile(common::batten()), spawned);
 }
 
+/// A compile whose cargo holds the shared target's lock never waits for the
+/// lap building there: the lap's cargo waits for that lock (28 Dec, 45 minutes
+/// of neither moving). It is refused at once, the compiler unstarted and the
+/// lap's lease kept; once the lap lets go, the build after the handover runs.
+/// Fails by: a hang, a compile beside the lap, or a refusal that never ends.
+#[test]
+fn a_wrapped_compile_is_refused_while_the_lap_builds_never_queued() {
+    use batten::build_lease::{Attempt, Side, Taken, attempt, release, take};
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = common::scratch_outside_tree("prune_watch", "rustc-wrapped-busy");
+    let target = dir.join("target");
+    let out_dir = target.join("debug/deps");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(target.join("CACHEDIR.TAG"), "").unwrap();
+    let rustc = dir.join("rustc");
+    std::fs::write(&rustc, "#!/bin/sh\necho compiled\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let compile = || {
+        let ran = common::batten()
+            .current_dir(&dir)
+            .arg(&rustc)
+            .args(["--crate-name", "probe", "--out-dir"])
+            .arg(&out_dir)
+            .streamed_output()
+            .expect("the compile is answered");
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        (ran.status.code(), ran.stdout, said)
+    };
+    let me = std::process::id();
+    assert_eq!(take(&target, Side::Lap, me).unwrap(), Taken::Kept);
+
+    let (code, out, said) = compile();
+    assert_eq!((code, out), (Some(101), Vec::new()), "{said}");
+    assert!(
+        said.contains(&format!("process {me} is building")),
+        "{said}"
+    );
+    assert_eq!(
+        attempt(&target, Side::Checkout, me).unwrap(),
+        Attempt::Busy(me),
+        "the lap keeps its lease"
+    );
+
+    release(&target, Side::Lap).unwrap();
+    let (code, _, said) = compile();
+    assert_eq!(code, Some(101), "the handover asks for a rerun: {said}");
+    let (code, out, said) = compile();
+    assert_eq!((code, out), (Some(0), b"compiled\n".to_vec()), "{said}");
+}
+
 /// A compile in a linked worktree reads `[prune]` from the WORKTREE's
 /// `batten.toml` (CLOUD-2532). The main checkout declares no `[prune]`, so a
 /// read through `repo_root` — the main checkout from a worktree — finds no band

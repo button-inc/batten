@@ -60,6 +60,10 @@ fn private_mode(_meta: &std::fs::Metadata) -> bool {
 pub struct Disk;
 
 impl Files for Disk {
+    fn absolute(&self, path: &Path) -> PathBuf {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
     fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
         Ok(Box::new(crate::stream::open(path)?))
     }

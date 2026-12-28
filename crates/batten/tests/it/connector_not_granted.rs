@@ -92,8 +92,8 @@ fn fixture(name: &str, allow: Option<&str>) -> PathBuf {
 }
 
 fn check(repo: &Path) -> Output {
-    // PROCESS-BOUNDARY: the engine's own walk of a dotfile directory and its
-    // rendered finding, neither of which a `with input as` rule can reach.
+    // The engine's own walk of a dotfile directory and its rendered finding,
+    // neither of which a `with input as` rule can reach.
     let mut command = batten();
     command.current_dir(repo).arg("check");
     command.streamed_output().expect("run batten check")

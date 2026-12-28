@@ -2526,7 +2526,7 @@ fn spawn_command(
     // rather than growing a buffer. Both pipes drain concurrently, so the 64 KiB
     // deadlock a wait-then-read had is not reachable. It replaced files read at
     // exit, which left a 485 s schema build showing nothing.
-    let capture = std::env::temp_dir().join(format!(
+    let capture = host_env.temp_dir().join(format!(
         "batten-mutate-{}-{}",
         std::process::id(),
         CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -2950,19 +2950,24 @@ pub(crate) const SUITE_OWNER: &str = "BATTEN_SUITE_OWNER";
 /// and, once it exits (or was gone already), sends its nextest `SIGTERM`, which
 /// ends every case group it leads; each other wrapper's parent watch then ends
 /// that wrapper. Unset (a suite no sweep started), nothing is watched.
-pub(crate) fn watch_owner_as(verb: &'static str) {
+///
+/// Returns the owner being watched, for the wrapper to ask ([`Owner::gone`])
+/// before it reports what its case did.
+#[must_use]
+pub(crate) fn watch_owner_as(verb: &'static str) -> Option<Owner> {
     // THE VERB NAMES ONLY THE LINUX ARM'S LINE (cross-check): used there alone.
     #[cfg(not(target_os = "linux"))]
-    let _ = verb;
+    {
+        let _ = verb;
+        None
+    }
     #[cfg(target_os = "linux")]
     {
-        let Some(owner) = batten_ambient::host::var(SUITE_OWNER)
+        let owner = batten_ambient::host::var(SUITE_OWNER)
             .and_then(|pid| pid.parse::<i32>().ok())
-            .and_then(rustix::process::Pid::from_raw)
-        else {
-            return;
-        };
+            .and_then(rustix::process::Pid::from_raw)?;
         let pidfd = rustix::process::pidfd_open(owner, rustix::process::PidfdFlags::empty());
+        let watched = pidfd.as_ref().ok().and_then(|fd| fd.try_clone().ok());
         // THE SUITE THIS PROCESS STARTED UNDER, held by a pidfd taken now (10
         // Dec): read at the owner's end, `getppid()` named whoever this process
         // had been reparented to, and a recorder orphaned with its seed's
@@ -2999,6 +3004,36 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
             Err(rustix::io::Errno::SRCH) => ended(),
             Err(_) => {}
         }
+        watched.map(Owner)
+    }
+}
+
+/// The process a suite runs for, held by the pidfd [`watch_owner_as`] took.
+pub(crate) struct Owner(
+    #[cfg(target_os = "linux")] rustix::fd::OwnedFd,
+    #[cfg(not(target_os = "linux"))] std::convert::Infallible,
+);
+
+impl Owner {
+    /// Whether it has exited, so this process is ending with its suite: the
+    /// watch kills the case first, and a wrapper that reported that kill as the
+    /// case's own failure answered `101` where the watch answers `3`, whichever
+    /// thread got there first (the lap of 28 Dec).
+    pub(crate) fn gone(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let mut fds = [rustix::event::PollFd::new(
+                &self.0,
+                rustix::event::PollFlags::IN,
+            )];
+            let now = rustix::time::Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            matches!(rustix::event::poll(&mut fds, Some(&now)), Ok(ready) if ready > 0)
+        }
+        #[cfg(not(target_os = "linux"))]
+        match self.0 {}
     }
 }
 
@@ -3564,7 +3599,7 @@ fn run_row_suite(
     // Where a `JUnit` report lands for the one arm whose verdict is a file
     // rather than a stream. Beside the captures, never inside the tree under
     // judgement.
-    let junit = std::env::temp_dir().join(format!(
+    let junit = cache.env().temp_dir().join(format!(
         "batten-mutate-junit-{}-{}.xml",
         std::process::id(),
         CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

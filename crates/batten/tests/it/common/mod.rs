@@ -5343,27 +5343,32 @@ pub(crate) fn batten_exe() -> &'static str {
 /// [`batten::hook::Facts::none`], could-not-look, which every row allows on.
 pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
     static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
-    POLICY.get_or_init(|| {
-        // THE RUN'S SHARED COMPILED-POLICY CACHE (CLOUD-2904): this load
-        // touches no scratch, so nothing else in the case points the cache
-        // there, and every case compiled every module cold (~430 ms).
-        share_compiled_policy();
-        let root = at_root(".");
-        let resolved = batten::loader::resolve::resolve(
-            &batten::run_cache::ParseCache::off(),
-            &root,
-            &batten::loader::resolve::Overrides::default(),
-        )
-        .expect("the committed config resolves");
-        policy_in_session(
-            &resolved,
-            batten::config_model::Harness::ClaudeCode,
-            &root,
-            None,
-            &|_| true,
-        )
-        .expect("the committed policy loads")
-    })
+    POLICY.get_or_init(|| committed_policy_for(&batten::run_cache::ParseCache::off()))
+}
+
+/// [`committed_policy`] loaded for `run`: a row's modifiers judge the checkout
+/// the run stands in.
+pub(crate) fn committed_policy_for(run: &batten::run_cache::ParseCache) -> batten::hook::Policy {
+    // THE RUN'S SHARED COMPILED-POLICY CACHE (CLOUD-2904): this load
+    // touches no scratch, so nothing else in the case points the cache
+    // there, and every case compiled every module cold (~430 ms).
+    share_compiled_policy();
+    let root = at_root(".");
+    let resolved = batten::loader::resolve::resolve(
+        &batten::run_cache::ParseCache::off(),
+        &root,
+        &batten::loader::resolve::Overrides::default(),
+    )
+    .expect("the committed config resolves");
+    batten::hook::Policy::from_resolved(
+        &run.clone().with_host_env(session_env()),
+        &resolved,
+        batten::config_model::Harness::ClaudeCode,
+        &root,
+        None,
+        &|_| true,
+    )
+    .expect("the committed policy loads")
 }
 
 /// The committed policy's decision on `raw` and its advisories, one rendered
@@ -5418,7 +5423,7 @@ pub(crate) fn said_at(raw: &str, root: &Path) -> Option<String> {
 /// rendered as text: `deny`/`ask` and the finding line, or empty for an allow.
 /// `None` where the payload does not decode, which the boundary allows.
 pub(crate) fn decide(raw: &str) -> Option<String> {
-    decide_composed(raw)
+    decide_composed(committed_policy(), raw)
 }
 
 /// The decision as the binary's boundary composes it with no handler
@@ -5442,7 +5447,7 @@ pub(crate) fn composed(
 }
 
 /// [`decide`]'s body.
-fn decide_composed(raw: &str) -> Option<String> {
+fn decide_composed(policy: &batten::hook::Policy, raw: &str) -> Option<String> {
     use batten::hook::Decision;
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
     let stop = batten::stop::StopFacts::default();
@@ -5450,7 +5455,7 @@ fn decide_composed(raw: &str) -> Option<String> {
     // AS THE BOUNDARY COMPOSES IT (`compose`, no handler): the engine's answer
     // whole, then a module's `preapprove` asked only on `Allow`. `adjudicate`
     // alone never mints a grant, so every granted call read as a silent allow.
-    let decision = composed(committed_policy(), &envelope, &facts);
+    let decision = composed(policy, &envelope, &facts);
     Some(match decision {
         Decision::Allow => String::new(),
         Decision::Deny(refusal) => format!(
@@ -5473,7 +5478,12 @@ fn decide_composed(raw: &str) -> Option<String> {
 /// [`decide`]'s verdict word (`deny`, `ask`, `allow` for a grant) and its
 /// finding line, or `None` for a silent allow — "left to the host".
 pub(crate) fn decided(raw: &str) -> Option<(String, String)> {
-    let text = decide(raw)?;
+    decided_by(committed_policy(), raw)
+}
+
+/// [`decided`] by `policy`.
+pub(crate) fn decided_by(policy: &batten::hook::Policy, raw: &str) -> Option<(String, String)> {
+    let text = decide_composed(policy, raw)?;
     let (word, reason) = text.split_once('\n').unwrap_or((&text, ""));
     let word = word.trim_matches('"');
     (!word.is_empty()).then(|| (word.to_owned(), reason.to_owned()))
@@ -5739,12 +5749,11 @@ pub(crate) fn record_task(
         let (key, value) = pair.split_once('=').expect("an --input is key=value");
         inputs.insert(key.to_owned(), value.to_owned());
     }
-    // The reading resolves its authority and its history from `.`, as the task
-    // does under `dir = "{{cwd}}"`; nextest gives this case its own process.
-    std::env::set_current_dir(dir).expect("enter the fixture");
+    // The reading resolves its authority and its history from where the run
+    // stands, as the task does under `dir = "{{cwd}}"`.
     let overrides = batten::loader::resolve::Overrides::default();
     let record = match batten::record::derive_reading(
-        &batten::run_cache::ParseCache::off(),
+        &standing_in(dir),
         dir,
         &mut batten::input::Input::new(Some(String::new()), None, None),
         &family,
@@ -5934,6 +5943,26 @@ pub(crate) fn policy_in_session(
     )
 }
 
+/// This process's directory, moved once to the suite's own scratch, which is in
+/// no repository (task 58). A verb's directory is its run's value; a reader left
+/// on the process's own finds nothing here and fails its case, where in the
+/// runner's directory it read, and once wrote, this checkout.
+fn stand_outside_every_repository() {
+    static MOVED: std::sync::Once = std::sync::Once::new();
+    MOVED.call_once(|| {
+        batten_ambient::process::stand_in(&outside_tmp()).expect("the suite's scratch");
+    });
+}
+
+/// A run standing in `dir`, its parse cache off: what a case hands a library
+/// call that reads its repository from where the run is.
+pub(crate) fn standing_in(dir: &Path) -> batten::run_cache::ParseCache {
+    stand_outside_every_repository();
+    batten::run_cache::ParseCache::off()
+        .with_cwd(dir)
+        .expect("the fixture's directory")
+}
+
 /// [`adjudicate_as`] under `env` in place of [`spawn_env`]: a case that means a
 /// host variable (`BASH_MAX_TIMEOUT_MS`, say) sets it on the spawn's scope,
 /// as a spawned case sets it on the child (CLOUD-2904). The run's parse cache
@@ -5968,9 +5997,6 @@ pub(crate) fn adjudicate_under(
             other => panic!("adjudicate takes no {other} in process"),
         }
     }
-    // The verb resolves its authority from `.`; nextest gives this case its own
-    // process, so entering the fixture is this case's alone.
-    std::env::set_current_dir(dir).expect("enter the fixture");
     // THE BOUNDARY'S OPEN SCOPE (CLOUD-3129): `enter` holds one over the hook
     // call, so its repository discoveries share one open. Without it each
     // in-process call walked and opened the fixture afresh, ~48 discoveries a
@@ -5982,7 +6008,7 @@ pub(crate) fn adjudicate_under(
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
     let forge = batten::rest::Fixture::live().with_env(env.clone());
-    let cache = batten::run_cache::ParseCache::off().with_host_env(env);
+    let cache = standing_in(dir).with_host_env(env);
     let answered = batten::adjudicate_payload_promoted(
         (&cache, &forge),
         harness,
@@ -7005,7 +7031,7 @@ impl InProcess {
                 .unwrap_or(batten::mutate::schema::REACH_PUBLISH_FLOOR);
             let mut out = Vec::new();
             let code = batten::mutate::schema::swept_in(
-                &batten::run_cache::ParseCache::off().with_host_env(self.env),
+                &standing_in(&dir).with_host_env(self.env),
                 &batten::mutate::schema::RunSuite::default(),
                 &dir,
                 (path, jobs, floor),
@@ -7239,12 +7265,9 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
     // fixture falling through to this checkout, or this checkout itself.
     refuse_fall_through_at(dir);
     refuse_in_checkout(dir);
-    // THE RUN STANDS IN `dir`, as a value, AND SO DOES THIS PROCESS until every
-    // reader takes the value (task 58): a reader left on the process's own
-    // directory wrote its fixture's records into this checkout. Entered and left
-    // as a spawn leaves its caller's directory, on an unwind too ([`Leave`]).
-    let _leave = Leave(std::env::current_dir().ok());
-    std::env::set_current_dir(dir).expect("enter the fixture");
+    // THE RUN STANDS IN `dir`, AS A VALUE (task 58), so two runs in one process
+    // may stand in two places; the process itself stands in no repository.
+    stand_outside_every_repository();
     let mut entry = entry;
     let standing = entry
         .settle_cache()
@@ -7257,20 +7280,6 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
         cli,
         entry.with_parse_cache(std::sync::Arc::new(standing)),
     )
-}
-
-/// The caller's directory, entered again when dropped, unwinding included: an
-/// armed stop unwinds through an in-process verb, and a case that then
-/// removed the fixture left the process in a deleted directory, where the
-/// next in-process git open failed (X2, 17 Dec).
-struct Leave(Option<std::path::PathBuf>);
-
-impl Drop for Leave {
-    fn drop(&mut self) {
-        if let Some(caller) = self.0.take() {
-            let _ = std::env::set_current_dir(caller);
-        }
-    }
 }
 
 /// What a killed engine leaves its next run that the run's own scope does
