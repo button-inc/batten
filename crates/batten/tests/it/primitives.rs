@@ -1956,7 +1956,8 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     }
 
     for (relative, kind) in &found {
-        if *kind != "file" {
+        // The configuration is compared as settings, below.
+        if *kind != "file" || relative == "config" {
             continue;
         }
         assert_eq!(
@@ -1967,6 +1968,26 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
             "{relative} differs between the copy and the fork"
         );
     }
+    // THE SAME SETTINGS, IN ANY ORDER: git reads neither the order of keys
+    // within a section nor a key stated at its default.
+    let settings = |repo: &Path| {
+        let text = batten::fsio::stream::source_text(repo.join(".git/config")).expect("a config");
+        let mut section = String::new();
+        let mut stated = std::collections::BTreeSet::new();
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if line.starts_with('[') {
+                line.clone_into(&mut section);
+            } else if !matches!(line, "ignorecase = false" | "precomposeunicode = false") {
+                stated.insert(format!("{section} {line}"));
+            }
+        }
+        stated
+    };
+    assert_eq!(
+        settings(&copied),
+        settings(&forked),
+        "the copy's configuration differs from the fork's"
+    );
 }
 
 /// Every path under `root`, relative, tagged by kind so a directory replaced by
