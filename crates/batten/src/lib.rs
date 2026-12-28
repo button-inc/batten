@@ -5420,7 +5420,7 @@ fn run_baseline(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = anchor(cache.cwd());
+    let root = anchor(cache.files(), cache.cwd());
     let config = resolve::resolve(cache, &root, overrides)?;
     // AN INSTANT, for `filed_here_pointers`' reason at its own site: this runs
     // the WHOLE rule set, so a `[[rule.minted]]` `max_age` bound evaluated here
@@ -6722,7 +6722,7 @@ fn run_mcp(
             result: &result,
             mints: &resolved.mints,
             patterns: &resolved.patterns,
-            checkout: &mint_root(root),
+            checkout: &mint_root(cache.files(), root),
         },
         out,
         err,
@@ -7115,8 +7115,8 @@ struct McpAnswer<'a> {
 /// NOT `git::repo_root`, which is the capture store's key: from a linked
 /// worktree that is the MAIN checkout, and a receipt minted there answers about
 /// a different checkout than the one being judged.
-fn mint_root(start: &Path) -> PathBuf {
-    batten_core::roots::anchor_at(start)
+fn mint_root(files: &dyn crate::fsio::files::Files, start: &Path) -> PathBuf {
+    batten_core::roots::anchor_at(files, start)
 }
 
 /// The receipts a dispatched call mints: [`mint_receipts`] over the method, the
@@ -7174,7 +7174,7 @@ pub fn mint_dispatched_for_test(
         method,
         params,
         payload,
-        &mint_root(start),
+        &mint_root(cache.files(), start),
     );
     Ok(())
 }
@@ -7938,8 +7938,8 @@ struct ClaimAsk<'a> {
 
 /// The authority the call is made under: the working directory's linked
 /// worktree when it carries a `batten.toml`, else the repository root.
-fn board_authority(root: &Path) -> PathBuf {
-    batten_core::roots::anchor_at(root)
+fn board_authority(files: &dyn crate::fsio::files::Files, root: &Path) -> PathBuf {
+    batten_core::roots::anchor_at(files, root)
 }
 
 /// The repository root, or the working directory where there is none.
@@ -11430,7 +11430,7 @@ fn run_claim(
                     issue: issue.as_deref(),
                     json,
                     overrides,
-                    authority: &board_authority(root),
+                    authority: &board_authority(cache.files(), root),
                 },
                 mode,
                 out,
@@ -38325,7 +38325,7 @@ fn place_call(
         // The anchor's own spelling where it names the same directory, so a
         // session standing at its root keeps the relative `.` every pointer is
         // rendered against.
-        let here = anchor(cache.cwd());
+        let here = anchor(cache.files(), cache.cwd());
         if git::canonical(&here) == root {
             here
         } else {
@@ -40766,8 +40766,8 @@ struct LintReport<'a> {
 /// used, never both. Which is also what makes the output contract hold, since
 /// pointers are relative to the anchor and every subdirectory resolves the same
 /// one.
-fn anchor(root: &Path) -> PathBuf {
-    anchor_at(root)
+fn anchor(files: &dyn crate::fsio::files::Files, root: &Path) -> PathBuf {
+    anchor_at(files, root)
 }
 
 /// Filter `findings` against this checkout's baseline, and fold what drifted
@@ -40813,7 +40813,7 @@ fn run_inputs_digest(
             "`--inputs-digest` keys the tree half's receipt and takes `--half tree`",
         ));
     }
-    let root = anchor(cache.cwd());
+    let root = anchor(cache.files(), cache.cwd());
     writeln!(out, "{}", step::tree_inputs_digest(cache, &root)?)?;
     Ok(ExitCode::Success)
 }
@@ -42121,7 +42121,7 @@ fn run_rules(
     // walk, budgets, the ledger and the transcript all answer about the same
     // directory, so a subdirectory invocation cannot read policy from one place
     // and files from another.
-    let root = anchor(cache.cwd());
+    let root = anchor(cache.files(), cache.cwd());
     let config = resolve::resolve(cache, &root, overrides)?;
     // THE PATTERN TABLE IN FULL (CLOUD-2904): load checks a row's id alone, so a
     // verb that judges the tree is where a malformed `[[pattern]]` row is still

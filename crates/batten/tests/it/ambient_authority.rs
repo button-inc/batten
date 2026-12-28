@@ -369,11 +369,8 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
             .and_then(|lints| lints.get("workspace"))
             .and_then(toml::Value::as_bool)
             == Some(true);
-        assert_eq!(
-            inherits,
-            !OWNERS.contains(&name.as_str()),
-            "{name}: only an owner declares its own lints"
-        );
+        // The owner too: its waivers are per module, each with its reason.
+        assert!(inherits, "{name}: every crate takes the workspace's lints");
     }
 }
 

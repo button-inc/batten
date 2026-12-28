@@ -1379,7 +1379,7 @@ fn enclosing_fn(source: &str, at: usize) -> (&str, usize) {
 /// asserted over an uncreated premise is a green that certifies nothing.
 fn premise_asserted(body: &str, drop_at: usize) -> Result<(), &'static str> {
     let after = &body[drop_at..];
-    let read_back = ["read_to_string(", "File::open("]
+    let read_back = ["read_to_string(", "source_text(", "File::open("]
         .iter()
         .filter_map(|token| after.find(token))
         .min()
@@ -1904,8 +1904,12 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     let optional = |relative: &str| {
         relative == "description"
             || relative == "info/exclude"
-            || (relative.starts_with("hooks/") && relative.ends_with(".sample"))
+            // The template's own hooks: samples, and gix's pointer to the docs.
+            || (relative.starts_with("hooks/")
+                && (relative.ends_with(".sample") || relative == "hooks/docs.url"))
             || relative == "hooks"
+            // The pre-remotes shorthand directory, which newer gits no longer make.
+            || relative == "branches"
     };
     let mut expected = entries(&forked.join(".git"));
     let mut found = entries(&copied.join(".git"));
@@ -1922,6 +1926,8 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     );
     expected
         .retain(|(relative, _)| !optional(relative) || found.iter().any(|(r, _)| r == relative));
+    found
+        .retain(|(relative, _)| !optional(relative) || expected.iter().any(|(r, _)| r == relative));
     assert_eq!(
         found, expected,
         "the copy has to be path-for-path what the fork writes, directories \
@@ -1935,11 +1941,19 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     );
     // And the copy is no near-empty directory: HEAD, config and the object and
     // ref directories git needs are all there.
-    assert!(
-        found.len() >= 10,
-        "the copy holds only {} entries",
-        found.len()
-    );
+    for needed in [
+        "HEAD",
+        "config",
+        "objects/info",
+        "objects/pack",
+        "refs/heads",
+        "refs/tags",
+    ] {
+        assert!(
+            found.iter().any(|(relative, _)| relative == needed),
+            "the copy lacks {needed}: {found:?}"
+        );
+    }
 
     for (relative, kind) in &found {
         if *kind != "file" {

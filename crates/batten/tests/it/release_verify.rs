@@ -537,8 +537,15 @@ fn a_tag_read_that_failed_otherwise_stays_could_not_look() {
 /// `release path <head> <flags>` on a release-shaped head pinning a release no
 /// forge has cut, with the guard's settings job green: its exit, stdout, stderr.
 fn release_path_uncut(name: &str, flags: &[&str]) -> (Option<i32>, String, String) {
-    let version = batten::ENGINE_VERSION;
-    release_path_uncut_at(name, ("0.0.1", version), &[], flags)
+    // A RELEASE NOBODY CUT, never this build's own version: a dev build's is a
+    // pre-release, refused before the forge is asked. The base pins this build.
+    release_path_uncut_at(
+        name,
+        (batten::ENGINE_VERSION, "9.9.9"),
+        &["--config-from", "{base}"],
+        flags,
+        common::batten,
+    )
 }
 
 /// [`release_path_uncut`] with the base and head versions given, and `global`
@@ -548,6 +555,7 @@ fn release_path_uncut_at(
     (base_version, head_version): (&str, &str),
     global: &[&str],
     flags: &[&str],
+    door: fn() -> common::Batten,
 ) -> (Option<i32>, String, String) {
     let config = |pin: &str| {
         format!("must_land_on = \"origin/main\"\nversion = 1\nengine = {{ release = \"{pin}\" }}\n")
@@ -586,7 +594,7 @@ fn release_path_uncut_at(
             ),
         ],
     );
-    let output = crate::common::in_process()
+    let output = door()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(&global)
@@ -627,6 +635,8 @@ fn a_head_pinning_an_unpublished_release_is_refused_under_config_from() {
         (version, "9.9.9"),
         &["--config-from", "{base}"],
         &["--seal", "release-guard.yml"],
+        // PROCESS-BOUNDARY: `main` hands a call to the engine the pin names, before the library
+        common::spawned_batten,
     );
     assert_ne!(code, Some(0), "graded under another engine: {stdout}");
     assert!(

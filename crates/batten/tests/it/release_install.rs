@@ -62,12 +62,10 @@ fn workflow(targets: &[&str]) -> String {
     format!("jobs:\n  build:\n    strategy:\n      matrix:\n        include:\n{legs}")
 }
 
-/// A workflow building every target the generated bootstrap serves, plus the
-/// Windows zip leg it never does — the shape of the real release matrix.
+/// A workflow building every target the generated bootstrap serves, the Windows
+/// zip leg among them — the shape of the real release matrix.
 fn agreeing_workflow() -> String {
-    let mut targets: Vec<&str> = batten::install::TARGETS.to_vec();
-    targets.push("x86_64-pc-windows-msvc");
-    workflow(&targets)
+    workflow(batten::install::TARGETS)
 }
 
 /// A manifest whose template resolves to what `dist` names: `name-vVERSION-TARGET`.
@@ -78,7 +76,7 @@ name = "batten"
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }{ archive-suffix }"
 pkg-fmt = "tgz"
 
-[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+[package.metadata.binstall.overrides.x86_64-pc-windows-gnu]
 pkg-fmt = "zip"
 "#;
 

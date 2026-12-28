@@ -1477,7 +1477,13 @@ fn a_launcher_naming_a_missing_interpreter_is_reported_as_missing() {
 #[test]
 fn the_launcher_entry_point_is_read_before_the_parser() {
     let env = Env::new("provision-launcher-intercept");
-    let out = env.run(&["provision-exec", "/nowhere/at/all/launcher"]);
+    // PROCESS-BOUNDARY: `main` answers this argv before the library is entered, and execs
+    let out = common::spawned_batten()
+        .state_home(&env.home)
+        .current_dir(&env.repo)
+        .args(["provision-exec", "/nowhere/at/all/launcher"])
+        .output()
+        .expect("the built binary runs");
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
         said.contains("launcher"),

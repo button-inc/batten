@@ -3790,7 +3790,6 @@ name = "regorus"
 version = "0.15.0"
 dependencies = [
  "anyhow",
- "globset",
  "indexmap",
  "lazy_static",
  "lru",

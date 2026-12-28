@@ -95,15 +95,10 @@ disallowed-types = [
 # whose name RESOLVES in the same file, because a timer has no bound to name and
 # prose that names none is precisely what this row exists to catch.
 #
-# THE TOKIO ROW HERE IS LIVE, UNLIKE THE THREE ABOVE, AND THAT IS NOT AN
-# OVERSIGHT. `tokio::time::sleep` needs the `time` feature; the workspace's
-# `tokio` entry ENABLES `time` (it takes `rt`, `net` and `time`), so the path
-# resolves and the ban bites today. `allow-invalid = true` would record a
-# guarantee this row does not have, which is the inverse of what that flag means
-# on the `signal` and `rt-multi-thread` rows — there it records a stronger bound
-# (the feature is off, so reaching for the path is a compile error); here there
-# is no such bound and the lint is the whole of it. `tests/sleep_ban.rs` asserts
-# the asymmetry in both directions.
+# THE TOKIO ROW CARRIES `allow-invalid`, as the `signal` and `rt-multi-thread`
+# rows do: no member depends on tokio, so the path does not resolve and reaching
+# for it is a compile error, the stronger bound. `sleep_ban.rs` asserts the flag
+# and the dependency together. The live async row is `compio::time::sleep`.
 disallowed-methods = [
   # ONE READ OF THE HOST (CLOUD-2904, CLOUD-3135): a variable is read through
   # `host::var`, which answers a scope an in-process caller stated
@@ -156,7 +151,7 @@ disallowed-methods = [
   { path = "std::time::Instant::now", reason = "time is the run's: `cache.clock().mark()`, or `.deadline(budget)` for a bound; a case measuring real time uses `batten_ambient::clock::real::instant`" },
   { path = "std::time::SystemTime::now", reason = "time is the run's: `cache.clock().wall()` or `.unix_seconds()`; a case dating a real file uses `batten_ambient::clock::real::wall`" },
   { path = "std::thread::sleep", reason = "a delay is an inventory row (CLOUD-1177): a poll bounded by a real terminal state is legitimate, a timer standing in for an exit condition is not. Annotate the site with #[expect(clippy::disallowed_methods, reason = \"...\")] naming the bound the delay comes from, in backticks" },
-  { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`", allow-invalid = true },
+  { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177)", allow-invalid = true },
   # compio's timers resolve since the disk watcher enabled its `time` feature
   # (CLOUD-2782); the one use is `pr_watch::clock`, the crate's one clock.
   { path = "compio::time::sleep", reason = "the compio half of the same inventory (CLOUD-1177, CLOUD-2782): wait on `pr_watch::clock`, the crate's one clock" },

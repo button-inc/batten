@@ -429,10 +429,10 @@ impl<'ast> Visit<'ast> for Reads<'_> {
             .map(|segment| segment.ident.to_string())
             .collect();
         self.found |= match segments.as_slice() {
-            [.., clock, now] => {
-                (now == "now" && (clock == "Instant" || clock == "SystemTime"))
-                    || (clock == "real" && (now == "instant" || now == "wall"))
-            }
+            [.., clock, now] => matches!(
+                (clock.as_str(), now.as_str()),
+                ("Instant" | "SystemTime", "now") | ("real", "instant" | "wall")
+            ),
             [local] => self.clocked.contains(local),
             [] => false,
         };

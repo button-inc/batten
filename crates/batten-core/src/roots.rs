@@ -28,8 +28,8 @@ pub fn authority_root(start: &Path) -> Result<PathBuf> {
 /// would: `here` itself when it carries [`CONFIG_FILE`], else
 /// [`authority_root`], else `here`.
 #[must_use]
-pub fn anchor_at(here: &Path) -> PathBuf {
-    if here.join(CONFIG_FILE).is_file() {
+pub fn anchor_at(files: &dyn batten_fsio::files::Files, here: &Path) -> PathBuf {
+    if files.is_file(&here.join(CONFIG_FILE)) {
         return here.to_path_buf();
     }
     // The worktree's own authority before the repository's (CLOUD-2532): from a
@@ -49,7 +49,7 @@ pub fn judging(cache: &ParseCache) -> &Path {
     cache
         .placed()
         .and_then(|placed| placed.root.as_deref())
-        .unwrap_or_else(|| cache.anchored(|| anchor_at(cache.cwd())))
+        .unwrap_or_else(|| cache.anchored(|| anchor_at(cache.files(), cache.cwd())))
 }
 
 /// The session's home (CLOUD-2672): the root its ledger lives under, which a

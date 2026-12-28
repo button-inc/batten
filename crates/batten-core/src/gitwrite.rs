@@ -3021,11 +3021,9 @@ fn executable_kind(meta: &std::fs::Metadata) -> gix::objs::tree::EntryKind {
 }
 
 /// The conflict-marker width, as the merge driver takes it: the width the
-/// shapes in [`crate::propose`] read.
-const MARKER_SIZE: std::num::NonZeroU8 = match std::num::NonZeroU8::new(crate::propose::MARKER) {
-    Some(size) => size,
-    None => unreachable!(),
-};
+/// shapes in [`crate::propose`] read. A width of zero does not compile.
+const MARKER_SIZE: std::num::NonZeroU8 =
+    std::num::NonZeroU8::MIN.saturating_add(crate::propose::MARKER - 1);
 
 /// The three-way text merge with every conflict kept as diff3 markers, or
 /// `None` for a merge with no conflict or bytes that are not UTF-8 (CLOUD-1956).

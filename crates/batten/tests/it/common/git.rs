@@ -119,7 +119,10 @@ pub(crate) fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> R<Str
         "update-index" => git.update_index(tail),
         "hash-object" => git.hash_object(tail),
         "cat-file" => git.cat_file(tail),
-        "checkout" => git.checkout(tail),
+        "checkout" => match tail {
+            ["-q", "--orphan", name] => git.checkout_orphan(name),
+            _ => git.checkout(tail),
+        },
         "branch" => git.branch(tail),
         "tag" => git.tag(tail),
         "reset" => git.reset(tail),
@@ -142,6 +145,7 @@ pub(crate) fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> R<Str
         "count-objects" => git.count_objects(tail),
         "merge" => git.merge(tail),
         "cherry-pick" => git.cherry_pick(tail),
+        "revert" => git.revert(tail),
         "rebase" => git.rebase(tail),
         "push" => git.push(tail),
         "fetch" => git.fetch(tail),
@@ -2394,6 +2398,54 @@ impl Git<'_> {
             ));
         }
         Ok(Some(repo.write_object(&replayed).map_err(s)?.detach()))
+    }
+
+    /// `git checkout -q --orphan <name>`: `HEAD` on an unborn branch, the index
+    /// and the files kept.
+    fn checkout_orphan(&self, name: &str) -> R<String> {
+        let repo = self.open()?;
+        let full = format!("refs/heads/{name}");
+        if Self::ref_id(&repo, &full).is_some() {
+            return Err(format!("fatal: a branch named '{name}' already exists"));
+        }
+        Self::attach(&repo, &full, "")?;
+        Ok(String::new())
+    }
+
+    /// `git revert --no-edit <commit>`: that commit's change taken back out of
+    /// `HEAD`'s tree, as a new commit saying so.
+    fn revert(&self, tail: &[&str]) -> R<String> {
+        let ["--no-edit", spec] = tail else {
+            return self.unsupported();
+        };
+        let repo = self.open()?;
+        let undone = Self::commit_of(index_of(self), &repo, spec)?;
+        let found = repo.find_commit(undone).map_err(s)?;
+        let parents: Vec<ObjectId> = found.parent_ids().map(gix::Id::detach).collect();
+        let [parent] = parents.as_slice() else {
+            return self.unsupported();
+        };
+        let head = Self::head_id(&repo).ok_or("fatal: HEAD is unborn")?;
+        let ours = Self::tree_of(&repo, head)?;
+        let tree = Self::merge3(
+            &repo,
+            Self::tree_of(&repo, undone)?,
+            ours,
+            Self::tree_of(&repo, *parent)?,
+        )?
+        .ok_or_else(|| no_form(self.all))?;
+        let mut commit = found.decode().map_err(s)?.into_owned().map_err(s)?;
+        let subject = found.message().map_err(s)?.summary().to_string();
+        commit.message = format!("Revert \"{subject}\"\n\nThis reverts commit {undone}.\n").into();
+        commit.tree = tree;
+        commit.parents = std::iter::once(head).collect();
+        commit.author = Self::who(&repo)?;
+        commit.committer = Self::who(&repo)?;
+        commit.extra_headers.retain(|(key, _)| key != "gpgsig");
+        let made = repo.write_object(&commit).map_err(s)?.detach();
+        switch_tree(index_of(self), &repo, ours, tree, false)?;
+        Self::point(&repo, "HEAD", made, "revert")?;
+        Ok(String::new())
     }
 
     fn cherry_pick(&self, tail: &[&str]) -> R<String> {

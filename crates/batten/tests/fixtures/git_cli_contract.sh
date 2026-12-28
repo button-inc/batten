@@ -72,6 +72,20 @@ op commit -q --allow-empty -m empty
 op ask ls-files
 op ask log --format=%s
 op ask status --porcelain
+op write h seven
+op add h
+op commit -q -m seven
+op revert --no-edit HEAD
+op ask ls-files
+op ask log --format=%s
+op ask status --porcelain
+op checkout -q --orphan alone
+op ask symbolic-ref HEAD
+op ask ls-files
+op commit -q -m alone
+op ask log --format=%s
+op ask merge-base --is-ancestor side alone
+op checkout -q side
 op write e five
 op add -N e
 op ask ls-files

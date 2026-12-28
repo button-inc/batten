@@ -122,7 +122,7 @@ regex = '^[0-9]+$'
 
 [[pattern]]
 id = "vendored-links-crate"
-regex = '^(tree-sitter|tree-sitter-language)$'
+regex = '^(tree-sitter|tree-sitter-language|ring)$'
 "#,
     );
     init_repo(&dir);

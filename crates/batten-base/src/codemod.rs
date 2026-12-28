@@ -3540,10 +3540,11 @@ pub fn rewrite_token_paths_within(
         let colon = |back: usize| {
             index
                 .checked_sub(back)
-                .is_some_and(|at| tokens[at].text() == ":")
+                .is_some_and(|at| tokens[at].kind() == ra_ap_syntax::SyntaxKind::COLON)
         };
-        let before_is_path =
-            index > 0 && (tokens[index - 1].text() == "::" || (colon(1) && colon(2)));
+        let before_is_path = index > 0
+            && (tokens[index - 1].kind() == ra_ap_syntax::SyntaxKind::COLON2
+                || (colon(1) && colon(2)));
         if before_is_path || !want.starts_with(tokens[index].text()) {
             index += 1;
             continue;
@@ -6246,6 +6247,19 @@ fn pipe_names(block: &ast::BlockExpr, child: &str) -> Option<Vec<String>> {
     (expressions == 1).then_some(names)
 }
 
+/// Whether `ty` is spelled `&str`: a shared borrow, no lifetime, of the one
+/// segment `str`.
+fn borrowed_str(ty: &ast::Type) -> bool {
+    let ast::Type::RefType(borrow) = ty else {
+        return false;
+    };
+    borrow.mut_token().is_none()
+        && borrow.lifetime().is_none()
+        && borrow
+            .ty()
+            .is_some_and(|inner| inner.syntax().to_string() == "str")
+}
+
 /// Whether `name` is a parameter the nearest function around `node` declares
 /// as `&str`, so a borrow of it would be one too many.
 fn borrowed_text_parameter(node: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
@@ -6257,9 +6271,7 @@ fn borrowed_text_parameter(node: &ra_ap_syntax::SyntaxNode, name: &str) -> bool 
                 param
                     .pat()
                     .is_some_and(|pat| pat.syntax().to_string() == name)
-                    && param
-                        .ty()
-                        .is_some_and(|ty| ty.syntax().to_string() == "&str")
+                    && param.ty().is_some_and(|ty| borrowed_str(&ty))
             })
         })
 }

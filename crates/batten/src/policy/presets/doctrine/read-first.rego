@@ -62,8 +62,16 @@ paths_match(paths, _) if count(paths) == 0
 
 paths_match(paths, entry) if {
 	some p in paths
-	glob.match(p, ["/"], entry.path)
+	regex.match(glob_pattern(p), entry.path)
 }
+
+# A path glob as an anchored regex: `*` stops at a `/`, `**` crosses it, and
+# `**/` also matches no directory at all.
+glob_pattern(p) := sprintf("^%s$", [concat("(.*/)?", [segment_pattern(part) |
+	some part in split(replace(p, ".", "\\."), "**/")
+])])
+
+segment_pattern(part) := concat(".*", [replace(run, "*", "[^/]*") | some run in split(part, "**")])
 
 read_whole(path) if {
 	account := input.facts["session-reads"][path]
@@ -133,6 +141,22 @@ test_a_document_governing_nothing_refuses_nothing if {
 	count(violation) == 0 with input as write_of("crates/a/src/x.rs", ["rust"], {"rules/sources.md": {}}, {})
 }
 
+test_a_glob_stops_at_a_slash_and_a_double_star_crosses_it if {
+	matched := {[p, path] |
+		some p in ["**/Cargo.toml", "crates/**/src/**", "deny*.toml", "tests/*.bats"]
+		some path in ["Cargo.toml", "crates/a/Cargo.toml", "crates/a/src/b/c.rs", "deny-x.toml", "tests/a.bats", "tests/a/b.bats", "denyXtoml"]
+		regex.match(glob_pattern(p), path)
+	}
+	matched == {
+		["**/Cargo.toml", "Cargo.toml"],
+		["**/Cargo.toml", "crates/a/Cargo.toml"],
+		["crates/**/src/**", "crates/a/src/b/c.rs"],
+		["deny*.toml", "deny-x.toml"],
+		["tests/*.bats", "tests/a.bats"],
+	}
+	regex.match(glob_pattern("**"), "any/path.rs")
+}
+
 test_a_document_with_no_block_refuses_nothing if {
 	count(violation) == 0 with input as write_of("crates/a/src/x.rs", ["rust"], {"rules/rust.md": null}, {})
 }
@@ -143,4 +167,4 @@ test_null_facts_refuse_nothing if {
 
 #MUTANT read-whole-ignores-change|s@^\taccount.changed == false$@\ttrue@|test_a_document_changed_since_it_was_read_is_owed_again
 #MUTANT outside-root-governed|s@^\tnot startswith(entry.path, "/")$@\ttrue@|test_a_write_outside_the_root_is_governed_by_nothing
-#MUTANT paths-ignored|s@^\tglob.match(p, \["/"\], entry.path)$@\ttrue@|test_types_and_paths_must_both_match
+#MUTANT paths-ignored|s@^\tregex.match(glob_pattern(p), entry.path)$@\ttrue@|test_types_and_paths_must_both_match

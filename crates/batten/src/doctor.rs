@@ -5508,7 +5508,7 @@ mod probe_tests {
     fn the_toolchain_manifest_is_read_through_the_runs_filesystem() {
         use crate::fsio::files::Files as _;
         let files = crate::fsio::memory::Memory::new();
-        let manifest = Path::new("/repo/mise.toml");
+        let manifest = Path::new("/repo/tools.toml");
         assert_eq!(
             diagnose_toolchain(&files, manifest, ""),
             Toolchain::Unreadable

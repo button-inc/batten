@@ -7910,7 +7910,7 @@ fn stage_line(step: &str, how: &str, millis: Option<u64>) -> String {
 ///
 /// As [`tree_inputs_digest`].
 pub fn tree_inputs_digest_in(cache: &crate::run_cache::ParseCache, dir: &Path) -> Result<String> {
-    tree_inputs_digest(cache, &batten_core::roots::anchor_at(dir))
+    tree_inputs_digest(cache, &batten_core::roots::anchor_at(cache.files(), dir))
 }
 
 /// The digest `run_inputs_digest` prints.

@@ -153,32 +153,28 @@ fn clippy_toml_bans_both_spellings_of_a_delay() {
 
 #[test]
 fn the_async_row_is_live_exactly_while_the_time_feature_is_on() {
-    // THE ASYMMETRY WITH THE TOKIO ROWS ABOVE IT, and it runs the other way.
-    //
-    // `tokio::signal::*` and `new_multi_thread` carry `allow-invalid = true`
-    // because the features that would compile them are OFF, so reaching for
-    // either is a compile error — strictly stronger than a lint, and the flag
-    // records that rather than waiving anything. `tokio::time::sleep` has no such
-    // bound: the workspace `tokio` entry ENABLES `time`, so the path resolves and
-    // the lint is the whole of the refusal. Carrying `allow-invalid` there would
-    // record a guarantee this row does not have.
-    //
-    // So the two halves are asserted together, and dropping `time` from the
-    // feature list turns this red pointing at the row that must then gain the
-    // flag — otherwise clippy rejects an unresolvable path and the config fails
-    // to load at all, which is a red gate saying nothing about the ban.
+    // `allow-invalid = true` records that a path cannot resolve, so reaching
+    // for it is a compile error: stronger than the lint. It belongs on this row
+    // exactly while no workspace entry enables tokio's `time`; a row carrying it
+    // over a path that DOES resolve records a guarantee it does not have, and a
+    // row lacking it over one that does not is refused by clippy, the whole
+    // config with it.
     let manifest = manifest();
-    let features = manifest.at("workspace.dependencies.tokio.features");
-    let Look::Is(Node::List(features)) = features else {
-        panic!("[workspace.dependencies] must declare tokio with an explicit feature list")
+    assert!(
+        matches!(manifest.at("workspace.dependencies"), Look::Is(_)),
+        "the manifest's dependency table must be readable, or an absent entry says nothing"
+    );
+    let enabled: Vec<&str> = match manifest.at("workspace.dependencies.tokio.features") {
+        Look::Is(Node::List(features)) => features
+            .iter()
+            .filter_map(|node| match node {
+                Node::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect(),
+        // No tokio entry, or one with no list: `time` is off.
+        _ => Vec::new(),
     };
-    let enabled: Vec<&str> = features
-        .iter()
-        .filter_map(|node| match node {
-            Node::Text(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
     let row = row_for(&clippy_toml(), ASYNC_SLEEP);
     if enabled.contains(&TIME) {
         assert!(

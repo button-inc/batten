@@ -2437,12 +2437,13 @@ fn macos_link_reading(
         family,
         required_input(inputs, family, "vendored")?,
     )?;
-    let graph = graph_for(cache, root, input, inputs, family, document)?;
+    let graph = graph_for(cache, root, input, inputs, family, document)?.shipped();
 
     // THE WALK STARTS AT THE WORKSPACE MEMBERS, because the question is
-    // about everything this tree builds — unlike `evaluator-closure`,
-    // whose question is about one package's sub-closure. That is the
-    // only difference between the two callers of this graph. LINKED, not merely
+    // about every package this tree releases — unlike `evaluator-closure`,
+    // whose question is about one package's sub-closure. SHIPPED: the artifact
+    // is what is linked without an SDK, and test binaries never are, so a
+    // member's dev-dependencies are not followed. LINKED, not merely
     // reachable: a proc-macro or build-only subgraph runs on the host and links
     // nothing into the macOS artifact.
     let built = graph.linked(graph.member_roots());

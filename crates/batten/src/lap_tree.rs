@@ -867,17 +867,15 @@ mod tests {
             crate::git::canonical(&lap).as_path(),
             "a lap's stage resolves its tools in the lap's tree, not the owner's mise.toml"
         );
-        let cache = cache_root(&batten_ambient::host::HostEnv::default(), &lap);
-        assert!(
-            !cache.starts_with(&top) && !cache.starts_with(crate::git::canonical(&top)),
-            "a lap builds in its own cache, never the owner's target/: {}",
-            cache.display()
-        );
-        assert_eq!(
-            cache_root(&batten_ambient::host::HostEnv::default(), &top),
-            top.join("target"),
-            "the owner keeps its own"
-        );
+        // ONE CACHE PER WORKSPACE ([`lap_target`]): cargo keeps each unit under
+        // its own `build/<package>/<hash>/`, so the two builds share nothing else.
+        for tree in [&lap, &top] {
+            assert_eq!(
+                crate::git::canonical(&cache_root(&batten_ambient::host::HostEnv::default(), tree)),
+                crate::git::canonical(&top).join("target"),
+                "a lap and its owner build in the owner's target/"
+            );
+        }
         assert_eq!(
             crate::git::StateRoot::at(&lap)
                 .unwrap_or_else(|err| panic!("{err}"))

@@ -2111,13 +2111,17 @@ fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gi
     // user scope, whose `commit.gpgsign` it never set.
     let global = env.answer("GIT_CONFIG_GLOBAL");
     let no_system = env.answer("GIT_CONFIG_NOSYSTEM");
+    let carried = env.answer("GIT_CONFIG_COUNT");
     let home = match env.answer("HOME") {
         Some(home) => home,
-        None if global.is_some() || no_system.is_some() => env.var("HOME"),
+        None if global.is_some() || no_system.is_some() || carried.is_some() => env.var("HOME"),
         None => return counted(gix::open(isolated.git_dir())).map_err(|_| refused()),
     };
     let mut permissions = gix::open::Permissions::default();
     permissions.config.user = false;
+    // `GIT_CONFIG_COUNT` AND ITS PAIRS TOO: gix takes them off the process, and
+    // the run's own are appended below.
+    permissions.config.env = false;
     if no_system
         .flatten()
         .is_some_and(|value| !value.is_empty() && value != "0" && value != "false")
@@ -2142,8 +2146,29 @@ fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gi
             .map_err(|_| refused())?;
         snapshot.append(file).map_err(|_| refused())?;
     }
+    // LAST, SO THEY OUTRANK EVERY FILE, as git reads them.
+    snapshot
+        .append_config(carried_config(env), gix::config::Source::EnvOverride)
+        .map_err(|_| refused())?;
     snapshot.commit().map_err(|_| refused())?;
     Ok(repo)
+}
+
+/// The `key=value` pairs `env` carries as `GIT_CONFIG_COUNT`,
+/// `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. A pair missing either half
+/// is dropped, and a count that is no number carries none.
+fn carried_config(env: &batten_ambient::host::HostEnv) -> Vec<String> {
+    let count = env
+        .var("GIT_CONFIG_COUNT")
+        .and_then(|count| count.trim().parse::<usize>().ok())
+        .unwrap_or_default();
+    (0..count)
+        .filter_map(|at| {
+            let key = env.var(&format!("GIT_CONFIG_KEY_{at}"))?;
+            let value = env.var(&format!("GIT_CONFIG_VALUE_{at}"))?;
+            Some(format!("{key}={value}"))
+        })
+        .collect()
 }
 
 /// Read a tracked file's contents at a git ref, without touching the working

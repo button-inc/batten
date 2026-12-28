@@ -15,10 +15,6 @@
 
 // A measurement program: a failed read is the run's answer, printed and fatal.
 #![allow(clippy::expect_used)]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a release-built benchmark: the host's monotonic clock is its subject"
-)]
 
 use std::io::{BufReader, Read, Write};
 
@@ -144,11 +140,11 @@ fn main() {
         // GitHub's prebuilt encoder: the same two numbers as `o200k-load`, plus
         // whether its count agrees with tiktoken-rs on the same text.
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let tokenizer = bpe_openai::o200k_base();
         let first = tokenizer.count(&text);
         let loaded = started.elapsed().as_secs_f64() * 1000.0;
-        let counted_at = std::time::Instant::now();
+        let counted_at = batten_ambient::clock::Clock::host().mark();
         let tokens = tokenizer.count(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
         _ = writeln!(
@@ -166,11 +162,11 @@ fn main() {
             r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?",
             r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
         );
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let regex = fancy_regex::Regex::new(PATTERN).expect("pattern");
         let compiled = started.elapsed().as_secs_f64() * 1000.0;
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let split_at = std::time::Instant::now();
+        let split_at = batten_ambient::clock::Clock::host().mark();
         let pieces = regex.find_iter(&text).count();
         let split = split_at.elapsed().as_secs_f64() * 1000.0;
         _ = writeln!(
@@ -184,10 +180,10 @@ fn main() {
         // The compile-time table (CLOUD-2224): nothing to build, so the first
         // call is the regex compile plus the count itself.
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let first = batten::o200k::tokens(&text);
         let loaded = started.elapsed().as_secs_f64() * 1000.0;
-        let counted_at = std::time::Instant::now();
+        let counted_at = batten_ambient::clock::Clock::host().mark();
         let tokens = batten::o200k::tokens(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
         _ = writeln!(
@@ -200,11 +196,11 @@ fn main() {
     if mode == "o200k-load" {
         // The one-off cost a hook process pays to load the table, and then to
         // count one ordinary 4 KiB result, which is what a lazy load buys back.
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let bpe = tiktoken_rs::o200k_base().expect("table");
         let loaded = started.elapsed().as_secs_f64() * 1000.0;
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let counted_at = std::time::Instant::now();
+        let counted_at = batten_ambient::clock::Clock::host().mark();
         let tokens = bpe.encode_ordinary(&text).len();
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
         _ = writeln!(
@@ -215,7 +211,7 @@ fn main() {
         return;
     }
     let path = args.get(2).expect("payload path");
-    let started = std::time::Instant::now();
+    let started = batten_ambient::clock::Clock::host().mark();
     let (len, digest) = match mode {
         "current" => current(path),
         "reader" => reader(path),

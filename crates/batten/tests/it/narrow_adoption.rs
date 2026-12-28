@@ -24,13 +24,10 @@
 //! * *`tree_files` is byte-identical across runs* —
 //!   `crates/batten/tests/it/walker.rs`.
 //!
-//! What was left with no sensor is the drain clause, and this file is that
-//! sensor. It is a **text** assertion over `exec.rs`, which is the weakest of
-//! the three instrument classes `rules/scanning.md` ranks — chosen
-//! anyway, and the reason is worth writing down: the event it exists to catch is
-//! somebody rewriting two OS threads as tasks, and that rewrite necessarily
-//! introduces the tokens below. It cannot catch a subtler change, and no §7
-//! claim here says otherwise.
+//! What is left is where the runtime and the network are reached from. These are
+//! **text** assertions, the weakest of the three instrument classes
+//! `rules/scanning.md` ranks: they see a token arriving, never a subtler change.
+//! Threads have two owners, held by clippy (`rules/rust/concurrency.md`).
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -39,27 +36,10 @@ use crate::common;
 
 use common::at_root;
 
-/// The module the drain clause is about.
+/// The module that owns a child's process group.
 fn exec_source() -> String {
     batten::fsio::stream::source_text(at_root("crates/batten/src/exec.rs"))
         .expect("exec.rs is committed")
-}
-
-#[test]
-fn the_pipe_drains_are_still_os_threads_rather_than_tasks() {
-    // The clause: `exec.rs` still spawns its two drain threads. CLOUD-427's
-    // process-group protocol interoperates with mise's supervisor, so rewriting
-    // these as tasks changes a negotiated protocol rather than a call site —
-    // which is why the row put it out of scope instead of merely not doing it.
-    let source = exec_source();
-    assert!(
-        source.contains("std::thread::spawn"),
-        "exec.rs must still spawn OS threads for its pipe drains"
-    );
-    assert!(
-        source.contains("std::thread::scope"),
-        "the `--jobs` wave is a scoped-thread wave, per rules/rust.md's table"
-    );
 }
 
 #[test]

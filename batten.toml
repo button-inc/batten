@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e1b1f571e6d5a2e05c2b34e237b4a6eb91df34c55b26300cd0e792943fdeba5d" }
+engine = { source = "293839b32db4523369e280e6b3534a749e568ce5a1293eb4996506f64fb92370" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -1934,7 +1934,9 @@ regex = '^(security-framework|security-framework-sys|core-foundation|core-founda
 # it.
 [[pattern]]
 id = "vendored-links-crate"
-regex = '^(tree-sitter|tree-sitter-language)$'
+# `ring` compiles its own C and assembly (`links = "ring_core_…"`) and names no
+# Apple framework; zig cross-links it.
+regex = '^(tree-sitter|tree-sitter-language|ring)$'
 
 [[pattern]]
 id = "md-fenced-block"
@@ -24241,3 +24243,11 @@ file = "crates/batten-codemods/recipes/a-live-child-is-the-built-binary.toml"
 [[codemod]]
 name = "stdin-through-output"
 file = "crates/batten-codemods/recipes/stdin-through-output.toml"
+
+[[codemod]]
+name = "the-authority-is-found-through-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/the-authority-is-found-through-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "hook-read-bench-reads-the-hosts-clock-through-its-owner"
+file = "crates/batten-codemods/recipes/hook-read-bench-reads-the-hosts-clock-through-its-owner.toml"

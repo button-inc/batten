@@ -1267,7 +1267,7 @@ fn mutants_provision() -> &'static str {
         // the version alone (`provision::binary_path`).
         let entry: batten::config_model::Provision = toml::from_str(&format!(
             "name = \"cargo-mutants\"\nversion = \"27.1.0\"\nunpack = \"tar_gz\"\n\
-             binary = \"cargo-mutants\"\nurl = \"{MUTANTS_RELEASE}\"\nsha256 = \"{}\"\n",
+             binary = \"cargo-mutants\"\nurl = '{MUTANTS_RELEASE}'\nsha256 = \"{}\"\n",
             "0".repeat(64)
         ))
         .expect("the row's identity");
@@ -1275,8 +1275,11 @@ fn mutants_provision() -> &'static str {
         // `binary_path` follows the state root in force, which a case points at
         // a scratch directory holding nothing.
         let data = crate::common::developer_data_home().expect("a home");
-        let store = batten::state::repo_state_dir_under(&data, &batten::git::state_checkout(&batten_ambient::host::HostEnv::default(), &root))
-            .expect("this repository's state directory");
+        let store = batten::state::repo_state_dir_under(
+            &data,
+            &batten::git::state_checkout(&batten_ambient::host::HostEnv::default(), &root),
+        )
+        .expect("this repository's state directory");
         let binary = batten::provision::entry_dir(&store, &entry)
             .join("bin")
             .join("cargo-mutants");
@@ -1297,7 +1300,9 @@ fn mutants_provision() -> &'static str {
         };
         let _ = SERVED.set(std::sync::Arc::new(archive));
         let platform = |name: &str| {
-            format!("[provision.platforms.{name}]\nurl = \"{MUTANTS_RELEASE}\"\nsha256 = \"{sha256}\"\n\n")
+            format!(
+                "[provision.platforms.{name}]\nurl = '{MUTANTS_RELEASE}'\nsha256 = \"{sha256}\"\n\n"
+            )
         };
         format!(
             "\n[[provision]]\nname = \"cargo-mutants\"\nversion = \"27.1.0\"\n\

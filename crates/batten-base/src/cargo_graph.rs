@@ -51,6 +51,17 @@ pub struct Graph {
     packages: BTreeMap<String, Value>,
     nodes: BTreeMap<String, Value>,
     members: BTreeSet<String>,
+    built: Built,
+}
+
+/// Which of a workspace member's targets a walk asks about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Built {
+    /// Every target, the test binaries with their dev-dependencies included.
+    #[default]
+    Everything,
+    /// What a release links: no dev-dependency at all.
+    Shipped,
 }
 
 /// The dependency names this package's enabled features actually turn on.
@@ -135,6 +146,17 @@ impl Graph {
             packages,
             nodes,
             members,
+            built: Built::Everything,
+        }
+    }
+
+    /// This graph as a release links it: a member's dev-dependencies are not
+    /// followed, because its test binaries never ship.
+    #[must_use]
+    pub fn shipped(self) -> Graph {
+        Graph {
+            built: Built::Shipped,
+            ..self
         }
     }
 
@@ -185,7 +207,11 @@ impl Graph {
                     .collect()
             });
         let enabled = activated_keys(package, &features);
-        let is_member = self.members.contains(node_id);
+        // Whether this package's dev-dependencies are part of what is built.
+        let tests_built = match self.built {
+            Built::Everything => self.members.contains(node_id),
+            Built::Shipped => false,
+        };
 
         let mut reached = Vec::new();
         let Some(deps) = node.get("deps").and_then(Value::as_array) else {
@@ -200,7 +226,7 @@ impl Graph {
             };
             // A DEV-DEPENDENCY OF A *DEPENDENCY* IS NEVER BUILT. One of a
             // workspace member is: the test binaries link too.
-            if dev_only(dep) && !is_member {
+            if dev_only(dep) && !tests_built {
                 continue;
             }
             let matching: Vec<&Value> = package
@@ -218,7 +244,7 @@ impl Graph {
                         // measured, `faster-hex` 2 declares `defmt` both ways
                         // and read as linking it (CLOUD-2980).
                         .filter(|entry| {
-                            is_member || entry.get("kind").and_then(Value::as_str) != Some("dev")
+                            tests_built || entry.get("kind").and_then(Value::as_str) != Some("dev")
                         })
                         .collect()
                 });
@@ -635,6 +661,18 @@ mod tests {
             reaches_leaf(&chain(Some("dev"), false, &[])),
             "the member's test binaries link it"
         );
+    }
+
+    #[test]
+    fn a_member_ships_its_dependencies_and_never_its_dev_dependencies() {
+        let reached = |meta: &Value| {
+            Graph::from_metadata(meta)
+                .shipped()
+                .reachable(["root 1.0.0".to_owned()])
+                .contains("leaf 1.0.0")
+        };
+        assert!(!reached(&chain(Some("dev"), false, &[])));
+        assert!(reached(&chain(None, false, &[])), "a normal edge ships");
     }
 
     /// AN EDGE THE MANIFEST DOES NOT EXPLAIN IS KEPT. Unexplained means

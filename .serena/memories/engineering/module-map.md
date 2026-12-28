@@ -242,3 +242,20 @@ row here, so a new module lands with its line.
 - `tracker_reading.rs` — the readings the `tracker-hygiene` preset decides over, one family per board question.
 - `turn.rs` (crate `batten-base`) — the judged turn of a session, reduced to what a module decides over (CLOUD-843).
 - `unsubscribe.rs` — a session's webhook subscription to a pull request: dropped, attested and recorded.
+- `host.rs` (crate `batten-ambient`) — the host environment as a value (`HostEnv`): every variable is read through it, a run's stated answers first.
+- `lock.rs` (crate `batten-ambient`) — the one blocking file lock, only ever raced against a stop.
+- `process.rs` (crate `batten-ambient`) — the one door to a child process, built under a stated environment.
+- `reactor.rs` (crate `batten-ambient`) — the one background thread and its compio runtime, where process-lifetime waits run as tasks.
+- `runtime.rs` (crate `batten-ambient`) — where every compio runtime is built, on one shared blocking pool.
+- `stdio.rs` (crate `batten-ambient`) — the process's three streams, one owner.
+- `stops.rs` (crate `batten-ambient`) — where one run stops: the value a conformance case arms and hands its run.
+- `thread.rs` (crate `batten-ambient`) — the one owner of OS threads, a scoped CPU fan-out.
+- `json.rs` (crate `batten-facts`) — JSON values, parsing and rendering, owned here alone.
+- `build_lease.rs` — the shared target's build lease: a lap worktree and its owner build into one `target/`, one at a time.
+- `codemod_recipe.rs` — a codemod recipe read from its file and applied, step by step.
+- `directive_journal.rs` — the operator's directives journal and what a compacted session still owes a read of.
+- `file_types.rs` — the file types a path is, by ripgrep's own type table.
+- `forge_catalog.rs` — the forge's webhook catalog and the token projection an event carries, as data.
+- `own_image.rs` — the binary this engine runs as, which a declared `batten` row and a sweep's wrapper spawn.
+- `rule_loaders.rs` — each host's native rule loader, rendered from batten's own frontmatter.
+- `session_reads.rs` — what this session has read, file by file.

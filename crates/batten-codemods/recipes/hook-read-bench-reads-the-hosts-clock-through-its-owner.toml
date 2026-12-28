@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "The hook-read benchmark times itself on the host clock through its one owner, with no lint waiver (AU30)"
+edition = "2024"
+roots = ["crates/batten/examples/hook-read-bench.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::time::Instant::now",
+  ], to = "batten_ambient::clock::Clock::host().mark" },
+]

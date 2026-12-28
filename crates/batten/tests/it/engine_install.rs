@@ -1367,7 +1367,8 @@ fn a_stale_engine_fresh_record_fails_check() {
     }
     let home = common::scratch("engine-fresh-consumer");
     common::init_repo(&home);
-    let running = format!("v{}", env!("CARGO_PKG_VERSION"));
+    // The version this build IS, a dev prerelease off a release commit.
+    let running = format!("v{}", batten::ENGINE_VERSION);
     common::write(
         &home,
         "batten.toml",

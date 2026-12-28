@@ -150,8 +150,6 @@ fn a_stop_mid_wait_ends_the_helper_and_returns_stopped() {
 /// parked. The holder is another process, killed on the helper's park event.
 #[test]
 fn a_holder_that_dies_hands_the_lock_over() {
-    use std::io::BufRead as _;
-
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -163,11 +161,7 @@ fn a_holder_that_dies_hands_the_lock_over() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("spawn a holder");
-    let mut line = String::new();
-    std::io::BufReader::new(holder.stdout.take().expect("piped"))
-        .read_line(&mut line)
-        .expect("the holder says it holds");
-    assert_eq!(line.trim(), "held");
+    let _said = crate::common::until_held(&mut holder);
     let taken = wait_with_helper(&file, &path, Mode::Exclusive, None, &helper, &mut |_| {
         holder.kill().expect("kill the holder");
         holder.wait().expect("reap the holder");
@@ -185,7 +179,7 @@ fn a_holder_that_dies_hands_the_lock_over() {
 /// sees every release, rather than on close events.
 #[test]
 fn a_foreign_holder_released_with_no_close_event_hands_the_lock_over() {
-    use std::io::{BufRead as _, Write as _};
+    use std::io::Write as _;
 
     if !cfg!(target_os = "linux") {
         return;
@@ -200,11 +194,7 @@ fn a_foreign_holder_released_with_no_close_event_hands_the_lock_over() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("spawn a holder");
-    let mut line = String::new();
-    std::io::BufReader::new(holder.stdout.take().expect("piped"))
-        .read_line(&mut line)
-        .expect("the holder says it holds");
-    assert_eq!(line.trim(), "held");
+    let _said = crate::common::until_held(&mut holder);
     let mut stdin = holder.stdin.take().expect("piped");
     let taken = batten_ambient::lock_wait::acquire_announced(
         file,

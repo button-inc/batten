@@ -7805,6 +7805,24 @@ pub(crate) fn lock_child(lock: &Path, mode: &str) -> std::process::Command {
     child
 }
 
+/// A spawned [`lock_child`]'s stdout, read up to its `held` line and handed
+/// back open: libtest writes lines of its own before it, and a reader dropped
+/// early would close the pipe on the ones after.
+pub(crate) fn until_held(
+    child: &mut std::process::Child,
+) -> std::io::BufReader<std::process::ChildStdout> {
+    use std::io::BufRead as _;
+    let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    let mut line = String::new();
+    // libtest prints `test <name> ... ` with no newline, so `held` ends a line.
+    while !line.trim_end().ends_with("held") {
+        line.clear();
+        let read = out.read_line(&mut line).expect("the holder's stdout reads");
+        assert_ne!(read, 0, "the holder ended before it held the lock");
+    }
+    out
+}
+
 /// [`lock_child`] that, once it holds, writes `data`'s bytes from `from` up to
 /// the offset `watermark` names into `out`, and exits: a reader of a live
 /// spool.

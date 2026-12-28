@@ -2073,7 +2073,9 @@ fn a_wrapped_compile_collects_under_pressure() {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // Made before the compiler runs, as cargo makes it.
         let out_dir = dir.join("target/debug/deps");
+        std::fs::create_dir_all(&out_dir).unwrap();
         let ran = common::batten()
             .current_dir(&dir)
             .arg(&rustc)

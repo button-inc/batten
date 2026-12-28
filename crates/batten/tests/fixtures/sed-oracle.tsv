@@ -163,7 +163,7 @@ crates/batten/src/policy/presets/doctrine/documents-stand-whole.rego	spill-ignor
 crates/batten/src/policy/presets/doctrine/documents-stand-whole.rego	any-path	ed99f3137499797d3c60d8b9d205ab7145056dacfe16b9fef93f6051d4757625
 crates/batten/src/policy/presets/doctrine/read-first.rego	read-whole-ignores-change	4817d9ab26a7f84ffbf091bfd4de85095d9e00b2b7aee296489c75818f4b5b05
 crates/batten/src/policy/presets/doctrine/read-first.rego	outside-root-governed	b71a7f08843296ef0b0eaf65ea125ac6f6b9856100d9bca937054e1407fe3dac
-crates/batten/src/policy/presets/doctrine/read-first.rego	paths-ignored	ca08b3e736960672967e41b86f2045e8b8e2d631142e7ec2c87ff65b7233718c
+crates/batten/src/policy/presets/doctrine/read-first.rego	paths-ignored	332490e8ce604f69540110c368d7fb2002e13a71820dfa030f6a5ad441137220
 crates/batten/src/policy/presets/engine-hygiene/engine-pin-fresh.rego	fresh-ignores-stale-record	b723f1978faff29322db27ab16b58ff7d955edb018a4e29566119faf5638e5dd
 crates/batten/src/policy/presets/git/git-call-is-preapproved.rego	git-ungranted	1fa394d74f5acb78b085a376e26a7f4564885a03078dbbea45b4d61c9a2fc5e1
 crates/batten/src/policy/presets/git/git-call-is-preapproved.rego	destructive-granted	ddbc5e82a507fde2dc86ad79989e1aee81a3913c58c2f666ed3c125ea4e51241

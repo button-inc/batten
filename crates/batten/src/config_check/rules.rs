@@ -1489,26 +1489,25 @@ impl RuleExt for Rule {
     }
 
     fn validate_delta_base(&self) -> anyhow::Result<()> {
-        match (self.receipt_key(), self.key_base.as_deref()) {
-            (ReceiptKey::Delta, None) => Err(UsageError::raise(format!(
-                "rule {}: `key = \"delta\"` requires `key_base` — the ref the identity is taken \
-                 against. Without one the change has no second side to diff, so the receipt \
-                 would be keyed on nothing and no call could ever satisfy it",
-                self.id
-            ))),
-            (key, Some(_)) if key != ReceiptKey::Delta => Err(UsageError::raise(format!(
-                "rule {}: `key_base` belongs to `key = \"delta\"`; a {} receipt is keyed on a ref \
-                 or a value rather than on a diff, so there is nothing to take a base against",
-                self.id,
-                match key {
-                    ReceiptKey::Head => "head-keyed",
-                    ReceiptKey::Branch => "branch-keyed",
-                    ReceiptKey::Named => "named-keyed",
-                    ReceiptKey::Delta => unreachable!("guarded by the arm above"),
-                }
-            ))),
-            _ => Ok(()),
-        }
+        let keyed = match (self.receipt_key(), self.key_base.as_deref()) {
+            (ReceiptKey::Delta, None) => {
+                return Err(UsageError::raise(format!(
+                    "rule {}: `key = \"delta\"` requires `key_base` — the ref the identity is \
+                     taken against. Without one the change has no second side to diff, so the \
+                     receipt would be keyed on nothing and no call could ever satisfy it",
+                    self.id
+                )));
+            }
+            (ReceiptKey::Delta, Some(_)) | (_, None) => return Ok(()),
+            (ReceiptKey::Head, Some(_)) => "head-keyed",
+            (ReceiptKey::Branch, Some(_)) => "branch-keyed",
+            (ReceiptKey::Named, Some(_)) => "named-keyed",
+        };
+        Err(UsageError::raise(format!(
+            "rule {}: `key_base` belongs to `key = \"delta\"`; a {keyed} receipt is keyed on a \
+             ref or a value rather than on a diff, so there is nothing to take a base against",
+            self.id
+        )))
     }
 
     fn validate_receipt_selectors(&self) -> anyhow::Result<()> {
@@ -1587,7 +1586,7 @@ impl RuleExt for Rule {
         // file for every call — `ReceiptKey::Branch` under another name, and the
         // collapse that variant's doc refuses. A projection with some other key
         // is a column that reads as configured and is never consulted.
-        match (self.receipt_key(), self.key_from) {
+        let keyed = match (self.receipt_key(), self.key_from) {
             (ReceiptKey::Named, None) => {
                 return Err(UsageError::raise(format!(
                     "rule {}: `key = \"named\"` requires `key_from` — the projection that supplies \
@@ -1596,20 +1595,17 @@ impl RuleExt for Rule {
                     self.id
                 )));
             }
-            (key, Some(_)) if key != ReceiptKey::Named => {
-                return Err(UsageError::raise(format!(
-                    "rule {}: `key_from` belongs to `key = \"named\"`; a {} receipt takes its \
-                     subject from the checkout, not from the call",
-                    self.id,
-                    match key {
-                        ReceiptKey::Head => "head-keyed",
-                        ReceiptKey::Branch => "branch-keyed",
-                        ReceiptKey::Named => unreachable!("guarded by the arm above"),
-                        ReceiptKey::Delta => "delta-keyed",
-                    }
-                )));
-            }
-            _ => {}
+            (ReceiptKey::Named, Some(_)) | (_, None) => None,
+            (ReceiptKey::Head, Some(_)) => Some("head-keyed"),
+            (ReceiptKey::Branch, Some(_)) => Some("branch-keyed"),
+            (ReceiptKey::Delta, Some(_)) => Some("delta-keyed"),
+        };
+        if let Some(keyed) = keyed {
+            return Err(UsageError::raise(format!(
+                "rule {}: `key_from` belongs to `key = \"named\"`; a {keyed} receipt takes its \
+                 subject from the checkout, not from the call",
+                self.id
+            )));
         }
         self.validate_delta_base()?;
         // COMPILED AT LOAD, for the reason `resolves.reference` is and with the

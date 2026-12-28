@@ -20,6 +20,8 @@
 use std::path::Path;
 
 use batten_ambient::host::HostEnv;
+use batten_fsio::disk::Disk;
+use batten_fsio::files::Files as _;
 
 use redb::{
     Builder, ConcurrencyMode, Database, DatabaseError, Durability, ReadableDatabase, ReadableTable,
@@ -473,12 +475,12 @@ impl Stores for OnDisk {
 
     fn remove(&self, path: &Path) {
         forget_shared(path);
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(length_sidecar(path));
+        let _ = Disk.remove_file(path);
+        let _ = Disk.remove_file(&length_sidecar(path));
     }
 
     fn is_file(&self, path: &Path) -> bool {
-        path.is_file()
+        Disk.is_file(path)
     }
 }
 
