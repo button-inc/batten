@@ -3962,13 +3962,13 @@ fn unchanged_since(held: &str, at: std::time::Duration, now: &crate::cache::Stam
 /// `realpath` walk. Only the spelling is remembered, never a file's contents,
 /// so a symlink retargeted mid-process is the one thing it can miss.
 fn canonical_source(cache: &ParseCache, source: &str) -> String {
-    // A relative spelling is a function of the working directory too, so the
-    // directory is part of what was asked.
+    // A relative spelling is a function of the directory the run stands in too,
+    // so the directory is part of what was asked.
     let asked: Asked = (
         source.to_owned(),
         Path::new(source)
             .is_relative()
-            .then(|| std::env::current_dir().ok())
+            .then(|| cache.standing().ok())
             .flatten(),
     );
     if let Ok(last) = cache.memo::<Loaded>().canonical.lock()
@@ -3977,10 +3977,13 @@ fn canonical_source(cache: &ParseCache, source: &str) -> String {
     {
         return answered.clone();
     }
-    let answered = cache.files().canonicalize(Path::new(source)).map_or_else(
-        |_| source.to_owned(),
-        |path| path.to_string_lossy().into_owned(),
-    );
+    let answered = cache
+        .files()
+        .canonicalize(&cache.cwd().join(source))
+        .map_or_else(
+            |_| source.to_owned(),
+            |path| path.to_string_lossy().into_owned(),
+        );
     if let Ok(mut last) = cache.memo::<Loaded>().canonical.lock() {
         *last = Some((asked, answered.clone()));
     }
@@ -5436,11 +5439,8 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
         let cache = ParseCache::off().with_host_env(run);
-        let entry = batten_ambient::host::with_env(process, || entry_for(&cache, "named", "cfg"))
-            .expect("an entry path");
+        let entry = entry_for(&cache, "named", "cfg").expect("an entry path");
         assert!(
             entry.starts_with("/run/data"),
             "the entry is under the run's state root: {}",
@@ -7173,24 +7173,20 @@ mod tests {
             .with_host_env(run_env.clone())
             .with_lap_env(lap("second"));
         let outside = ParseCache::off().with_host_env(run_env);
-        let process =
-            batten_ambient::host::HostEnv::default().set(crate::lap_env::VERIFY, "process");
-        batten_ambient::host::with_env(process, || {
-            let verify = |cache: &ParseCache| cache.lap_var(crate::lap_env::VERIFY);
-            assert_eq!(verify(&first).as_deref(), Some("first"));
-            assert_eq!(verify(&first.clone()).as_deref(), Some("first"));
-            assert_eq!(verify(&second).as_deref(), Some("second"));
-            assert_eq!(verify(&outside), None, "outside a lap, never the process");
-            assert_eq!(
-                first.lap_var(crate::lap_env::ENTRY_GATES),
-                None,
-                "a setting the lap leaves unset is unset"
-            );
-            assert_eq!(
-                outside.lap_var(crate::lap_env::ENTRY_GATES).as_deref(),
-                Some("run-gates")
-            );
-        });
+        let verify = |cache: &ParseCache| cache.lap_var(crate::lap_env::VERIFY);
+        assert_eq!(verify(&first).as_deref(), Some("first"));
+        assert_eq!(verify(&first.clone()).as_deref(), Some("first"));
+        assert_eq!(verify(&second).as_deref(), Some("second"));
+        assert_eq!(verify(&outside), None, "outside a lap, never the process");
+        assert_eq!(
+            first.lap_var(crate::lap_env::ENTRY_GATES),
+            None,
+            "a setting the lap leaves unset is unset"
+        );
+        assert_eq!(
+            outside.lap_var(crate::lap_env::ENTRY_GATES).as_deref(),
+            Some("run-gates")
+        );
     }
 
     /// CLOUD-2103: the same bytes from the same source are parsed once per

@@ -1,0 +1,37 @@
+requires = "^1.25"
+summary = "A case hands its environment to what it runs and installs no process-wide scope beside it (CLOUD-2904 AU30)"
+edition = "2024"
+steps = [
+  { primitive = "drop-scope-calls", from = [
+    "batten_ambient::host::with_env",
+    "crate::host::with_env",
+  ], bindings = [
+    "process",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn a_store_is_the_runs() {
+    let run = HostEnv::default().set("XDG_DATA_HOME", "/run/data");
+    let process =
+        HostEnv::default().set("XDG_DATA_HOME", "/process/data");
+    let store = batten_ambient::host::with_env(process, || store_under(&run)).unwrap();
+    assert!(store.starts_with("/run/data"));
+}
+fn kept(scope: HostEnv) {
+    let note = "batten_ambient::host::with_env(process, || 1)";
+    batten_ambient::host::with_env(scope, || read());
+}
+"""
+after = """
+fn a_store_is_the_runs() {
+    let run = HostEnv::default().set("XDG_DATA_HOME", "/run/data");
+    let store = store_under(&run).unwrap();
+    assert!(store.starts_with("/run/data"));
+}
+fn kept(scope: HostEnv) {
+    let note = "batten_ambient::host::with_env(process, || 1)";
+    batten_ambient::host::with_env(scope, || read());
+}
+"""

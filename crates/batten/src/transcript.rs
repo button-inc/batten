@@ -2600,10 +2600,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let partition = batten_ambient::host::with_env(process, || super::tally_partition(&run))
-            .expect("a partition");
+        let partition = super::tally_partition(&run).expect("a partition");
         assert!(
             partition.starts_with("/run/data"),
             "the partition is under the run's state root: {}",

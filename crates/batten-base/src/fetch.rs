@@ -723,11 +723,11 @@ impl Answering {
     }
 
     /// The environment this route's run states (CLOUD-2904 AU30), else the
-    /// process's until its slot is deleted — as the run's parse cache answers.
+    /// host's own — as the run's parse cache answers.
     #[must_use]
     pub fn env(&self) -> std::borrow::Cow<'_, batten_ambient::host::HostEnv> {
         self.env.as_ref().map_or_else(
-            || std::borrow::Cow::Owned(batten_ambient::host::current().unwrap_or_default()),
+            || std::borrow::Cow::Owned(batten_ambient::host::HostEnv::open()),
             std::borrow::Cow::Borrowed,
         )
     }
@@ -735,9 +735,7 @@ impl Answering {
     /// `$name` as this route's run states it.
     #[must_use]
     pub fn var(&self, name: &str) -> Option<String> {
-        self.env
-            .as_ref()
-            .map_or_else(|| batten_ambient::host::var(name), |env| env.var(name))
+        self.env().var(name)
     }
 
     /// A run answered by `remote` first; a call it declines ([`Declined`]) goes

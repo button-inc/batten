@@ -1309,7 +1309,7 @@ mod tests {
         std::fs::write(dir.join("a"), "b").unwrap();
         crate::gitwrite::commit_paths(&dir, &["a".to_owned()], "second\n").unwrap();
         let read = read_range(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "HEAD~1",
             "HEAD",
@@ -1328,14 +1328,14 @@ mod tests {
         let dir = crate::scratch::scratch("attribution-set-identity-half");
         crate::gitwrite::init_on_main(&dir).unwrap();
         git::set_config_local(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "user.name",
             "Somebody",
         )
         .unwrap();
         git::set_config_local(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "user.email",
             " ",

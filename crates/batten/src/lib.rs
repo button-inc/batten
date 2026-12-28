@@ -973,7 +973,8 @@ pub fn run(
     let forge = if forge.forge().is_some() {
         forge
     } else {
-        let declared = std::env::current_dir()
+        let declared = cache
+            .standing()
             .ok()
             .and_then(|here| config::declared_forge(cache, &here));
         forge.with_forge(declared)
@@ -1007,7 +1008,7 @@ pub fn run(
             RunRequest::spawning(flags.json, &flags.rule).split(flags.half, &flags.keyed_base),
         ),
         Some(Command::Config { command }) => run_config(
-            (cache, Path::new(".")),
+            (cache, cache.cwd()),
             &mut input,
             &command,
             &overrides,
@@ -1025,24 +1026,24 @@ pub fn run(
             unjudgeable,
         }) => Ok(exit::ExitCode::combine(findings, unjudgeable)),
         Some(Command::ShowAgent { json }) => {
-            run_show_agent(cache, Path::new("."), json, &overrides, out)
+            run_show_agent(cache, cache.cwd(), json, &overrides, out)
         }
         Some(Command::Doctor { command }) => run_doctor(
             (cache, fixture),
-            Path::new("."),
+            cache.cwd(),
             &mut input,
             &command,
             &overrides,
             out,
             err,
         ),
-        Some(Command::Codemod { command }) => run_codemod(cache, Path::new("."), &command, out),
+        Some(Command::Codemod { command }) => run_codemod(cache, cache.cwd(), &command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
         Some(Command::Init { dry_run }) => run_init(
             cache,
             fixture.answering(),
-            Path::new("."),
+            cache.cwd(),
             dry_run,
             mode,
             out,
@@ -1064,14 +1065,14 @@ pub fn run(
         // could read is a gate that silently did not run.
         Some(Command::Exec(request)) => run_exec(cache, &request, &overrides, err),
         Some(Command::Capture { command }) => {
-            run_capture(cache, Path::new("."), &command, mode, out, err)
+            run_capture(cache, cache.cwd(), &command, mode, out, err)
         }
         // The one verb whose reach leaves this machine (CLOUD-1260). Declared
         // unclassified in `SURFACE` for that reason, so it is excluded from §5's
         // derived read-only allowlist by construction rather than by good
         // behaviour.
         Some(Command::Mcp { command }) => run_mcp(
-            (cache, Path::new(".")),
+            (cache, cache.cwd()),
             fixture.answering(),
             &mut input,
             &command,
@@ -1079,15 +1080,9 @@ pub fn run(
             out,
             err,
         ),
-        Some(Command::Target { command }) => run_target(
-            cache,
-            Path::new("."),
-            &input,
-            &command,
-            &overrides,
-            mode,
-            err,
-        ),
+        Some(Command::Target { command }) => {
+            run_target(cache, cache.cwd(), &input, &command, &overrides, mode, err)
+        }
         Some(Command::Hook {
             harness,
             instant,
@@ -1113,7 +1108,7 @@ pub fn run(
         // not apply — a receipt records policy (as a digest), it never resolves it.
         Some(Command::Receipt { command }) => run_receipt(
             (cache, fixture),
-            Path::new("."),
+            cache.cwd(),
             command,
             &overrides,
             mode,
@@ -1133,9 +1128,7 @@ pub fn run(
         // Edits the COMMITTED authority, never a layered view of it: the rows
         // it changes have to exist in the file it writes (CLOUD-2290).
         Some(Command::Preset { command }) => match command {
-            PresetCommand::Eject { target } => {
-                run_preset_eject(cache, Path::new("."), &target, out)
-            }
+            PresetCommand::Eject { target } => run_preset_eject(cache, cache.cwd(), &target, out),
         },
         // Commit metadata is neither tree content nor a mediated call, so the §8
         // config chain supplies the patterns and git supplies the object. The
@@ -1153,7 +1146,7 @@ pub fn run(
                 range,
                 message,
             } => run_commit_check(
-                (cache, Path::new(".")),
+                (cache, cache.cwd()),
                 json,
                 range.as_deref(),
                 message.as_deref(),
@@ -1164,7 +1157,7 @@ pub fn run(
         },
         Some(Command::Worktree { command }) => match command {
             WorktreeCommand::Status { json } => {
-                run_worktree_status(cache, Path::new("."), json, &overrides, out)
+                run_worktree_status(cache, cache.cwd(), json, &overrides, out)
             }
         },
         Some(Command::Override { command }) => {
@@ -1181,15 +1174,9 @@ pub fn run(
         // is why nothing on the `check` or `hook` surface may reach this module —
         // `policy/module-layering.rego` forbids both edges over the resolved use
         // graph rather than by review.
-        Some(Command::Lease { command }) => run_lease(
-            cache,
-            fixture,
-            Path::new("."),
-            command,
-            &overrides,
-            out,
-            err,
-        ),
+        Some(Command::Lease { command }) => {
+            run_lease(cache, fixture, cache.cwd(), command, &overrides, out, err)
+        }
         // The landing lap (CLOUD-1335). It reaches the network through `lease`
         // and the worktree through `gitwrite`, so the same two edges are
         // forbidden — transitively, which the layering table states rather than
@@ -1197,21 +1184,13 @@ pub fn run(
         Some(Command::Land { command }) => {
             // A LAND THAT RETURNS ENDS ITS LAP CGROUP (9 Dec): a stop at the
             // disk floor returned with the step's own group leaders running.
-            let ended = run_land(
-                cache,
-                fixture,
-                run_suite,
-                Path::new("."),
-                &command,
-                out,
-                err,
-            );
+            let ended = run_land(cache, fixture, run_suite, cache.cwd(), &command, out, err);
             exec::end_own_lap_cgroup();
             ended
         }
         Some(Command::Wiring { command }) => run_wiring(
             cache,
-            Path::new("."),
+            cache.cwd(),
             files.as_deref().unwrap_or(&fsio::disk::Disk),
             &command,
             mode,
@@ -1237,7 +1216,7 @@ pub fn run(
             err,
         ),
         Some(Command::Claim { command }) => run_claim(
-            (cache, fixture, Path::new(".")),
+            (cache, fixture, cache.cwd()),
             &mut input,
             command,
             mode,
@@ -1247,7 +1226,7 @@ pub fn run(
         ),
         Some(Command::Session { command }) => run_session(
             (cache, fixture),
-            Path::new("."),
+            cache.cwd(),
             &command,
             mode,
             &overrides,
@@ -1258,7 +1237,7 @@ pub fn run(
         // no rule set: the subject is the pinned binary's own answer about
         // itself, and a `batten.toml` row could only say where the artifact is —
         // which the engine already states, because the engine writes it.
-        Some(Command::Hk { command }) => run_hk(cache, Path::new("."), command, mode, out, err),
+        Some(Command::Hk { command }) => run_hk(cache, cache.cwd(), command, mode, out, err),
         // The green verdict (CLOUD-1143). Reads a reading, never the network:
         // the fetch stays with the poller that already holds the body.
         Some(Command::Checks { command }) => {
@@ -1266,7 +1245,7 @@ pub fn run(
         }
         Some(Command::Pr { command }) => run_pr(
             (cache, &overrides),
-            (fixture, Path::new(".")),
+            (fixture, cache.cwd()),
             &mut input,
             command,
             mode,
@@ -1276,16 +1255,16 @@ pub fn run(
         // The task registry (CLOUD-425). No config chain: the store is the git
         // dir's, and no key could layer over "what is running right now".
         Some(Command::Task { command }) => {
-            run_task(cache, cache.files(), Path::new("."), command, out, err)
+            run_task(cache, cache.files(), cache.cwd(), command, out, err)
         }
         // One task per clone (CLOUD-428), on the same store and for the same
         // reason: the lock is the git dir's, and no config key could layer over
         // "is a second one of these already running here".
         Some(Command::Singleton { command }) => {
-            run_singleton(cache, Path::new("."), command, out, err)
+            run_singleton(cache, cache.cwd(), command, out, err)
         }
         Some(Command::Review { command }) => {
-            run_review(cache, Path::new("."), &mut input, command, out, err)
+            run_review(cache, cache.cwd(), &mut input, command, out, err)
         }
         // The ledger is a committed file the consumer declares; the §8 config
         // chain supplies its path and taxonomy and nothing else layers.
@@ -1312,11 +1291,11 @@ pub fn run(
         // supplies one ceiling and no second source of records.
         Some(Command::Design { command }) => match command {
             DesignCommand::Audit { json } => {
-                run_design_audit(cache, Path::new("."), &mut input, json, &overrides, out)
+                run_design_audit(cache, cache.cwd(), &mut input, json, &overrides, out)
             }
         },
         Some(Command::Startup { session: true, .. }) => {
-            run_session_setup(cache, fixture.answering(), Path::new("."), &overrides)
+            run_session_setup(cache, fixture.answering(), cache.cwd(), &overrides)
         }
         // THE DISPATCH IS `startup --repair` (CLOUD-2840), the spelling every
         // release parses: where this session's setup is owed, that IS the task.
@@ -1324,11 +1303,11 @@ pub fn run(
             repair: true,
             json: false,
             ..
-        }) if session_setup_owed(cache, Path::new(".")) => {
-            run_session_setup(cache, fixture.answering(), Path::new("."), &overrides)
+        }) if session_setup_owed(cache, cache.cwd()) => {
+            run_session_setup(cache, fixture.answering(), cache.cwd(), &overrides)
         }
         Some(Command::Startup { repair, json, .. }) => {
-            run_startup(cache, Path::new("."), repair, json, &overrides, out, err)
+            run_startup(cache, cache.cwd(), repair, json, &overrides, out, err)
         }
         Some(Command::Provision { command }) => match command {
             ProvisionCommand::Status { json } => run_provision_status(cache, json, &overrides, out),
@@ -1344,7 +1323,7 @@ pub fn run(
                 store::run_adopt(cache, cache.files(), store.as_deref(), err)
             }
             StateCommand::Record => run_state_record(
-                (cache, Path::new(".")),
+                (cache, cache.cwd()),
                 &overrides,
                 mode,
                 err,
@@ -1354,17 +1333,17 @@ pub fn run(
                 // caller is a human or the drain, neither on a per-call budget.
                 true,
             ),
-            StateCommand::Migrate => run_state_migrate(cache, Path::new("."), err),
+            StateCommand::Migrate => run_state_migrate(cache, cache.cwd(), err),
             StateCommand::Settle {
                 identity,
                 disposition,
-            } => run_state_settle(cache, Path::new("."), &identity, &disposition, err),
+            } => run_state_settle(cache, cache.cwd(), &identity, &disposition, err),
             StateCommand::List { rule, path, json } => {
                 let only = StateFilter {
                     rule: rule.as_deref(),
                     path: path.as_deref(),
                 };
-                run_state_list(cache, Path::new("."), only, json, mode, out, err)
+                run_state_list(cache, cache.cwd(), only, json, mode, out, err)
             }
         },
         // The §8 config chain DOES apply, and only to the tool half: `record tool`
@@ -1399,7 +1378,7 @@ pub fn run(
             cache,
             cache.stores(),
             (cache.files(), fixture),
-            std::path::Path::new("."),
+            cache.cwd(),
             tag.as_deref(),
             &manifest,
             err,
@@ -1429,9 +1408,7 @@ pub fn run(
         // `install` is the engine's own contract check; the leaves CLOUD-843
         // retired onto (`sums`, `backfill`) are `release.rs`'s.
         Some(Command::Release { command }) => match command {
-            cli::ReleaseCommand::Install => {
-                run_release(cache, Path::new("."), &overrides, out, err)
-            }
+            cli::ReleaseCommand::Install => run_release(cache, cache.cwd(), &overrides, out, err),
             cli::ReleaseCommand::Verify { tag, draft } => {
                 run_release_verify((cache, fixture), &tag, draft, mode, &overrides, out, err)
             }
@@ -1442,16 +1419,16 @@ pub fn run(
                 strict,
             } => run_release_path(
                 (cache, &overrides),
-                (fixture, Path::new(".")),
+                (fixture, cache.cwd()),
                 &sha,
                 (post, seal.as_deref(), strict),
                 mode,
                 out,
                 err,
             ),
-            other => release::run(cache, fixture, std::path::Path::new("."), other, out, err),
+            other => release::run(cache, fixture, cache.cwd(), other, out, err),
         },
-        Some(Command::Bench { command }) => run_bench(cache, Path::new("."), command, out, err),
+        Some(Command::Bench { command }) => run_bench(cache, cache.cwd(), command, out, err),
         // CLOUD-843's foundation surface: the arguments are final, and each body
         // lands with the package that retires the shell it replaces. Until then
         // the verb is could-not-look, never a pass.
@@ -1487,28 +1464,24 @@ pub fn run(
                     && shards.is_none()
                     && args.is_empty()
                     && command.is_empty()
-                    && !in_a_lap(cache, Path::new("."))
-                    && has_land_remote(cache, Path::new("."))
+                    && !in_a_lap(cache, cache.cwd())
+                    && has_land_remote(cache, cache.cwd())
                 {
                     return step_run_as_lap(cache, fixture, run_suite, &step, out, err);
                 }
                 if let Some(filterset) = select {
-                    let command = match crate::step::resolve_command(
-                        cache,
-                        std::path::Path::new("."),
-                        &step,
-                        &command,
-                    )? {
-                        crate::step::Resolved::Run(command) => command,
-                        crate::step::Resolved::NoFiles => {
-                            return Ok(crate::step::answer_no_files(
-                                cache,
-                                cache.stores(),
-                                &step,
-                                err,
-                            ));
-                        }
-                    };
+                    let command =
+                        match crate::step::resolve_command(cache, cache.cwd(), &step, &command)? {
+                            crate::step::Resolved::Run(command) => command,
+                            crate::step::Resolved::NoFiles => {
+                                return Ok(crate::step::answer_no_files(
+                                    cache,
+                                    cache.stores(),
+                                    &step,
+                                    err,
+                                ));
+                            }
+                        };
                     let ran = leased(cache, || {
                         crate::step::run_selected(
                             cache, run_suite, &step, &filterset, &command, err,
@@ -1525,27 +1498,23 @@ pub fn run(
                         return Ok(ExitCode::Usage);
                     }
                 };
-                let command = match crate::step::resolve_command(
-                    cache,
-                    std::path::Path::new("."),
-                    &step,
-                    &command,
-                )? {
-                    crate::step::Resolved::Run(command) => command,
-                    crate::step::Resolved::NoFiles => {
-                        return Ok(crate::step::answer_no_files(
-                            cache,
-                            cache.stores(),
-                            &step,
-                            err,
-                        ));
-                    }
-                };
+                let command =
+                    match crate::step::resolve_command(cache, cache.cwd(), &step, &command)? {
+                        crate::step::Resolved::Run(command) => command,
+                        crate::step::Resolved::NoFiles => {
+                            return Ok(crate::step::answer_no_files(
+                                cache,
+                                cache.stores(),
+                                &step,
+                                err,
+                            ));
+                        }
+                    };
                 // A HIT IS ANSWERED BEFORE THE WATCHER AND THE CARRY (CLOUD-2974):
                 // it minted nothing, so there is nothing to watch or publish.
                 if let Some(answered) = crate::step::answer_before_running(
                     cache,
-                    std::path::Path::new("."),
+                    cache.cwd(),
                     &step,
                     &args,
                     &command,
@@ -1562,7 +1531,7 @@ pub fn run(
                     run_step_watched(
                         cache,
                         run_suite,
-                        Path::new("."),
+                        cache.cwd(),
                         &step,
                         (&args, shards),
                         &command,
@@ -1589,26 +1558,20 @@ pub fn run(
                     crate::step::run_graph(cache, run_suite, &groups, jobs.as_deref(), err)
                 }
             }
-            cli::StepCommand::Cover => {
-                crate::step::run_cover(cache, std::path::Path::new("."), out, err)
-            }
-            cli::StepCommand::Costs => {
-                crate::step::run_costs(cache, std::path::Path::new("."), out, err)
-            }
+            cli::StepCommand::Cover => crate::step::run_cover(cache, cache.cwd(), out, err),
+            cli::StepCommand::Costs => crate::step::run_costs(cache, cache.cwd(), out, err),
             cli::StepCommand::Base { log, paths } => {
                 crate::step::run_base(cache, &paths, log, out, err)
             }
-            cli::StepCommand::LapBase => {
-                crate::step::run_lap_base(cache, std::path::Path::new("."), out, err)
-            }
+            cli::StepCommand::LapBase => crate::step::run_lap_base(cache, cache.cwd(), out, err),
             cli::StepCommand::Env { exclude, patterns } => {
                 crate::step::run_env(cache, &exclude, &patterns, out, err)
             }
             cli::StepCommand::Exists { specs } => {
-                crate::step::run_exists(cache, std::path::Path::new("."), &specs, out, err)
+                crate::step::run_exists(cache, cache.cwd(), &specs, out, err)
             }
             cli::StepCommand::Config { parts } => {
-                crate::step::run_config(cache, std::path::Path::new("."), &parts, out, err)
+                crate::step::run_config(cache, cache.cwd(), &parts, out, err)
             }
         },
         Some(Command::Modules {
@@ -1629,7 +1592,7 @@ pub fn run(
                 name: &name,
                 modules: &modules,
             };
-            crate::crate_cut::run_cut(cache.files(), Path::new("."), &cut, dry_run, out)
+            crate::crate_cut::run_cut(cache.files(), cache.cwd(), &cut, dry_run, out)
         }
         Some(Command::Modules {
             command: cli::ModulesCommand::Ratchet { record, check },
@@ -1674,7 +1637,7 @@ pub fn run(
             ),
             cli::BoardCommand::Sweep { issues } => run_board_sweep(
                 cache,
-                Path::new("."),
+                cache.cwd(),
                 &mut input,
                 &issues,
                 &overrides,
@@ -1691,11 +1654,11 @@ pub fn run(
         // retirement package's worktree reported its base's census unchanged.
         Some(Command::Census { command }) => match command {
             cli::CensusCommand::Shell { json } => {
-                let resolved = resolve::resolve(cache, Path::new("."), &overrides)?;
+                let resolved = resolve::resolve(cache, cache.cwd(), &overrides)?;
                 // The WORKTREE's tree: what a branch counts is what it carries,
                 // and a linked worktree rooted on the repository would count the
                 // main checkout's shell instead (CLOUD-843).
-                let root = git::worktree_root(Path::new("."))?;
+                let root = git::worktree_root(cache.cwd())?;
                 let declared = resolved
                     .census
                     .as_ref()
@@ -1707,7 +1670,7 @@ pub fn run(
         Some(Command::Engine { command }) => run_engine(
             cache,
             fixture.answering(),
-            Path::new("."),
+            cache.cwd(),
             command,
             &overrides,
             out,
@@ -1720,11 +1683,11 @@ pub fn run(
                 json,
                 structural,
             } => {
-                let root = git::worktree_root(Path::new("."))?;
+                let root = git::worktree_root(cache.cwd())?;
                 run_test_replay(cache, &root, &base, json, structural, out)
             }
             cli::TestCommand::Select { base, json } => {
-                let root = git::worktree_root(Path::new("."))?;
+                let root = git::worktree_root(cache.cwd())?;
                 let selection = match replay::select::changed(&cache.env(), &root, &base)? {
                     Some(paths) => replay::select::select(&root, &paths),
                     None => replay::select::Selection::All,
@@ -1744,7 +1707,7 @@ pub fn run(
         Some(Command::Forge { command }) => match command {
             cli::ForgeCommand::Intake { event, from } => run_forge_intake(
                 (cache, fixture),
-                (Path::new("."), &overrides),
+                (cache.cwd(), &overrides),
                 &mut input,
                 event,
                 from.as_deref(),
@@ -1753,7 +1716,7 @@ pub fn run(
             ),
             cli::ForgeCommand::Poll { every } => run_forge_poll(
                 (cache, fixture),
-                Path::new("."),
+                cache.cwd(),
                 every.as_deref(),
                 mode,
                 &overrides,
@@ -2563,6 +2526,7 @@ fn engine_update(
             .flat_map(toml_edit::ArrayOfTables::iter)
             .filter_map(|row| row.get("record")?.as_str());
         cleared = record::clear_kind(
+            cache.cwd(),
             &env,
             stores,
             files,
@@ -2851,16 +2815,17 @@ fn notice_stamp(
 
 /// Write the `engine-fresh` line into the record's family: stale when the pin
 /// is more releases or more days behind than it allows. Days count from the
-/// date of the first release newer than the pin.
+/// date of the first release newer than the pin. `measured` is the pinned tag,
+/// its distance, and the instant it was measured at.
 fn record_freshness(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     record: &Record,
-    tag: &str,
-    found: &Distance,
-    now: u64,
+    measured: (&str, &Distance, u64),
 ) -> Result<()> {
+    let (tag, found, now) = measured;
     let behind = found.newer.len();
     let days = found
         .newer
@@ -2872,6 +2837,7 @@ fn record_freshness(
         u64::try_from(behind).unwrap_or(u64::MAX) > record.max_releases || days > record.max_days;
     let verdict = if stale { "stale" } else { "fresh" };
     record::store_named(
+        cwd,
         env,
         stores,
         files,
@@ -2887,13 +2853,16 @@ fn record_freshness(
 /// Remove the record `--record` names, where one was asked for: a run that
 /// could not look leaves no reading standing in for a fresh one.
 fn clear_outdated(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     ask: &Outdated,
 ) -> Result<()> {
     match &ask.record {
-        Some(record) => record::clear_named(env, stores, files, "engine outdated", &record.family),
+        Some(record) => {
+            record::clear_named(cwd, env, stores, files, "engine outdated", &record.family)
+        }
         None => Ok(()),
     }
 }
@@ -2924,9 +2893,9 @@ fn notice_once(
     ask: &Outdated,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let (root, text, pin) = declared_release(files, Path::new("."))?;
+    let (root, text, pin) = declared_release(files, cache.cwd())?;
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
-        return clear_outdated(&cache.env(), stores, files, ask);
+        return clear_outdated(cache.cwd(), &cache.env(), stores, files, ask);
     };
     let now = cache.clock().unix_seconds();
     let branch = git::current_branch(&cache.env(), &root)?;
@@ -2944,10 +2913,17 @@ fn notice_once(
     match &found {
         Some(found) => {
             if let Some(record) = &ask.record {
-                record_freshness(&cache.env(), stores, files, record, &tag, found, now)?;
+                record_freshness(
+                    cache.cwd(),
+                    &cache.env(),
+                    stores,
+                    files,
+                    record,
+                    (&tag, found, now),
+                )?;
             }
         }
-        None => clear_outdated(&cache.env(), stores, files, ask)?,
+        None => clear_outdated(cache.cwd(), &cache.env(), stores, files, ask)?,
     }
     let outcome = if found.is_some() { "ok" } else { "failed" };
     if let Some(parent) = stamp.parent() {
@@ -3001,19 +2977,20 @@ fn engine_outdated(
         let _ = notice_once(cache, stores, files, ask, out);
         return Ok(ExitCode::Success);
     }
-    let (root, _, pin) = declared_release(files, Path::new("."))?;
+    let (root, _, pin) = declared_release(files, cache.cwd())?;
     let kind = pin.map(crate::config_model::Pin::kind);
     let tag = match kind {
         Some(engine::PinKind::Release(tag)) => tag,
         // A SOURCE PIN names a build, not a release: no release distance to
         // measure, and nothing wrong with the config.
         Some(engine::PinKind::Source(_)) => {
-            return clear_outdated(&cache.env(), stores, files, ask).map(|()| ExitCode::Success);
+            return clear_outdated(cache.cwd(), &cache.env(), stores, files, ask)
+                .map(|()| ExitCode::Success);
         }
         // No release pin is nothing to be fresh against, and a finding about
         // the config: absent, or naming both or neither.
         unpinned @ (Some(engine::PinKind::Malformed) | None) => {
-            clear_outdated(&cache.env(), stores, files, ask)?;
+            clear_outdated(cache.cwd(), &cache.env(), stores, files, ask)?;
             let path = root.join(crate::config_model::CONFIG_FILE);
             let what = if unpinned.is_some() {
                 engine::MALFORMED_PIN
@@ -3030,18 +3007,17 @@ fn engine_outdated(
         Err(why) => {
             let blind =
                 anyhow::anyhow!("engine outdated: could not look up the latest release ({why:#})");
-            return clear_outdated(&cache.env(), stores, files, ask).and(Err(blind));
+            return clear_outdated(cache.cwd(), &cache.env(), stores, files, ask).and(Err(blind));
         }
     };
     if let Some(record) = &ask.record {
         record_freshness(
+            cache.cwd(),
             &cache.env(),
             stores,
             files,
             record,
-            &tag,
-            &found,
-            cache.clock().unix_seconds(),
+            (&tag, &found, cache.clock().unix_seconds()),
         )?;
     }
     if found.newer.is_empty() {
@@ -3739,7 +3715,7 @@ fn run_engine(
                 cache.stores(),
                 cache.files(),
                 answering,
-                Path::new("."),
+                cache.cwd(),
                 out,
             );
         }
@@ -3758,7 +3734,7 @@ fn run_engine(
             return engine_install(
                 cache,
                 answering,
-                Path::new("."),
+                cache.cwd(),
                 overrides.config_from.as_deref(),
                 out,
             );
@@ -3780,7 +3756,7 @@ fn run_engine(
             );
         }
         cli::EngineCommand::ToolsOutdated { held } => {
-            return engine_tools_outdated(cache, Path::new("."), &held, out);
+            return engine_tools_outdated(cache, cache.cwd(), &held, out);
         }
     }
     Ok(ExitCode::Success)
@@ -4635,7 +4611,7 @@ fn run_release(
     // override stays for the suite, which points the verb at a fixture.
     let declared = match cache.env().var("BATTEN_RELEASE_WORKFLOW") {
         Some(path) => Some(path),
-        None => resolve::resolve(cache, Path::new("."), overrides)?
+        None => resolve::resolve(cache, cache.cwd(), overrides)?
             .ci
             .and_then(|ci| ci.release_workflow),
     };
@@ -5008,7 +4984,7 @@ fn run_provision_status(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let site = provision_site(cache, Path::new("."), overrides)?;
+    let site = provision_site(cache, cache.cwd(), overrides)?;
     let report = provision::status_on(&site.config.provisions, &site.cache, site.judge_host())?;
 
     if json {
@@ -5120,7 +5096,7 @@ fn run_provision_apply(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let site = provision_site(cache, Path::new("."), overrides)?;
+    let site = provision_site(cache, cache.cwd(), overrides)?;
 
     for entry in &site.config.provisions {
         // A checksum mismatch propagates as a `Denial` (exit 2) from here, so
@@ -5436,7 +5412,7 @@ fn run_baseline(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = anchor(Path::new("."));
+    let root = anchor(cache.cwd());
     let config = resolve::resolve(cache, &root, overrides)?;
     // AN INSTANT, for `filed_here_pointers`' reason at its own site: this runs
     // the WHOLE rule set, so a `[[rule.minted]]` `max_age` bound evaluated here
@@ -5641,7 +5617,7 @@ fn run_defects_query(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (declared, path) = declared_ledger(cache, Path::new("."), overrides)?;
+    let (declared, path) = declared_ledger(cache, cache.cwd(), overrides)?;
     let records = read_ledger(cache.files(), &path)?;
 
     // One filter, not a conjunction: the flags are alternative ways to name a
@@ -5699,7 +5675,7 @@ fn run_defects_add(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (declared, path) = declared_ledger(cache, Path::new("."), overrides)?;
+    let (declared, path) = declared_ledger(cache, cache.cwd(), overrides)?;
 
     let mut raw = String::new();
     input.read_into(&mut raw)?;
@@ -6118,7 +6094,7 @@ fn run_state_record(
 
     // The worktree actually scanned, not the main root — this is metadata for a
     // human reading a report, and naming the wrong directory would misdirect it.
-    let here = std::env::current_dir().ok();
+    let here = cache.standing().ok();
     // THE SCAN'S RECORD IS THE HALF THAT NEEDS THE LOCK. Skipped rather than
     // resolved when this caller lost it: `Recorded::default()` is all zeroes, so
     // the report below says nothing happened, which is true.
@@ -6566,7 +6542,7 @@ fn provisioned_binary(
     binary: &str,
     overrides: &Overrides,
 ) -> Option<PathBuf> {
-    let site = provision_site(cache, Path::new("."), overrides).ok()?;
+    let site = provision_site(cache, cache.cwd(), overrides).ok()?;
     let entry = site
         .config
         .provisions
@@ -7090,7 +7066,7 @@ fn mcp_log_root(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
         .var("HOME")
         .map(std::ffi::OsString::from)
         .filter(|home| !home.is_empty())?;
-    let project = std::env::current_dir().ok()?;
+    let project = cache.standing().ok()?;
     let key = project.to_string_lossy().replace('/', "-");
     Some(PathBuf::from(home).join(tree).join(key))
 }
@@ -8352,7 +8328,7 @@ fn run_landed_check(
     // exercise: a run that could only answer half the disjunction and said
     // nothing about the other half is the silently-halved sweep CLOUD-1458
     // already paid for.
-    let columns = board_columns(cache, Path::new("."), overrides)?;
+    let columns = board_columns(cache, cache.cwd(), overrides)?;
     columns.in_progress().map_err(|undeclared| {
         UsageError::raise(format!(
             "landed: {undeclared}. The behind-git direction compares a row's column \
@@ -8562,7 +8538,7 @@ fn run_landed_abandoned(
     // thing is told so without a forge round trip first — the order the retired
     // `[tasks.in-progress-drain]` kept.
     let gathered = if ask.gather {
-        match gather_evidence(cache, fixture, &board_root(Path::new(".")), ask, overrides)? {
+        match gather_evidence(cache, fixture, &board_root(cache.cwd()), ask, overrides)? {
             Ok(gathered) => gathered,
             Err(why) => {
                 writeln!(err, "batten: landed abandoned: could not look: {why}")?;
@@ -8580,7 +8556,7 @@ fn run_landed_abandoned(
     // undeclared yields an empty candidate set and the drain reports "no
     // abandoned claims" over a board full of them. An over-reporting drain gets
     // switched off; a silently empty one is never noticed at all.
-    let columns = board_columns(cache, Path::new("."), overrides)?;
+    let columns = board_columns(cache, cache.cwd(), overrides)?;
     columns.in_progress().map_err(|undeclared| {
         UsageError::raise(format!(
             "landed abandoned: {undeclared}. Every candidate is selected by that \
@@ -8689,11 +8665,11 @@ fn run_ready(
                 cache,
                 files,
                 input,
-                &board_root(Path::new(".")),
+                &board_root(cache.cwd()),
                 issue.as_deref(),
             )?,
-            &board_root(Path::new(".")),
-            (cache, &board_grammar(cache, Path::new("."), overrides)?),
+            &board_root(cache.cwd()),
+            (cache, &board_grammar(cache, cache.cwd(), overrides)?),
             json,
             mode,
             out,
@@ -8811,7 +8787,7 @@ fn run_checks(
     } = command;
 
     let runs: Vec<checks_green::Run> = if let Some(sha) = sha {
-        match checks_green_fetch(cache, fixture, Path::new("."), &sha, repo, err)? {
+        match checks_green_fetch(cache, fixture, cache.cwd(), &sha, repo, err)? {
             Some(runs) => runs,
             None => return Ok(ExitCode::Internal),
         }
@@ -8994,7 +8970,7 @@ fn run_receipt(
             let moved = run_receipt_transfer(cache, fixture, true, overrides, out);
             // THE STORE IS OPENED, which arms the drainer over whatever a
             // killed process left, and the join waits for that push.
-            if let Ok(root) = git::repo_root(Path::new(".")) {
+            if let Ok(root) = git::repo_root(cache.cwd()) {
                 drop(record::open_units(stores, Path::new(&root)));
             }
             land::receipts::join(cache);
@@ -9035,7 +9011,7 @@ fn run_receipt_transfer(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match carry(cache, fixture, Path::new("."), publish, overrides)? {
+    match carry(cache, fixture, cache.cwd(), publish, overrides)? {
         Carried::Off => writeln!(out, "off")?,
         Carried::Refused(word) => {
             writeln!(out, "{word}")?;
@@ -9069,11 +9045,15 @@ enum Carried {
 /// `record` in its reach for one path, which is the modules ratchet's
 /// 5268 -> 5277 at 9bc54081c (CLOUD-2789). The root already reaches it.
 #[must_use]
-pub fn receipt_stores(state: &Path, git_dir: &Path) -> land::receipts::Stores {
+pub fn receipt_stores(
+    env: &batten_ambient::host::HostEnv,
+    state: &Path,
+    git_dir: &Path,
+) -> land::receipts::Stores {
     land::receipts::Stores {
         receipts: state.join("receipts"),
         compat: git_dir.join("batten-receipts"),
-        steps: record::units_path(git_dir)
+        steps: record::units_path(env, git_dir)
             .unwrap_or_else(|_| git_dir.join("batten-records").join("units.redb")),
         mutate: state.join("mutate").join("schema"),
     }
@@ -9111,6 +9091,7 @@ fn carry(
     let name = land::receipts::reference(&branch)?;
     let mutate_name = land::receipts::MUTATE_SHARED;
     let stores = receipt_stores(
+        &cache.env(),
         &crate::state::repo_state_dir_in(
             &cache.env(),
             &crate::git::state_checkout(&cache.env(), &repo_root),
@@ -9409,13 +9390,7 @@ fn carry_quietly(
     // from the trunk after a landing finds the landed records; retention is
     // least-recently-used per (step, branch), at lap entry alone.
     let verb = if publish { "publish" } else { "pull" };
-    let line = match carry(
-        cache,
-        fixture,
-        Path::new("."),
-        publish,
-        &Overrides::default(),
-    ) {
+    let line = match carry(cache, fixture, cache.cwd(), publish, &Overrides::default()) {
         Ok(Carried::Off) => return,
         Ok(Carried::Refused(word)) => format!("receipt {verb}: {word}"),
         Ok(Carried::Moved(moved)) => moved
@@ -9757,15 +9732,8 @@ fn run_record_decide(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let _held = record::hold_decide(cache, std::path::Path::new("."), family, err)?;
-    match record::decide_record(
-        cache,
-        std::path::Path::new("."),
-        input,
-        family,
-        inputs,
-        overrides,
-    )? {
+    let _held = record::hold_decide(cache, cache.cwd(), family, err)?;
+    match record::decide_record(cache, cache.cwd(), input, family, inputs, overrides)? {
         record::Decision::Abstained(why) => {
             writeln!(err, "batten: record decide {family}: abstained — {why}")?;
             return Ok(ExitCode::Success);
@@ -9792,6 +9760,7 @@ fn run_record_decide(
     // which the retired body (stderr and an exit code, no record) never was.
     // Removed whatever the decision said, so no rule reads it afterwards.
     record::clear_named(
+        cache.cwd(),
         &cache.env(),
         cache.stores(),
         cache.files(),
@@ -9843,6 +9812,7 @@ fn run_pr_unsubscribed(
             };
             let reading = unsubscribe::reading(cache, &git_dir, &host, pr);
             record::store_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -10104,12 +10074,12 @@ fn run_pr_derive(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(cache, Path::new("."), overrides)?;
+    let lane = bot_lane(cache, cache.cwd(), overrides)?;
     // A lane refusal travels as a `Denial`, which the boundary renders and maps to
     // the verdict code — so the refusal path is not caught here. Catching it would
     // put a forge that could not be reached and a pull request the lane declines
     // to file on the same exit code, and those are different claims.
-    let (_, title, body) = derive_row(cache.files(), fixture, Path::new("."), &lane, number)?;
+    let (_, title, body) = derive_row(cache.files(), fixture, cache.cwd(), &lane, number)?;
     let payload = batten_facts::json::json!({
         "id": "CLOUD-NEW",
         "status": "Todo",
@@ -10142,8 +10112,8 @@ fn run_pr_file(
     mode: Mode,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(cache, Path::new("."), overrides)?;
-    let (_, title, body) = derive_row(cache.files(), fixture, Path::new("."), &lane, number)?;
+    let lane = bot_lane(cache, cache.cwd(), overrides)?;
+    let (_, title, body) = derive_row(cache.files(), fixture, cache.cwd(), &lane, number)?;
     let issue = file_mirror(fixture, &lane, number, &title, &body)?;
     output::message(
         mode,
@@ -10182,7 +10152,7 @@ fn run_pr_link(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(cache, Path::new("."), overrides)?;
+    let lane = bot_lane(cache, cache.cwd(), overrides)?;
     link(fixture, &lane, number, key, mode, err)
 }
 
@@ -10239,7 +10209,7 @@ fn run_pr_ensure(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(cache, Path::new("."), overrides)?;
+    let lane = bot_lane(cache, cache.cwd(), overrides)?;
     let pull = bot::forge::pull(fixture, &lane.repo, number)?;
     // A body that names any key is done, and nothing is filed. The key travels in
     // the body rather than in a local record because the body is what the merge
@@ -10261,7 +10231,7 @@ fn run_pr_ensure(
         // `derive_row` refuses a pull request that is not this lane's before
         // anything is written, which is what keeps a refusal from leaving a
         // half-filed row.
-        let (_, title, body) = derive_row(cache.files(), fixture, Path::new("."), &lane, number)?;
+        let (_, title, body) = derive_row(cache.files(), fixture, cache.cwd(), &lane, number)?;
         let filed = file_mirror(fixture, &lane, number, &title, &body)?;
         output::message(
             mode,
@@ -10314,7 +10284,7 @@ fn run_pr_closes(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(cache, Path::new("."), overrides)?;
+    let lane = bot_lane(cache, cache.cwd(), overrides)?;
     let pull = bot::forge::pull(fixture, &lane.repo, number)?;
     let Some(key) = bot::closing_key(&pull.body, &lane.key_prefix) else {
         // Pointer-only: the number, never the body — a bot pull request carries a
@@ -10491,7 +10461,7 @@ fn run_claim_keys(
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
         (head, race::authored_log(cache, repo, base))
     };
-    let grammar = board_grammar(cache, Path::new("."), overrides)?;
+    let grammar = board_grammar(cache, cache.cwd(), overrides)?;
 
     // The extra evidence a caller has and this cannot read for itself: the
     // command being guarded, or the pull request body being judged. OPTIONAL — a
@@ -10658,7 +10628,7 @@ fn merged_pr_lines(
         ));
     }
 
-    let grammar = board_grammar(cache, Path::new("."), overrides)?;
+    let grammar = board_grammar(cache, cache.cwd(), overrides)?;
     let mut lines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for row in merged {
         let Some(number) = row
@@ -10689,7 +10659,7 @@ fn run_claim_bot(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(cache, Path::new("."), overrides)?;
+    let lane = bot_lane(cache, cache.cwd(), overrides)?;
     let Some(branch) = git::current_branch(&cache.env(), repo)? else {
         return Err(UsageError::raise(
             "claim bot: a detached HEAD carries no branch to key a receipt to — check the bot \
@@ -10728,7 +10698,7 @@ fn run_claim_bot(
     // The same derivation `pr derive` performs, for its refusals rather than its
     // payload: the receipt asserts the diff touches only manifests the lane owns,
     // and that is the check that decides it.
-    derive_row(cache.files(), fixture, Path::new("."), &lane, &number)?;
+    derive_row(cache.files(), fixture, cache.cwd(), &lane, &number)?;
     let Some(key) = bot::named_key(&pull.body, &lane.key_prefix) else {
         return refuse_claim_bot(
             err,
@@ -10907,7 +10877,7 @@ pub fn run_claim_race(
              claiming anything yet",
         );
     };
-    let grammar = board_grammar(cache, Path::new("."), overrides)?;
+    let grammar = board_grammar(cache, cache.cwd(), overrides)?;
     // Taken by value before the listing is rebuilt below: `me` borrows it.
     let mine_number = me.number.clone();
     // WHICH COMMITS SPEAK FOR THIS BRANCH is [`own_log`]'s, including the one
@@ -11319,10 +11289,10 @@ fn run_board_check(
         input.read_into(&mut raw)?;
         raw
     } else {
-        board_check_payloads(cache, files, &board_root(Path::new(".")), issues)?
+        board_check_payloads(cache, files, &board_root(cache.cwd()), issues)?
     };
     board_check_over(
-        (cache, Path::new(".")),
+        (cache, cache.cwd()),
         &text,
         cites,
         refs,
@@ -13633,28 +13603,24 @@ fn run_policy(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
-        PolicyCommand::Budget { json } => run_budget(cache, Path::new("."), json, overrides, out),
+        PolicyCommand::Budget { json } => run_budget(cache, cache.cwd(), json, overrides, out),
         PolicyCommand::Test { json } => {
-            run_policy_test(cache, Path::new("."), json, overrides, mode, out, err)
+            run_policy_test(cache, cache.cwd(), json, overrides, mode, out, err)
         }
-        PolicyCommand::Tools { json } => {
-            run_policy_tools(cache, Path::new("."), json, overrides, out)
-        }
+        PolicyCommand::Tools { json } => run_policy_tools(cache, cache.cwd(), json, overrides, out),
         PolicyCommand::Explain {
             tokens,
             json,
             history: true,
-        } => run_policy_history(&cache.env(), Path::new("."), &tokens, json, out),
+        } => run_policy_history(&cache.env(), cache.cwd(), &tokens, json, out),
         PolicyCommand::Explain { tokens, json, .. } => {
-            run_policy_explain(cache, Path::new("."), &tokens, json, overrides, out)
+            run_policy_explain(cache, cache.cwd(), &tokens, json, overrides, out)
         }
-        PolicyCommand::Hooks { json } => {
-            run_policy_hooks(cache, Path::new("."), json, overrides, out)
-        }
+        PolicyCommand::Hooks { json } => run_policy_hooks(cache, cache.cwd(), json, overrides, out),
         // ONE LOOKUP (CLOUD-2142): `rule` is `explain` with one name, kept so
         // every line and memory naming it still resolves, byte-identically.
         PolicyCommand::Rule { id, json } => {
-            run_policy_explain(cache, Path::new("."), &[id], json, overrides, out)
+            run_policy_explain(cache, cache.cwd(), &[id], json, overrides, out)
         }
     }
 }
@@ -13815,7 +13781,7 @@ fn run_override(
             verdict,
             subject,
         } => run_override_request(
-            (cache, Path::new("."), overrides),
+            (cache, cache.cwd(), overrides),
             input,
             &rule,
             &verdict,
@@ -13830,7 +13796,7 @@ fn run_override(
             subject,
         } => run_override_spend(
             cache,
-            (Path::new("."), overrides),
+            (cache.cwd(), overrides),
             &admission,
             &rule,
             &verdict,
@@ -16214,7 +16180,7 @@ impl Drop for LandSingleton<'_> {
         task::singleton_release(&self.git_dir, LAND_TASK);
         // A REACH SEED OWED DURING THE LAP STARTS NOW (CLOUD-2842), once no
         // lap holds the lock it waited on.
-        if let Ok(root) = git::repo_root(Path::new(".")) {
+        if let Ok(root) = git::repo_root(self.cache.cwd()) {
             let _ = mutate::resume::lap_ended(self.cache, &root);
         }
     }
@@ -19885,7 +19851,7 @@ pub fn rustc_wrapped(
 /// pid over this store, a graph spawned it as a node ([`step::GRAPH_NODE`]),
 /// or the working tree is the lap's own linked worktree.
 fn in_a_lap(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
-    if land::in_this_lap(&cache.env()) || cache.env().var(step::GRAPH_NODE).is_some() {
+    if land::in_this_lap(cache.cwd(), &cache.env()) || cache.env().var(step::GRAPH_NODE).is_some() {
         return true;
     }
     let here = root;
@@ -19919,7 +19885,7 @@ fn step_run_as_lap(
         cache,
         fixture,
         run_suite,
-        Path::new("."),
+        cache.cwd(),
         &cli::LandCommand::Lap {
             reference: None,
             hold: true,
@@ -19930,7 +19896,8 @@ fn step_run_as_lap(
 }
 
 fn leased<T>(cache: &crate::run_cache::ParseCache, run: impl FnOnce() -> T) -> T {
-    let target = std::env::current_dir()
+    let target = cache
+        .standing()
         .ok()
         .map(|here| crate::lap_tree::cache_root(&cache.env(), &here))
         .filter(|target| target.join("CACHEDIR.TAG").is_file());
@@ -20561,7 +20528,7 @@ fn run_land_verify_gate(
     let mut published: Vec<(String, String)> = bet
         .published()
         .map_or_default(|base| vec![(speculation::PUBLISHED_AS.to_owned(), base.to_owned())]);
-    published.extend(lap_markers(cache, Path::new(".")));
+    published.extend(lap_markers(cache, cache.cwd()));
     // WHAT AN IN-PROCESS CALLER HANDS THE GATE (CLOUD-2904): a spawned lap's
     // gate inherited these from its caller's environment.
     published.extend(cache.lap_published());
@@ -25973,7 +25940,7 @@ impl ReceiptLedger {
         with_diff: bool,
         material: impl Fn(&git::ReceiptFacts) -> String,
     ) -> Result<Self> {
-        let root = Path::new(".");
+        let root = cache.cwd();
         let policy = receipt_policy_digest(cache, overrides)?;
         let units = record::open_units(cache.stores(), root);
         let mut keys = Vec::new();
@@ -26124,7 +26091,7 @@ fn receipt_policy_digest(
             other => Some(other),
         }
     }
-    let resolved = resolve::resolve(cache, Path::new("."), overrides)?;
+    let resolved = resolve::resolve(cache, cache.cwd(), overrides)?;
     let text = batten_facts::json::to_value(&resolved)
         .ok()
         .and_then(pruned)
@@ -26292,7 +26259,7 @@ fn run_attribution(
             message,
             harness,
         } => run_attribution_check(
-            (cache, Path::new("."), overrides),
+            (cache, cache.cwd(), overrides),
             json,
             range.as_deref(),
             message.as_deref(),
@@ -26301,12 +26268,12 @@ fn run_attribution(
             err,
         ),
         AttributionCommand::Tagger { tag, json } => {
-            run_attribution_tagger(cache, Path::new("."), &tag, json, overrides, out)
+            run_attribution_tagger(cache, cache.cwd(), &tag, json, overrides, out)
         }
         AttributionCommand::Identity => {
-            run_attribution_identity(cache, fixture, Path::new("."), overrides, err)
+            run_attribution_identity(cache, fixture, cache.cwd(), overrides, err)
         }
-        AttributionCommand::Signing => run_attribution_signing(cache, Path::new("."), err),
+        AttributionCommand::Signing => run_attribution_signing(cache, cache.cwd(), err),
     }
 }
 
@@ -26415,7 +26382,7 @@ fn run_attribution_check(
             vec![attribution::read_message(
                 &cache.env(),
                 cache.files(),
-                Path::new("."),
+                cache.cwd(),
                 Path::new(message),
             )?]
         }
@@ -26602,7 +26569,7 @@ fn receipt_evidence(
     let judgeable = envelope
         .writes
         .as_deref()
-        .is_none_or(|writes| receipt::judgeable(std::path::Path::new("."), writes));
+        .is_none_or(|writes| receipt::judgeable(cache.cwd(), writes));
     // CLOUD-988's declared bounds, resolved beside the checks they qualify.
     let max_ages = policy.max_age_for(envelope);
     // An AGENT-SOURCED check is resolved from its own record rather than from the
@@ -26622,7 +26589,7 @@ fn receipt_evidence(
     // not look, and resolving it per reader would let the two disagree.
     let sourced_store = receipt::sourced_store(
         cache,
-        std::path::Path::new("."),
+        cache.cwd(),
         &sourced,
         policy.named_receipt_subject(envelope).as_deref(),
     );
@@ -26867,7 +26834,7 @@ pub fn land_live_at(
     let live = land_live_in(cache, envelope, judging, ours);
     let held = live
         .as_deref()
-        .and_then(|root| lap_held_for(envelope, root));
+        .and_then(|root| lap_held_for(cache, envelope, root));
     (live, held)
 }
 
@@ -26889,7 +26856,7 @@ fn land_live_in(
         .cwd
         .clone()
         .filter(|dir| dir.is_dir())
-        .or_else(|| std::env::current_dir().ok())
+        .or_else(|| cache.standing().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     // PLACED WRITES ARE JUDGED BY THE TREE THE LAP READS; an unplaced call (a
     // tracker or forge tool, a `cd` that cannot be placed) keeps the judging
@@ -26919,12 +26886,16 @@ fn land_live_in(
 /// directory is its own checkout, so `echo x > <root>/nested-clone/f` writes
 /// that clone and is not held, and `git -C <B> commit` run from the lap's
 /// checkout writes B. Asked only while a lap is live.
-fn lap_held_for(envelope: &hook::Envelope, root: &str) -> Option<Vec<batten_facts::json::Value>> {
+fn lap_held_for(
+    cache: &crate::run_cache::ParseCache,
+    envelope: &hook::Envelope,
+    root: &str,
+) -> Option<Vec<batten_facts::json::Value>> {
     let start = envelope
         .cwd
         .clone()
         .filter(|dir| dir.is_dir())
-        .or_else(|| std::env::current_dir().ok())
+        .or_else(|| cache.standing().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let root = Path::new(root);
     let held = hook::write_sites(envelope, &start)?
@@ -26960,7 +26931,7 @@ fn commit_stamp_for(
         .cwd
         .clone()
         .filter(|dir| cache.files().is_dir(dir))
-        .or_else(|| std::env::current_dir().ok())
+        .or_else(|| cache.standing().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let Some(sites) = hook::commit_sites(envelope, &start) else {
         return hook::CommitStamp::Unplaced;
@@ -27315,7 +27286,7 @@ fn call_facts(
     let land_live = land_live_for(cache, policy, envelope);
     let lap_held = land_live
         .as_deref()
-        .and_then(|root| lap_held_for(envelope, root));
+        .and_then(|root| lap_held_for(cache, envelope, root));
     CallFacts {
         host: policy.host_on(&cache.env()),
         discards,
@@ -27336,7 +27307,7 @@ fn call_facts(
         pinned: pinned_for(cache, &cache.env(), policy, envelope),
         red_head: red_head_for(cache, &cache.env(), cache.files(), policy, envelope),
         commit_subject: commit_subject_for(files, policy, envelope),
-        pathspec_status: pathspec_status_for(&cache.env(), policy, envelope),
+        pathspec_status: pathspec_status_for(cache, policy, envelope),
         shell_introduced: hook::shell_introduced_for(
             cache.files(),
             policy,
@@ -27367,14 +27338,14 @@ fn call_facts(
 /// behind [`pinned_for`]'s narrowing and only for such a call: one index read
 /// and one status read, in process, never an argv carrying a caller's path.
 fn pathspec_status_for(
-    env: &batten_ambient::host::HostEnv,
+    cache: &crate::run_cache::ParseCache,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
 ) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool || !policy.reads_pinned(envelope) {
         return facts::Look::CouldNotLook;
     }
-    let base = envelope.cwd.clone().or_else(current_process_dir);
+    let base = envelope.cwd.clone().or_else(|| cache.standing().ok());
     let Some(base) = base else {
         return facts::Look::CouldNotLook;
     };
@@ -27383,16 +27354,12 @@ fn pathspec_status_for(
     };
     let mut entries = Vec::new();
     for call in &calls {
-        let Some(placed) = placed_pathspecs(env, call) else {
+        let Some(placed) = placed_pathspecs(&cache.env(), call) else {
             return facts::Look::CouldNotLook;
         };
         entries.extend(placed);
     }
     facts::Look::Is(batten_facts::json::json!({ "pathspecs": entries }))
-}
-
-fn current_process_dir() -> Option<PathBuf> {
-    std::env::current_dir().ok()
 }
 
 /// One call's pathspecs, repo-relative with their status, or `None` where one
@@ -27794,15 +27761,15 @@ fn boundary_prologue(
         output::message(mode, Verbosity::Verbose, err, &note)?;
         return Ok(Some(HookDispatch::undenied(ExitCode::Success)));
     }
-    rearm_unlanded(cache, cache.files(), Path::new("."), envelope);
+    rearm_unlanded(cache, cache.files(), cache.cwd(), envelope);
     record_directive(
         cache,
         cache.files(),
-        Path::new("."),
+        cache.cwd(),
         &harness.capabilities(),
         envelope,
     );
-    subagent_report_boundary(cache, Path::new("."), harness, envelope, out, err)
+    subagent_report_boundary(cache, cache.cwd(), harness, envelope, out, err)
 }
 
 /// The filed-row report's compiled writer (CLOUD-3003): observe the main
@@ -27908,7 +27875,7 @@ fn call_keys(
     policy
         .key_base_for(envelope)
         .map_or(facts::Look::IsNot, |base| {
-            key_facts(cache, Path::new("."), base)
+            key_facts(cache, cache.cwd(), base)
         })
 }
 
@@ -30801,7 +30768,7 @@ fn collect_batch_advice(
         cache,
         cache.stores(),
         cache.files(),
-        Path::new("."),
+        cache.cwd(),
         envelope,
         advice,
     );
@@ -32701,7 +32668,7 @@ fn manifest_for(
 ) -> hook::ManifestFacts {
     let rule = policy.manifest_ceiling_for(envelope)?;
     let value = rule.measures?.read(envelope)?;
-    let root = git::repo_root(&std::env::current_dir().ok()?).ok()?;
+    let root = git::repo_root(&cache.standing().ok()?).ok()?;
     let tracked = git::tracked_paths(&cache.env(), &root).ok()?;
     Some(hook::count_named_artifacts(
         &value,
@@ -33314,7 +33281,7 @@ fn record_one_agent_fact(
     let _ = receipt::record_sourced(
         cache,
         files,
-        std::path::Path::new("."),
+        cache.cwd(),
         &declared.name,
         key,
         policy.named_receipt_subject(envelope).as_deref(),
@@ -33948,7 +33915,7 @@ fn ladder_rungs(
     // two nudges is how a channel stops being read. What the store holds is what
     // was observed, and a reader — `land`, a later turn, a human — is entitled to
     // that whether or not this turn chose to speak about it.
-    record_state(cache, Path::new("."), overrides);
+    record_state(cache, cache.cwd(), overrides);
     // RULE 1 — a completion signal with no patch-id-equivalent commit on the
     // landing target. FIRST, and the order is a claim about consequence.
     //
@@ -33965,12 +33932,12 @@ fn ladder_rungs(
     let mut rungs = Vec::new();
     // READ BEFORE THE UNLANDED REFUSAL, which consumes the dispatch receipt to
     // excuse its own Stop: the watchdog below must see the same land in flight.
-    let landing = land_under_way(cache, cache.files(), Path::new("."));
+    let landing = land_under_way(cache, cache.files(), cache.cwd());
     // AFTER `record_state`, so it judges this Stop's verdict, and BEFORE the
     // pointer, which writes this Stop's spoken receipt: the refusal is for a
     // pointer an EARLIER Stop spoke (CLOUD-2441).
-    *block = unlanded_stop_block(cache, Path::new("."));
-    if let Some(pointer) = unlanded_pointer(cache, Path::new(".")) {
+    *block = unlanded_stop_block(cache, cache.cwd());
+    if let Some(pointer) = unlanded_pointer(cache, cache.cwd()) {
         rungs.push(pointer);
     }
     // THE WATCHDOG (CLOUD-2370), only where the unlanded refusal decided
@@ -34084,7 +34051,7 @@ fn filed_rows_rung(
     if envelope.event != crate::config_model::Event::Stop
         || block.is_some()
         || !envelope.writes_available()
-        || land_under_way(cache, cache.files(), Path::new(".")).held
+        || land_under_way(cache, cache.files(), cache.cwd()).held
     {
         return;
     }
@@ -38307,7 +38274,7 @@ fn place_call(
         // The anchor's own spelling where it names the same directory, so a
         // session standing at its root keeps the relative `.` every pointer is
         // rendered against.
-        let here = anchor(Path::new("."));
+        let here = anchor(cache.cwd());
         if git::canonical(&here) == root {
             here
         } else {
@@ -38756,7 +38723,7 @@ fn run_exec(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (patterns, mut settings) = load_exec_settings(cache, Path::new("."), overrides)?;
+    let (patterns, mut settings) = load_exec_settings(cache, cache.cwd(), overrides)?;
     // §8's precedence, flag over file. The two presentation axes are plain
     // presentation, so a flag setting them weakens nothing; `--tee` and
     // `--continue-on-error` widen, and they widen towards the caller's own
@@ -38798,7 +38765,7 @@ fn run_exec(
     // `--tracked` NARROWS TO NOTHING BY RUNNING NOTHING (CLOUD-1991), the `-r` of
     // the `xargs -0 -r` it retires: a formatter handed no path would walk the
     // whole tree instead, which is the reach the flag exists to bound.
-    let Some(command) = exec_tracked_command(cache, Path::new("."), request)? else {
+    let Some(command) = exec_tracked_command(cache, cache.cwd(), request)? else {
         return Ok(ExitCode::Success);
     };
     // THE LOCK IS HELD ACROSS THE CHILD, AND THE GUARD IS WHAT MAKES THAT TRUE
@@ -38807,12 +38774,7 @@ fn run_exec(
     // exactly the path that matters most — the shell named the same defect and
     // used a trap: *"a failure that leaves the lock held wedges every later
     // caller for the full timeout, turning one red run into a stuck repo."*
-    let _held = match exec::hold(
-        &cache.clock(),
-        &cache.env(),
-        exec_lock(request)?.as_ref(),
-        err,
-    )? {
+    let _held = match exec::hold(cache, exec_lock(request)?.as_ref(), err)? {
         exec::LockOutcome::Refused(code) => return Ok(code),
         taken => taken,
     };
@@ -38895,7 +38857,7 @@ fn exec_tracked_command(
     // would name another tree's files — `index_facts` reads its own workdir for
     // the same reason.
     let root = git::worktree_root(root)?;
-    let here = std::env::current_dir()?;
+    let here = cache.standing()?;
     if here.canonicalize()? != root.canonicalize()? {
         return Err(UsageError::raise(
             "exec: --tracked appends root-relative paths, so it runs from the repository root",
@@ -39618,7 +39580,7 @@ fn register_advisories(
         return Ok(());
     }
     let schema = access.format().findings_schema;
-    let here = std::env::current_dir().ok();
+    let here = cache.standing().ok();
     for advisory in raised {
         findings::record_advisory(
             cache,
@@ -39748,7 +39710,7 @@ fn register_enforce_findings(
         )?;
     }
 
-    let here = std::env::current_dir().ok();
+    let here = cache.standing().ok();
     findings::record(
         (cache, &dir),
         &context,
@@ -40255,10 +40217,7 @@ fn register_completion(
         (cache, store_dir),
         context,
         commit,
-        std::env::current_dir()
-            .ok()
-            .as_deref()
-            .and_then(Path::to_str),
+        cache.standing().ok().as_deref().and_then(Path::to_str),
         &advisory,
         observation,
         schema,
@@ -40492,7 +40451,7 @@ fn register_bypass(
         return Ok(());
     }
     let path = declared.unwrap_or_default();
-    let here = std::env::current_dir().ok();
+    let here = cache.standing().ok();
     for detection in &detections {
         let advisory = findings::Advisory {
             rule: bypass::RULE_ID.to_owned(),
@@ -40803,7 +40762,7 @@ fn run_inputs_digest(
             "`--inputs-digest` keys the tree half's receipt and takes `--half tree`",
         ));
     }
-    let root = anchor(Path::new("."));
+    let root = anchor(cache.cwd());
     writeln!(out, "{}", step::tree_inputs_digest(cache, &root)?)?;
     Ok(ExitCode::Success)
 }
@@ -41130,7 +41089,7 @@ fn run_release_verify(
 ) -> Result<ExitCode> {
     match release_verdict(
         (cache, fixture),
-        Path::new("."),
+        cache.cwd(),
         tag,
         draft,
         !draft,
@@ -41432,7 +41391,7 @@ fn release_path_verdict(
         release_path::config_changed_beyond_engine(&base_config, &head_config);
     let mut verify = |tag: &str| match release_verdict(
         (cache, fixture),
-        Path::new("."),
+        cache.cwd(),
         tag,
         false,
         sealing,
@@ -41482,7 +41441,7 @@ fn release_assets_missing(
         cache,
         cache.stores(),
         (cache.files(), fixture),
-        std::path::Path::new("."),
+        cache.cwd(),
         Some(tag),
         release_verify::SUMS,
         &mut std::io::sink(),
@@ -42111,7 +42070,7 @@ fn run_rules(
     // walk, budgets, the ledger and the transcript all answer about the same
     // directory, so a subdirectory invocation cannot read policy from one place
     // and files from another.
-    let root = anchor(Path::new("."));
+    let root = anchor(cache.cwd());
     let config = resolve::resolve(cache, &root, overrides)?;
     // THE PATTERN TABLE IN FULL (CLOUD-2904): load checks a row's id alone, so a
     // verb that judges the tree is where a malformed `[[pattern]]` row is still
@@ -42268,12 +42227,12 @@ fn run_rules(
     let mut custody_orphaned = false;
     if live && surface == Surface::Spawning {
         let raised = run_judges(cache, cache.files(), err, mode, &config, &root)?;
-        register_advisories(cache, Path::new("."), &raised, err)?;
+        register_advisories(cache, cache.cwd(), &raised, err)?;
         // The enforce surface's own findings, journalled from where they already
         // run (CLOUD-529). Gated on the surface and not on the kind: `check` must
         // reach no store write at all, which is what keeps its `read` effect
         // honest, and `run_state_record` stays the read surface's recorder.
-        custody_orphaned = register_enforce_findings(cache, Path::new("."), &scan, mode, err)?;
+        custody_orphaned = register_enforce_findings(cache, cache.cwd(), &scan, mode, err)?;
     }
 
     // The baseline filter (CLOUD-67), immediately before the waiver filter.
@@ -42302,7 +42261,7 @@ fn run_rules(
     // two spellings in one function and a reader had to prove they agreed.
     let findings = apply_admissions(cache, findings, &scan, &root, base_ref, mode, err)?;
 
-    let delta = config_delta(cache, Path::new("."), config.base.as_ref());
+    let delta = config_delta(cache, cache.cwd(), config.base.as_ref());
     if json {
         // A data channel emits its document unconditionally — including the
         // empty one for a clean run. "Prints nothing when clean" (§6) is the
@@ -43390,7 +43349,7 @@ fn run_doctor(
         cli::DoctorCommand::Egress { json } => {
             run_doctor_egress(cache, fixture.answering(), json, out)
         }
-        cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(&cache.env(), json, out),
+        cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(cache, json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
             run_doctor_toolchain(cache.files(), input, manifest, json, out)
         }
@@ -43493,13 +43452,13 @@ fn run_ci(
 ) -> Result<ExitCode> {
     match *command {
         cli::CiCommand::SlowNeeded { ref base } => {
-            run_ci_slow_needed(cache, Path::new("."), base, overrides, out, err)
+            run_ci_slow_needed(cache, cache.cwd(), base, overrides, out, err)
         }
         cli::CiCommand::Suites { ref base } => {
-            run_ci_suites(cache, Path::new("."), base, overrides, out, err)
+            run_ci_suites(cache, cache.cwd(), base, overrides, out, err)
         }
         cli::CiCommand::SlowNeededAt { ref base, ref head } => {
-            run_ci_slow_needed_at(cache, Path::new("."), base, head, overrides, out, err)
+            run_ci_slow_needed_at(cache, cache.cwd(), base, head, overrides, out, err)
         }
         // The runner's file glue a step used a shell for (CLOUD-843, Phase 4).
         // It reads no policy, so the §8 chain supplies nothing.
@@ -43545,7 +43504,7 @@ fn run_ci_slow_needed_at(
         )?;
         return Ok(ExitCode::Usage);
     }
-    run_ci_slow_needed(cache, Path::new("."), base, overrides, out, err)
+    run_ci_slow_needed(cache, cache.cwd(), base, overrides, out, err)
 }
 
 /// Which bats suites a diff can move (CLOUD-886), ported off
@@ -43576,7 +43535,7 @@ fn run_ci_suites(
     // The consumer's own shared inputs (rule 1). An unresolvable config is
     // could-not-look like every other failure in this verb, and could-not-look
     // widens.
-    let shared = resolve::resolve(cache, Path::new("."), overrides)
+    let shared = resolve::resolve(cache, cache.cwd(), overrides)
         .ok()
         .and_then(|resolved| resolved.ci.map(|ci| ci.suite_shared))
         .unwrap_or_default();
@@ -43733,11 +43692,11 @@ fn run_ci_slow_needed(
 /// and per-machine, which would defeat §6 byte-stability and put the layout of
 /// somebody's disk in a diagnostic that promises not to carry one (rule 4).
 fn run_doctor_commit_gate(
-    env: &batten_ambient::host::HostEnv,
+    cache: &crate::run_cache::ParseCache,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let check = doctor::diagnose_commit_gate(env, &std::env::current_dir()?);
+    let check = doctor::diagnose_commit_gate(&cache.env(), &cache.standing()?);
     if json {
         // A data channel emits its document unconditionally, including on the
         // healthy path: JSON that is sometimes absent is unparseable.
@@ -43765,7 +43724,7 @@ fn run_doctor_config(
     json: bool,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let check = doctor::diagnose_config(cache, &std::env::current_dir()?);
+    let check = doctor::diagnose_config(cache, &cache.standing()?);
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&check)?)?;
     } else {
@@ -45013,10 +44972,9 @@ mod tests {
         let root = crate::scratch::scratch("bet-settled-row");
         crate::gitwrite::seed(&root).unwrap();
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap();
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         crate::gitwrite::set_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             crate::speculation::BASE_REF,
             &head,
@@ -45260,10 +45218,7 @@ mod tests {
                 .sealed()
                 .set("XDG_DATA_HOME", "/run/data"),
         );
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let store =
-            batten_ambient::host::with_env(process, || super::mutate_store(&cache, &repo)).unwrap();
+        let store = super::mutate_store(&cache, &repo).unwrap();
         assert!(
             store.starts_with("/run/data"),
             "the store is under the run's state root: {}",
@@ -45607,11 +45562,7 @@ mod tests {
             "premise: nothing reads a pin"
         );
         assert_eq!(
-            super::pathspec_status_for(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &policy,
-                &envelope
-            ),
+            super::pathspec_status_for(&crate::run_cache::ParseCache::off(), &policy, &envelope),
             crate::facts::Look::CouldNotLook
         );
     }
@@ -45644,8 +45595,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         crate::gitwrite::init_on_main(&repo).unwrap();
         let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .unwrap();
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
@@ -45817,8 +45767,8 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).expect("init");
         std::fs::write(repo.join("a.txt"), "one").expect("write");
         crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "seed").expect("commit");
-        let trunk = git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
-            .expect("head");
+        let trunk =
+            git::head_commit(&batten_ambient::host::HostEnv::default(), &repo).expect("head");
         let dot_git = repo.join(".git");
         std::fs::create_dir_all(dot_git.join("refs/remotes/origin")).expect("remote refs");
         std::fs::write(
@@ -45934,9 +45884,8 @@ mod tests {
 
     /// Fails by: a dropped `LandSingleton` leaving the land lock held, so the
     /// next lap in the checkout reads a live landing that already ended
-    /// (CLOUD-2789). nextest runs each case in its own process, so the move
-    /// into the fixture repository is this case's: the drop's seed hand-off
-    /// reads the working directory's repository, never the developer's.
+    /// (CLOUD-2789). The run stands in the fixture repository, which the drop's
+    /// seed hand-off reads, never the developer's.
     #[test]
     fn a_dropped_land_singleton_releases_the_lock() {
         let scratch = crate::scratch::scratch("lib-land-singleton-drop");
@@ -45944,10 +45893,8 @@ mod tests {
         let repo = scratch.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         crate::gitwrite::init_on_main(&repo).unwrap();
-        std::env::set_current_dir(&repo).expect("enter the fixture");
         let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .unwrap();
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
@@ -45959,7 +45906,7 @@ mod tests {
             ),
             batten_base::task::Claim::Taken
         );
-        let cache = crate::run_cache::ParseCache::off();
+        let cache = crate::run_cache::ParseCache::off().with_cwd(&repo).unwrap();
         let guard = super::LandSingleton {
             cache: &cache,
             git_dir: git_dir.clone(),
@@ -46076,9 +46023,8 @@ mod tests {
         // carries one.
         std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["Cargo.toml".to_owned()], "fixture").unwrap();
-        let now =
-            crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("the manifest is an engine input");
+        let now = crate::engine::digest(&batten_ambient::host::HostEnv::default(), &repo)
+            .expect("the manifest is an engine input");
         let exe = repo.join("engine");
         let cache = crate::run_cache::ParseCache::off();
         *cache
@@ -46295,11 +46241,8 @@ mod tests {
     /// the fenced run still finds the repository and clears.
     #[test]
     fn the_freshness_record_is_cleared_under_the_runs_ceiling() {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .display()
-            .to_string();
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crates = crate_dir.parent().unwrap().display().to_string();
         let open = batten_ambient::host::HostEnv::default().sealed();
         let fenced = open.clone().set("GIT_CEILING_DIRECTORIES", crates);
         let ask = super::Outdated {
@@ -46313,11 +46256,11 @@ mod tests {
         let stores = batten_facts::unit_store::InMemory::default();
         let files = crate::fsio::memory::Memory::default();
         assert!(
-            super::clear_outdated(&open, &stores, &files, &ask).is_ok(),
+            super::clear_outdated(crate_dir, &open, &stores, &files, &ask).is_ok(),
             "the premise: an unfenced run finds the repository it keys on"
         );
         assert!(
-            super::clear_outdated(&fenced, &stores, &files, &ask).is_err(),
+            super::clear_outdated(crate_dir, &fenced, &stores, &files, &ask).is_err(),
             "a run fenced above its crate finds no repository"
         );
     }
@@ -46425,7 +46368,7 @@ mod tests {
         assert_eq!(exe, std::env::current_exe().expect("this process's path"));
         assert_eq!(
             digest,
-            super::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root)
+            super::engine::digest(&batten_ambient::host::HostEnv::default(), root)
                 .expect("this tree's digest")
         );
         assert!(!digest.is_empty());
@@ -46464,16 +46407,14 @@ mod tests {
         std::fs::write(root.join("lib.rs"), "").unwrap();
         crate::gitwrite::commit_paths(root, &["Cargo.toml".to_owned()], "fixture").unwrap();
         let exe = std::env::current_exe().expect("this process's path");
-        let digest =
-            super::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root)
-                .expect("this tree's digest");
+        let digest = super::engine::digest(&batten_ambient::host::HostEnv::default(), root)
+            .expect("this tree's digest");
         // THE GATE GETS THE STAMPED COPY CARGO NEVER RELINKS (CLOUD-2329),
         // keyed by this digest under the git dir, not cargo's output path.
-        let handed =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-                .expect("the fixture's git dir")
-                .join("batten-lap-engine")
-                .join(format!("batten-{digest}"));
+        let handed = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), root)
+            .expect("the fixture's git dir")
+            .join("batten-lap-engine")
+            .join(format!("batten-{digest}"));
         let handed = handed.to_str().map(str::to_owned);
         let cache = crate::run_cache::ParseCache::off();
         *cache
@@ -46683,13 +46624,9 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).expect("init");
         std::fs::write(repo.join("a.txt"), "one").expect("write");
         crate::gitwrite::commit_paths(&repo, &[String::from("a.txt")], "seed").expect("commit");
-        let tip = crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &repo,
-            "HEAD",
-        )
-        .expect("read HEAD")
-        .expect("HEAD names a commit");
+        let tip = crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &repo, "HEAD")
+            .expect("read HEAD")
+            .expect("HEAD names a commit");
         let config = repo.join(".git").join("config");
         let mut text = crate::fsio::stream::source_text(&config).expect("read the config");
         for part in [
@@ -46725,12 +46662,8 @@ mod tests {
         let tracking =
             crate::lease::tracking_ref(&batten_ambient::host::HostEnv::default().sealed(), "main");
         assert_eq!(
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &repo,
-                &tracking
-            )
-            .expect("read the tracking ref"),
+            crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &repo, &tracking)
+                .expect("read the tracking ref"),
             None,
             "the tracking ref starts absent"
         );
@@ -46743,12 +46676,8 @@ mod tests {
             "main",
         );
         assert_eq!(
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &repo,
-                &tracking
-            )
-            .expect("read the tracking ref"),
+            crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &repo, &tracking)
+                .expect("read the tracking ref"),
             Some(tip),
             "the fetch moved the tracking ref"
         );
@@ -47450,9 +47379,12 @@ mod tests {
     /// Fails by: returning `Look::IsNot` from `key_facts`'s failure arm.
     #[test]
     fn an_unresolvable_base_could_not_look_rather_than_finding_no_key() {
+        let repo = crate::fixture_root::fixture_root("an_unresolvable_base_could_not_look");
+        std::fs::write(repo.join("a"), "a").unwrap();
+        crate::gitwrite::commit_paths(&repo, &["a".to_owned()], "fixture").unwrap();
         let facts = key_facts(
             &crate::run_cache::ParseCache::off(),
-            Path::new("."),
+            &repo,
             "refs/heads/definitely-not-a-ref-cloud-787",
         );
         assert!(
@@ -48273,15 +48205,6 @@ mod tests {
         assert!(super::built_engine(&crate::run_cache::ParseCache::off(), &dir).is_none());
     }
 
-    /// Fails by: the process directory answered as an empty path.
-    #[test]
-    fn the_process_directory_is_the_working_directory() {
-        assert_eq!(
-            super::current_process_dir(),
-            Some(std::env::current_dir().unwrap())
-        );
-    }
-
     /// A sweep's shard is the RUN'S (CLOUD-2904 AU30): a malformed shard
     /// stated only on the run's environment is refused with its reason, and a
     /// run that unsets it sweeps unsharded whatever the host holds.
@@ -48500,10 +48423,10 @@ mod tests {
             "fixture",
         )
         .unwrap();
-        std::env::set_current_dir(&repo).expect("enter the fixture");
+        let run = crate::run_cache::ParseCache::off().with_cwd(&repo).unwrap();
         let record = |scan_tree| {
             super::run_state_record(
-                (&crate::run_cache::ParseCache::off(), Path::new(".")),
+                (&run, run.cwd()),
                 &super::Overrides::default(),
                 super::Mode::default(),
                 &mut std::io::sink(),
@@ -48554,9 +48477,7 @@ mod tests {
     }
 
     /// Fails by: a text leaf at or under the kept size replaced by the pointer,
-    /// so a bounded result loses the short fields that carried no bulk. nextest
-    /// runs each case in its own process, so the move into the fixture
-    /// repository is this case's.
+    /// so a bounded result loses the short fields that carried no bulk.
     #[test]
     fn a_bounded_result_replaces_only_its_bulky_leaves() {
         let scratch = crate::scratch::scratch("lib-bound-leaves");
@@ -48565,7 +48486,6 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::write(repo.join("batten.toml"), "version = 1\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["batten.toml".to_owned()], "fixture").unwrap();
-        std::env::set_current_dir(&repo).expect("enter the fixture");
         let kept = "k".repeat(crate::stream_input::LEAF_KEEP_BYTES);
         let result = batten_facts::json::json!({
             "stdout": "word ".repeat(200_000),
@@ -48583,7 +48503,7 @@ mod tests {
         let envelope =
             crate::hook::decode(harness, &payload.to_string()).expect("the envelope decodes");
         let (bounded, _) = super::bound_result(
-            &crate::run_cache::ParseCache::off(),
+            &crate::run_cache::ParseCache::off().with_cwd(&repo).unwrap(),
             &HookLoads::off(),
             harness,
             &envelope,
@@ -48624,17 +48544,6 @@ mod tests {
             super::install_roots(&crate::run_cache::ParseCache::off()),
             expected
         );
-    }
-
-    /// The pathspec fact's fallback base is the process's own directory.
-    ///
-    /// Fails by: `current_process_dir` answering `None`, so a call with no
-    /// `cwd` in its envelope can never be placed.
-    #[test]
-    fn current_process_dir_is_the_working_directory() {
-        let here = std::env::current_dir().ok();
-        assert!(here.is_some(), "premise: the test has a working directory");
-        assert_eq!(super::current_process_dir(), here);
     }
 
     /// Only the engine's own `capture show` over a reader-chosen window is the

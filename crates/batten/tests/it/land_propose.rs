@@ -62,7 +62,7 @@ fn commit(repo: &gix::Repository, parents: &[gix::ObjectId], files: Files<'_>) -
 
 fn point(dir: &Path, reference: &str, id: gix::ObjectId) {
     gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         dir,
         reference,
         &id.to_hex().to_string(),
@@ -106,7 +106,7 @@ fn a_list_both_sides_grew_is_proposed_in_trunk_order_and_nothing_moves() {
     let into = dir.join(".git/batten-propose");
 
     let (outcome, candidates) = gitwrite::rebase_proposing(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -146,7 +146,7 @@ fn an_unshaped_region_gets_no_candidate() {
     let into = dir.join(".git/batten-propose");
 
     let (_, candidates) = gitwrite::rebase_proposing(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -176,7 +176,7 @@ fn a_replay_that_does_not_ask_proposes_nothing() {
         "GATES = \"a,branch\"\n",
     );
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",

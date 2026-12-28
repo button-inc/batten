@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(
             root("relative"),
             cache_root(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 Path::new("/au30-repo")
             )
         );
@@ -558,15 +558,13 @@ mod tests {
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "seed")
             .unwrap_or_else(|err| panic!("{err}"));
-        let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
-        let common =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
+        let head = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let common = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &top)
+            .unwrap_or_else(|err| panic!("{err}"));
         let lap = top.with_extension("lap-shallow");
         gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &common,
             &lap,
             &head,
@@ -575,10 +573,8 @@ mod tests {
         .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             (
-                crate::git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), &top)
-                    .ok(),
-                crate::git::is_shallow(&batten_ambient::host::current().unwrap_or_default(), &lap)
-                    .ok()
+                crate::git::is_shallow(&batten_ambient::host::HostEnv::default(), &top).ok(),
+                crate::git::is_shallow(&batten_ambient::host::HostEnv::default(), &lap).ok()
             ),
             (Some(false), Some(false))
         );
@@ -594,15 +590,13 @@ mod tests {
         std::fs::write(top.join("plain"), "one\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "one")
             .unwrap_or_else(|err| panic!("{err}"));
-        let first =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
+        let first = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top)
+            .unwrap_or_else(|err| panic!("{err}"));
         std::fs::write(top.join("plain"), "two\n").unwrap_or_else(|err| panic!("{err}"));
         gitwrite::commit_paths(&top, &["plain".to_owned()], "two")
             .unwrap_or_else(|err| panic!("{err}"));
-        let second =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap_or_else(|err| panic!("{err}"));
+        let second = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top)
+            .unwrap_or_else(|err| panic!("{err}"));
         let (early, _) = provision(
             &batten_ambient::host::HostEnv::default().sealed(),
             &top,
@@ -619,11 +613,8 @@ mod tests {
         let later = Abandon::new(later);
         drop(early);
         assert_eq!(
-            crate::git::head_commit(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &later.tree().dir
-            )
-            .ok(),
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &later.tree().dir)
+                .ok(),
             Some(second),
             "the later lap's tree survives the early guard"
         );
@@ -672,9 +663,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let scratch = batten_ambient::host::with_env(process, || lap_scratch(&run, &owner));
+        let scratch = lap_scratch(&run, &owner);
         assert!(
             scratch.starts_with("/run/data"),
             "the scratch is under the run's state root: {}",
@@ -693,10 +682,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let tree = batten_ambient::host::with_env(process, || of(&run, &owner))
-            .unwrap_or_else(|err| panic!("{err}"));
+        let tree = of(&run, &owner).unwrap_or_else(|err| panic!("{err}"));
         assert!(
             tree.dir.starts_with("/run/data"),
             "the lap tree is under the run's state root: {}",
@@ -720,7 +706,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{err}"));
         let admin = common.join("worktrees").join("batten-lap-0");
         assert_eq!(
-            lap_branch(&batten_ambient::host::current().unwrap_or_default(), &lap),
+            lap_branch(&batten_ambient::host::HostEnv::default(), &lap),
             None
         );
         let marker = Marker {
@@ -739,11 +725,11 @@ mod tests {
             None
         );
         assert_eq!(
-            lap_branch(&batten_ambient::host::current().unwrap_or_default(), &lap).as_deref(),
+            lap_branch(&batten_ambient::host::HostEnv::default(), &lap).as_deref(),
             Some("main")
         );
         assert_eq!(
-            lap_branch(&batten_ambient::host::current().unwrap_or_default(), &top),
+            lap_branch(&batten_ambient::host::HostEnv::default(), &top),
             None
         );
         // Fails by: a lap tree's stages left to a mise that does not trust its
@@ -763,14 +749,14 @@ mod tests {
         // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
         // which a detached lap cannot answer (CLOUD-2971).
         assert_eq!(
-            keyed_branch(&batten_ambient::host::current().unwrap_or_default(), &lap)
+            keyed_branch(&batten_ambient::host::HostEnv::default(), &lap)
                 .ok()
                 .flatten()
                 .as_deref(),
             Some("main")
         );
         assert_eq!(
-            keyed_branch(&batten_ambient::host::current().unwrap_or_default(), &top)
+            keyed_branch(&batten_ambient::host::HostEnv::default(), &top)
                 .ok()
                 .flatten()
                 .as_deref(),
@@ -780,12 +766,12 @@ mod tests {
         // while its owner files them under the branch, so a step key read
         // in one never matches the other at the same commit (plan step 5).
         assert_eq!(
-            record_key(&batten_ambient::host::current().unwrap_or_default(), &lap).ok(),
-            record_key(&batten_ambient::host::current().unwrap_or_default(), &top).ok(),
+            record_key(&batten_ambient::host::HostEnv::default(), &lap).ok(),
+            record_key(&batten_ambient::host::HostEnv::default(), &top).ok(),
             "a lap tree and its owner key records alike"
         );
         assert_eq!(
-            record_key(&batten_ambient::host::current().unwrap_or_default(), &lap)
+            record_key(&batten_ambient::host::HostEnv::default(), &lap)
                 .ok()
                 .as_deref(),
             Some("main")
@@ -881,14 +867,14 @@ mod tests {
             crate::git::canonical(&lap).as_path(),
             "a lap's stage resolves its tools in the lap's tree, not the owner's mise.toml"
         );
-        let cache = cache_root(&batten_ambient::host::current().unwrap_or_default(), &lap);
+        let cache = cache_root(&batten_ambient::host::HostEnv::default(), &lap);
         assert!(
             !cache.starts_with(&top) && !cache.starts_with(crate::git::canonical(&top)),
             "a lap builds in its own cache, never the owner's target/: {}",
             cache.display()
         );
         assert_eq!(
-            cache_root(&batten_ambient::host::current().unwrap_or_default(), &top),
+            cache_root(&batten_ambient::host::HostEnv::default(), &top),
             top.join("target"),
             "the owner keeps its own"
         );

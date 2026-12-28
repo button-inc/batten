@@ -173,14 +173,14 @@ pub fn run_settings(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = crate::race::repo_slug(cache, std::path::Path::new(".")) else {
+    let Some(slug) = crate::race::repo_slug(cache, cache.cwd()) else {
         writeln!(
             err,
             "batten: release settings: could not look: no forge remote names the repository"
         )?;
         return Ok(crate::ExitCode::Internal);
     };
-    let trunk = match crate::worktree::declared_trunk(cache, std::path::Path::new(".")) {
+    let trunk = match crate::worktree::declared_trunk(cache, cache.cwd()) {
         Ok(Some(trunk)) => trunk.short,
         Ok(None) => {
             writeln!(

@@ -224,10 +224,10 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     // by `gitwrite`, the writer, so the reader is not judged by itself and no
     // case spawns git.
     common::commit_all(&dir, "base");
-    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+    let head = batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir)
         .expect("the base commit");
     batten::gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/remotes/origin/main",
         &head,
@@ -626,10 +626,10 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     // by `gitwrite`, the writer, so the reader is not judged by itself and no
     // case spawns git.
     common::commit_all(&dir, "base");
-    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
+    let head = batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir)
         .expect("the base commit");
     batten::gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/remotes/origin/main",
         &head,

@@ -3427,10 +3427,8 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
         let store_under = |env: &batten_ambient::host::HostEnv| super::archive_store_at(env, &repo);
-        let store = batten_ambient::host::with_env(process, || store_under(&run)).unwrap();
+        let store = store_under(&run).unwrap();
         assert!(
             store.starts_with("/run/data"),
             "the store is under the run's state root: {}",
@@ -3447,9 +3445,8 @@ mod tests {
     fn the_suite_archive_store_is_swept_but_its_newest() {
         let repo = scratch("archive-store");
         crate::gitwrite::init_on_main(&repo).expect("make the repository");
-        let store =
-            super::archive_store_at(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("the state directory");
+        let store = super::archive_store_at(&batten_ambient::host::HostEnv::default(), &repo)
+            .expect("the state directory");
         let now = batten_ambient::clock::real::wall();
         for (name, age) in [("old", 300), ("mid", 200), ("new", 100)] {
             let dir = store.join(name);
@@ -3459,7 +3456,7 @@ mod tests {
                 .expect("date the archive");
         }
         let units = super::candidates(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &[],
             (None, &[], Some(&repo)),
             None,
@@ -3933,9 +3930,8 @@ mod tests {
         std::fs::create_dir_all(&repo).expect("mkdir");
         std::fs::write(repo.join("f"), b"f").expect("write");
         crate::gitwrite::commit_paths(&repo, &["f".to_owned()], "fixture").expect("commit");
-        let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("the fixture's git dir");
+        let git_dir = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &repo)
+            .expect("the fixture's git dir");
         std::fs::write(git_dir.join("batten-step-trace-killed.trace"), b"orphaned")
             .expect("write the trace");
         let mut request = ask(&[], &[], u64::MAX);
@@ -4037,7 +4033,7 @@ mod tests {
         let repo = scratch("trees");
         assert!(
             super::trees(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &repo,
                 &band(None)
             )
@@ -4046,7 +4042,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("target")).expect("mkdir");
         assert_eq!(
             super::trees(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &repo,
                 &band(None)
             ),
@@ -4092,11 +4088,9 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
         let mirror_under =
             |env: &batten_ambient::host::HostEnv| crate::step_state::mirror_target(env, &repo);
-        let mirror = batten_ambient::host::with_env(process, || mirror_under(&run)).unwrap();
+        let mirror = mirror_under(&run).unwrap();
         assert!(
             mirror.starts_with("/run/data"),
             "the mirror is under the run's state root: {}",
@@ -4110,20 +4104,18 @@ mod tests {
     #[test]
     fn the_schema_mirror_build_is_a_tree_the_collector_ranks() {
         let repo = scratch("trees-mirror");
-        let mirror = crate::step_state::mirror_target(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &repo,
-        )
-        .expect("state dir");
+        let mirror =
+            crate::step_state::mirror_target(&batten_ambient::host::HostEnv::default(), &repo)
+                .expect("state dir");
         let handback = crate::step_state::handback_mirror_target(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &repo,
         )
         .expect("state dir");
         std::fs::create_dir_all(&mirror).expect("mkdir");
         std::fs::create_dir_all(&handback).expect("mkdir");
         let trees = super::trees(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &repo,
             &band(None),
         );

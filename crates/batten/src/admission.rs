@@ -1452,14 +1452,14 @@ mod tests {
         let bound = binding();
         let anchor = bound.anchor.token();
         store(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             &spent(bound.clone()),
         )
         .unwrap();
         store(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             &Record::issue(Binding {
@@ -1470,7 +1470,7 @@ mod tests {
         .unwrap();
         let ask = |rule: &str, verdict: &str, path: &str, anchor: &str, epoch: &str| {
             admitted_path(
-                (&batten_ambient::host::current().unwrap_or_default(), &files),
+                (&batten_ambient::host::HostEnv::default(), &files),
                 &root,
                 rule,
                 verdict,
@@ -1488,7 +1488,7 @@ mod tests {
         assert_eq!(
             admitted_path(
                 (
-                    &batten_ambient::host::current().unwrap_or_default(),
+                    &batten_ambient::host::HostEnv::default(),
                     &crate::fsio::disk::Disk
                 ),
                 &root,
@@ -1538,10 +1538,8 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
         let store_under = |env: &batten_ambient::host::HostEnv| store_dir(env, &repo);
-        let store = batten_ambient::host::with_env(process, || store_under(&run)).unwrap();
+        let store = store_under(&run).unwrap();
         assert!(
             store.starts_with("/run/data"),
             "the store is under the run's state root: {}",
@@ -1562,36 +1560,24 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let files = crate::fsio::memory::Memory::new();
         assert!(
-            !holds_any(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &files,
-                &repo
-            ),
+            !holds_any(&batten_ambient::host::HostEnv::default(), &files, &repo),
             "no store directory"
         );
-        let store = store_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap();
+        let store = store_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
         files.create_dir_all(&store).unwrap();
         files.replace(&store.join(".lock"), b"").unwrap();
         assert!(
-            !holds_any(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &files,
-                &repo
-            ),
+            !holds_any(&batten_ambient::host::HostEnv::default(), &files, &repo),
             "a lock is not a record"
         );
         files.replace(&store.join("a.json"), b"{}").unwrap();
         assert!(
-            holds_any(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &files,
-                &repo
-            ),
+            holds_any(&batten_ambient::host::HostEnv::default(), &files, &repo),
             "a record"
         );
         assert!(
             !holds_any(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::disk::Disk,
                 &repo
             ),
@@ -1670,12 +1656,12 @@ mod tests {
             })
         };
         std::fs::create_dir_all(
-            store_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap(),
+            store_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap(),
         )
         .unwrap();
         assert!(
             chain_terminates(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::disk::Disk,
                 &repo,
@@ -1685,7 +1671,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::disk::Disk,
                 &repo,
@@ -1695,7 +1681,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::disk::Disk,
                 &repo,
@@ -1730,14 +1716,14 @@ mod tests {
         let issued = behind("issued.rs", State::Issued);
         let mut edited = behind("edited.rs", State::Spent);
         store(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::disk::Disk,
             &repo,
             &spent,
         )
         .unwrap();
         store(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::disk::Disk,
             &repo,
             &issued,
@@ -1748,7 +1734,7 @@ mod tests {
             .answers
             .insert("lost".to_owned(), "edited after".to_owned());
         store(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::disk::Disk,
             &repo,
             &edited,
@@ -1762,7 +1748,7 @@ mod tests {
         };
         assert!(
             chain_terminates(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::disk::Disk,
                 &repo,
@@ -1772,7 +1758,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::disk::Disk,
                 &repo,
@@ -1782,7 +1768,7 @@ mod tests {
         );
         assert!(
             !chain_terminates(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &crate::fsio::disk::Disk,
                 &repo,

@@ -1,0 +1,77 @@
+requires = "^1.24"
+summary = "A unit store's path and its rows' origin are read under the run's environment (CLOUD-2904 AU30): a holder of the run's cache hands `&cache.env()`, a case the host's own"
+edition = "2024"
+roots = [
+  "crates/batten/src/record.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/claim.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "units_path",
+    "record::units_path",
+    "crate::record::units_path",
+    "batten::record::units_path",
+    "crate::record::origin",
+    "receipt_stores",
+    "batten::receipt_stores",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "receipt_stores",
+    "crate::record::units_path",
+    "crate::record::origin",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "carry",
+    "pull_at_start",
+    "record_at_start",
+    "record_close",
+    "base_answer",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn units_path(root: &Path) -> Result<PathBuf> {
+    common(root)
+}
+pub fn receipt_stores(state: &Path, git_dir: &Path) -> Stores {
+    let note = "record::units_path(git_dir)"; // record::units_path(git_dir)
+    record::units_path(git_dir)
+}
+fn carry(cache: &ParseCache, state: &Path) {
+    receipt_stores(state, state);
+    crate::record::origin(root).1;
+    other::origin(root);
+}
+#[cfg(test)]
+mod tests {
+    fn case(repo: &Path) {
+        assert!(crate::record::units_path(repo).is_ok());
+    }
+}
+"""
+after = """
+pub fn units_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<PathBuf> {
+    common(root)
+}
+pub fn receipt_stores(env: &batten_ambient::host::HostEnv, state: &Path, git_dir: &Path) -> Stores {
+    let note = "record::units_path(git_dir)"; // record::units_path(git_dir)
+    record::units_path(env, git_dir)
+}
+fn carry(cache: &ParseCache, state: &Path) {
+    receipt_stores(&cache.env(), state, state);
+    crate::record::origin(&cache.env(), root).1;
+    other::origin(root);
+}
+#[cfg(test)]
+mod tests {
+    fn case(repo: &Path) {
+        assert!(crate::record::units_path(&batten_ambient::host::HostEnv::default(), repo).is_ok());
+    }
+}
+"""

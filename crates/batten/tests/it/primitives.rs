@@ -121,7 +121,7 @@ impl Repo {
 
     fn landing(&self, target: &str, head: &str) -> git::Landing {
         git::landing(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &self.dir,
             target,
             head,
@@ -582,7 +582,7 @@ fn a_landing_older_than_the_window_is_unproven_rather_than_absent() {
     }
 
     let narrow = git::landing(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &repo.dir,
         "main",
         "feature",
@@ -655,7 +655,7 @@ fn a_branch_with_no_common_history_is_a_usage_error() {
     repo.commit("feat: orphan");
 
     let err = git::landing(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &repo.dir,
         "main",
         "feature",
@@ -673,7 +673,7 @@ fn an_unresolvable_ref_is_a_usage_error() {
     let repo = seeded("landed-bad-ref");
     for (target, head) in [("main", "no-such-branch"), ("no-such-branch", "main")] {
         let err = git::landing(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &repo.dir,
             target,
             head,

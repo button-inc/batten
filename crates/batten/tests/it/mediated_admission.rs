@@ -603,8 +603,8 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
 
     let dir = doc_fixture("mediated-admission-legacy-call");
     assert_eq!(verdict(&dir, DOC), Some(2), "the premise");
-    let head = batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
-        .expect("a head");
+    let head =
+        batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).expect("a head");
     let epoch = batten::epoch::for_admission(
         &batten::run_cache::ParseCache::off(),
         &dir,
@@ -617,7 +617,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     let anchor = Anchor::Call { head };
     let token = anchor.token();
     let issued = admission::issue(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::disk::Disk,
         &dir,
@@ -641,7 +641,7 @@ fn a_legacy_call_anchored_admission_still_admits_at_its_head() {
     )
     .expect("issued");
     admission::consume(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &batten_facts::unit_store::OnDisk,
         &batten::fsio::disk::Disk,
         &dir,

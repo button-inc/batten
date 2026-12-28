@@ -248,8 +248,8 @@ fn append(
 }
 
 /// The per-worktree git directory, or `None` outside a repository.
-fn git_dir(env: &batten_ambient::host::HostEnv) -> Option<PathBuf> {
-    crate::git::store_git_dir(env, Path::new(".")).ok()
+fn git_dir(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
+    crate::git::store_git_dir(&cache.env(), cache.cwd()).ok()
 }
 
 /// `at`'s seconds since the epoch; `0` before it.
@@ -300,7 +300,7 @@ pub fn run_note_in(
             "record census note: the reason is one word",
         )));
     }
-    let (Some(git_dir), Ok(boot)) = (git_dir(&cache.env()), boot_time_in(cache, boot)) else {
+    let (Some(git_dir), Ok(boot)) = (git_dir(cache), boot_time_in(cache, boot)) else {
         return Ok(ExitCode::Success);
     };
     let epoch = epoch_seconds(cache.clock().wall());
@@ -342,7 +342,7 @@ pub fn run_record_boot(
         )?;
         return Ok(ExitCode::Internal);
     };
-    let Some(git_dir) = git_dir(&cache.env()) else {
+    let Some(git_dir) = git_dir(cache) else {
         writeln!(
             err,
             "batten: record census: not a git repository — cannot record this boot"
@@ -368,7 +368,7 @@ fn read_boundary(cache: &crate::run_cache::ParseCache, boot: Option<&str>) -> Re
              interrupted",
         ));
     };
-    let Some(git_dir) = git_dir(&cache.env()) else {
+    let Some(git_dir) = git_dir(cache) else {
         return Reading::CannotLook(String::from(
             "not a git repository — cannot say what the last replacement interrupted",
         ));
@@ -472,13 +472,13 @@ fn run_report_once(
     boot: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    if let (Ok(boot), Some(git_dir)) = (boot_time_in(cache, boot), git_dir(&cache.env())) {
+    if let (Ok(boot), Some(git_dir)) = (boot_time_in(cache, boot), git_dir(cache)) {
         let _ = record_boot(cache, &git_dir, &boot);
     }
     let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(cache, boot) else {
         return Ok(ExitCode::Success);
     };
-    let mark = git_dir(&cache.env()).map(|git_dir| store(&git_dir, BEATS).join(MARK));
+    let mark = git_dir(cache).map(|git_dir| store(&git_dir, BEATS).join(MARK));
     if let Some(mark) = &mark
         && marked_for(cache, mark, &boot)
     {
@@ -510,7 +510,7 @@ pub fn run_tally(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Some(git_dir) = git_dir(&cache.env()) else {
+    let Some(git_dir) = git_dir(cache) else {
         writeln!(
             err,
             "batten: record census: not a git repository — nothing to tally"
@@ -576,17 +576,25 @@ mod tests {
     #[test]
     fn the_reports_git_directory_is_found_under_the_runs_ceiling() {
         let open = batten_ambient::host::HostEnv::default().sealed();
+        let run = |env: batten_ambient::host::HostEnv| {
+            crate::run_cache::ParseCache::off().with_host_env(env)
+        };
         assert!(
-            git_dir(&open).is_some(),
+            git_dir(&run(open.clone())).is_some(),
             "the premise: the case runs inside this repository's checkout"
         );
+        assert_eq!(
+            git_dir(&run(open.clone()).with_cwd(Path::new("/")).unwrap()),
+            None,
+            "a run standing outside every repository has none"
+        );
         let here = std::fs::canonicalize(".").unwrap();
-        let fenced = open.clone().set(
+        let fenced = open.set(
             "GIT_CEILING_DIRECTORIES",
             here.parent().unwrap().display().to_string(),
         );
         assert_eq!(
-            git_dir(&fenced),
+            git_dir(&run(fenced)),
             None,
             "the run's own ceiling fences the repository"
         );
@@ -748,8 +756,7 @@ mod tests {
             "the clock answers"
         );
         assert!(
-            git_dir(&batten_ambient::host::current().unwrap_or_default())
-                .is_some_and(|dir| dir.is_dir()),
+            git_dir(&crate::run_cache::ParseCache::off()).is_some_and(|dir| dir.is_dir()),
             "a test runs in a checkout"
         );
     }

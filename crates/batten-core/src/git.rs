@@ -1224,14 +1224,7 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // NO SCOPE, NO MEMO WORK: outside a hook call this is the plain open, without
     // a second walk or the config reads a remembered entry would need.
     if !remember || !scope_open() {
-        let repo = walked_open(start, &ceilings).or_else(|| {
-            counted(gix::discover_opts(
-                start,
-                discovery(&ceilings),
-                isolated_options(),
-            ))
-            .ok()
-        })?;
+        let repo = walked_open(start, &ceilings).or_else(|| discover_isolated(start, &ceilings))?;
         crate::testing::refuse_fall_through(start, repo.git_dir());
         remember_walk(start, &ceilings, &repo);
         return Some(repo);
@@ -1263,12 +1256,7 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // READ BEFORE THE OPEN, so a file changed while gix parses it is remembered
     // as what it was before — and the next call, reading the change, misses.
     let read = read_by_open(&key.git_dir);
-    let repo = counted(gix::discover_opts(
-        start,
-        discovery(&ceilings),
-        isolated_options(),
-    ))
-    .ok()?;
+    let repo = discover_isolated(start, &ceilings)?;
     // Only the repository the key names: a `.git` made or removed between the
     // two walks would otherwise file another repository's handle under it.
     if repo.git_dir() == key.git_dir {
@@ -1286,8 +1274,19 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
 /// ref or config snapshot crosses threads ([`Opens`] is untouched).
 type Walked = (PathBuf, Option<PathBuf>);
 
+/// The repository a walk up from `start` finds, stopped at `ceilings`.
+fn discover_isolated(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
+    counted(gix::discover_opts(
+        start,
+        discovery(ceilings),
+        isolated_options(),
+    ))
+    .ok()
+}
+
 /// The process-wide memo of [`Walked`] answers.
 fn walks() -> &'static std::sync::Mutex<BTreeMap<WalkKey, Walked>> {
+    // PROCESS-WIDE: every answer is checked against the disk before use ([`walked_open`]), so no run reads another's
     static WALKS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<WalkKey, Walked>>> =
         std::sync::OnceLock::new();
     WALKS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
@@ -4194,10 +4193,10 @@ pub fn stamped_identity(
         "GIT_COMMITTER_IDENT" => (repo.committer(), "COMMITTER"),
         _ => return Err(refusal()),
     };
-    // THE ENVIRONMENT OUTRANKS CONFIG, as git stamps it, READ THROUGH THE HOST
-    // SEAM (CLOUD-3135): gix reads `GIT_<ROLE>_NAME`/`_EMAIL` off the process
-    // environment, which a stated scope (`host::with_env`) never reaches, so
-    // an in-process caller's identity went unseen.
+    // THE ENVIRONMENT OUTRANKS CONFIG, as git stamps it, READ FROM THE RUN'S
+    // (CLOUD-3135): gix reads `GIT_<ROLE>_NAME`/`_EMAIL` off the process
+    // environment, which a run's stated one never reaches, so an in-process
+    // caller's identity went unseen.
     let name = env.var(&format!("GIT_{role}_NAME"));
     let email = env.var(&format!("GIT_{role}_EMAIL"));
     let configured = identity
@@ -10332,12 +10331,8 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", data.display().to_string());
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let (entry, _) = batten_ambient::host::with_env(process, || {
-            roots_entry(&run, &open_fresh(&run, &repo).expect("open"))
-        })
-        .expect("a cache entry path");
+        let (entry, _) =
+            roots_entry(&run, &open_fresh(&run, &repo).expect("open")).expect("a cache entry path");
         assert!(
             entry.starts_with(&data),
             "under the run's state root: {}",
@@ -10355,13 +10350,9 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", data.display().to_string());
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
         let id = gix::ObjectId::null(gix::hash::Kind::Sha1);
-        let (entry, _) = batten_ambient::host::with_env(process, || {
-            merge_base_entry(&run, &open_fresh(&run, &repo).expect("open"), id, id)
-        })
-        .expect("a cache entry path");
+        let (entry, _) = merge_base_entry(&run, &open_fresh(&run, &repo).expect("open"), id, id)
+            .expect("a cache entry path");
         assert!(
             entry.starts_with(&data),
             "under the run's state root: {}",
@@ -10379,9 +10370,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", data.display().to_string());
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let memo = batten_ambient::host::with_env(process, || IdentityMemo::load(&run, &repo));
+        let memo = IdentityMemo::load(&run, &repo);
         let (entry, _) = memo.entry.expect("a cache entry path");
         assert!(
             entry.starts_with(&data),
@@ -12784,12 +12773,15 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_resolves_to_the_main_repository_root() {
-        let repo = fixture("linked_worktree.sh");
+        // BUILT IN PLACE: a linked worktree records its main repository's path,
+        // so a cached fixture carried into another tree names the tree it left.
+        let kept = in_place("linked_worktree.sh");
+        let repo = kept.path();
         let nested = repo.join("wt").join("agent").join("nested");
         let root = repo_root(&nested).expect("resolve from inside a linked worktree");
         // The main root, via the shared common dir — never the worktree's own
         // toplevel, so state and config stay stable across worktrees.
-        assert_same_dir(&root, &repo);
+        assert_same_dir(&root, repo);
     }
 
     #[test]
@@ -13347,11 +13339,7 @@ mod tests {
     /// ALLOWANCE (D3, CLOUD-2904): each is judged and moved to its explicit
     /// root, and [`no_function_handed_a_root_discovers_from_the_cwd`] fails on
     /// one missing from it and on one listed that no longer does.
-    const CWD_DISCOVERY_RATCHET: &[&str] = &[
-        "crates/batten/src/step.rs::lint_trace",
-        "crates/batten/src/step.rs::run_step_once",
-        "crates/batten/src/unsubscribe.rs::drop_subscription",
-    ];
+    const CWD_DISCOVERY_RATCHET: &[&str] = &[];
 
     /// D3 (CLOUD-2904), the rule for the lib-cwd cause: a function handed a
     /// path does not discover from `Path::new(".")`. A verb starting from the
@@ -14310,7 +14298,7 @@ mod store_root_tests {
         let common = top.join(".git");
         let lap = top.with_extension("lap");
         crate::gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &common,
             &lap,
             &head,
@@ -14346,7 +14334,7 @@ mod store_root_tests {
         let common = top.join(".git");
         let other = top.with_extension("other");
         crate::gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &common,
             &other,
             &head,

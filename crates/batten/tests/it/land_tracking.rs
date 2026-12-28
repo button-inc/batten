@@ -29,13 +29,13 @@ fn a_landed_branch_leaves_the_tracking_ref_at_the_landed_head() {
     assert!(recorded, "the branch resolves, so its tip is recorded");
 
     let tip = batten::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &root,
         "refs/heads/feature",
     )
     .unwrap();
     let tracking = batten::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &root,
         "refs/remotes/origin/main",
     )

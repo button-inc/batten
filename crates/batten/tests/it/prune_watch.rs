@@ -1417,7 +1417,7 @@ fn step_released_at(case: &str, dir: &Path, event: &str) -> (Option<i32>, String
 fn trees_from_a_linked_worktree_name_each_directory_once() {
     let linked = linked("trees-once");
     let trees = batten::collect::trees(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &linked,
         &rules("target"),
     );
@@ -1463,7 +1463,7 @@ fn a_running_lap_s_own_target_is_collected_first() {
     let canonical = |path: &std::path::Path| std::fs::canonicalize(path).expect("exists");
     for from in [dir.clone(), abandon.tree().dir.clone()] {
         let trees = batten::collect::trees(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &from,
             &rules("target"),
         );

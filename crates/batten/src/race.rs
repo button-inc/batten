@@ -1340,26 +1340,19 @@ mod tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "base").unwrap();
         let base =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .unwrap();
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: theirs").unwrap();
         let published =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .unwrap();
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: mine").unwrap();
 
-        let whole = authored_log_from(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &dir,
-            &base,
-            None,
-        );
+        let whole = authored_log_from(&batten_ambient::host::HostEnv::default(), &dir, &base, None);
         assert!(
             whole.contains("feat: theirs") && whole.contains("feat: mine"),
             "{whole}"
         );
         let narrowed = authored_log_from(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &base,
             Some(published),
@@ -1368,7 +1361,7 @@ mod tests {
         assert!(!narrowed.contains("feat: theirs"), "{narrowed}");
         assert_eq!(
             authored_log_from(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &dir,
                 &base,
                 Some(String::from("  "))
@@ -1378,7 +1371,7 @@ mod tests {
         assert_eq!(
             authored_log(&cache, &dir, &base),
             authored_log_from(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &dir,
                 &base,
                 batten_ambient::host::var(crate::speculation::PUBLISHED_AS)

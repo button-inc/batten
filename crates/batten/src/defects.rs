@@ -771,7 +771,7 @@ mod tests {
         );
         assert_eq!(
             at_rev(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &repo,
                 "HEAD",
                 &declared.path
@@ -781,7 +781,7 @@ mod tests {
         );
         assert_eq!(
             at_rev(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &repo,
                 "HEAD",
                 "absent.jsonl"

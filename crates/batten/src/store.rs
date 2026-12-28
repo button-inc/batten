@@ -1149,7 +1149,7 @@ pub fn run_adopt(
     store: Option<&str>,
     err: &mut dyn std::io::Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(Path::new("."))?;
+    let root = git::repo_root(cache.cwd())?;
     adopt_in(cache, files, &root, store, err)
 }
 
@@ -1684,11 +1684,10 @@ mod tests {
         crate::testing::contain_state(&dir.join("state"));
         let repo = repo_in(&dir, "proj");
 
-        let observed =
-            observe(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap();
+        let observed = observe(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
         assert_eq!(
             observed.common_dir,
-            git::common_dir(&batten_ambient::host::current().unwrap_or_default(), &repo).unwrap()
+            git::common_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap()
         );
         assert_eq!(observed.root_commits.len(), 1);
         assert_eq!(observed.repo_name, state::derive_repo_name(&repo).unwrap());
@@ -1839,7 +1838,7 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &[], "another root").unwrap();
         std::fs::write(&head, was).unwrap();
         assert_eq!(
-            observe(&batten_ambient::host::current().unwrap_or_default(), &repo)
+            observe(&batten_ambient::host::HostEnv::default(), &repo)
                 .unwrap()
                 .root_commits
                 .len(),
@@ -1896,7 +1895,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let common = observe(&batten_ambient::host::current().unwrap_or_default(), &one)
+        let common = observe(&batten_ambient::host::HostEnv::default(), &one)
             .unwrap()
             .common_dir;
 

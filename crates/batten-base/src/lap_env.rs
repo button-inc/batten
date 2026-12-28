@@ -6,14 +6,13 @@
 //! runner inherited all of them, and the two notes spawned a program at every
 //! lap.
 //!
-//! **THE SAME SEAM [`crate::rest::with_fixture`] IS, FOR THE SAME REASON.** A
-//! library caller cannot set the environment (the workspace forbids the
-//! `unsafe` `set_var` needs), so a lap was configurable only from a spawned
-//! binary, and a lap run in process inherited whatever the host's environment
-//! declared — a container's `LAND_ENTRY_GATES` stopped it at the entry gates.
-//! [`with_env`] scopes a [`LapEnv`] to the calling thread and replaces every one
-//! settings at once, so nothing the host set leaks into the run. Outside a
-//! scope, [`var`] reads the environment, as the binary always has.
+//! **A VALUE THE RUN CARRIES.** A library caller cannot set the environment (the
+//! workspace forbids the `unsafe` `set_var` needs), so a lap was configurable
+//! only from a spawned binary, and a lap run in process inherited whatever the
+//! host's environment declared — a container's `LAND_ENTRY_GATES` stopped it at
+//! the entry gates. A run's parse cache holds a [`LapEnv`] that replaces every
+//! setting at once, so nothing the host set leaks into it. A run holding none
+//! reads its own environment through [`var`], as the binary always has.
 
 /// `$LAND_VERIFY`: the verify gate's argv, word-split.
 pub const VERIFY: &str = "LAND_VERIFY";
@@ -170,10 +169,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set(REPO, "run/repo");
-        let process = batten_ambient::host::HostEnv::default()
-            .set(REPO, "process/repo")
-            .set(VERIFY, "process-verify");
-        let settings = batten_ambient::host::with_env(process, || from_env(&run));
+        let settings = from_env(&run);
         assert_eq!(settings.repo.as_deref(), Some("run/repo"));
         assert_eq!(
             settings.verify, None,
@@ -197,25 +193,22 @@ mod tests {
             verify: Some(String::from("true")),
             ..LapEnv::default()
         };
-        let process = batten_ambient::host::HostEnv::default().set(VERIFY, "process-verify");
-        batten_ambient::host::with_env(process, || {
-            assert_eq!(var(Some(&lap), &run, VERIFY).as_deref(), Some("true"));
-            assert_eq!(
-                var(Some(&lap), &run, ENTRY_GATES),
-                None,
-                "unset in the lap is unset"
-            );
-            assert_eq!(
-                var(Some(&lap), &run, "PATH").as_deref(),
-                Some("/run/bin"),
-                "a name outside the lap's reads the run's environment"
-            );
-            assert_eq!(
-                var(None, &run, VERIFY),
-                None,
-                "outside a lap the process never answers"
-            );
-            assert_eq!(var(None, &run, ENTRY_GATES).as_deref(), Some("run-gates"));
-        });
+        assert_eq!(var(Some(&lap), &run, VERIFY).as_deref(), Some("true"));
+        assert_eq!(
+            var(Some(&lap), &run, ENTRY_GATES),
+            None,
+            "unset in the lap is unset"
+        );
+        assert_eq!(
+            var(Some(&lap), &run, "PATH").as_deref(),
+            Some("/run/bin"),
+            "a name outside the lap's reads the run's environment"
+        );
+        assert_eq!(
+            var(None, &run, VERIFY),
+            None,
+            "outside a lap the process never answers"
+        );
+        assert_eq!(var(None, &run, ENTRY_GATES).as_deref(), Some("run-gates"));
     }
 }

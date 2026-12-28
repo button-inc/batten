@@ -6874,6 +6874,7 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
     // wrapper, is what nextest runs while reach is recorded.
     super::watch_owner_as("record");
     let code = record_verb(
+        &batten_ambient::host::HostEnv::open(),
         args.get(1..).unwrap_or_default(),
         &mut crate::exec::stderr(),
     );
@@ -6885,8 +6886,12 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
 /// exits 101, never 0, so a case that recorded nothing never reads as passing.
 /// The in-process door calls this directly, since the parser does not know the
 /// verb and the owner watch [`recorded`] starts belongs to a wrapper process.
-pub fn record_verb(test: &[String], err: &mut dyn std::io::Write) -> u8 {
-    match record(test) {
+pub fn record_verb(
+    env: &batten_ambient::host::HostEnv,
+    test: &[String],
+    err: &mut dyn std::io::Write,
+) -> u8 {
+    match record(env, test) {
         Ok(code) => code,
         Err(why) => {
             let _ = writeln!(err, "batten: schema record: {why:#}");
@@ -6895,25 +6900,16 @@ pub fn record_verb(test: &[String], err: &mut dyn std::io::Write) -> u8 {
     }
 }
 
-fn record(test: &[String]) -> anyhow::Result<u8> {
+fn record(env: &batten_ambient::host::HostEnv, test: &[String]) -> anyhow::Result<u8> {
     let base = std::path::PathBuf::from(
-        batten_ambient::host::var(REACH)
-            .map(std::ffi::OsString::from)
+        env.var(REACH)
             .ok_or_else(|| anyhow::anyhow!("no reach directory"))?,
     );
-    let tree = batten_ambient::host::var(TREE_ENV)
-        .map(std::ffi::OsString::from)
-        .map(std::path::PathBuf::from);
+    let tree = env.var(TREE_ENV).map(std::path::PathBuf::from);
     // THE RECORDER IS ITS OWN PROCESS, THE CASE'S WRAPPER: no run's value
     // crosses into it, so it files into the disk's stores, which the sweep that
     // spawned it reads back.
-    record_into(
-        &batten_ambient::host::HostEnv::open(),
-        &batten_facts::unit_store::OnDisk,
-        &base,
-        test,
-        tree,
-    )
+    record_into(env, &batten_facts::unit_store::OnDisk, &base, test, tree)
 }
 
 /// Leave `case`'s finished record under `base` as the recorder leaves one
@@ -8963,11 +8959,11 @@ pub struct Cargo {
 
 impl Cargo {
     /// The environment each spawn of this suite takes: its run's, else the
-    /// process's until the slot is deleted.
+    /// host's own.
     fn env(&self) -> batten_ambient::host::HostEnv {
-        self.env.clone().unwrap_or_else(|| {
-            batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open)
-        })
+        self.env
+            .clone()
+            .unwrap_or_else(batten_ambient::host::HostEnv::open)
     }
 }
 
@@ -20745,8 +20741,7 @@ mod tests {
         std::fs::write(base.join(&key).join(DONE), "0").unwrap();
         assert_eq!(
             record_into(
-                &batten_ambient::host::current()
-                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_ambient::host::HostEnv::open(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 &test,
@@ -20767,8 +20762,7 @@ mod tests {
         assert!(
             !matches!(
                 record_into(
-                    &batten_ambient::host::current()
-                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                    &batten_ambient::host::HostEnv::open(),
                     &batten_facts::unit_store::OnDisk,
                     &base,
                     &test,
@@ -20782,8 +20776,7 @@ mod tests {
         std::fs::write(base.join(&key).join(FAILURE), "the line").unwrap();
         assert_eq!(
             record_into(
-                &batten_ambient::host::current()
-                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_ambient::host::HostEnv::open(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 &test,
@@ -20801,8 +20794,7 @@ mod tests {
         assert!(
             !matches!(
                 record_into(
-                    &batten_ambient::host::current()
-                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                    &batten_ambient::host::HostEnv::open(),
                     &batten_facts::unit_store::OnDisk,
                     &base,
                     &test,
@@ -21084,8 +21076,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // A TREE TO JUDGE IS A WORKTREE (#31, `WorktreeRoot`).
         crate::gitwrite::init_on_main(&root).unwrap();
-        let state =
-            mirror_state(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
+        let state = mirror_state(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         let held = hold(&state).unwrap().expect("the first hold is taken");
         assert!(hold(&state).unwrap().is_none(), "a second hold is refused");
         let mut out = Vec::new();
@@ -21167,8 +21158,7 @@ mod tests {
             format!("{refused:#}").contains("cargo-mutants"),
             "it names the runner: {refused:#}"
         );
-        let state =
-            mirror_state(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
+        let state = mirror_state(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         assert!(!state.join("pristine").exists(), "nothing was staged");
         let _ = std::fs::remove_dir_all(&state);
     }
@@ -22198,8 +22188,7 @@ mod tests {
         let test = [String::from("sh"), String::from("-c"), script];
         assert_eq!(
             record_into(
-                &batten_ambient::host::current()
-                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_ambient::host::HostEnv::open(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 &test,

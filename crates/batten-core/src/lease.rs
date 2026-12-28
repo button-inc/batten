@@ -4955,8 +4955,7 @@ mod tests {
     fn own_holder(root: &Path) -> String {
         Local::under(
             &crate::fsio::disk::Disk,
-            &crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-                .expect("git dir"),
+            &crate::git::git_dir(&batten_ambient::host::HostEnv::default(), root).expect("git dir"),
         )
         .holder(&batten_ambient::host::HostEnv::default().sealed())
         .expect("holder")
@@ -5034,8 +5033,7 @@ mod tests {
     fn a_push_sends_only_what_was_admitted() {
         let dir = leased_clone("push");
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("head");
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).expect("head");
         let stand = standing(&[], Vec::new());
         let refused = push(
             stand.forge(),
@@ -5076,8 +5074,7 @@ mod tests {
     fn a_push_of_the_advertised_value_sends_nothing() {
         let dir = leased_clone("push-noop");
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("head");
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).expect("head");
         let stand = standing(&[("refs/heads/topic", &head)], Vec::new());
         let pushed = push(
             stand.forge(),
@@ -5424,7 +5421,7 @@ mod tests {
         let dir = scratch("terms-env");
         crate::gitwrite::init_on_main(&dir).expect("init");
         crate::git::set_config_local(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "remote.au30.url",
             "https://example.invalid/au30.git",
@@ -6600,7 +6597,7 @@ mod tests {
         let dir = scratch("terms-remote");
         crate::gitwrite::init_on_main(&dir).expect("init");
         crate::git::set_config_local(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &format!(
                 "remote.{}.url",
@@ -7129,7 +7126,7 @@ mod tests {
         let fetched =
             fetch(&crate::rest::Fixture::live(), &remote, repo, &reference).expect("fetch");
         let written = crate::gitwrite::write_objects(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             repo,
             &fetched.objects,
         )
@@ -7139,11 +7136,7 @@ mod tests {
         // case exists for.
         for object in &fetched.objects {
             assert!(
-                crate::git::has_object(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    repo,
-                    &object.id
-                ),
+                crate::git::has_object(&batten_ambient::host::HostEnv::default(), repo, &object.id),
                 "{} was written and cannot be found",
                 object.id
             );
@@ -7152,19 +7145,15 @@ mod tests {
         // case never moves a ref a lap depends on.
         let landed = "refs/batten-fetch-probe/head";
         crate::gitwrite::set_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             repo,
             landed,
             &fetched.head,
         )
         .expect("move the ref");
         assert_eq!(
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                repo,
-                landed
-            )
-            .expect("read it back"),
+            crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), repo, landed)
+                .expect("read it back"),
             Some(fetched.head.clone()),
             "the ref must read what the fetch landed"
         );
@@ -7209,8 +7198,7 @@ mod tests {
         let repo = std::path::Path::new(".");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), repo)
-                .expect("head");
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), repo).expect("head");
         let outcome = push(
             &crate::rest::Fixture::live(),
             &remote,
@@ -7245,11 +7233,10 @@ mod tests {
         }
         let branch: Vec<String> = branch.iter().map(|path| (*path).to_owned()).collect();
         crate::gitwrite::commit_paths(&repo, &branch, "branch").expect("the branch commit");
-        let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("the fixture's head");
+        let head = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &repo)
+            .expect("the fixture's head");
         let objects = crate::git::objects_to_send(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &repo,
             Some("HEAD~1"),
             &head,
@@ -8020,13 +8007,13 @@ mod file_remote {
                 .any(|carried| carried.id == object.id)
         );
         crate::gitwrite::write_objects(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &local,
             &fetched.objects,
         )
         .expect("written");
         crate::gitwrite::set_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &local,
             "refs/remotes/origin/main",
             &fetched.head,
@@ -8034,7 +8021,7 @@ mod file_remote {
         .expect("moved");
         assert_eq!(
             crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &local,
                 "refs/remotes/origin/main"
             )
@@ -8191,7 +8178,7 @@ mod file_remote {
             Outcome::Applied
         );
         assert!(crate::git::has_object(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &object.id
         ));

@@ -294,7 +294,7 @@ fn committed_repo(name: &str) -> PathBuf {
 
 /// The branch `HEAD` names, read in process.
 fn current_branch(repo: &Path) -> String {
-    batten::git::current_branch(&batten_ambient::host::current().unwrap_or_default(), repo)
+    batten::git::current_branch(&batten_ambient::host::HostEnv::default(), repo)
         .expect("HEAD reads")
         .expect("HEAD names a branch")
 }
@@ -331,7 +331,7 @@ fn mint_search_receipt(repo: &Path, branch: &str) {
     // Caught in review on #680; the spelling is
     // `git rev-parse --verify --quiet origin/main || echo -`.
     let base = batten::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         repo,
         "refs/remotes/origin/main",
     )
@@ -1828,13 +1828,9 @@ fn a_detached_head_mints_nothing_rather_than_an_unkeyed_receipt() {
     // checkout's search under a name a later branch reads as its own, which is a
     // ratchet comparing two different subjects.
     let repo = repo("mint-search-detached");
-    let head = batten::git::resolve_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &repo,
-        "HEAD",
-    )
-    .expect("HEAD reads")
-    .expect("HEAD names a commit");
+    let head = batten::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &repo, "HEAD")
+        .expect("HEAD reads")
+        .expect("HEAD names a commit");
     std::fs::write(repo.join(".git/HEAD"), format!("{head}\n")).expect("detach HEAD");
 
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);

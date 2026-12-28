@@ -428,7 +428,7 @@
           ]
         },
         {
-          "description": "Every expression written `from`, whitespace aside, becomes `to` (schema\n1.24): a private field's reads respelled as the method answering them.",
+          "description": "Every expression written `from`, whitespace aside, becomes `to` (schema\n1.24), a macro's arguments included: a private field's reads respelled\nas the method answering them.",
           "type": "object",
           "properties": {
             "from": {
@@ -949,6 +949,36 @@
             "from",
             "bind",
             "ctor"
+          ]
+        },
+        {
+          "description": "Every call `from(<binding>, || BODY)` becomes `BODY`, the binding's\n`let` gone with it where nothing else names it: a scope no reader asks\nany more (schema 1.25).",
+          "type": "object",
+          "properties": {
+            "bindings": {
+              "description": "The bindings whose scopes go, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "from": {
+              "description": "The scope-installing paths, as written.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-scope-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "bindings"
           ]
         },
         {

@@ -55,7 +55,8 @@ pub fn run(cache: &crate::run_cache::ParseCache, command: &[String]) -> Result<R
             "record probe: the command to run follows `--`",
         ));
     };
-    let root = std::env::current_dir()
+    let root = cache
+        .standing()
         .map_err(|_| anyhow::anyhow!("record probe: the working directory is unreadable"))?;
     let (status, log) = piped_argv(cache, &root, command, "", Diagnostics::Keep, &[]).ok_or_else(|| {
         anyhow::anyhow!(

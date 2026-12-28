@@ -209,7 +209,7 @@ fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
         "BATTEN_TASK_PROGRAM_ROOT",
     ]);
     for name in names {
-        let scoped = common::Settled::scoped(common::spawn_env(), name);
+        let scoped = common::Settled::scoped(&common::spawn_env(), name);
         assert_ne!(
             scoped,
             common::Settled::Inherited,
@@ -577,7 +577,7 @@ fn a_host_maximum_stated_on_the_run_alone_is_the_pinned_timeout() {
     // A maximum no host sets by default, so only the run can have stated it.
     let env = common::session_env().set("BASH_MAX_TIMEOUT_MS", "500000000");
     let (code, out, err) =
-        common::adjudicate_on_the_run(env, &root(), &["--harness", "claude-code"], &payload);
+        common::adjudicate_under(env, &root(), &["--harness", "claude-code"], &payload);
     assert_ne!(code, Some(3), "the verb answered: {err}");
     let documents = out
         .lines()
@@ -1509,7 +1509,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
         "the setup dispatch is admitted in plan mode: {reason}"
     );
     // SETUP SAID `ok`, the way a finished task leaves it.
-    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+    let git_dir = batten::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir)
         .expect("the fixture has a git dir");
     let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
     let pid = "4194305";
@@ -1546,7 +1546,7 @@ fn a_plan_mode_session_attaches_its_state_repository() {
          \tfetch = +refs/heads/*:refs/remotes/origin/*\n",
     );
     std::fs::write(&config, text).expect("add the remote");
-    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
+    let git_dir = batten::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir)
         .expect("the fixture has a git dir");
     let record = |body: String| {
         std::fs::write(git_dir.join("batten-state-repo"), body).expect("the record");

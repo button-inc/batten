@@ -5088,8 +5088,7 @@ mod tests {
         let commit = |paths: &[&str], message: &str| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&repo, &paths, message).expect("commit");
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("head")
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &repo).expect("head")
         };
         crate::gitwrite::init_on_main(&repo).expect("init");
         std::fs::create_dir_all(repo.join("crates")).expect("mkdir");
@@ -5130,8 +5129,7 @@ mod tests {
         let commit = |paths: &[&str], message: &str| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&repo, &paths, message).expect("commit");
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("head")
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &repo).expect("head")
         };
         crate::gitwrite::init_on_main(&repo).expect("init");
         std::fs::create_dir_all(repo.join("crates/batten/src")).expect("mkdir");
@@ -5183,8 +5181,7 @@ mod tests {
         let commit = |paths: &[&str], message: &str| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
             crate::gitwrite::commit_paths(&repo, &paths, message).expect("commit");
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)
-                .expect("head")
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &repo).expect("head")
         };
         crate::gitwrite::init_on_main(&repo).expect("init");
         for dir in [
@@ -5800,8 +5797,7 @@ mod tests {
         )?;
         make_executable(&answers)?;
         let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
-        let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
-        let verb = batten_ambient::host::with_env(process, || mediation_verb(&run, &answers))?;
+        let verb = mediation_verb(&run, &answers)?;
         assert_eq!(verb, "adjudicate");
         Ok(())
     }
@@ -6025,7 +6021,7 @@ mod tests {
         assert!(config.contains(COMMIT_EMAIL), "{config}");
         assert!(
             crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &commit,
                 TRUNK_REF
             )?
@@ -6149,8 +6145,7 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &[String::from("batten.toml")], "one")?;
         assert_eq!(on_trunk(&crate::run_cache::ParseCache::off(), &repo)?, None);
 
-        let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &repo)?;
+        let head = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &repo)?;
         let said = record_series(&cache, &repo, "path=noop p50=1\n  \npath=check p50=2\n")?;
         assert_eq!(
             said,
@@ -6538,10 +6533,7 @@ mod tests {
         let trunk = repo.join(".git/refs/remotes/origin/main");
         std::fs::create_dir_all(trunk.parent().unwrap_or(&repo))?;
         let point_trunk_at_head = || -> Result<String> {
-            let head = crate::git::head_commit(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &repo,
-            )?;
+            let head = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &repo)?;
             std::fs::write(&trunk, format!("{head}\n"))?;
             Ok(head)
         };

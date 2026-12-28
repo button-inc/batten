@@ -149,8 +149,13 @@ fn run_hook_in_promoted(
     }
     args.extend(["adjudicate", "--harness", harness]);
     let hosted = batten_ambient::host::HostEnv::default().unset("BATTEN_GH_GUARD_BYPASS");
-    let ran =
-        batten_ambient::host::with_env(hosted, || common::run_in_with_stdin(dir, &args, payload));
+    let ran = common::run_in_entry(
+        dir,
+        &args,
+        batten::Entry::in_process()
+            .with_stdin(payload)
+            .with_parse_cache(common::run_under(hosted)),
+    );
     Output {
         #[cfg(unix)]
         status: std::process::ExitStatus::from_raw(ran.code << 8),

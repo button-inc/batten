@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "e204ec75f1e2a36d3e6032d62cceb6289fda08b002fb788683c41ef543790be5" }
+engine = { source = "79704184810c73bad5577d8d400be640649447383530318e0e0aa7395b3c4d6f" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24197,3 +24197,39 @@ file = "crates/batten-codemods/recipes/a-modules-memo-is-asked-for-by-type.toml"
 [[codemod]]
 name = "a-case-asks-the-rule-census-by-type"
 file = "crates/batten-codemods/recipes/a-case-asks-the-rule-census-by-type.toml"
+
+[[codemod]]
+name = "a-store-is-found-under-the-runs-environment"
+file = "crates/batten-codemods/recipes/a-store-is-found-under-the-runs-environment.toml"
+
+[[codemod]]
+name = "no-reader-asks-the-process-slot"
+file = "crates/batten-codemods/recipes/no-reader-asks-the-process-slot.toml"
+
+[[codemod]]
+name = "no-case-installs-a-process-scope"
+file = "crates/batten-codemods/recipes/no-case-installs-a-process-scope.toml"
+
+[[codemod]]
+name = "a-record-is-stored-beside-its-own-path"
+file = "crates/batten-codemods/recipes/a-record-is-stored-beside-its-own-path.toml"
+
+[[codemod]]
+name = "a-verb-reads-where-its-run-stands"
+file = "crates/batten-codemods/recipes/a-verb-reads-where-its-run-stands.toml"
+
+[[codemod]]
+name = "a-helper-is-handed-where-its-run-stands"
+file = "crates/batten-codemods/recipes/a-helper-is-handed-where-its-run-stands.toml"
+
+[[codemod]]
+name = "a-rows-modifiers-read-the-policys-run"
+file = "crates/batten-codemods/recipes/a-rows-modifiers-read-the-policys-run.toml"
+
+[[codemod]]
+name = "a-record-case-stands-in-its-own-repository"
+file = "crates/batten-codemods/recipes/a-record-case-stands-in-its-own-repository.toml"
+
+[[codemod]]
+name = "a-receipt-helper-reads-its-cases-environment"
+file = "crates/batten-codemods/recipes/a-receipt-helper-reads-its-cases-environment.toml"

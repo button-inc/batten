@@ -260,7 +260,7 @@ pub fn run(
     // stated: stdout is echoed once the command finishes rather than line by line.
     let (code, stdout) = crate::exec::piped_argv(
         cache,
-        std::path::Path::new("."),
+        cache.cwd(),
         &command,
         &stdin,
         crate::exec::Diagnostics::Pass,

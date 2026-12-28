@@ -209,11 +209,10 @@ fn tree_files_stops_at_a_nested_repository_boundary() {
         );
     }
 
-    let files: BTreeSet<String> =
-        tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir)
-            .expect("walk the tree")
-            .into_iter()
-            .collect();
+    let files: BTreeSet<String> = tree_files(&batten_ambient::host::HostEnv::default(), &dir)
+        .expect("walk the tree")
+        .into_iter()
+        .collect();
 
     let inside: Vec<&String> = files
         .iter()
@@ -250,11 +249,10 @@ fn both_halves_select_the_same_set_over_a_submodule() {
     // count comparison: two different sets can share a size, and it is the
     // *sets* that must agree for the gate to be honest for every glob.
     let dir = repo_with_submodule("submodule-parity", SPANNING_CONFIG);
-    let walked: BTreeSet<String> =
-        tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir)
-            .expect("walk the tree")
-            .into_iter()
-            .collect();
+    let walked: BTreeSet<String> = tree_files(&batten_ambient::host::HostEnv::default(), &dir)
+        .expect("walk the tree")
+        .into_iter()
+        .collect();
 
     assert_eq!(
         walked,

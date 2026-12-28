@@ -116,16 +116,12 @@ fn validated(text: &str) -> Result<&str> {
 /// the directory is the producer's to make — which is also why an unwritable store
 /// is an internal error here rather than a usage one: the caller named a row
 /// correctly and the filesystem refused.
-fn store(
-    files: &dyn crate::fsio::files::Files,
-    root: &Path,
-    path: &Path,
-    body: &str,
-) -> Result<()> {
-    let directory = path.parent().unwrap_or(root);
-    files
-        .create_dir_all(directory)
-        .with_context(|| format!("create the record store {}", directory.display()))?;
+fn store(files: &dyn crate::fsio::files::Files, path: &Path, body: &str) -> Result<()> {
+    if let Some(directory) = path.parent() {
+        files
+            .create_dir_all(directory)
+            .with_context(|| format!("create the record store {}", directory.display()))?;
+    }
     files
         .replace(path, body.as_bytes())
         .with_context(|| format!("write the record {}", path.display()))?;
@@ -166,7 +162,7 @@ pub fn run_tool(
     overrides: &Overrides,
 ) -> Result<ExitCode> {
     let text = verdict_lines(input)?;
-    store_tool(cache, Path::new("."), id, &text, overrides)?;
+    store_tool(cache, cache.cwd(), id, &text, overrides)?;
     Ok(ExitCode::Success)
 }
 
@@ -208,7 +204,7 @@ pub fn run_tool_picked(
             "record tool {id}: could not look: no line on stdin opens with `{name}=` and carries `{token}=`; nothing recorded"
         ));
     }
-    store_tool(cache, Path::new("."), id, &text, overrides)?;
+    store_tool(cache, cache.cwd(), id, &text, overrides)?;
     Ok(ExitCode::Success)
 }
 
@@ -305,10 +301,9 @@ pub(crate) fn store_tool(
     };
 
     let key = tools::record_key(&row, &digested);
-    let git_dir = crate::git::store_git_dir(&cache.env(), Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), cache.cwd())?;
     store(
         cache.files(),
-        Path::new("."),
         &tools::record_path(&git_dir, &key),
         validated(text)?,
     )
@@ -366,7 +361,7 @@ pub fn run_validate(
         )));
     };
     let key = tools::record_key(&row, &digested);
-    let git_dir = crate::git::store_git_dir(&cache.env(), Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(&cache.env(), cache.cwd())?;
     let record = tools::record_path(&git_dir, &key);
     let receipt = git_dir.join(RECEIPTS).join(&key);
     let asked = tools::digest(row.run.join("\0").as_bytes());
@@ -399,14 +394,9 @@ pub fn run_validate(
     {
         return Err(error).context("remove a stale validate receipt");
     }
-    store(
-        cache.files(),
-        Path::new("."),
-        &record,
-        &format!("exit {code}\n"),
-    )?;
+    store(cache.files(), &record, &format!("exit {code}\n"))?;
     if code == 0 {
-        store(cache.files(), Path::new("."), &receipt, &asked)?;
+        store(cache.files(), &receipt, &asked)?;
     }
     Ok(ExitCode::Success)
 }
@@ -581,7 +571,6 @@ pub fn run_forge(
     let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     store(
         files,
-        root,
         &forge::record_path(&git_dir, &sha),
         validated(&text)?,
     )?;
@@ -728,7 +717,7 @@ fn run_forge_fetch(
         writeln!(err, "{note}")?;
     }
     let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
-    store(files, root, &forge::record_path(&git_dir, &sha), &body)?;
+    store(files, &forge::record_path(&git_dir, &sha), &body)?;
     Ok(ExitCode::Success)
 }
 
@@ -825,12 +814,7 @@ pub fn run_suites(
     // other three leaves use: one place that creates the directory and reports
     // which write failed. The corpus lives in the tree rather than under
     // `$GIT_DIR`, and that is the only thing this leaf does differently.
-    store(
-        files,
-        Path::new("."),
-        &crate::suites::corpus_path(root),
-        &text,
-    )?;
+    store(files, &crate::suites::corpus_path(root), &text)?;
     writeln!(
         err,
         "record suites: {} suite(s), written to {}",
@@ -896,7 +880,7 @@ fn flag_ratchet(
             Ok(ExitCode::Violation)
         }
         Some(bound) if write && now < bound => {
-            store(files, root, &path, &format!("{now}\n"))?;
+            store(files, &path, &format!("{now}\n"))?;
             writeln!(
                 err,
                 "record suites: flagged {bound} -> {now}, written to {}",
@@ -905,7 +889,7 @@ fn flag_ratchet(
             Ok(ExitCode::Success)
         }
         None if write => {
-            store(files, root, &path, &format!("{now}\n"))?;
+            store(files, &path, &format!("{now}\n"))?;
             writeln!(
                 err,
                 "record suites: {now} flagged, ratchet established at {}",
@@ -936,14 +920,14 @@ pub fn run(
     let (stores, files) = (cache.stores(), cache.files());
     match command {
         crate::cli::RecordCommand::Suites { write } => {
-            run_suites(cache, files, Path::new("."), write, out, err)
+            run_suites(cache, files, cache.cwd(), write, out, err)
         }
         crate::cli::RecordCommand::Tool { id } => run_tool(cache, input, &id, overrides),
         crate::cli::RecordCommand::ToolPicked { id, pick } => {
             run_tool_picked(cache, input, &id, &pick, overrides)
         }
         crate::cli::RecordCommand::Validate { id } => {
-            run_validate(cache, Path::new("."), &id, overrides, err)
+            run_validate(cache, cache.cwd(), &id, overrides, err)
         }
         crate::cli::RecordCommand::Forge {
             reference,
@@ -954,7 +938,7 @@ pub fn run(
             let fetch = forge_fetch(fetch, fanin, answered.as_deref())?;
             run_forge(
                 (cache, cache.files(), fixture),
-                Path::new("."),
+                cache.cwd(),
                 input,
                 &reference,
                 fetch.as_ref(),
@@ -963,9 +947,9 @@ pub fn run(
             )
         }
         crate::cli::RecordCommand::Plan { replace } => {
-            run_plan(cache, stores, files, Path::new("."), input, replace, out)
+            run_plan(cache, stores, files, cache.cwd(), input, replace, out)
         }
-        crate::cli::RecordCommand::Closes => run_closes(cache, Path::new("."), input, overrides),
+        crate::cli::RecordCommand::Closes => run_closes(cache, cache.cwd(), input, overrides),
         crate::cli::RecordCommand::Named { family } => {
             run_named(cache, stores, files, input, &family)
         }
@@ -973,16 +957,16 @@ pub fn run(
             run_derive(cache, input, &family, &inputs, overrides, out)
         }
         crate::cli::RecordCommand::Keyed { family, key } => {
-            run_keyed(cache, cache.files(), Path::new("."), input, &family, &key)
+            run_keyed(cache, cache.files(), cache.cwd(), input, &family, &key)
         }
         crate::cli::RecordCommand::Journal { family } => {
-            run_journal(cache, Path::new("."), input, &family)
+            run_journal(cache, cache.cwd(), input, &family)
         }
         crate::cli::RecordCommand::Show { family, key } => {
-            run_keyed_show(cache, cache.files(), Path::new("."), &family, &key, out)
+            run_keyed_show(cache, cache.files(), cache.cwd(), &family, &key, out)
         }
         crate::cli::RecordCommand::Fold { family } => {
-            run_journal_show(cache, Path::new("."), &family, out)
+            run_journal_show(cache, cache.cwd(), &family, out)
         }
         crate::cli::RecordCommand::Query { id, inputs } => {
             crate::forge_query::run(cache, fixture, &id, &inputs, overrides, err)
@@ -1101,7 +1085,6 @@ pub fn run_closes(
     let claim = claim_of(cache.stores(), cache.files(), &git_dir, &branch);
     store(
         cache.files(),
-        root,
         &crate::recorder::record_path(&git_dir, "pr-closes", &branch, claim.as_deref()),
         &body,
     )?;
@@ -1180,7 +1163,7 @@ pub fn run_plan(
         files.source_text(&path).unwrap_or_default()
     };
     let merged = plan_merged(&held, &raw);
-    store(files, root, &path, &merged.body)?;
+    store(files, &path, &merged.body)?;
     writeln!(
         out,
         "record plan: added {}, changed {}, kept {}",
@@ -1262,7 +1245,8 @@ pub fn family_path(
     crate::recorder::record_path(git_dir, family, branch, claim.as_deref())
 }
 
-/// The unit store of the repository checked out at `root` (CLOUD-2979):
+/// The unit store of the repository checked out at `root` (CLOUD-2979), found
+/// under the run's environment `env`:
 /// `<common git dir>/batten-records/units.redb`. The common git dir, not the
 /// per-worktree one, because every record is keyed by content or commit and
 /// never by checkout, so a lap in a worktree reads the main checkout's records.
@@ -1270,7 +1254,7 @@ pub fn family_path(
 /// # Errors
 ///
 /// `root` is not inside a git repository.
-pub fn units_path(root: &Path) -> Result<PathBuf> {
+pub fn units_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<PathBuf> {
     // READ OFF GIT'S OWN FILES FIRST (CLOUD-2697), as `claim_text` already
     // does: a repository open loads git config, ~1.6 M Ir of a mint, to answer
     // what `.git` and `commondir` state directly. A root they cannot place (a
@@ -1282,8 +1266,7 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
         };
         return Ok(common.join("batten-records").join("units.redb"));
     }
-    let common = git::common_dir(&batten_ambient::host::current().unwrap_or_default(), root)
-        .context("units: locate the common git dir")?;
+    let common = git::common_dir(env, root).context("units: locate the common git dir")?;
     let common = PathBuf::from(common);
     let common = if common.is_absolute() {
         common
@@ -1333,7 +1316,8 @@ fn open_unarmed(
     Option<std::sync::Arc<batten_facts::unit_store::Units>>,
     batten_facts::unit_store::OpenError,
 > {
-    let Ok(path) = units_path(root) else {
+    let env = &stores.run_env();
+    let Ok(path) = units_path(env, root) else {
         return Ok(None);
     };
     // ONE OPEN PER PROCESS: redb refuses a second open of the same file, and
@@ -1351,7 +1335,7 @@ fn open_unarmed(
         }
         opened => opened?,
     };
-    let (step, branch) = origin(root);
+    let (step, branch) = origin(env, root);
     units.set_origin(&step, &branch);
     // EVERY RECEIPT NAMES WHO MINTED IT (CLOUD-1544 V1): the engine build,
     // its stamp where it carries one and its version where not, and the
@@ -1432,22 +1416,19 @@ pub fn retain_recent(
 /// worktree is detached by design, so its steps read the branch from here.
 pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
 
-/// The (step, branch) this process's rows are stamped with (CLOUD-2979): the
-/// step from [`batten_facts::unit_store::STEP_ENV`], the branch from [`LAP_BRANCH`] or
+/// The (step, branch) a run's rows are stamped with (CLOUD-2979), read under
+/// its environment `env`: the step from
+/// [`batten_facts::unit_store::STEP_ENV`], the branch from [`LAP_BRANCH`] or
 /// the checkout's own; [`batten_facts::unit_store::NO_ORIGIN`] for either
 /// that is not there.
-pub(crate) fn origin(root: &Path) -> (String, String) {
+pub(crate) fn origin(env: &batten_ambient::host::HostEnv, root: &Path) -> (String, String) {
     let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
-    let named = |name: &str| batten_ambient::host::var(name).filter(|value| !value.is_empty());
+    let named = |name: &str| env.var(name).filter(|value| !value.is_empty());
     let step = named(batten_facts::unit_store::STEP_ENV).unwrap_or_else(none);
     let branch = named(LAP_BRANCH)
         .or_else(|| match head_branch(root) {
             Ok(read) => read,
-            Err(()) => {
-                git::current_branch(&batten_ambient::host::current().unwrap_or_default(), root)
-                    .ok()
-                    .flatten()
-            }
+            Err(()) => git::current_branch(env, root).ok().flatten(),
         })
         .unwrap_or_else(none);
     (step, branch)
@@ -1590,7 +1571,7 @@ pub fn plan_mechanisms(
             text
         });
     let merged = plan_merged(&held, &fresh);
-    store(files, Path::new("."), &path, &merged.body)?;
+    store(files, &path, &merged.body)?;
     Ok(merged.added)
 }
 
@@ -1863,6 +1844,7 @@ pub fn run_derive(
             .chain(&[crate::released::FAMILY])
         {
             clear_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -1871,21 +1853,13 @@ pub fn run_derive(
             )?;
         }
     }
-    let derived = derive_reading(
-        cache,
-        Path::new("."),
-        input,
-        family,
-        &inputs,
-        overrides,
-        None,
-    )?;
+    let derived = derive_reading(cache, cache.cwd(), input, family, &inputs, overrides, None)?;
     let family = safe_component("family", family)?;
     store_derived(
         &cache.env(),
         cache.stores(),
         cache.files(),
-        Path::new("."),
+        cache.cwd(),
         &family,
         &derived,
     )?;
@@ -1948,7 +1922,7 @@ pub fn run_probe(
     inputs.insert(PROBE_STATUS.to_owned(), ran.status.to_string());
     let derived = derive_reading(
         cache,
-        Path::new("."),
+        cache.cwd(),
         input,
         &family,
         &inputs,
@@ -1959,7 +1933,7 @@ pub fn run_probe(
         &cache.env(),
         cache.stores(),
         cache.files(),
-        Path::new("."),
+        cache.cwd(),
         &family,
         &derived,
     )?;
@@ -2013,6 +1987,7 @@ pub fn decide_record(
     if family != TURN_FAMILY {
         let derived = derive_reading(cache, root, input, &family, &inputs, overrides, None)?;
         store_named(
+            cache.cwd(),
             &cache.env(),
             cache.stores(),
             cache.files(),
@@ -2066,6 +2041,7 @@ pub fn decide_record(
     match turn_reading(cache, root, input, &family, &inputs, overrides)? {
         None => {
             clear_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -2076,6 +2052,7 @@ pub fn decide_record(
         }
         Some((body, turns)) => {
             store_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -2400,7 +2377,7 @@ fn crate_reach_reading(
     document: Option<&str>,
 ) -> Result<String> {
     only_these_inputs(inputs, family, &["resolve"])?;
-    let graph = graph_for(cache, Path::new("."), input, inputs, family, document)?;
+    let graph = graph_for(cache, cache.cwd(), input, inputs, family, document)?;
     let members: BTreeMap<String, String> = graph
         .member_roots()
         .into_iter()
@@ -2527,6 +2504,7 @@ pub(crate) fn stored_derived(
 ///
 /// As [`store_derived`].
 pub(crate) fn restore_derived(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
@@ -2534,7 +2512,7 @@ pub(crate) fn restore_derived(
     derived: &str,
 ) -> Result<()> {
     let family = safe_component("family", family)?;
-    store_derived(env, stores, files, Path::new("."), &family, derived)
+    store_derived(env, stores, files, cwd, &family, derived)
 }
 
 /// Write a derived reading into the policy-readable store for this branch.
@@ -2565,7 +2543,6 @@ fn store_derived(
     let claim = claim_of(stores, files, &git_dir, &branch);
     store(
         files,
-        root,
         &crate::recorder::record_path(&git_dir, family, &branch, claim.as_deref()),
         derived,
     )
@@ -2631,7 +2608,15 @@ pub fn run_named(
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let raw = verdict_lines(input)?;
-    store_named(&cache.env(), stores, files, "record named", &family, &raw)?;
+    store_named(
+        cache.cwd(),
+        &cache.env(),
+        stores,
+        files,
+        "record named",
+        &family,
+        &raw,
+    )?;
     Ok(ExitCode::Success)
 }
 
@@ -2683,6 +2668,7 @@ fn named_path(
 ///
 /// As [`named_path`], and an internal error when the store cannot be written.
 pub(crate) fn store_named(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
@@ -2692,8 +2678,7 @@ pub(crate) fn store_named(
 ) -> Result<()> {
     store(
         files,
-        Path::new("."),
-        &named_path(env, stores, files, Path::new("."), verb, family)?,
+        &named_path(env, stores, files, cwd, verb, family)?,
         body,
     )
 }
@@ -2710,13 +2695,14 @@ pub(crate) fn store_named(
 /// As [`named_path`], and an internal error when a record exists and will not
 /// read — which is not the same answer as one that is absent.
 pub(crate) fn load_named(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     verb: &str,
     family: &str,
 ) -> Result<Option<String>> {
-    let path = named_path(env, stores, files, Path::new("."), verb, family)?;
+    let path = named_path(env, stores, files, cwd, verb, family)?;
     match files.source_text(&path) {
         Ok(body) => Ok(Some(body)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -2739,16 +2725,14 @@ pub(crate) fn load_named(
 /// As [`named_path`], and an internal error when an existing record cannot be
 /// removed.
 pub(crate) fn clear_named(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     verb: &str,
     family: &str,
 ) -> Result<()> {
-    remove_stale(
-        files,
-        &named_path(env, stores, files, Path::new("."), verb, family)?,
-    )
+    remove_stale(files, &named_path(env, stores, files, cwd, verb, family)?)
 }
 
 /// Remove this branch's record in each of `families` whose line is of `kind`
@@ -2765,6 +2749,7 @@ pub(crate) fn clear_named(
 /// As [`named_path`], and an internal error when a matching record cannot be
 /// removed.
 pub(crate) fn clear_kind<'a>(
+    cwd: &Path,
     env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
@@ -2780,7 +2765,7 @@ pub(crate) fn clear_kind<'a>(
             env,
             stores,
             files,
-            Path::new("."),
+            cwd,
             verb,
             &safe_component("record family", family)?,
         )?;
@@ -2932,12 +2917,7 @@ pub(crate) fn keyed_write(
     key: &str,
     value: &str,
 ) -> Result<()> {
-    store(
-        files,
-        Path::new("."),
-        &keyed_path(git_dir, family, key),
-        value,
-    )
+    store(files, &keyed_path(git_dir, family, key), value)
 }
 
 /// Remove one keyed record, where an absent one is already the answer.
@@ -2985,12 +2965,7 @@ pub(crate) fn keyed_group_write(
     key: &str,
     value: &str,
 ) -> Result<()> {
-    store(
-        files,
-        Path::new("."),
-        &keyed_group_path(git_dir, family, group, key),
-        value,
-    )
+    store(files, &keyed_group_path(git_dir, family, group, key), value)
 }
 
 /// Every record of one group, as (file name, value) pairs. An unreadable entry
@@ -3047,7 +3022,7 @@ pub fn run_keyed(
     let family = safe_component("family", family)?;
     let value = verdict_lines(input)?;
     let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
-    store(files, root, &keyed_path(&git_dir, &family, key), &value)?;
+    store(files, &keyed_path(&git_dir, &family, key), &value)?;
     Ok(ExitCode::Success)
 }
 
@@ -3190,14 +3165,18 @@ mod tests {
         }
         let tracked: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
         crate::gitwrite::commit_paths(&repo, &tracked, "fixture").unwrap();
-        std::env::set_current_dir(&repo).expect("enter the fixture");
         repo
+    }
+
+    /// A run standing in `repo`, wherever the test's process stands.
+    fn standing_in(repo: &Path) -> crate::run_cache::ParseCache {
+        crate::run_cache::ParseCache::off().with_cwd(repo).unwrap()
     }
 
     #[test]
     fn the_unit_store_lives_in_the_common_git_dir() {
         let repo = enter_repo("units-path", &[("a", "a")]);
-        let path = units_path(&repo).unwrap();
+        let path = units_path(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
         assert!(
             path.ends_with(".git/batten-records/units.redb"),
             "{}",
@@ -3459,8 +3438,7 @@ mod tests {
         )
         .unwrap();
         let path = keyed_path(
-            &crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap(),
+            &crate::git::store_git_dir(&batten_ambient::host::HostEnv::default(), &root).unwrap(),
             "fam",
             "k",
         );
@@ -3518,11 +3496,12 @@ mod tests {
     #[test]
     fn a_derived_reading_is_read_back_from_the_named_store() {
         use crate::fsio::files::Files as _;
-        enter_repo("record-named-store", &[("README", "x\n")]);
+        let repo = enter_repo("record-named-store", &[("README", "x\n")]);
         let files = crate::fsio::memory::Memory::default();
         assert_eq!(
             load_named(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 "v",
@@ -3532,17 +3511,18 @@ mod tests {
             None
         );
         store_derived(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
-            Path::new("."),
+            &repo,
             "fam",
             "reading 1\n",
         )
         .unwrap();
         assert_eq!(
             load_named(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 "v",
@@ -3552,10 +3532,10 @@ mod tests {
             Some("reading 1\n".to_owned())
         );
         let written = named_path(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
-            Path::new("."),
+            &repo,
             "v",
             "fam",
         )
@@ -3569,10 +3549,10 @@ mod tests {
         files
             .create_dir_all(
                 &named_path(
-                    &batten_ambient::host::current().unwrap_or_default(),
+                    &batten_ambient::host::HostEnv::default(),
                     &batten_facts::unit_store::OnDisk,
                     &files,
-                    Path::new("."),
+                    &repo,
                     "v",
                     "hollow",
                 )
@@ -3581,7 +3561,8 @@ mod tests {
             .unwrap();
         assert!(
             load_named(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &repo,
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 "v",
@@ -3596,14 +3577,14 @@ mod tests {
     #[test]
     fn clearing_a_kind_judges_the_records_in_the_filesystem_it_is_handed() {
         use crate::fsio::files::Files as _;
-        enter_repo("record-clear-kind", &[("README", "x\n")]);
+        let repo = enter_repo("record-clear-kind", &[("README", "x\n")]);
         let files = crate::fsio::memory::Memory::default();
         let at = |family: &str| {
             named_path(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
-                Path::new("."),
+                &repo,
                 "v",
                 family,
             )
@@ -3614,7 +3595,8 @@ mod tests {
             files.replace(&at(family), body.as_bytes()).unwrap();
         }
         clear_kind(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &repo,
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             "v",
@@ -3729,11 +3711,11 @@ mod tests {
     /// config and reads stdin before it too refuses the family.
     #[test]
     fn an_unknown_family_is_refused_before_any_config_is_read() {
-        enter_repo("record-derive-unknown", &[("batten.toml", "version = [\n")]);
+        let repo = enter_repo("record-derive-unknown", &[("batten.toml", "version = [\n")]);
         assert!(
             refusal(derive_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
                 &inputs(&[]),
@@ -3752,8 +3734,8 @@ mod tests {
         let none = Overrides::default();
         assert!(
             derive_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "evaluator-io-probe",
                 &inputs(&[("status", "0"), ("test", "t")]),
@@ -3764,8 +3746,8 @@ mod tests {
         );
         assert!(
             derive_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "signing-posture",
                 &inputs(&[]),
@@ -3778,8 +3760,8 @@ mod tests {
         let transcripts = repo.parent().unwrap().join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let corpus = derive_reading(
-            &crate::run_cache::ParseCache::off(),
-            Path::new("."),
+            &standing_in(&repo),
+            &repo,
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "transcript-corpus",
             &inputs(&[("root", transcripts.to_str().unwrap()), ("threshold", "3")]),
@@ -3791,8 +3773,8 @@ mod tests {
         let unwalkable = repo.parent().unwrap().join("no-such-root");
         assert!(
             refusal(derive_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "transcript-corpus",
                 &inputs(&[("root", unwalkable.to_str().unwrap()), ("threshold", "3")]),
@@ -3805,8 +3787,8 @@ mod tests {
         for family in [crate::released::FAMILY, "done"] {
             assert!(
                 !refusal(derive_reading(
-                    &crate::run_cache::ParseCache::off(),
-                    Path::new("."),
+                    &standing_in(&repo),
+                    &repo,
                     &mut crate::input::Input::new(Some(String::new()), None, None),
                     family,
                     &inputs(&[]),
@@ -3819,8 +3801,8 @@ mod tests {
         }
         assert!(
             refusal(derive_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
                 &inputs(&[]),
@@ -3835,7 +3817,7 @@ mod tests {
     /// a transitive member missed, or the lines out of sorted order (CLOUD-2798).
     #[test]
     fn the_crate_reach_reading_lists_each_members_reached_members_sorted() {
-        enter_repo("record-crate-reach", &[("batten.toml", PATTERNS)]);
+        let repo = enter_repo("record-crate-reach", &[("batten.toml", PATTERNS)]);
         let package = |name: &str, deps: &[&str]| {
             batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
@@ -3871,8 +3853,8 @@ mod tests {
             "workspace_members": ["top 1.0.0", "mid 1.0.0", "low 1.0.0"],
         });
         let reading = derive_reading(
-            &crate::run_cache::ParseCache::off(),
-            Path::new("."),
+            &standing_in(&repo),
+            &repo,
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "crate-reach",
             &inputs(&[]),
@@ -3887,7 +3869,7 @@ mod tests {
     /// or a framework crate matched by anything but its pattern.
     #[test]
     fn the_macos_link_reading_names_exactly_what_needs_an_sdk() {
-        enter_repo("record-macos-link", &[("batten.toml", PATTERNS)]);
+        let repo = enter_repo("record-macos-link", &[("batten.toml", PATTERNS)]);
         let package = |name: &str, links: Option<&str>| {
             let mut package = batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
@@ -3928,8 +3910,8 @@ mod tests {
             "workspace_members": ["app 1.0.0"],
         });
         let reading = derive_reading(
-            &crate::run_cache::ParseCache::off(),
-            Path::new("."),
+            &standing_in(&repo),
+            &repo,
             &mut crate::input::Input::new(Some(String::new()), None, None),
             "macos-link",
             &inputs(&[("framework", "fw"), ("vendored", "vend")]),
@@ -3948,7 +3930,7 @@ mod tests {
     /// number read as a field.
     #[test]
     fn a_turn_reading_refuses_a_keyless_row_and_a_zero_field() {
-        enter_repo("record-turn-reading", &[("batten.toml", PATTERNS)]);
+        let repo = enter_repo("record-turn-reading", &[("batten.toml", PATTERNS)]);
         let none = Overrides::default();
         let asked = |key: &str, field: &str| {
             inputs(&[
@@ -3961,8 +3943,8 @@ mod tests {
         };
         assert!(
             refusal(turn_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "turn",
                 &asked("bare", "1"),
@@ -3972,8 +3954,8 @@ mod tests {
         );
         assert!(
             refusal(turn_reading(
-                &crate::run_cache::ParseCache::off(),
-                Path::new("."),
+                &standing_in(&repo),
+                &repo,
                 &mut crate::input::Input::new(Some(String::new()), None, None),
                 "turn",
                 &asked("key", "0"),
@@ -3987,11 +3969,11 @@ mod tests {
     /// or printing when asked to write.
     #[test]
     fn the_bats_corpus_is_printed_or_written_as_asked() {
-        let cache = crate::run_cache::ParseCache::off();
         let repo = enter_repo(
             "record-suites",
             &[("tests/a.bats", "@test \"a\" { true; }\n")],
         );
+        let cache = standing_in(&repo);
         let report = repo.join(crate::suites::REPORT);
         std::fs::create_dir_all(report.parent().unwrap()).unwrap();
         std::fs::write(
@@ -4005,7 +3987,7 @@ mod tests {
         run_suites(
             &cache,
             &crate::fsio::disk::Disk,
-            Path::new("."),
+            &repo,
             false,
             &mut out,
             &mut err,
@@ -4018,7 +4000,7 @@ mod tests {
         run_suites(
             &cache,
             &crate::fsio::disk::Disk,
-            Path::new("."),
+            &repo,
             true,
             &mut out,
             &mut err,
@@ -4079,8 +4061,8 @@ mod tests {
             ..Overrides::default()
         };
         let said = decide_record(
-            &crate::run_cache::ParseCache::off(),
-            Path::new("."),
+            &standing_in(&repo),
+            &repo,
             &mut crate::input::Input::new(Some(String::new()), None, None),
             TURN_FAMILY,
             &[],

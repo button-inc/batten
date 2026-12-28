@@ -115,7 +115,7 @@ fn sibling_push(bare: &Path, n: u32) {
         &format!("sibling {n}"),
     );
     batten::gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         bare,
         "refs/heads/feat",
         &commit,

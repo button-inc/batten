@@ -8,9 +8,10 @@
 //! call as `commit key unsafe`, where the spawned hook, its `HOME` pinned to a
 //! scratch home, did neither. The two paths decided differently on one payload.
 //!
-//! [`with_env`] scopes a [`HostEnv`] to the calling thread: each name it holds
-//! answers [`var`] with its value, or with unset, and every other name reads the
-//! environment, as the binary always has.
+//! A run carries its environment as a [`HostEnv`] value (`ParseCache::env`):
+//! each name it states answers its value, or unset, and every other name reads
+//! the host, as the binary always has. Nothing is installed for the process, so
+//! two runs in one process never answer each other.
 
 use std::collections::BTreeMap;
 
@@ -147,45 +148,12 @@ impl HostEnv {
     }
 }
 
-/// The scope [`with_env`] installed in this process, if any.
-static SCOPED: std::sync::Mutex<Option<HostEnv>> = std::sync::Mutex::new(None);
-
-/// The scoped answer for `name`: `Some(answer)` where the scope names it,
-/// `None` where no scope does.
-#[must_use]
-pub fn scoped(name: &str) -> Option<Option<String>> {
-    SCOPED
-        .lock()
-        .ok()
-        .and_then(|scoped| scoped.as_ref().and_then(|env| env.answer(name)))
-}
-
-/// Whether the scope in force is [`HostEnv::sealed`]: a child then starts from
-/// an empty environment and takes only what the scope states.
-#[must_use]
-pub fn is_sealed() -> bool {
-    current().is_some_and(|env| env.is_sealed())
-}
-
-/// Every name the scope states, `Some(value)` set and `None` unset: what a
-/// spawned child's environment takes, so a process the engine starts reads
-/// the host as the in-process caller stated it (CLOUD-2904).
-#[must_use]
-pub fn overrides() -> Vec<(String, Option<String>)> {
-    current().map_or_else(Vec::new, |env| env.stated())
-}
-
-/// This thread's scope, if any: what a caller hands a thread it spawns, so
-/// the work it moves there reads the host as the caller does (CLOUD-2904).
-#[must_use]
-pub fn current() -> Option<HostEnv> {
-    SCOPED.lock().ok().and_then(|scoped| scoped.clone())
-}
-
-/// `$name`, as the scope answers it, else as the environment holds it.
+/// `$name` as this process's own environment holds it: for a reader that is the
+/// process itself (a build script, a recorder child), never one inside a run,
+/// which reads the run's [`HostEnv`].
 #[must_use]
 pub fn var(name: &str) -> Option<String> {
-    scoped(name).unwrap_or_else(|| HostEnv::open().var(name))
+    HostEnv::open().var(name)
 }
 
 /// [`var`] as `std::env::var` shapes it: `Err(NotPresent)` where unset, so a
@@ -194,77 +162,55 @@ pub fn var(name: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// [`std::env::VarError::NotPresent`] when neither the scope nor the
-/// environment holds `name`.
+/// [`std::env::VarError::NotPresent`] when the environment holds no `name`.
 pub fn var_result(name: &str) -> Result<String, std::env::VarError> {
     var(name).ok_or(std::env::VarError::NotPresent)
 }
 
-/// `$name` as an `OsString`, as the scope answers it, else as the environment
-/// holds it: a path cargo hands a build script need not be UTF-8.
+/// `$name` as an `OsString`, as this process's own environment holds it: a path
+/// cargo hands a build script need not be UTF-8.
 #[must_use]
 pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
-    current().unwrap_or_default().var_os(name)
+    HostEnv::open().var_os(name)
 }
 
-/// The whole environment as the scope answers it: the host's variables with
-/// every scoped name set or unset over them, so a reader of the full set (a
-/// declared-environment digest) sees what [`var`] sees (CLOUD-2904).
+/// This process's own environment, whole.
 #[must_use]
 pub fn vars_os() -> std::vec::IntoIter<(std::ffi::OsString, std::ffi::OsString)> {
-    current().unwrap_or_default().vars_os()
-}
-
-/// Run `body` with `env` answering on this thread, the previous scope restored
-/// on the way out, unwinding included.
-pub fn with_env<T>(env: HostEnv, body: impl FnOnce() -> T) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<HostEnv>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Ok(mut scoped) = SCOPED.lock() {
-                *scoped = self.0.take();
-            }
-        }
-    }
-    let _restore = Restore(
-        SCOPED
-            .lock()
-            .ok()
-            .and_then(|mut scoped| scoped.replace(env)),
-    );
-    body()
+    HostEnv::open().vars_os()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HostEnv, var, with_env};
+    use super::{HostEnv, var};
 
-    /// Fails by: a scoped unset reading the host's value, or a scope leaking
-    /// past its body.
+    /// A stated value and a stated unset both answer over the host, through
+    /// every reader, and the process's own reads see neither.
     #[test]
-    fn a_scope_answers_its_names_and_ends_with_its_body() {
+    fn a_stated_name_answers_over_the_host_and_only_on_its_value() {
         let host = var("PATH");
         assert!(host.is_some(), "the suite runs with a PATH");
         let env = HostEnv::default()
             .unset("PATH")
             .set("BATTEN_HOST_ENV_CASE", "x");
-        with_env(env, || {
-            assert_eq!(var("PATH"), None);
-            assert_eq!(var("BATTEN_HOST_ENV_CASE").as_deref(), Some("x"));
-        });
+        assert_eq!(env.var("PATH"), None);
+        assert_eq!(env.var_os("PATH"), None);
+        assert_eq!(env.var("BATTEN_HOST_ENV_CASE").as_deref(), Some("x"));
         assert_eq!(var("PATH"), host);
+        assert_eq!(
+            super::var_os("PATH").and_then(|it| it.into_string().ok()),
+            host
+        );
+        assert_eq!(super::var_result("PATH").ok(), host);
+        assert!(super::vars_os().any(|(name, _)| name == "PATH"));
         assert_eq!(var("BATTEN_HOST_ENV_CASE"), None);
+        assert!(super::var_result("BATTEN_HOST_ENV_CASE").is_err());
     }
 
-    /// A SCOPE IS A VALUE (AU30): two scopes held side by side each answer
-    /// their own names, sealed or open, with nothing installed for the
-    /// process, and the open scope reads the host as the slot-less reader does.
-    ///
-    /// Fails by: a scope's read going through the process slot, so the second
-    /// value answers the first one's names, or neither answers without it.
+    /// A SCOPE IS A VALUE (AU30): two held side by side each answer their own
+    /// names, sealed or open, and the open one reads the host.
     #[test]
-    fn a_scope_value_answers_its_own_names_without_the_process_slot() {
+    fn a_scope_value_answers_its_own_names() {
         let mine = HostEnv::default().set("BATTEN_HOST_ENV_CASE", "mine");
         let other = HostEnv::default()
             .set("BATTEN_HOST_ENV_CASE", "other")
@@ -286,16 +232,13 @@ mod tests {
     fn a_sealed_scope_reads_nothing_it_did_not_state() {
         assert!(var("PATH").is_some(), "the suite runs with a PATH");
         let env = HostEnv::default().set("BATTEN_HOST_ENV_CASE", "x").sealed();
-        with_env(env, || {
-            assert_eq!(var("PATH"), None);
-            assert_eq!(super::var_os("PATH"), None);
-            let names: Vec<_> = super::vars_os().map(|(name, _)| name).collect();
-            assert_eq!(
-                names,
-                vec![std::ffi::OsString::from("BATTEN_HOST_ENV_CASE")]
-            );
-            assert!(super::is_sealed());
-        });
-        assert!(var("PATH").is_some(), "the seal ends with its body");
+        assert_eq!(env.var("PATH"), None);
+        assert_eq!(env.var_os("PATH"), None);
+        let names: Vec<_> = env.vars_os().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            vec![std::ffi::OsString::from("BATTEN_HOST_ENV_CASE")]
+        );
+        assert!(env.is_sealed());
     }
 }

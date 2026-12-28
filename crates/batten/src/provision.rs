@@ -1484,7 +1484,9 @@ fn attribute_text(value: &x509_cert::der::Any) -> Option<String> {
 fn credential_declaration(
     cache: &crate::run_cache::ParseCache,
 ) -> std::result::Result<CredentialProbe, String> {
-    let cwd = std::env::current_dir().map_err(|err| format!("no working directory: {err}"))?;
+    let cwd = cache
+        .standing()
+        .map_err(|err| format!("no working directory: {err}"))?;
     credential_declaration_in(cache, &cwd)
 }
 
@@ -1526,10 +1528,11 @@ fn credential_declaration_in(
 ///
 /// Under the COMMON git dir, beside every other receipt, so it dies with the
 /// checkout and a linked worktree reads what the main one wrote.
-fn credential_receipt_path(value: &Secret) -> Option<std::path::PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
-    let common =
-        crate::git::common_dir(&batten_ambient::host::current().unwrap_or_default(), &cwd).ok()?;
+fn credential_receipt_path(
+    cache: &crate::run_cache::ParseCache,
+    value: &Secret,
+) -> Option<std::path::PathBuf> {
+    let common = crate::git::common_dir(&cache.env(), &cache.standing().ok()?).ok()?;
     let dir = std::path::Path::new(&common).join("batten-receipts");
     Some(dir.join(format!("credential.{}", digest(value.expose().as_bytes()))))
 }
@@ -1554,7 +1557,7 @@ fn credential_usable(
     value: &Secret,
     probe: &str,
 ) -> bool {
-    let Some(receipt) = credential_receipt_path(value) else {
+    let Some(receipt) = credential_receipt_path(cache, value) else {
         return false;
     };
     if let Ok(meta) = std::fs::metadata(&receipt)
@@ -3544,7 +3547,7 @@ mod tests {
         // The main checkout's authority will not load at all: an unknown key.
         fs::write(main.join("batten.toml"), "version = 1\nnot_a_key = true\n").unwrap();
         let linked = crate::gitwrite::link_worktree(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &main.join(".git"),
             &main,
             "own",
@@ -3924,7 +3927,8 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         // files its receipt under another digest rather than racing this one.
         let credential = format!("batten-provision-test-credential-{}", std::process::id());
         let value = Secret::new(credential.clone());
-        let receipt = credential_receipt_path(&value).expect("tests run inside a checkout");
+        let run = crate::run_cache::ParseCache::off();
+        let receipt = credential_receipt_path(&run, &value).expect("tests run inside a checkout");
         assert!(receipt.ends_with(format!("credential.{}", digest(credential.as_bytes()))));
         fs::create_dir_all(receipt.parent().unwrap()).unwrap();
         let probe = "https://batten-provision-test.invalid/";
@@ -3955,7 +3959,8 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
     fn a_credential_receipt_at_its_age_bound_is_proved_again() {
         let credential = format!("batten-provision-test-aged-{}", std::process::id());
         let value = Secret::new(credential);
-        let receipt = credential_receipt_path(&value).expect("tests run inside a checkout");
+        let run = crate::run_cache::ParseCache::off();
+        let receipt = credential_receipt_path(&run, &value).expect("tests run inside a checkout");
         fs::create_dir_all(receipt.parent().unwrap()).unwrap();
         fs::write(&receipt, "live\n").unwrap();
         let aged = batten_ambient::clock::real::wall()

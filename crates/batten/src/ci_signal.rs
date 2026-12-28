@@ -760,7 +760,7 @@ fn bounded(verb: &str, flag: &str, value: &str, ceiling: u32) -> Result<u32> {
 
 /// Write a produced window, or clear the stale one and say what could not be asked.
 fn settle(
-    env: &batten_ambient::host::HostEnv,
+    (cwd, env): (&Path, &batten_ambient::host::HostEnv),
     stores: &dyn batten_facts::unit_store::Stores,
     files: &dyn crate::fsio::files::Files,
     (verb, family): (&str, &str),
@@ -770,7 +770,7 @@ fn settle(
 ) -> Result<ExitCode> {
     match produced {
         Produced::Recorded(body) => {
-            crate::record::store_named(env, stores, files, verb, family, &body)?;
+            crate::record::store_named(cwd, env, stores, files, verb, family, &body)?;
             // THE SAME BYTES TO STDOUT, where a scheduled job publishes them: the
             // numbers are the point, and a summary that only appears on green is a
             // report nobody reads at the moment it matters.
@@ -778,7 +778,7 @@ fn settle(
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(env, stores, files, verb, family)?;
+            crate::record::clear_named(cwd, env, stores, files, verb, family)?;
             writeln!(err, "batten: {verb}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -804,7 +804,7 @@ fn day_before(now: u64) -> Option<(String, i64)> {
 
 /// The repository slug and git directory, or the could-not-look a missing remote is.
 fn locate(cache: &crate::run_cache::ParseCache) -> Result<(Option<String>, std::path::PathBuf)> {
-    let root = Path::new(".");
+    let root = cache.cwd();
     Ok((
         crate::race::repo_slug(cache, root),
         crate::git::store_git_dir(&cache.env(), root)?,
@@ -858,7 +858,14 @@ pub fn run_divergence(
         (text.trim().to_owned(), at)
     } else {
         let Some(window) = day_before(cache.clock().unix_seconds()) else {
-            crate::record::clear_named(&cache.env(), stores, files, DIVERGENCE, DIVERGENCE_FAMILY)?;
+            crate::record::clear_named(
+                cache.cwd(),
+                &cache.env(),
+                stores,
+                files,
+                DIVERGENCE,
+                DIVERGENCE_FAMILY,
+            )?;
             writeln!(
                 err,
                 "batten: {DIVERGENCE}: could not look: the clock did not read, so the window has no start"
@@ -884,7 +891,7 @@ pub fn run_divergence(
         )),
     };
     settle(
-        &cache.env(),
+        (cache.cwd(), &cache.env()),
         stores,
         files,
         (DIVERGENCE, DIVERGENCE_FAMILY),
@@ -954,7 +961,7 @@ pub fn run_nonverdict(
         )),
     };
     settle(
-        &cache.env(),
+        (cache.cwd(), &cache.env()),
         stores,
         files,
         (NONVERDICT, NONVERDICT_FAMILY),

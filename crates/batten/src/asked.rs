@@ -800,7 +800,7 @@ mod tests {
         files.create_dir_all(&root).unwrap();
         assert_eq!(
             record(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 &result("Admit it"),
@@ -811,7 +811,7 @@ mod tests {
         );
         assert_eq!(
             record(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 &result("Refuse"),
@@ -832,7 +832,7 @@ mod tests {
         unanswered["answers"] = batten_facts::json::json!({});
         assert_eq!(
             record(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 &unanswered,
@@ -899,7 +899,7 @@ mod tests {
         std::fs::write(root.join(LEDGER), format!("{old}\n{new}\n")).unwrap();
         assert_eq!(
             added_since(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::disk::Disk,
                 &root,
                 "HEAD"

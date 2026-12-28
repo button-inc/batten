@@ -1,2 +1,1 @@
-crates/batten-ambient/src/host.rs 1
-crates/batten-core/src/git.rs 2
+crates/batten-core/src/git.rs 1

@@ -2470,11 +2470,11 @@ type Seams<'a> = (
 /// REMEMBERED FOR THE PROCESS (CLOUD-2904 AU30): the store is found only where
 /// `env` names a lap and its store, so a run outside one costs two lookups.
 #[must_use]
-pub fn in_this_lap(env: &batten_ambient::host::HostEnv) -> bool {
+pub fn in_this_lap(cwd: &Path, env: &batten_ambient::host::HostEnv) -> bool {
     let Some(store) = env.var(LAP_PID).and(env.var_os(LAP_STORE)) else {
         return false;
     };
-    let here = crate::git::store_git_dir(env, Path::new(".")).ok();
+    let here = crate::git::store_git_dir(env, cwd).ok();
     in_lap_for(true, Some(Path::new(&store)), here.as_deref())
 }
 
@@ -6892,7 +6892,7 @@ mod forge_tests {
             let dir =
                 gix_testtools::scripted_fixture_read_only(script).expect("the fixture builds");
             let lapped = batten_core::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &dir,
                 "refs/tags/lapped",
             )
@@ -7017,22 +7017,18 @@ mod forge_tests {
         crate::gitwrite::init_on_main(&dir).unwrap();
         std::fs::write(dir.join("a"), "1").unwrap();
         crate::gitwrite::commit_paths(&dir, &[String::from("a")], "one").unwrap();
-        let head = crate::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &dir,
-            "HEAD",
-        )
-        .unwrap()
-        .unwrap();
+        let head = crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &dir, "HEAD")
+            .unwrap()
+            .unwrap();
         crate::git::set_config_local(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "user.name",
             "t",
         )
         .unwrap();
         crate::git::set_config_local(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "user.email",
             "t@example.com",
@@ -7040,7 +7036,7 @@ mod forge_tests {
         .unwrap();
         for name in tracking {
             crate::gitwrite::set_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &dir,
                 &format!("refs/remotes/origin/{name}"),
                 &head,
@@ -7058,8 +7054,7 @@ mod forge_tests {
             &dir,
             &[String::from("refs/heads/main")],
         );
-        let refs =
-            crate::git::refs(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
+        let refs = crate::git::refs(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         assert!(
             refs.iter().any(|name| name == "refs/remotes/origin/main"),
             "{refs:?}"
@@ -8228,13 +8223,9 @@ mod tests {
         let root = crate::scratch::scratch("land-linear");
         crate::gitwrite::init_on_main(&root).unwrap();
         let head = || {
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &root,
-                "HEAD",
-            )
-            .unwrap()
-            .unwrap()
+            crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &root, "HEAD")
+                .unwrap()
+                .unwrap()
         };
         crate::gitwrite::commit_paths(&root, &[], "one").unwrap();
         let tip = head();
@@ -8275,7 +8266,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         assert!(
             super::branch_lap_lines(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 "work"
@@ -8283,7 +8274,7 @@ mod tests {
             .is_empty()
         );
         super::record_line(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             (&batten_facts::unit_store::OnDisk, &files),
             &root,
             "work",
@@ -8292,7 +8283,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::branch_lap_lines(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 "work"
@@ -8311,7 +8302,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let files = crate::fsio::memory::Memory::default();
         super::record_line(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             (&batten_facts::unit_store::OnDisk, &files),
             &root,
             "work",
@@ -8319,8 +8310,7 @@ mod tests {
         )
         .unwrap();
         let git_dir =
-            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap();
+            crate::git::store_git_dir(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         let record =
             crate::recorder::record_path(&git_dir, crate::config_model::LAP_RECORD, "work", None);
         assert_eq!(
@@ -8330,7 +8320,7 @@ mod tests {
         );
         assert!(
             super::branch_lap_lines(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::disk::Disk,
                 &root,
                 "work"
@@ -8356,7 +8346,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         crate::recorder::record_wait_entry(
             &batten_ambient::clock::Clock::default(),
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             &root,
@@ -8365,7 +8355,7 @@ mod tests {
         // EVERY WAIT IS TIMED (`5ba3d6bdc`): an `at <ms>` line goes first, so
         // the wait stays the record's last line.
         let lines = super::branch_lap_lines(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             "main",
@@ -8413,7 +8403,7 @@ mod tests {
         crate::gitwrite::init_on_main(&root).unwrap();
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         super::record_line(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             (&batten_facts::unit_store::OnDisk, &crate::fsio::disk::Disk),
             &root,
             "work",
@@ -8421,8 +8411,7 @@ mod tests {
         )
         .unwrap();
         let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap();
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         let claim = crate::claim::claimed_token(
             &batten_facts::unit_store::OnDisk,
             &crate::fsio::disk::Disk,
@@ -8439,7 +8428,7 @@ mod tests {
         torn.push_str("engine us");
         std::fs::write(&path, torn).unwrap();
         super::record_line(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             (&batten_facts::unit_store::OnDisk, &crate::fsio::disk::Disk),
             &root,
             "work",
@@ -8448,7 +8437,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::branch_lap_lines(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::disk::Disk,
                 &root,
                 "work"
@@ -8468,7 +8457,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let verified = |lines: &[String]| {
             super::record_disk(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &root,
@@ -8477,7 +8466,7 @@ mod tests {
             )
             .unwrap();
             super::last_verified(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 "work",
@@ -8485,7 +8474,7 @@ mod tests {
         };
         assert_eq!(
             super::last_verified(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 "work"
@@ -8514,7 +8503,7 @@ mod tests {
         );
         assert!(
             super::branch_lap_lines(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::disk::Disk,
                 &root,
                 "work"
@@ -8535,19 +8524,15 @@ mod tests {
         let root = crate::scratch::scratch("land-mid-gate");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || {
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &root,
-                "HEAD",
-            )
-            .unwrap()
-            .unwrap()
+            crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &root, "HEAD")
+                .unwrap()
+                .unwrap()
         };
         std::fs::write(root.join("a.txt"), "verified\n").unwrap();
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "verified").unwrap();
         let verified = tip();
         super::record_disk(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             &root,
@@ -8565,7 +8550,7 @@ mod tests {
         let newer = tip();
         assert_eq!(
             super::last_verified(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 "work"
@@ -8574,7 +8559,7 @@ mod tests {
         );
         assert!(
             !super::head_admitted(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &root,
                 "work",
@@ -8584,7 +8569,7 @@ mod tests {
             "the verified push would rewind a head pushed while the gate ran"
         );
         super::record_disk(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &files,
             &root,
@@ -8593,7 +8578,7 @@ mod tests {
         )
         .unwrap();
         assert!(super::head_admitted(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             "work",
@@ -8612,13 +8597,9 @@ mod tests {
         let root = crate::scratch::scratch("land-rewind");
         crate::gitwrite::init_on_main(&root).unwrap();
         let tip = || {
-            crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &root,
-                "HEAD",
-            )
-            .unwrap()
-            .unwrap()
+            crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &root, "HEAD")
+                .unwrap()
+                .unwrap()
         };
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let frozen = tip();
@@ -8635,7 +8616,7 @@ mod tests {
         {
             let branch = format!("rewind-{n}");
             super::record_disk(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &batten_facts::unit_store::OnDisk,
                 &files,
                 &root,
@@ -8645,7 +8626,7 @@ mod tests {
             .unwrap();
             assert!(
                 !super::head_admitted(
-                    &batten_ambient::host::current().unwrap_or_default(),
+                    &batten_ambient::host::HostEnv::default(),
                     &files,
                     &root,
                     &branch,
@@ -8656,7 +8637,7 @@ mod tests {
             );
         }
         assert!(super::head_admitted(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             "rewind-forward",
@@ -8924,8 +8905,7 @@ mod tests {
         let root = crate::scratch::scratch("land-lap-lines");
         crate::gitwrite::init_on_main(&root).unwrap();
         let git_dir =
-            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap();
+            crate::git::store_git_dir(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         let path = |branch: &str, claim: Option<&str>| {
             crate::recorder::record_path(&git_dir, super::LAP_RECORD, branch, claim)
         };
@@ -8943,7 +8923,7 @@ mod tests {
             .unwrap();
 
         let mut lines = super::branch_lap_lines(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             "work",
@@ -8952,7 +8932,7 @@ mod tests {
         assert_eq!(lines, vec!["first", "second"]);
         assert!(
             super::branch_lap_lines(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &crate::fsio::disk::Disk,
                 &root,
                 "work"
@@ -9129,10 +9109,9 @@ mod tests {
         let files = crate::fsio::memory::Memory::new();
         let root = crate::scratch::scratch("land-retire");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let store =
-            crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap()
-                .join("batten-receipts");
+        let store = crate::git::store_git_dir(&batten_ambient::host::HostEnv::default(), &root)
+            .unwrap()
+            .join("batten-receipts");
         files.create_dir_all(&store).unwrap();
         for name in [
             "board-writes.work-gone",
@@ -9146,7 +9125,7 @@ mod tests {
             running: Vec::new(),
         };
         super::record_red_head(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &root,
             "work/gone",

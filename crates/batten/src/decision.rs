@@ -673,10 +673,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let shard =
-            batten_ambient::host::with_env(process, || shard_path(&run, &repo, &repo)).unwrap();
+        let shard = shard_path(&run, &repo, &repo).unwrap();
         assert!(
             shard.starts_with("/run/data"),
             "the log is under the run's state root: {}",

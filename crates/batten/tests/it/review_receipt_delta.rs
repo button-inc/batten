@@ -119,7 +119,7 @@ fn change(dir: &Path, body: &str) {
 /// would agree with themselves rather than with the gate.
 fn identity(dir: &Path) -> String {
     batten::git::branch_patch_id(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         dir,
         "refs/remotes/origin/main",
     )

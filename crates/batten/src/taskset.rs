@@ -844,14 +844,11 @@ run = ["batten", "check"]
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("BATTEN_TASKSET_TOOL", "run-tool");
-        let process =
-            batten_ambient::host::HostEnv::default().set("BATTEN_TASKSET_TOOL", "process-tool");
         let vars = BTreeMap::from([(
             "tool".to_owned(),
             "{{ get_env(name='BATTEN_TASKSET_TOOL', default='none') }}".to_owned(),
         )]);
-        let rendered =
-            batten_ambient::host::with_env(process, || render(&run, "{{vars.tool}} go", &vars));
+        let rendered = render(&run, "{{vars.tool}} go", &vars);
         assert_eq!(rendered, "run-tool go");
     }
 

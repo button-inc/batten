@@ -1421,10 +1421,9 @@ pub(crate) enum Settled {
 }
 
 impl Settled {
-    /// The in-process scope's answer for `name` under `env`, as a [`Settled`].
-    pub(crate) fn scoped(env: batten_ambient::host::HostEnv, name: &str) -> Self {
-        let settled = batten_ambient::host::with_env(env, || batten_ambient::host::scoped(name));
-        match settled {
+    /// `env`'s own answer for `name`, as a [`Settled`].
+    pub(crate) fn scoped(env: &batten_ambient::host::HostEnv, name: &str) -> Self {
+        match env.answer(name) {
             None => Self::Inherited,
             Some(None) => Self::Removed,
             Some(Some(value)) => Self::Value(value),
@@ -1683,9 +1682,8 @@ fn committed_copy(name: &str, crates: bool) -> PathBuf {
     {
         let dir = scratch_repo(&format!("{name}-{}", std::process::id()));
         let root = at_root(".");
-        for relative in
-            batten::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .expect("the committed tree is walkable")
+        for relative in batten::git::tree_files(&batten_ambient::host::HostEnv::default(), &root)
+            .expect("the committed tree is walkable")
         {
             if !crates && relative.starts_with("crates/") {
                 continue;
@@ -3480,7 +3478,7 @@ pub(crate) fn init_main(dir: &Path) {
 
 /// `git rev-parse HEAD` in `dir`, IN THIS PROCESS (CLOUD-3135).
 pub(crate) fn head(dir: &Path) -> String {
-    batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
+    batten::git::head_commit(&batten_ambient::host::HostEnv::default(), dir)
         .expect("resolve HEAD in process")
 }
 
@@ -3491,7 +3489,7 @@ pub(crate) fn set_ref(dir: &Path, reference: &str, rev: &str) {
         "HEAD" => head(dir),
         id if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) => id.to_owned(),
         branch => batten::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             dir,
             &format!("refs/heads/{branch}"),
         )
@@ -3499,7 +3497,7 @@ pub(crate) fn set_ref(dir: &Path, reference: &str, rev: &str) {
         .expect("the branch exists"),
     };
     batten::gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         dir,
         reference,
         &id,
@@ -3514,7 +3512,7 @@ pub(crate) fn branch_here(dir: &Path, branch: &str) {
     let reference = format!("refs/heads/{branch}");
     // AN UNBORN HEAD ONLY MOVES, as `git checkout -b` does on a repository
     // with no commits: there is nothing for the branch to point at yet.
-    if batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir).is_ok() {
+    if batten::git::head_commit(&batten_ambient::host::HostEnv::default(), dir).is_ok() {
         set_ref(dir, &reference, "HEAD");
     }
     let repo = gix::open(dir).expect("open in process");
@@ -4325,7 +4323,7 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
     let files = if !root.exists() {
         Vec::new()
     } else if root.join(".gitignore").exists() {
-        batten::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root)
+        batten::git::tree_files(&batten_ambient::host::HostEnv::default(), root)
             .expect("the vocabulary root is walkable")
     } else {
         // A ROOT THAT IGNORES NOTHING NEEDS NO IGNORE ENGINE (CLOUD-2904):
@@ -4498,7 +4496,7 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
     .map(str::to_owned)
     .to_vec();
     for path in batten::git::tree_files(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &at_root("policy"),
     )
     .expect("the committed modules")
@@ -5905,48 +5903,22 @@ pub(crate) fn policy_in_session(
     answers: &dyn Fn(&str) -> bool,
 ) -> anyhow::Result<batten::hook::Policy> {
     use batten::hook::Policy;
-    batten_ambient::host::with_env(session_env(), || {
-        Policy::from_resolved(
-            &batten::run_cache::ParseCache::off(),
-            resolved,
-            harness,
-            root,
-            reference,
-            answers,
-        )
-    })
+    Policy::from_resolved(
+        &batten::run_cache::ParseCache::off().with_host_env(session_env()),
+        resolved,
+        harness,
+        root,
+        reference,
+        answers,
+    )
 }
 
 /// [`adjudicate_as`] under `env` in place of [`spawn_env`]: a case that means a
 /// host variable (`BASH_MAX_TIMEOUT_MS`, say) sets it on the spawn's scope,
 /// as a spawned case sets it on the child (CLOUD-2904). The run's parse cache
-/// carries `env` too, so a read already on the run sees it either way.
+/// carries `env`, and nothing is installed for the process.
 pub(crate) fn adjudicate_under(
     env: batten_ambient::host::HostEnv,
-    dir: &Path,
-    flags: &[&str],
-    payload: &str,
-) -> (Option<i32>, String, String) {
-    adjudicate_scoped(env, true, dir, flags, payload)
-}
-
-/// [`adjudicate_under`] with `env` stated on the RUN alone, the process slot
-/// left as the host's (CLOUD-2904 AU30): a case proving a read moved onto the
-/// run, where a read of the process would miss `env`.
-pub(crate) fn adjudicate_on_the_run(
-    env: batten_ambient::host::HostEnv,
-    dir: &Path,
-    flags: &[&str],
-    payload: &str,
-) -> (Option<i32>, String, String) {
-    adjudicate_scoped(env, false, dir, flags, payload)
-}
-
-/// The in-process adjudication both of the above share; `on_slot` also holds
-/// `env` as the process's scope for reads not yet on the run.
-fn adjudicate_scoped(
-    env: batten_ambient::host::HostEnv,
-    on_slot: bool,
     dir: &Path,
     flags: &[&str],
     payload: &str,
@@ -5988,23 +5960,17 @@ fn adjudicate_scoped(
     // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
-    let cache = batten::run_cache::ParseCache::off().with_host_env(env.clone());
-    let mut decide = || {
-        batten::adjudicate_payload_promoted(
-            (&cache, &batten::rest::Fixture::live()),
-            harness,
-            instant,
-            promoted,
-            payload,
-            &mut out,
-            &mut err,
-        )
-    };
-    let answered = if on_slot {
-        batten_ambient::host::with_env(env, decide)
-    } else {
-        decide()
-    };
+    let forge = batten::rest::Fixture::live().with_env(env.clone());
+    let cache = batten::run_cache::ParseCache::off().with_host_env(env);
+    let answered = batten::adjudicate_payload_promoted(
+        (&cache, &forge),
+        harness,
+        instant,
+        promoted,
+        payload,
+        &mut out,
+        &mut err,
+    );
     let code = match answered {
         Ok(code) => code.code(),
         Err(failure) => {
@@ -6783,7 +6749,7 @@ where
 /// The engine called in this process with a spawn's own builder methods
 /// (CLOUD-3135, the testing trophy): `in_process().env(..).args(..)
 /// .current_dir(..).streamed_output()` is the verb under a stated
-/// environment scope ([`batten_ambient::host::with_env`]), so a case the
+/// environment, carried by its run's parse cache, so a case the
 /// `binary-spawns-in-process` recipe moves keeps every method it chained.
 #[derive(Default)]
 pub(crate) struct InProcess {
@@ -6818,31 +6784,27 @@ const RUNS_WITH: &[&str] = &[
     "NEXTEST_RUN_ID",
 ];
 
-/// AN IN-PROCESS VERB READS ONLY ITS CASE (AU14): built under a host that
-/// sets a sentinel, the verb's environment is sealed, does not carry the
-/// sentinel, still carries what the case stated, and still finds its tools.
+/// AN IN-PROCESS VERB READS ONLY ITS CASE (AU14): the verb's environment is
+/// sealed, carries no host name outside `RUNS_WITH` that its case did not
+/// state, still carries what the case stated, and still finds its tools.
 ///
-/// Fails by: the door's scope left open (the sentinel falls through to the
-/// verb), a stated name dropped by the seal, or `RUNS_WITH` dropped, so the
-/// verb runs with no `PATH`.
+/// `CARGO_PKG_NAME` is the sentinel: the runner sets it on every case's
+/// process, so the host holds a name the door must not hand on.
 #[test]
 fn an_in_process_verb_reads_only_its_case_never_the_host() {
-    use batten_ambient::host::{HostEnv, var, with_env};
-    const SENTINEL: &str = "BATTEN_AU14_SENTINEL";
-    let host = HostEnv::default().set(SENTINEL, "from-the-host");
-    let built = with_env(host, || {
-        in_process().env("CASE_STATED", "from-the-case").env
-    });
-    let seen = with_env(built, || {
-        (
-            var(SENTINEL),
-            var("CASE_STATED"),
-            var("PATH").is_some(),
-            batten_ambient::host::is_sealed(),
-        )
-    });
+    const SENTINEL: &str = "CARGO_PKG_NAME";
+    assert!(
+        batten_ambient::host::var(SENTINEL).is_some(),
+        "the premise: the host holds the sentinel"
+    );
+    let built = in_process().env("CASE_STATED", "from-the-case").env;
     assert_eq!(
-        seen,
+        (
+            built.var(SENTINEL),
+            built.var("CASE_STATED"),
+            built.var("PATH").is_some(),
+            built.is_sealed(),
+        ),
         (None, Some(String::from("from-the-case")), true, true)
     );
 }
@@ -6995,15 +6957,13 @@ impl InProcess {
                 .and_then(|f| f.parse().ok())
                 .unwrap_or(batten::mutate::schema::REACH_PUBLISH_FLOOR);
             let mut out = Vec::new();
-            let code = batten_ambient::host::with_env(self.env, || {
-                batten::mutate::schema::swept_in(
-                    &batten::run_cache::ParseCache::off(),
-                    &batten::mutate::schema::RunSuite::default(),
-                    &dir,
-                    (path, jobs, floor),
-                    &mut out,
-                )
-            });
+            let code = batten::mutate::schema::swept_in(
+                &batten::run_cache::ParseCache::off().with_host_env(self.env),
+                &batten::mutate::schema::RunSuite::default(),
+                &dir,
+                (path, jobs, floor),
+                &mut out,
+            );
             return Ok(Output {
                 status: exit_status(i32::from(code)),
                 stdout: out,
@@ -7015,9 +6975,7 @@ impl InProcess {
         if args.first() == Some(&batten::mutate::schema::RECORD_ARG) {
             let mut err = Vec::new();
             let test = self.args.get(1..).unwrap_or_default();
-            let code = batten_ambient::host::with_env(self.env, || {
-                batten::mutate::schema::record_verb(test, &mut err)
-            });
+            let code = batten::mutate::schema::record_verb(&self.env, test, &mut err);
             return Ok(Output {
                 status: exit_status(i32::from(code)),
                 stdout: Vec::new(),
@@ -7031,14 +6989,8 @@ impl InProcess {
         if let Some(forge) = self.forge {
             entry = entry.with_forge(forge);
         }
-        // THE CASE'S ENVIRONMENT ON ITS RUN (AU30): the run's cache carries the
-        // scope, so a reader the rings moved reads it there; the process slot
-        // stays for the readers not yet moved.
-        entry = entry.with_parse_cache(std::sync::Arc::new(
-            batten::run_cache::ParseCache::process()
-                .for_one_run()
-                .with_host_env(self.env.clone()),
-        ));
+        // THE CASE'S ENVIRONMENT ON ITS RUN (AU30), where every reader reads it.
+        entry = entry.with_parse_cache(run_under(self.env));
         let ran = run_in_entry(&dir, &args, entry);
         Ok(Output {
             status: exit_status(ran.code),
@@ -7127,6 +7079,18 @@ fn exit_status(code: i32) -> std::process::ExitStatus {
         use std::os::windows::process::ExitStatusExt as _;
         std::process::ExitStatus::from_raw(u32::try_from(code).unwrap_or(1))
     }
+}
+
+/// One run's parse cache under the environment `env`: what an
+/// [`batten::Entry`] carries so its verb reads `env` and no other.
+pub(crate) fn run_under(
+    env: batten_ambient::host::HostEnv,
+) -> std::sync::Arc<batten::run_cache::ParseCache> {
+    std::sync::Arc::new(
+        batten::run_cache::ParseCache::process()
+            .for_one_run()
+            .with_host_env(env),
+    )
 }
 
 /// [`run_in`] under `entry`, its stdin among what it carries.
@@ -7466,7 +7430,7 @@ pub(crate) fn framed(stream: &[u8]) -> Option<&[u8]> {
 const VAR_NAME: &str = "BATTEN_TEST_VAR_NAME";
 
 /// A child that prints, framed, what `host::var` answers for `name` in its own
-/// process environment: the real side of the `with_env` contract.
+/// process environment: the real side of the `host_env` contract.
 pub(crate) fn env_child(name: &str) -> std::process::Command {
     let mut child = helper_child("a_child_prints_a_host_var");
     let _ = child.env(VAR_NAME, name);
@@ -7486,8 +7450,8 @@ fn a_child_prints_a_host_var() {
     out.flush().expect("flush stdout");
 }
 
-// CONTRACT: with_env
-/// The `with_env` fake's contract case: a name the scope sets, or unsets,
+// CONTRACT: host_env
+/// The stated environment's contract case: a name the value sets, or unsets,
 /// answers in process as it does in a real child whose process environment
 /// holds it, or lacks it.
 #[test]
@@ -7508,9 +7472,7 @@ fn a_scoped_var_answers_as_a_childs_own_environment_does() {
             Some(value) => batten_ambient::host::HostEnv::default().set(name, value),
             None => batten_ambient::host::HostEnv::default().unset(name),
         };
-        batten_ambient::host::with_env(scope, || {
-            batten_ambient::host::var(name).unwrap_or_else(|| "<unset>".to_owned())
-        })
+        scope.var(name).unwrap_or_else(|| "<unset>".to_owned())
     };
     for set in [Some("from the environment"), None] {
         assert_eq!(scoped_says(set), child_says(set), "{set:?}");

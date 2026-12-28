@@ -189,10 +189,11 @@ fn has_pass(state: &Path, key: &str) -> bool {
 /// container published under the same key was never found, and every fresh
 /// container re-ran the whole suite. Here it is published with the receipts
 /// and read back from whatever a pull brought.
-fn publishing(
-    stores: &dyn batten_facts::unit_store::Stores,
-) -> batten_facts::unit_store::Published<'_> {
-    let kept = crate::git::repo_root(Path::new("."))
+fn publishing<'a>(
+    cwd: &Path,
+    stores: &'a dyn batten_facts::unit_store::Stores,
+) -> batten_facts::unit_store::Published<'a> {
+    let kept = crate::git::repo_root(cwd)
         .ok()
         .and_then(|root| crate::record::open_units(stores, &root));
     batten_facts::unit_store::Published { stores, kept }
@@ -268,7 +269,7 @@ pub fn wrapped(
     if args.first().map(String::as_str) != Some(CASE_ARG) {
         return None;
     }
-    let stores = publishing(cache.stores());
+    let stores = publishing(cache.cwd(), cache.stores());
     let code = case(&stores, args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
         let _ = std::io::Write::write_fmt(
             &mut crate::exec::stderr(),
@@ -292,8 +293,9 @@ pub fn wrapped(
 /// 93. Uninstalled, a process is outside any lap: nothing exported or joined.
 #[derive(Debug, Clone, Copy)]
 pub struct LapCalls {
-    /// Whether the run of that environment is a lap's, over its own store.
-    pub in_this_lap: fn(&batten_ambient::host::HostEnv) -> bool,
+    /// Whether the run standing there, of that environment, is a lap's, over
+    /// its own store.
+    pub in_this_lap: fn(&Path, &batten_ambient::host::HostEnv) -> bool,
     /// Queue an export of the store at the root, pushed on that run's drainer.
     pub export_soon: fn(&crate::run_cache::ParseCache, &Path),
     /// Wait for that run's queued writes, where it wrote any.
@@ -309,10 +311,10 @@ pub fn install_lap_calls(calls: LapCalls) {
 }
 
 /// Whether the run of `env` is a lap's, over its own store ([`LapCalls`]).
-fn in_this_lap(env: &batten_ambient::host::HostEnv) -> bool {
+fn in_this_lap(cwd: &Path, env: &batten_ambient::host::HostEnv) -> bool {
     LAP_CALLS
         .get()
-        .is_some_and(|calls| (calls.in_this_lap)(env))
+        .is_some_and(|calls| (calls.in_this_lap)(cwd, env))
 }
 
 /// `command`, a `cargo nextest run`, with every case journaled: the config that
@@ -374,7 +376,7 @@ pub fn journaled(
     // stage that starts over a run that never settled was killed.
     let killed = killed_before(&state);
     let selected = select(
-        (cache, &publishing(cache.stores())),
+        (cache, &publishing(cache.cwd(), cache.stores())),
         root,
         &state,
         &resources,
@@ -2412,7 +2414,7 @@ pub fn promote(
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
     let root = tree.path();
-    let stores = &publishing(stores);
+    let stores = &publishing(cache.cwd(), stores);
     let now = schema::resource_ids(&cache.env(), tree)
         .map(|ids| schema::tree_ids_digest(&ids))
         .ok();
@@ -2504,14 +2506,14 @@ fn stood_digest(
 ///
 /// The state cannot be read or written.
 pub fn promote_passed(
-    env: &batten_ambient::host::HostEnv,
+    cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
     tree: &crate::git::WorktreeRoot,
     state: &Path,
 ) -> Result<usize> {
-    let stores = &publishing(stores);
+    let stores = &publishing(cache.cwd(), stores);
     let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
-    let now = stood_digest(env, tree);
+    let now = stood_digest(&cache.env(), tree);
     if !stood(started.as_deref(), now.as_deref()) {
         return Ok(0);
     }
@@ -2720,9 +2722,9 @@ impl Promoter {
                 // arms one drainer for the step; its wakes coalesce, so the
                 // pushes follow the push round trip, never one per case.
                 let env = self.cache.env();
-                if promote_passed(&env, &*self.stores, &tree, &self.state)
+                if promote_passed(&self.cache, &*self.stores, &tree, &self.state)
                     .is_ok_and(|promoted| promoted > 0)
-                    && in_this_lap(&env)
+                    && in_this_lap(self.cache.cwd(), &env)
                     && let Some(calls) = LAP_CALLS.get()
                 {
                     (calls.export_soon)(&self.cache, tree.path());
@@ -4201,7 +4203,7 @@ pub fn seed_passes(
     tree: &crate::git::WorktreeRoot,
 ) -> Result<usize> {
     let root = tree.path();
-    let stores = &publishing(stores);
+    let stores = &publishing(cache.cwd(), stores);
     let resources = schema::resource_ids(&cache.env(), tree)?;
     seed_passes_in(
         stores,
@@ -4440,11 +4442,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", scratch.join("run").display().to_string());
-        let process = batten_ambient::host::HostEnv::default().set(
-            "XDG_DATA_HOME",
-            scratch.join("process").display().to_string(),
-        );
-        let report = batten_ambient::host::with_env(process, || super::owned_report(&run, &repo));
+        let report = super::owned_report(&run, &repo);
         assert!(
             std::path::Path::new(&report).starts_with(scratch.join("run")),
             "the report is under the run's state directory: {report}"
@@ -6263,10 +6261,9 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         crate::gitwrite::init_on_main(&root).unwrap();
         let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap();
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         assert!(
-            !lap_live(&batten_ambient::host::current().unwrap_or_default(), &root),
+            !lap_live(&batten_ambient::host::HostEnv::default(), &root),
             "anti-vacuity: no lap holds the singleton"
         );
         assert_eq!(
@@ -6286,7 +6283,7 @@ mod tests {
             batten_base::task::Claim::Taken
         );
         assert!(
-            lap_live(&batten_ambient::host::current().unwrap_or_default(), &root),
+            lap_live(&batten_ambient::host::HostEnv::default(), &root),
             "a held land singleton is a live lap"
         );
         let owed = crate::state::repo_state_dir(&root)
@@ -6316,10 +6313,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let state = batten_ambient::host::with_env(process, || step_state(&run, &root, "test"))
-            .unwrap_or_else(|err| panic!("{err}"));
+        let state = step_state(&run, &root, "test").unwrap_or_else(|err| panic!("{err}"));
         assert!(
             state.starts_with("/run/data"),
             "the step's run state is under the run's data home: {}",
@@ -6347,10 +6341,9 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .unwrap();
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         let state = steps_state(
-            &run_root(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap(),
+            &run_root(&batten_ambient::host::HostEnv::default(), &root).unwrap(),
             "suite",
         );
         std::fs::create_dir_all(state.join(RAN)).unwrap();

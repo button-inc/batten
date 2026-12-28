@@ -653,15 +653,13 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
         // its records under the test runner's own code-generation variables
         // (`build_flags`), the spawned sweep under the case's, and neither
         // carried the other's records (format b26a… against 6116…).
-        let code = batten_ambient::host::with_env(common::case_env(), || {
-            batten::mutate::schema::swept_in(
-                &batten::run_cache::ParseCache::off(),
-                &batten::mutate::schema::RunSuite::default(),
-                &repo,
-                (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
-                &mut said,
-            )
-        });
+        let code = batten::mutate::schema::swept_in(
+            &batten::run_cache::ParseCache::off().with_host_env(common::case_env()),
+            &batten::mutate::schema::RunSuite::default(),
+            &repo,
+            (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
+            &mut said,
+        );
         batten_facts::unit_store::forget_all_shared();
         (
             Some(i32::from(code)),
@@ -1218,11 +1216,8 @@ struct AtKill {
 
 /// [`AtKill`] read from the mirror state of `repo`'s sweeps.
 fn at_kill(repo: &std::path::Path) -> AtKill {
-    let target = batten::step_state::mirror_target(
-        &batten_ambient::host::current().unwrap_or_default(),
-        repo,
-    )
-    .expect("the mirror's target");
+    let target = batten::step_state::mirror_target(&batten_ambient::host::HostEnv::default(), repo)
+        .expect("the mirror's target");
     let state = target
         .parent()
         .and_then(std::path::Path::parent)
@@ -1369,15 +1364,13 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     // runs (AU14): the journal is keyed by the environment, so a kill under
     // the host's and a relaunch under the case's shared no entry.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        batten_ambient::host::with_env(env.clone(), || {
-            batten::mutate::schema::swept_in(
-                &batten::run_cache::ParseCache::off().with_host_env(env),
-                &batten::mutate::schema::RunSuite::default(),
-                repo,
-                (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
-                &mut said,
-            )
-        })
+        batten::mutate::schema::swept_in(
+            &batten::run_cache::ParseCache::off().with_host_env(env),
+            &batten::mutate::schema::RunSuite::default(),
+            repo,
+            (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
+            &mut said,
+        )
     }));
     batten_facts::unit_store::forget_all_shared();
     let stopped = ended.is_err_and(|why| {

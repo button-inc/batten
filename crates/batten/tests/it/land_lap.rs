@@ -1057,9 +1057,8 @@ fn live_lap_bench(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let root = common::scratch(name);
     let (owner, lap) = (root.join("owner"), root.join("lap"));
     quick_checkout(&owner);
-    let head =
-        batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &owner)
-            .expect("read HEAD");
+    let head = batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &owner)
+        .expect("read HEAD");
     let admin = owner.join(".git/worktrees/lap");
     std::fs::create_dir_all(&admin).expect("the worktree's admin directory");
     std::fs::create_dir_all(&lap).expect("the lap tree");
@@ -1109,9 +1108,8 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
     let (owner, lap) = live_lap_bench("land-lap-held");
     let nested = lap.join("nested-clone");
     quick_checkout(&nested);
-    let git_dir =
-        batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &owner)
-            .expect("the checkout has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::HostEnv::default(), &owner)
+        .expect("the checkout has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(
@@ -1176,9 +1174,8 @@ fn the_hook_holds_a_write_into_a_live_laps_tree() {
          severity = \"deny\"\n",
     )
     .expect("the config");
-    let git_dir =
-        batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &owner)
-            .expect("the checkout has a git dir");
+    let git_dir = batten::git::git_dir(&batten_ambient::host::HostEnv::default(), &owner)
+        .expect("the checkout has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(
@@ -1422,14 +1419,14 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut taken = vec![
         (
             String::from("HEAD"),
-            batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
+            batten::git::head_commit(&batten_ambient::host::HostEnv::default(), dir)
                 .expect("read HEAD")
                 .into_bytes(),
         ),
         (
             String::from("refs/heads/work"),
             batten::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 dir,
                 "refs/heads/work",
             )
@@ -1681,7 +1678,7 @@ fn a_dropped_guard_removes_only_a_tree_still_its_own() {
 /// `state` at `commit`. What a provision finds there decides whether it reuses
 /// or relinks, so a case reaches that branch with ONE provision, or none.
 fn hand_lap_tree(dir: &std::path::Path, state: &str, commit: &str) -> batten::lap_tree::LapTree {
-    let tree = batten::lap_tree::of(&batten_ambient::host::current().unwrap_or_default(), dir)
+    let tree = batten::lap_tree::of(&batten_ambient::host::HostEnv::default(), dir)
         .expect("the lap tree's place");
     let admin = tree.common.join("worktrees").join(&tree.id);
     std::fs::create_dir_all(&admin).expect("the tree's admin directory");
@@ -1741,7 +1738,7 @@ fn a_link_refuses_a_bad_id_or_a_tree_already_there() {
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let link = |dir: &std::path::Path, id: &str| {
         batten::gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &common,
             dir,
             commit,
@@ -1806,20 +1803,14 @@ fn a_tree_relinked_over_a_running_one_opens() {
         "relinked"
     );
     assert_eq!(relinked.dir, tree.dir, "the same tree, relinked");
-    let opened = batten::git::shallow(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &relinked.dir,
-    );
+    let opened = batten::git::shallow(&batten_ambient::host::HostEnv::default(), &relinked.dir);
     assert!(
         matches!(opened, Ok(false)),
         "the relinked tree opens as a complete clone: {opened:?}"
     );
     assert_eq!(
-        batten::git::head_commit(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &relinked.dir
-        )
-        .expect("its head reads"),
+        batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &relinked.dir)
+            .expect("its head reads"),
         trunk,
         "the relinked tree is at the commit asked for"
     );
@@ -1856,20 +1847,14 @@ fn a_tree_left_torn_by_a_power_loss_still_relinks() {
         &trunk,
     )
     .expect("provision over the tear");
-    let opened = batten::git::shallow(
-        &batten_ambient::host::current().unwrap_or_default(),
-        &again.dir,
-    );
+    let opened = batten::git::shallow(&batten_ambient::host::HostEnv::default(), &again.dir);
     assert!(
         matches!(opened, Ok(false)),
         "the relinked tree opens as a complete clone: {opened:?}"
     );
     assert_eq!(
-        batten::git::head_commit(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &again.dir
-        )
-        .expect("its head reads"),
+        batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &again.dir)
+            .expect("its head reads"),
         trunk,
         "the relinked tree is at the commit asked for"
     );
@@ -1972,9 +1957,8 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
         &[],
     )
     .expect("replay");
-    let frozen =
-        batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &at)
-            .expect("the frozen head");
+    let frozen = batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &at)
+        .expect("the frozen head");
     let out = dir.with_extension("gate-saw");
     let gate = vec![
         String::from("sh"),
@@ -2107,15 +2091,14 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     )
     .expect("gate");
     assert_eq!(
-        batten::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), &at)
+        batten::git::store_git_dir(&batten_ambient::host::HostEnv::default(), &at)
             .expect("resolve"),
-        batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
-            .expect("git dir")
+        batten::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir).expect("git dir")
     );
     drop(abandon);
     assert_eq!(
         land::last_verified(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten::fsio::disk::Disk,
             &dir,
             "work"
@@ -2148,11 +2131,8 @@ fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
     .expect("provision");
     assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
     assert_eq!(
-        batten::git::head_commit(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &next.dir
-        )
-        .expect("its head reads"),
+        batten::git::head_commit(&batten_ambient::host::HostEnv::default(), &next.dir)
+            .expect("its head reads"),
         tip
     );
     let marker = next.marker().expect("a marker");
@@ -2354,7 +2334,7 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
     for round in 1..=2 {
         batten::recorder::record_wait_entry(
             &clock,
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &batten::fsio::disk::Disk,
             &clone,
@@ -2483,7 +2463,7 @@ fn a_trunk_replay_catches_up_a_moved_branch_without_leaving_the_trunk() {
     );
     assert!(
         land::head_admitted(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten::fsio::disk::Disk,
             &dir,
             "work",

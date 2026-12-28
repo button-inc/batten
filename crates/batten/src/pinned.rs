@@ -1438,26 +1438,20 @@ mod tests {
     /// Fails by: a per-process memo answering the second run with the first's.
     #[test]
     fn each_run_is_judged_against_its_own_toolchain() {
-        use batten_ambient::host::{HostEnv, with_env};
+        use batten_ambient::host::HostEnv;
         let dir = crate::scratch::scratch("pinned-outside-per-run");
         std::fs::write(
             dir.join("rust-toolchain.toml"),
             "[toolchain]\nchannel = \"1.100.1\"\n",
         )
         .expect("write the pin");
-        // THE TOOLCHAIN IS THE ONE THE ENVIRONMENT HANDED IN NAMES (AU30), so
-        // the process holding another channel cannot answer for the run.
+        // THE TOOLCHAIN IS THE ONE THE ENVIRONMENT HANDED IN NAMES (AU30).
         let under = |toolchain: &str| {
-            with_env(
-                HostEnv::default().set("RUSTUP_TOOLCHAIN", "1.100.1"),
-                || {
-                    outside(
-                        &HostEnv::default()
-                            .sealed()
-                            .set("RUSTUP_TOOLCHAIN", toolchain),
-                        &dir,
-                    )
-                },
+            outside(
+                &HostEnv::default()
+                    .sealed()
+                    .set("RUSTUP_TOOLCHAIN", toolchain),
+                &dir,
             )
         };
         assert!(!under("1.100.1"), "the pinned channel is inside");

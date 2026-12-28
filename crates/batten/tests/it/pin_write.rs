@@ -41,7 +41,7 @@ fn bench(name: &str) -> PathBuf {
 
 /// Write this session's parent record: naming parent `p`, or naming none.
 fn record(dir: &Path, parent: bool) {
-    let git_dir = batten::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), dir)
+    let git_dir = batten::git::git_dir(&batten_ambient::host::HostEnv::default(), dir)
         .expect("the bench has a git dir");
     let payload = if parent {
         batten_facts::json::json!({"ccr": {"id": SESSION, "parent_session_id": "p"}})

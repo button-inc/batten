@@ -2925,7 +2925,7 @@ impl Git<'_> {
             return Err(format!("fatal: a branch named '{b}' already exists"));
         }
         batten::gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             common,
             &target,
             &commit.to_string(),

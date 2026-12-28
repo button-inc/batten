@@ -91,7 +91,7 @@ fn run(
     err: &mut dyn Write,
 ) -> Hooked {
     // Not a repository: nothing can be declared for it, so nothing is owed.
-    let Ok(root) = git::repo_root(Path::new(".")) else {
+    let Ok(root) = git::repo_root(cache.cwd()) else {
         return Hooked::Exit(ExitCode::Success);
     };
     let config = match resolve::resolve(cache, &root, &resolve::Overrides::default()) {

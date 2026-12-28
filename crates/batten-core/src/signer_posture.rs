@@ -377,12 +377,7 @@ mod tests {
             .expect("a broken signer");
         let nested = top.join("a").join("b");
         std::fs::create_dir_all(&nested).expect("nested");
-        let process = open
-            .clone()
-            .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
-        let repaired = batten_ambient::host::with_env(process, || {
-            super::repair(&open, &crate::fsio::disk::Disk, &nested)
-        });
+        let repaired = super::repair(&open, &crate::fsio::disk::Disk, &nested);
         assert!(
             matches!(repaired, Ok(super::Repair::Disabled(_))),
             "the repair read and wrote under the run's environment: {repaired:?}"

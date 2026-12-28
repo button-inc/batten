@@ -426,13 +426,17 @@ fn a_field_access_is_routed_through_the_held_value() {
 
 /// AN EXPRESSION IS RESPELLED WHOLE, AND ONLY AS AN EXPRESSION (schema 1.24): at
 /// the head of a chain and across a line break; another receiver, a longer
-/// field, a macro's tokens, a string, a comment and a function outside `within`
-/// are kept, and a second run rewrites nothing.
+/// field, a call of the same name, a string, a comment and a function outside
+/// `within` are kept, inside a macro's arguments as outside them, and a second
+/// run rewrites nothing.
 #[test]
 fn an_expression_is_respelled_wherever_it_is_one() {
     const SOURCE: &str = "fn read(c: &C) -> bool {\n\
                           \x20   let s = \"c.state.on\"; // c.state.on\n\
-                          \x20   keep(d.c.state.on, c.state.on_disk, dbg!(c.state.on));\n\
+                          \x20   keep(d.c.state.on, c.state.on_disk, dbg!((c.state . on, 1)));\n\
+                          \x20   dbg!(d.c.state.on, c.state.on_disk, c.state.on(), \"c.state.on\");\n\
+                          \x20   dbg!(c.state.on.load(), /* c.state.on */ c.state /* why */ .on);\n\
+                          \x20   dbg!(K { on: c.state.on, off: a::c.state.on });\n\
                           \x20   c.state\n\
                           \x20       .on.load()\n\
                           }\n\
@@ -446,7 +450,10 @@ fn an_expression_is_respelled_wherever_it_is_one() {
         edited,
         "fn read(c: &C) -> bool {\n\
          \x20   let s = \"c.state.on\"; // c.state.on\n\
-         \x20   keep(d.c.state.on, c.state.on_disk, dbg!(c.state.on));\n\
+         \x20   keep(d.c.state.on, c.state.on_disk, dbg!((c.is_on(), 1)));\n\
+         \x20   dbg!(d.c.state.on, c.state.on_disk, c.state.on(), \"c.state.on\");\n\
+         \x20   dbg!(c.is_on().load(), /* c.state.on */ c.state /* why */ .on);\n\
+         \x20   dbg!(K { on: c.is_on(), off: a::c.state.on });\n\
          \x20   c.is_on().load()\n\
          }\n\
          fn other(c: &C) -> u8 { c.state.on }\n"
@@ -1395,6 +1402,35 @@ fn a_scope_call_becomes_a_held_value() {
         codemod::inline_scope_calls(&once, Edition::E2024, FROM, SCOPE).expect("parses"),
         once
     );
+}
+
+/// A SCOPE NO READER ASKS IS TAKEN OUT (schema 1.25, CLOUD-2904 AU30): a call
+/// installing the scope bound as `process` becomes the closure's body, a
+/// statement's block its statements, and the binding nothing else reads goes
+/// with it. A scope bound under another name, one built in place, a binding
+/// read elsewhere, a closure taking an argument and another function's call are
+/// kept, and a second run rewrites nothing.
+#[test]
+fn a_scope_nothing_reads_is_dropped_with_its_binding() {
+    const FROM: &[&str] = &["host::with_env"];
+    const SOURCE: &str = "fn a() {\n    let run = env(1);\n    let process =\n        env(2);\n    let got = host::with_env(process, || read(&run)).unwrap();\n}\n\
+                          fn b() {\n    let process = env(2);\n    host::with_env(process, || {\n        one(\"process\");\n        two();\n    });\n    three();\n}\n\
+                          fn c() {\n    let process = env(2);\n    let got = host::with_env(process, || {\n        read(1)\n    });\n    let kept = host::with_env(process.clone(), || {\n        one();\n        read(1)\n    });\n}\n\
+                          fn d() {\n    let scope = env(2);\n    host::with_env(scope, || one());\n    host::with_env(env(3), || one());\n    host::with_env(process, |n| read(n));\n    other::with_env(process, || one());\n}\n\
+                          fn e() {\n    let process = env(2);\n    seen(&process);\n    host::with_env(process, || a + b).max(1);\n}\n";
+    let dropped = |text: &str| {
+        codemod::drop_scope_calls(text, Edition::E2024, FROM, &["process"]).expect("parses")
+    };
+    let once = dropped(SOURCE);
+    assert_eq!(
+        once,
+        "fn a() {\n    let run = env(1);\n    let got = read(&run).unwrap();\n}\n\
+         fn b() {\n    one(\"process\");\n        two();\n    three();\n}\n\
+         fn c() {\n    let process = env(2);\n    let got = read(1);\n    let kept = host::with_env(process.clone(), || {\n        one();\n        read(1)\n    });\n}\n\
+         fn d() {\n    let scope = env(2);\n    host::with_env(scope, || one());\n    host::with_env(env(3), || one());\n    host::with_env(process, |n| read(n));\n    other::with_env(process, || one());\n}\n\
+         fn e() {\n    let process = env(2);\n    seen(&process);\n    (a + b).max(1);\n}\n"
+    );
+    assert_eq!(dropped(&once), once, "a second run rewrites nothing");
 }
 
 /// A leading argument threaded in error is taken back out (CLOUD-2904 AU19):

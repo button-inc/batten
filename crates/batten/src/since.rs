@@ -160,7 +160,7 @@ mod tests {
     /// The commit the fixture tagged `name`.
     fn commit(dir: &Path, name: &str) -> String {
         batten_core::git::resolve_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             dir,
             &format!("refs/tags/{name}"),
         )
@@ -181,7 +181,7 @@ mod tests {
         record(&files, &store, "mutant-changed", &ran, 1).unwrap();
         let head = commit(&dir, "d");
         let chosen = chosen(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &files,
             &dir,
             &store,
@@ -192,7 +192,7 @@ mod tests {
         .unwrap();
         assert_eq!(chosen, ran);
         let diff = batten_core::git::paths_changed_between(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &chosen,
             &head,
@@ -214,7 +214,7 @@ mod tests {
         let head = commit(&dir, "b");
         assert_eq!(
             chosen(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &dir,
                 &store,
@@ -239,7 +239,7 @@ mod tests {
         record(&files, &store, "mutant-changed", &stray, 1).unwrap();
         assert_eq!(
             chosen(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &dir,
                 &store,
@@ -264,7 +264,7 @@ mod tests {
         let head = commit(&dir, "c");
         assert_eq!(
             chosen(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &dir,
                 &store,
@@ -277,7 +277,7 @@ mod tests {
         );
         assert_eq!(
             chosen(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &files,
                 &dir,
                 &store,

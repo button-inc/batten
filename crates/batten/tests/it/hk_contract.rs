@@ -966,10 +966,7 @@ fn a_caller_suppressing_steps_does_not_drift_the_contract() {
 fn the_plan_runs_under_the_runs_environment() {
     const PROBE: &str = "BATTEN_PLAN_ENV_PROBE";
     let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
-    let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
-    let command = batten_ambient::host::with_env(process, || {
-        hk::plan_command(&run, &common::at_root("."), hk::SURFACES[0], &[])
-    });
+    let command = hk::plan_command(&run, &common::at_root("."), hk::SURFACES[0], &[]);
     let stated: Vec<_> = command
         .get_envs()
         .filter(|(key, _)| *key == PROBE)

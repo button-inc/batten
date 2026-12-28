@@ -416,6 +416,12 @@ pub trait Stores: Send + Sync + std::fmt::Debug {
     /// The store of the repository at `root` was opened here as `units`, to be
     /// written: a run arms what follows its writes. Nothing does by default.
     fn opened(&self, _root: &Path, _units: &std::sync::Arc<Units>) {}
+
+    /// The environment of the run these stores belong to: what a store's path
+    /// and its rows' origin are read under (AU30). The host's own by default.
+    fn run_env(&self) -> HostEnv {
+        HostEnv::default()
+    }
 }
 
 /// A run's `stores` with the shared store its rows are also `kept` in, handed
@@ -448,6 +454,10 @@ impl Stores for Published<'_> {
 
     fn opened(&self, root: &Path, units: &std::sync::Arc<Units>) {
         self.stores.opened(root, units);
+    }
+
+    fn run_env(&self) -> HostEnv {
+        self.stores.run_env()
     }
 }
 

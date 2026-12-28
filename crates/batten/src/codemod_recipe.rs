@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 24, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 25, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -307,7 +307,8 @@ pub enum Step {
         within: Vec<String>,
     },
     /// Every expression written `from`, whitespace aside, becomes `to` (schema
-    /// 1.24): a private field's reads respelled as the method answering them.
+    /// 1.24), a macro's arguments included: a private field's reads respelled
+    /// as the method answering them.
     RespellExpression {
         /// The expression replaced, as written.
         from: String,
@@ -480,6 +481,15 @@ pub enum Step {
         bind: String,
         /// The constructor the scope's argument is handed to.
         ctor: String,
+    },
+    /// Every call `from(<binding>, || BODY)` becomes `BODY`, the binding's
+    /// `let` gone with it where nothing else names it: a scope no reader asks
+    /// any more (schema 1.25).
+    DropScopeCalls {
+        /// The scope-installing paths, as written.
+        from: Vec<String>,
+        /// The bindings whose scopes go, by name.
+        bindings: Vec<String>,
     },
     /// A path respelled in `use` items and path expressions (not macro tokens:
     /// that is `rewrite-token-paths`).
@@ -841,6 +851,9 @@ fn door_step(
         Step::InlineScopeCalls { from, bind, ctor } => {
             crate::codemod::inline_scope_calls(text, edition, &strs(from), (bind, ctor))
         }
+        Step::DropScopeCalls { from, bindings } => {
+            crate::codemod::drop_scope_calls(text, edition, &strs(from), &strs(bindings))
+        }
         Step::JoinTupleArgument {
             functions,
             first,
@@ -871,11 +884,9 @@ fn door_step(
         Step::DropCallStatements { functions, within } => {
             crate::codemod::drop_call_statements(text, edition, &strs(functions), &strs(within))
         }
-        Step::BindAtEntry { within, statement } => {
-            crate::codemod::bind_at_entry(text, edition, &strs(within), statement)
-        }
         Step::DropLintWaivers { lint } => crate::codemod::drop_lint_waivers(text, edition, lint),
         item @ (Step::MethodToCall { .. }
+        | Step::BindAtEntry { .. }
         | Step::AddMethodArgument { .. }
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }
@@ -890,8 +901,7 @@ fn door_step(
             terminals,
             to,
         } => {
-            let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
-            let terminals: Vec<&str> = terminals.iter().map(String::as_str).collect();
+            let (methods, terminals) = (strs(methods), strs(terminals));
             crate::codemod::redirect_chain_root(text, edition, (root, &methods, &terminals), to)
         }
         Step::FoldStdinPipe { root, finish, to } => {
@@ -928,7 +938,7 @@ fn door_step(
             at,
         } => pair_each(text, edition, functions, (pair, *at)),
         Step::HereToParam { param, here } => {
-            let here: Vec<&str> = here.iter().map(String::as_str).collect();
+            let here = strs(here);
             crate::codemod::here_to_param(text, edition, param, &here)
         }
         _ => Ok(text.to_owned()),
@@ -943,6 +953,9 @@ fn item_step(
     edition: crate::codemod::Edition,
 ) -> Result<String, crate::codemod::CouldNotLook> {
     match step {
+        Step::BindAtEntry { within, statement } => {
+            crate::codemod::bind_at_entry(text, edition, &strs(within), statement)
+        }
         Step::MethodToCall {
             methods,
             to,
@@ -1070,6 +1083,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::JoinTupleArgument { .. }
             | Step::KeepLeadingArguments { .. }
             | Step::InlineScopeCalls { .. }
+            | Step::DropScopeCalls { .. }
             | Step::DropLeadingArgument { .. }
             | Step::RespellLeadingArgument { .. }
             | Step::BorrowArgument { .. }
@@ -1211,6 +1225,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::RedirectCalls { from, .. }
             | Step::KeepLeadingArguments { from, .. }
             | Step::InlineScopeCalls { from, .. }
+            | Step::DropScopeCalls { from, .. }
             | Step::DropCallStatements {
                 functions: from, ..
             } => from.iter().map(|path| last(path)).collect(),
@@ -1299,6 +1314,14 @@ fn based_rules(rules: &[ConstructorRule], base: &str) -> Vec<ConstructorRule> {
         .collect()
 }
 
+/// A `collapse-chain` step with only its replacement spelled for the base.
+fn based_collapse(mut step: Step, spell: &dyn Fn(&String) -> String) -> Step {
+    if let Step::CollapseChain { to, .. } = &mut step {
+        *to = spell(to);
+    }
+    step
+}
+
 /// One step of [`based`]'s recipe, `{base}` spelled as `base`.
 fn based_step(step: &Step, base: &str) -> Step {
     let spell = |text: &String| text.replace("{base}", base);
@@ -1346,13 +1369,7 @@ fn based_step(step: &Step, base: &str) -> Step {
             flags: flags.clone(),
             to: spell(to),
         },
-        Step::CollapseChain { to, .. } => {
-            let mut based = step.clone();
-            if let Step::CollapseChain { to: spelled, .. } = &mut based {
-                *spelled = spell(to);
-            }
-            based
-        }
+        Step::CollapseChain { .. } => based_collapse(step.clone(), &spell),
         Step::RedirectChainRoot {
             root,
             methods,
@@ -1377,6 +1394,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::StreamLines { .. }
         | Step::FoldRead { .. }
         | Step::InlineScopeCalls { .. }
+        | Step::DropScopeCalls { .. }
         | Step::DropLeadingArgument { .. }
         | Step::RespellLeadingArgument { .. }
         | Step::BorrowArgument { .. }

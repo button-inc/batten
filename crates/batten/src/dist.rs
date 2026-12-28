@@ -515,7 +515,7 @@ fn read_package(
     cache: &crate::run_cache::ParseCache,
     err: &mut dyn Write,
 ) -> Result<Option<Package>> {
-    let here = std::env::current_dir()?;
+    let here = cache.standing()?;
     let metadata_argv: Vec<String> = ["cargo", "metadata", "--no-deps", "--format-version", "1"]
         .into_iter()
         .map(str::to_owned)

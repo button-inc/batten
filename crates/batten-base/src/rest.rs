@@ -1834,7 +1834,7 @@ mod tests {
             }))
         };
         // THE TOKEN IS THE RUN'S ENVIRONMENT'S (AU30): each run states its
-        // own, while the process names others that neither run may send.
+        // own.
         let stated = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("BATTEN_REST_ONE", "token-one")
@@ -1843,16 +1843,13 @@ mod tests {
             named("BATTEN_REST_ONE").with_env(stated.clone()),
             named("BATTEN_REST_TWO").with_env(stated),
         );
-        let env = batten_ambient::host::HostEnv::default()
-            .set("BATTEN_REST_ONE", "process-one")
-            .set("BATTEN_REST_TWO", "process-two");
         let bearer = |fixture: &Fixture| {
             headers(fixture, None, false)
                 .into_iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
                 .map(|(_, value)| value)
         };
-        let (first, second) = batten_ambient::host::with_env(env, || (bearer(&one), bearer(&two)));
+        let (first, second) = (bearer(&one), bearer(&two));
         assert_eq!(first.as_deref(), Some("Bearer token-one"));
         assert_eq!(second.as_deref(), Some("Bearer token-two"));
     }

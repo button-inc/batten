@@ -887,7 +887,7 @@ mod tests {
             ("done".to_owned(), "Done".to_owned()),
         ]);
         let err = super::done(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &inputs,
             &crate::fixture_root::fixture_root(
                 "a_done_payload_lacking_its_status_is_not_a_tracker_payload",

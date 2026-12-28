@@ -110,10 +110,11 @@ pub fn run(
 ) -> Result<ExitCode> {
     let binary = crate::config_check::record::safe_component("binary", binary)?;
     let verifier = verifier_of(verifier);
-    let root = Path::new(".");
+    let root = cache.cwd();
     match produce(cache, fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
             crate::record::store_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -124,7 +125,14 @@ pub fn run(
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(&cache.env(), cache.stores(), cache.files(), VERB, FAMILY)?;
+            crate::record::clear_named(
+                cache.cwd(),
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                FAMILY,
+            )?;
             writeln!(err, "batten: {VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }

@@ -2842,7 +2842,7 @@ check = "regal lint"
         let exe = tree.join("target/debug/batten (deleted)");
         assert!(
             built_in_at(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &exe,
                 source.to_str().unwrap()
             ),
@@ -2852,7 +2852,7 @@ check = "regal lint"
         let outside = dir.join("elsewhere/batten (deleted)");
         assert!(
             !built_in_at(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &outside,
                 source.to_str().unwrap()
             ),
@@ -2942,14 +2942,11 @@ check = "regal lint"
         std::fs::write(top.join("batten.toml"), "version = 1\n").unwrap();
         crate::gitwrite::commit_paths(&top, &["batten.toml".to_owned()], "seed").unwrap();
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap();
-        let common =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .unwrap();
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top).unwrap();
+        let common = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &top).unwrap();
         let lap = top.with_extension("lap");
         crate::gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &common,
             &lap,
             &head,
@@ -2974,7 +2971,7 @@ check = "regal lint"
         std::fs::write(&engine, "").unwrap();
         let source = lap.join("batten.toml");
         assert!(built_in_at(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &engine,
             source.to_str().unwrap()
         ));
@@ -2983,7 +2980,7 @@ check = "regal lint"
         std::fs::write(&stranger, "").unwrap();
         assert!(
             !built_in_at(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &stranger,
                 source.to_str().unwrap()
             ),

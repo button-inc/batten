@@ -58,7 +58,7 @@ pub(crate) fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
 /// The repository at `bare`, opened fresh so a write since the last request is
 /// seen.
 fn open(bare: &Path) -> gix::Repository {
-    batten::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), bare)
+    batten::git::open_fresh(&batten_ambient::host::HostEnv::default(), bare)
         .expect("open the served repository")
 }
 
@@ -354,7 +354,7 @@ fn receive_pack(bare: &Path, input: &[u8]) -> Vec<u8> {
         objects_of(bare, pack)
             .and_then(|objects| {
                 batten::gitwrite::write_objects(
-                    &batten_ambient::host::current().unwrap_or_default(),
+                    &batten_ambient::host::HostEnv::default(),
                     bare,
                     &objects,
                 )
@@ -439,7 +439,7 @@ fn update(bare: &Path, command: &Command, said: &mut Vec<String>) -> Result<(), 
     // LOST REF LOCK IS NOT A BACKEND ERROR: another writer holds the ref, and
     // receive-pack answers that push `cannot lock ref`, so the fake does too.
     let swapped = match batten::gitwrite::compare_and_swap_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         bare,
         &command.name,
         &command.old,
@@ -639,12 +639,8 @@ pub(crate) fn ref_id(bare: &Path, name: &str) -> Option<String> {
 
 /// Write `objects` into the repository at `bare`, returning the last one's id.
 pub(crate) fn written(bare: &Path, objects: &[Object]) -> String {
-    batten::gitwrite::write_objects(
-        &batten_ambient::host::current().unwrap_or_default(),
-        bare,
-        objects,
-    )
-    .expect("write the objects");
+    batten::gitwrite::write_objects(&batten_ambient::host::HostEnv::default(), bare, objects)
+        .expect("write the objects");
     objects.last().expect("an object").id.clone()
 }
 
@@ -703,7 +699,7 @@ pub(crate) fn first_parent_subjects(bare: &Path, name: &str) -> Vec<String> {
 /// copied into it, and `name` there moved to `tip`: a push's effect, in process.
 pub(crate) fn push_effect(source: &Path, target: &Path, tip: &str, name: &str) {
     let objects: Vec<Object> = batten::git::objects_missing(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         source,
         target,
         tip,
@@ -716,19 +712,10 @@ pub(crate) fn push_effect(source: &Path, target: &Path, tip: &str, name: &str) {
         body: raw.body,
     })
     .collect();
-    batten::gitwrite::write_objects(
-        &batten_ambient::host::current().unwrap_or_default(),
-        target,
-        &objects,
-    )
-    .expect("write the pushed objects");
-    batten::gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
-        target,
-        name,
-        tip,
-    )
-    .expect("move the pushed ref");
+    batten::gitwrite::write_objects(&batten_ambient::host::HostEnv::default(), target, &objects)
+        .expect("write the pushed objects");
+    batten::gitwrite::set_ref(&batten_ambient::host::HostEnv::default(), target, name, tip)
+        .expect("move the pushed ref");
 }
 
 /// THE ANSWERER'S OWN ROUND TRIP, in process: an advertisement of an empty

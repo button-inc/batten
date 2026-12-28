@@ -46,7 +46,7 @@ never):
   gix, durability, spawned children · `std::fs` or `temp_dir()` in a case.
 - **engine:** the library in process (`common::run_in`) · — · — · the process
   boundary is the subject · `common::batten()` for a lap the case does not kill.
-- **host environment:** `host::with_env`, `lap_env` — owed onto the run · per
+- **host environment:** `ParseCache::with_host_env`, `with_lap_env` · per
   harness, owed · a stated `HostEnv` · — · `std::env::set_var`; a process slot.
 - **git:** gix in process · `gix-testtools` scripts, built once · `git_cli`,
   `smart_http` · the git CLI is the subject · `git add` + `git commit` per case.
@@ -68,8 +68,10 @@ never):
   hand-typed JSON-RPC.
 
 **The engine side holds the seam, so the case can use it:** a host read goes
-through `host::var` (clippy bans `std::env::var`/`var_os`), and a child's
-environment takes the stated scope (`exec::spawn_child`, `capture::on_runtime`).
+through the run's `HostEnv` (`ParseCache::env`; clippy bans `std::env::var`/
+`var_os`), and a child's environment takes the stated one (`exec::spawn_child`,
+`capture::on_runtime`). `host::var` is the process's own, for a build script or
+a recorder child.
 A sealed scope removes each host variable BY NAME: after `env_clear()`, std's
 `env_remove` deletes from the builder's map instead of recording a removal, so
 `get_envs` loses the scrub and a re-applied override puts the variable back.

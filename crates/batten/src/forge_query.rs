@@ -704,7 +704,7 @@ pub fn run(
     overrides: &crate::resolve::Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = crate::resolve::committed(cache, Path::new("."), overrides)?;
+    let config = crate::resolve::committed(cache, cache.cwd(), overrides)?;
     let Some(query) = config
         .forge()
         .as_ref()
@@ -715,7 +715,7 @@ pub fn run(
         )));
     };
     let inputs = crate::record::inputs_of(VERB, inputs)?;
-    let root = Path::new(".");
+    let root = cache.cwd();
     let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let files = cache.files();
     let slug = crate::race::repo_slug(cache, root);
@@ -735,6 +735,7 @@ pub fn run(
         // the two reads, so the fan-out and the join cannot disagree.
         Some(each) => {
             match crate::record::load_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -763,6 +764,7 @@ pub fn run(
     match produced {
         Produced::Recorded(body) => {
             crate::record::store_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),
@@ -774,6 +776,7 @@ pub fn run(
         }
         Produced::CouldNotLook(why) => {
             crate::record::clear_named(
+                cache.cwd(),
                 &cache.env(),
                 cache.stores(),
                 cache.files(),

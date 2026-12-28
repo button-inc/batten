@@ -1908,11 +1908,8 @@ mod tests {
             !crate::fsio::files::Files::exists(
                 &crate::fsio::disk::Disk,
                 &record_path(
-                    &crate::git::store_git_dir(
-                        &batten_ambient::host::current().unwrap_or_default(),
-                        &dir
-                    )
-                    .unwrap()
+                    &crate::git::store_git_dir(&batten_ambient::host::HostEnv::default(), &dir)
+                        .unwrap()
                 )
             ),
             "the record reached the disk"

@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn an_undeclared_surface_is_could_not_look_rather_than_empty() {
         let looked = surface(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::memory::Memory::new(),
             Path::new("/undeclared"),
             &[],
@@ -493,7 +493,7 @@ mod tests {
             .expect("the fixture builds");
         let tracked = [String::from("a")];
         let Look::Is(on_disk) = surface(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &crate::fsio::disk::Disk,
             &dir,
             &tracked,
@@ -505,7 +505,7 @@ mod tests {
         memory.create_dir_all(&dir).unwrap();
         memory.replace(&dir.join("a"), b"not a\n").unwrap();
         let Look::Is(in_memory) = surface(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &memory,
             &dir,
             &tracked,

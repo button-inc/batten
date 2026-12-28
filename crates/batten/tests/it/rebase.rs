@@ -159,7 +159,7 @@ fn materialise(dir: &Path, files: Files<'_>) {
 
 fn point(dir: &Path, reference: &str, id: gix::ObjectId) {
     gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         dir,
         reference,
         &id.to_hex().to_string(),
@@ -186,7 +186,7 @@ fn a_clean_replay_lands_every_commit() {
     materialise(&dir, side);
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -296,7 +296,7 @@ fn a_replayed_committer_is_stamped_in_utc() {
     materialise(&dir, side);
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -425,7 +425,7 @@ fn a_conflicting_replay_refuses() {
     materialise(&dir, side);
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -519,7 +519,7 @@ fn a_commit_whose_change_is_already_on_the_base_is_dropped_rather_than_conflicti
     materialise(&dir, mine);
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -573,7 +573,7 @@ fn a_named_path_takes_its_resolution_from_the_worktree() {
     materialise(&dir, &[("shared.txt", "both lines, reconciled\n")]);
 
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -650,7 +650,7 @@ fn a_chain_of_conflicts_at_different_paths_resolves_in_one_run() {
     );
 
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -724,7 +724,7 @@ fn a_chain_of_conflicts_at_the_same_path_resolves_with_one_entry_each() {
     );
 
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -769,7 +769,7 @@ fn one_entry_does_not_resolve_a_second_conflict_at_the_same_path() {
     materialise(&dir, &[("shared.txt", "only answer\n")]);
 
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -812,7 +812,7 @@ fn an_unnamed_conflicting_path_still_refuses_the_whole_replay() {
     );
 
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -856,7 +856,7 @@ fn an_already_current_branch_is_left_alone() {
     materialise(&dir, side);
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -899,7 +899,7 @@ fn a_path_the_base_deleted_leaves_the_worktree() {
     materialise(&dir, side);
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1027,7 +1027,7 @@ fn a_directory_the_base_deleted_leaves_the_worktree() {
         .expect("write index");
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1087,7 +1087,7 @@ fn an_untracked_file_keeps_its_deleted_directory() {
         .expect("write index");
 
     let outcome = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1150,7 +1150,7 @@ fn an_adopted_bet_replays_only_this_branchs_own_commits() {
     materialise(&dir, speculative);
 
     let outcome = gitwrite::replay_onto(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         &holder.to_hex().to_string(),
@@ -1256,7 +1256,7 @@ fn a_borrowed_commit_the_trunk_took_is_dropped_only_when_onto_is_fresh() {
     materialise(&fresh_dir, ours);
 
     let outcome = gitwrite::replay_onto(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &fresh_dir,
         "refs/heads/work",
         &fresh_base.to_hex().to_string(),
@@ -1293,7 +1293,7 @@ fn a_borrowed_commit_the_trunk_took_is_dropped_only_when_onto_is_fresh() {
     materialise(&stale_dir, ours);
 
     let outcome = gitwrite::replay_onto(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &stale_dir,
         "refs/heads/work",
         &stale_base.to_hex().to_string(),
@@ -1357,7 +1357,7 @@ fn a_borrowed_commit_the_holder_republished_is_dropped_on_unwind() {
     materialise(&dir, ours);
 
     let outcome = gitwrite::replay_onto(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         &holder_new.to_hex().to_string(),
@@ -1405,7 +1405,7 @@ fn a_placed_bet_unwinds_to_the_recorded_sha() {
     materialise(&dir, speculative);
 
     let restored = gitwrite::reset_hard(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         &undo.to_hex().to_string(),
@@ -1520,7 +1520,7 @@ fn assert_flat(dir: &Path, trunk: gix::ObjectId, head: &str) {
 fn a_merge_carrying_branch_over_a_moved_trunk_is_flattened() {
     let (dir, _, _, _, trunk) = merge_carrying("rebase-merge-flattens", false);
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1556,7 +1556,7 @@ fn a_branch_on_the_trunk_carrying_a_merge_is_flattened_not_current() {
         .detach();
     point(&dir, "refs/heads/main", trunk_one);
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1587,14 +1587,14 @@ fn a_merge_on_the_branch_is_counted_and_the_flattened_branch_carries_none() {
         .detach();
     point(&dir, "refs/heads/main", trunk_one);
     assert!(gitwrite::carries(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/main",
         "refs/heads/work"
     ));
     assert_eq!(
         gitwrite::merges_in(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "refs/heads/main",
             "refs/heads/work"
@@ -1603,7 +1603,7 @@ fn a_merge_on_the_branch_is_counted_and_the_flattened_branch_carries_none() {
         "descends, and still carries the merge"
     );
     gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1612,7 +1612,7 @@ fn a_merge_on_the_branch_is_counted_and_the_flattened_branch_carries_none() {
     .expect("flattened");
     assert_eq!(
         gitwrite::merges_in(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "refs/heads/main",
             "refs/heads/work"
@@ -1644,7 +1644,7 @@ fn a_union_path_appended_on_both_sides_replays_with_both() {
     point(&dir, "refs/heads/work", work);
     materialise(&dir, ours);
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1681,7 +1681,7 @@ fn a_path_without_the_union_attribute_still_stops() {
     point(&dir, "refs/heads/work", work);
     materialise(&dir, ours);
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1700,7 +1700,7 @@ fn a_path_without_the_union_attribute_still_stops() {
 fn a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing() {
     let (dir, repo, tip, _, _) = merge_carrying("rebase-merge-conflicts", true);
     let outcome = gitwrite::rebase_resolving(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",
@@ -1731,7 +1731,7 @@ fn a_merge_carrying_branch_that_conflicts_with_trunk_moves_nothing() {
 fn a_plain_rebase_still_refuses_a_merge_carrying_range() {
     let (dir, repo, tip, _, _) = merge_carrying("rebase-merge-plain-refuses", false);
     let refused = gitwrite::rebase(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &dir,
         "refs/heads/work",
         "refs/heads/main",

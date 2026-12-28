@@ -49,7 +49,7 @@ pub fn judging(cache: &ParseCache) -> &Path {
     cache
         .placed()
         .and_then(|placed| placed.root.as_deref())
-        .unwrap_or_else(|| cache.anchored(|| anchor_at(Path::new("."))))
+        .unwrap_or_else(|| cache.anchored(|| anchor_at(cache.cwd())))
 }
 
 /// The session's home (CLOUD-2672): the root its ledger lives under, which a

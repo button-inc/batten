@@ -117,11 +117,10 @@ fn armed_child() {
         .expect("spawned by a case below, which names the repository");
     let undo = batten_ambient::host::var(UNDO).expect("the head to unwind to");
     let dir = Path::new(&dir);
-    let bet_head =
-        batten::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), dir)
-            .expect("the bet's head");
+    let bet_head = batten::git::head_commit(&batten_ambient::host::HostEnv::default(), dir)
+        .expect("the bet's head");
     speculation::arm(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         dir,
         "work",
         &undo,
@@ -223,12 +222,8 @@ fn a_stranded_speculation_is_adopted_by_the_next_lap() {
     let (dir, own, borrowed) = speculating("land-signal-stranded");
     let mut bet = Bet::default();
     assert!(
-        speculation::recover(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &dir,
-            &mut bet
-        )
-        .expect("the ref store answers"),
+        speculation::recover(&batten_ambient::host::HostEnv::default(), &dir, &mut bet)
+            .expect("the ref store answers"),
         "a base the branch carries is adopted"
     );
     assert_eq!(bet.base.as_deref(), Some(borrowed.as_str()));
@@ -238,7 +233,7 @@ fn a_stranded_speculation_is_adopted_by_the_next_lap() {
     let mut leftover = Bet::default();
     assert!(
         !speculation::recover(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &mut leftover
         )

@@ -4299,6 +4299,8 @@ pub struct Policy {
     /// CLOUD-2904 AU30): resolved from the run's parse cache, never the
     /// process's slot.
     env: batten_ambient::host::HostEnv,
+    /// Where the run stands (task 58): the checkout a row's modifiers judge.
+    cwd: std::path::PathBuf,
     shapes: Vec<Rule>,
     fail_on_warning: bool,
     /// Which programs change the world, and what to run instead (CLOUD-36).
@@ -4466,6 +4468,7 @@ impl Policy {
             ratchets: Vec::new(),
             harness,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             shapes: Vec::new(),
             fail_on_warning: false,
             verbs: Vec::new(),
@@ -4553,6 +4556,7 @@ impl Policy {
         Ok(Policy {
             harness,
             env: cache.env().into_owned(),
+            cwd: cache.cwd().to_path_buf(),
             shapes: resolved
                 .rules
                 .iter()
@@ -5034,7 +5038,7 @@ impl Policy {
     pub fn reads_pinned(&self, envelope: &Envelope) -> bool {
         self.shapes
             .iter()
-            .any(|rule| rule.kind == RuleKind::Policy && modifier_admits(&self.env, rule, envelope))
+            .any(|rule| rule.kind == RuleKind::Policy && modifier_admits(self, rule, envelope))
     }
 
     /// Whether any row on this call reads the task receipt (CLOUD-856).
@@ -5050,7 +5054,7 @@ impl Policy {
         self.shapes.iter().any(|rule| {
             rule.kind == RuleKind::Policy
                 && !rule.tasks.is_empty()
-                && modifier_admits(&self.env, rule, envelope)
+                && modifier_admits(self, rule, envelope)
         })
     }
 
@@ -5079,9 +5083,7 @@ impl Policy {
         let named: std::collections::BTreeSet<String> = self
             .shapes
             .iter()
-            .filter(|rule| {
-                rule.kind == RuleKind::Policy && modifier_admits(&self.env, rule, envelope)
-            })
+            .filter(|rule| rule.kind == RuleKind::Policy && modifier_admits(self, rule, envelope))
             .flat_map(|rule| rule.frontmatter.iter().cloned())
             .collect();
         named.into_iter().collect()
@@ -5142,7 +5144,7 @@ impl Policy {
                     // cannot deny here — it can only buy a file read for a verdict
                     // no row will reach, which is the one thing this function
                     // exists to avoid.
-                    && modifier_admits(&self.env, rule, envelope)
+                    && modifier_admits(self, rule, envelope)
         })
     }
 
@@ -5269,7 +5271,7 @@ impl Policy {
                 // query resolving a count nothing will read, which is exactly
                 // the cheap-when-irrelevant discipline this function's header
                 // claims (§4, CLOUD-460). So: a real defect, in cost.
-                && modifier_admits(&self.env, rule, envelope)
+                && modifier_admits(self, rule, envelope)
         })
     }
 
@@ -7014,7 +7016,7 @@ impl<'a> Facts<'a> {
 /// A row carrying neither modifier is admitted, which is every row that predates
 /// CLOUD-987 — the columns are additive and absent means "this row is about the
 /// selection alone".
-fn modifier_admits(env: &batten_ambient::host::HostEnv, rule: &Rule, envelope: &Envelope) -> bool {
+fn modifier_admits(policy: &Policy, rule: &Rule, envelope: &Envelope) -> bool {
     if let Some(field) = rule.when_absent
         && field.read(envelope).is_some()
     {
@@ -7051,7 +7053,7 @@ fn modifier_admits(env: &batten_ambient::host::HostEnv, rule: &Rule, envelope: &
     // direction — a could-not-look silently DROPPING the row — would turn a
     // refusal off on precisely the checkouts least able to notice.
     if let Some(marker) = rule.while_marker.as_deref()
-        && !marker_present(env, Path::new("."), marker)
+        && !marker_present(&policy.env, &policy.cwd, marker)
     {
         return false;
     }
@@ -7059,7 +7061,7 @@ fn modifier_admits(env: &batten_ambient::host::HostEnv, rule: &Rule, envelope: &
     // alternative: a row carrying both fires while the marker exists AND the work
     // is on no remote. Paid, like the marker, only by a row that declares it.
     if rule.while_unpushed {
-        return head_unpushed(env, Path::new("."));
+        return head_unpushed(&policy.env, &policy.cwd);
     }
     true
 }
@@ -7117,7 +7119,7 @@ fn matching_receipt_rows<'a>(policy: &'a Policy, envelope: &Envelope) -> Vec<&'a
             if rule.kind != RuleKind::Receipt
                 || rule.receipt_trigger() != ReceiptTrigger::Write
                 || rule.severity() == RuleSeverity::Allow
-                || !modifier_admits(&policy.env, rule, envelope)
+                || !modifier_admits(policy, rule, envelope)
             {
                 continue;
             }
@@ -7138,7 +7140,7 @@ fn matching_receipt_rows<'a>(policy: &'a Policy, envelope: &Envelope) -> Vec<&'a
             if rule.kind != RuleKind::Receipt
                 || rule.severity() == RuleSeverity::Allow
                 || !envelope.tools().any(|tool| rule.selects_tool(tool))
-                || !modifier_admits(&policy.env, rule, envelope)
+                || !modifier_admits(policy, rule, envelope)
             {
                 continue;
             }
@@ -7154,7 +7156,7 @@ fn matching_receipt_rows<'a>(policy: &'a Policy, envelope: &Envelope) -> Vec<&'a
             if rule.kind != RuleKind::Receipt
                 || rule.on != receipt_event
                 || rule.severity() == RuleSeverity::Allow
-                || !modifier_admits(&policy.env, rule, envelope)
+                || !modifier_admits(policy, rule, envelope)
             {
                 continue;
             }
@@ -7189,7 +7191,7 @@ fn matching_receipt_rows<'a>(policy: &'a Policy, envelope: &Envelope) -> Vec<&'a
             if rule.kind != RuleKind::Receipt
                 || rule.receipt_trigger() != ReceiptTrigger::Command
                 || rule.severity() == RuleSeverity::Allow
-                || !modifier_admits(&policy.env, rule, envelope)
+                || !modifier_admits(policy, rule, envelope)
             {
                 continue;
             }
@@ -7274,7 +7276,7 @@ fn tool_receipt_rules(policy: &Policy, envelope: &Envelope, facts: &ReceiptFacts
         // a call that CREATES a tracker row, and a row that gated every edit as
         // well is the false-positive rate its own header says gets a guard
         // switched off within a day.
-        if !modifier_admits(&policy.env, rule, envelope) {
+        if !modifier_admits(policy, rule, envelope) {
             continue;
         }
         if let Some(refusal) = receipt_verdict(policy, rule, facts) {
@@ -9192,7 +9194,7 @@ fn tool_rules(policy: &Policy, envelope: &Envelope) -> Decision {
         }
         // THE POLARITY MODIFIERS (CLOUD-987), which narrow a selection this
         // function already made rather than making one of their own.
-        if !modifier_admits(&policy.env, rule, envelope) {
+        if !modifier_admits(policy, rule, envelope) {
             continue;
         }
         return disposed(rule, shape_refusal(rule));
@@ -9295,7 +9297,7 @@ fn ceiling_rules(policy: &Policy, envelope: &Envelope, measured: &mut usize) -> 
         // The polarity modifiers narrow that selection here too (CLOUD-987). They
         // are permitted on any `shape` row, so a ceiling row may carry one, and a
         // ceiling that ignored it would measure calls the row does not claim.
-        if !modifier_admits(&policy.env, rule, envelope) {
+        if !modifier_admits(policy, rule, envelope) {
             continue;
         }
         // ABSENT IS NOT ZERO. A projection the host did not send is "could not
@@ -9541,7 +9543,7 @@ fn content_rules(policy: &Policy, envelope: &Envelope, prospective: &Prospective
         // The polarity modifiers narrow a content row too (CLOUD-987): they are
         // permitted on any `shape` row, and a content gate that ignored them would
         // fire on calls the row's own arguments exclude.
-        if !modifier_admits(&policy.env, rule, envelope) {
+        if !modifier_admits(policy, rule, envelope) {
             continue;
         }
         // A pattern that does not compile matches NOTHING rather than
@@ -9776,7 +9778,7 @@ fn policy_refusal(
     // ONLY THE COSTLY KEYS SOME BUNDLE READS (CLOUD-2904).
     let Ok(input) = call_document_wanting(
         cache,
-        Path::new("."),
+        cache.cwd(),
         envelope,
         facts,
         &CallWants::of(&policy.bundles),
@@ -10115,7 +10117,7 @@ fn call_document(
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Result<String, batten_facts::json::Error> {
-    call_document_wanting(cache, Path::new("."), envelope, facts, &CallWants::ALL)
+    call_document_wanting(cache, cache.cwd(), envelope, facts, &CallWants::ALL)
 }
 
 /// [`call_document`], building only the costly keys `wants` names.
@@ -10998,13 +11000,7 @@ pub fn module_input_for<'a>(
     bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>,
 ) -> Result<String, batten_facts::json::Error> {
     let cache = facts.cache;
-    call_document_wanting(
-        cache,
-        Path::new("."),
-        envelope,
-        facts,
-        &CallWants::of(bundles),
-    )
+    call_document_wanting(cache, cache.cwd(), envelope, facts, &CallWants::of(bundles))
 }
 
 /// The input document a module reads for `envelope` under `facts`: the one
@@ -13234,7 +13230,7 @@ fn matching_shape_rows<'a>(policy: &'a Policy, envelope: &Envelope) -> Vec<&'a R
             if rule.kind == RuleKind::Shape
                 && rule.on == shape_event
                 && blocks(rule.severity(), policy.fail_on_warning)
-                && modifier_admits(&policy.env, rule, envelope)
+                && modifier_admits(policy, rule, envelope)
             {
                 matched.push(rule);
             }
@@ -13297,7 +13293,7 @@ fn matching_shape_rows<'a>(policy: &'a Policy, envelope: &Envelope) -> Vec<&'a R
             // commenting this out reds `a_keyed_row_excluded_by_its_modifier_
             // does_not_supply_the_base` AND the earlier round's
             // `a_command_keyed_row_honours_the_polarity_modifier`.
-            if !modifier_admits(&policy.env, rule, envelope) {
+            if !modifier_admits(policy, rule, envelope) {
                 continue;
             }
             let Some((program, wanted)) = rule.shape() else {
@@ -16683,6 +16679,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -16753,6 +16750,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -16831,6 +16829,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -16909,8 +16908,8 @@ mod tests {
         );
     }
 
-    /// A relative start — the root as given, `.`, where the host sent no
-    /// `cwd` — still yields a resolvable entry, never `./x` left unrooted,
+    /// A relative start — a root as given, where the host sent no `cwd` —
+    /// still yields a resolvable entry, never `./x` left unrooted,
     /// which matched no repository-relative comparison.
     ///
     /// Fails by: the site passed to `relative_to` before it is made absolute.
@@ -16920,7 +16919,7 @@ mod tests {
         let got = written(
             &envelope("echo x > tests/a.bats"),
             Path::new("/nonexistent-root"),
-            Path::new("."),
+            Path::new("nested"),
         );
         let shown = got
             .pointer("/0/path")
@@ -17503,6 +17502,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -17677,6 +17677,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18220,6 +18221,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18264,6 +18266,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18302,6 +18305,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18348,6 +18352,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18406,6 +18411,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18478,6 +18484,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -18562,6 +18569,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             // A module fixture, so it protects nothing and has no membership
@@ -19829,6 +19837,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -20131,6 +20140,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -21713,6 +21723,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -21793,6 +21804,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -21820,6 +21832,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             env: batten_ambient::host::HostEnv::default(),
+            cwd: std::path::PathBuf::from("."),
             state_repo_optional: false,
             dispatch_check: None,
             facts: Vec::new(),
@@ -24620,6 +24633,9 @@ deny contains "refused by themodule" if {
     fn the_shell_fact_is_resolved_for_a_pre_tool_write_only() {
         use crate::facts::Look;
         let files = crate::fsio::memory::Memory::new();
+        let repo = crate::fixture_root::fixture_root("the_shell_fact_is_resolved");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        crate::gitwrite::commit_paths(&repo, &[], "base").unwrap();
         let policy = ceiling_policy(vec![policy_row("p")]);
         let post = Envelope {
             event: Event::PostTool,
@@ -24630,13 +24646,13 @@ deny contains "refused by themodule" if {
             "premise: a policy row selects it"
         );
         assert_eq!(
-            shell_introduced_for(&files, &policy, &post, std::path::Path::new(".")),
+            shell_introduced_for(&files, &policy, &post, &repo),
             Look::CouldNotLook
         );
         // ANTI-VACUITY: the same write before the tool runs is looked at.
         let pre = write_envelope("Write", "x.sh");
         assert_ne!(
-            shell_introduced_for(&files, &policy, &pre, std::path::Path::new(".")),
+            shell_introduced_for(&files, &policy, &pre, &repo),
             Look::CouldNotLook
         );
     }
@@ -24812,17 +24828,10 @@ deny contains "refused by themodule" if {
             ..shape("r", "git push", None)
         };
         let mut call = envelope("git push");
-        assert!(modifier_admits(
-            &batten_ambient::host::HostEnv::default(),
-            &row,
-            &call
-        ));
+        let policy = Policy::declaring_nothing(Harness::ClaudeCode);
+        assert!(modifier_admits(&policy, &row, &call));
         call.session = Some(String::from("s1"));
-        assert!(!modifier_admits(
-            &batten_ambient::host::HostEnv::default(),
-            &row,
-            &call
-        ));
+        assert!(!modifier_admits(&policy, &row, &call));
     }
 
     /// The marker lives in the receipt store under the slugged branch.
@@ -25376,7 +25385,7 @@ deny contains "refused by themodule" if {
         let at = |session: &str| {
             let mut call = envelope("git push");
             call.session = Some(session.to_owned());
-            modifier_admits(&batten_ambient::host::HostEnv::default(), &row, &call)
+            modifier_admits(&Policy::declaring_nothing(Harness::ClaudeCode), &row, &call)
         };
         assert!(at("s1"));
         assert!(!at("s2"));

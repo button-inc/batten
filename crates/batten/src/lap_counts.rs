@@ -444,7 +444,7 @@ pub fn to_supervisor(
         .var(SHARD)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "-".to_owned());
-    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), cache.cwd()) else {
         return;
     };
     write(&git_dir, &pid, &step, &shard, field, n);

@@ -485,7 +485,8 @@ fn a_recorded_receipt_is_stamped_on_the_runs_clock() {
         "{}",
         String::from_utf8_lossy(&err)
     );
-    let path = batten::record::units_path(&dir).expect("the repository's store path");
+    let path = batten::record::units_path(&batten_ambient::host::HostEnv::default(), &dir)
+        .expect("the repository's store path");
     let filed = batten_facts::unit_store::Stores::open(&*stores, &path)
         .expect("the run's store opens")
         .scan(batten_facts::unit_store::CHECK_SLOT)
@@ -553,7 +554,8 @@ fn a_recorded_receipts_slot_lands_only_in_the_runs_stores() {
         String::from_utf8_lossy(&err)
     );
 
-    let path = batten::record::units_path(&dir).expect("the repository's store path");
+    let path = batten::record::units_path(&batten_ambient::host::HostEnv::default(), &dir)
+        .expect("the repository's store path");
     let filed = batten_facts::unit_store::Stores::open(&*stores, &path)
         .expect("the run's store opens")
         .scan(batten_facts::unit_store::CHECK_SLOT)

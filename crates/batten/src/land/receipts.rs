@@ -1994,7 +1994,7 @@ pub fn arm(
     // stay local for the next lap's start, as `joins_at_exit` already says.
     let node = env.var(crate::step::GRAPH_NODE).is_some();
     let lapping = lapping(
-        super::in_this_lap(&env) || node,
+        super::in_this_lap(cache.cwd(), &env) || node,
         crate::lap_tree::live_target(&env, root).is_some(),
     );
     if !arms_here(
@@ -2116,7 +2116,7 @@ pub fn join_if_written(cache: &crate::run_cache::ParseCache) {
         of_run(cache)
             .wrote
             .load(std::sync::atomic::Ordering::SeqCst),
-        super::in_this_lap(&cache.env()),
+        super::in_this_lap(cache.cwd(), &cache.env()),
     ) {
         join(cache);
     }
@@ -2295,7 +2295,9 @@ pub fn pull_at_start(
     // Through `open_units` the parent held it for the whole lap, and a step
     // that could not open the store died of it (F5: verify exited 3 after
     // 71 of 79 steps).
-    let units = batten_facts::unit_store::open(&crate::record::units_path(root).ok()?).ok()?;
+    let units =
+        batten_facts::unit_store::open(&crate::record::units_path(&cache.env(), root).ok()?)
+            .ok()?;
     pull_rows(cache, fixture, &remote, &repo, &units).ok()
 }
 
@@ -4383,7 +4385,7 @@ mod tests {
         let (in_answer, in_odb, nowhere, held) =
             (blob(b"ans"), blob(b"odb"), blob(b"gone"), blob(b"held"));
         crate::gitwrite::write_objects(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &repo,
             std::slice::from_ref(&in_odb),
         )

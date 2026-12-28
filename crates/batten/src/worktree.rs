@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn a_declared_land_target_is_verbatim() {
         let declared = land_target(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &crate::fixture_root::fixture_root("a_declared_land_target_is_verbatim"),
             Some("refs/heads/trunk"),
         )

@@ -1,0 +1,39 @@
+requires = "^1.24"
+summary = "The record store takes no root: a record's directory is its own path's parent (CLOUD-2904 task 58)"
+edition = "2024"
+roots = [
+  "crates/batten/src/record.rs",
+]
+steps = [
+  { primitive = "drop-leading-argument", at = 1, functions = [
+    "store",
+  ], only = [
+    "root: &Path",
+    "root",
+    'Path::new(".")',
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn store(files: &dyn Files, root: &Path, path: &Path, body: &str) -> Result<()> {
+    files.replace(path, body)
+}
+fn keyed(files: &dyn Files, root: &Path) -> Result<()> {
+    let note = "store(files, root, path)"; // store(files, root, path)
+    other::store(files, root, "b")?;
+    store(files, root, &path(), "a")?;
+    store(files, Path::new("."), &path(), "a")
+}
+"""
+after = """
+fn store(files: &dyn Files, path: &Path, body: &str) -> Result<()> {
+    files.replace(path, body)
+}
+fn keyed(files: &dyn Files, root: &Path) -> Result<()> {
+    let note = "store(files, root, path)"; // store(files, root, path)
+    other::store(files, root, "b")?;
+    store(files, &path(), "a")?;
+    store(files, &path(), "a")
+}
+"""

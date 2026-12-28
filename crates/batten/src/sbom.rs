@@ -344,7 +344,7 @@ pub fn run(
     // THE WORKTREE'S root, never the repository's: the documents describe the
     // tree this branch carries and `[sbom]` is a file this branch may change, so
     // a linked worktree must not scan or read the main checkout's.
-    let root = crate::git::worktree_root(Path::new("."))?;
+    let root = crate::git::worktree_root(cache.cwd())?;
     let config = crate::resolve::committed(cache, &root, overrides)?;
     let Some(declared) = config.sbom() else {
         return Err(UsageError::raise(format!(
@@ -363,6 +363,7 @@ pub fn run(
             Ok(CouldNotLook(why)) => {
                 if let Some(family) = stale_record(&mode, declared) {
                     crate::record::clear_named(
+                        cache.cwd(),
                         &cache.env(),
                         cache.stores(),
                         cache.files(),
@@ -1382,7 +1383,15 @@ fn derive_binary(
     for entry in &recovered {
         let _ = writeln!(body, "crate\t{entry}");
     }
-    crate::record::store_named(&cache.env(), stores, files, VERB, BINARY_FAMILY, &body)?;
+    crate::record::store_named(
+        cache.cwd(),
+        &cache.env(),
+        stores,
+        files,
+        VERB,
+        BINARY_FAMILY,
+        &body,
+    )?;
     Ok(recovered.len())
 }
 
@@ -1767,6 +1776,7 @@ fn record_conformance(
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");
     }
     crate::record::store_named(
+        cache.cwd(),
         &cache.env(),
         stores,
         files,
@@ -1875,11 +1885,9 @@ mod tests {
         ) else {
             panic!("a clean tree keeps a document");
         };
-        let Ok(tree) = crate::git::tree_of(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &repo,
-            "HEAD",
-        ) else {
+        let Ok(tree) =
+            crate::git::tree_of(&batten_ambient::host::HostEnv::default(), &repo, "HEAD")
+        else {
             panic!("HEAD has a tree");
         };
         assert!(kept.ends_with(Path::new(&tree).join("subject.spdx.json")));

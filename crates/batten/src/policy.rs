@@ -9777,10 +9777,7 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let path = batten_ambient::host::with_env(process, || super::cache_path(&run, &root, "id"))
-            .expect("a cache path");
+        let path = super::cache_path(&run, &root, "id").expect("a cache path");
         assert!(
             path.starts_with("/run/data"),
             "the entry is under the run's state root: {}",
@@ -9814,10 +9811,7 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         };
         // Every load under one process scope: only the run's own environment
         // can place the cache apart.
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let (first, second, elsewhere) =
-            batten_ambient::host::with_env(process, || (load(&one), load(&one), load(&other)));
+        let (first, second, elsewhere) = (load(&one), load(&one), load(&other));
         let Ok(first) = first else {
             panic!("the suite program compiles");
         };

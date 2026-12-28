@@ -80,26 +80,21 @@ fn sealed_under(
     for (name, value) in batten::testing::state_pins(state) {
         scope = scope.set(name, value.display().to_string());
     }
-    batten_ambient::host::with_env(scope, || {
-        let base = batten::state::repo_state_dir(&batten::git::state_checkout(
-            &batten_ambient::host::current().unwrap_or_default(),
-            dir,
-        ))
+    let base = batten::state::repo_state_dir_in(&scope, &batten::git::state_checkout(&scope, dir))
         .expect("the checkout's state directory")
         .join("mutate")
         .join("schema")
         .join("reach");
-        let sealed = batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base);
-        let probed = sealed
-            .iter()
-            .filter_map(|record| batten::mutate::schema::Format::load(&base, &record.format))
-            .flat_map(|format| format.probed)
-            .collect();
-        (
-            sealed.into_iter().map(|record| record.case).collect(),
-            probed,
-        )
-    })
+    let sealed = batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base);
+    let probed = sealed
+        .iter()
+        .filter_map(|record| batten::mutate::schema::Format::load(&base, &record.format))
+        .flat_map(|format| format.probed)
+        .collect();
+    (
+        sealed.into_iter().map(|record| record.case).collect(),
+        probed,
+    )
 }
 
 /// G1: one function's text changes; the sweep judges that function's
@@ -569,14 +564,16 @@ pub(crate) fn seed_reach(
     // to connect (`fetch … client error (Connect)`).
     // INTO THE LAP'S OWN STATE HOME: the seed reads what is provisioned there.
     // IN THIS PROCESS (CLOUD-2904, the testing trophy): both verbs are the
-    // library's, under the state home stated as a scope.
+    // library's, under the state home stated on the run.
     let mut home = batten_ambient::host::HostEnv::default();
     for (name, value) in batten::testing::state_pins(wiring.1) {
         home = home.set(name, value.display().to_string());
     }
-    let provisioned = batten_ambient::host::with_env(home, || {
-        crate::common::run_in(dir, &["provision", "apply"])
-    });
+    let provisioned = crate::common::run_in_entry(
+        dir,
+        &["provision", "apply"],
+        batten::Entry::in_process().with_parse_cache(crate::common::run_under(home)),
+    );
     assert_eq!(provisioned.code, 0, "{}", provisioned.err);
     crate::receipt_conformance::wired_in_process_on(
         suite,

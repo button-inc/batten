@@ -1,0 +1,90 @@
+requires = "^1.24"
+summary = "A record helper holding no run is handed the directory its caller's run stands in (CLOUD-2904 task 58)"
+edition = "2024"
+steps = [
+  { primitive = "respell-expression", from = 'Path::new(".")', to = "cwd", within = [
+    "restore_derived",
+    "store_named",
+    "load_named",
+    "clear_named",
+    "clear_kind",
+    "in_this_lap",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "restore_derived",
+    "store_named",
+    "load_named",
+    "clear_named",
+    "clear_kind",
+    "in_this_lap",
+    "clear_outdated",
+    "super::clear_outdated",
+    "record_freshness",
+    "super::record_freshness",
+    "crate::record::restore_derived",
+    "crate::record::store_named",
+    "crate::record::load_named",
+    "crate::record::clear_named",
+    "record::store_named",
+    "record::clear_named",
+    "record::clear_kind",
+    "super::in_this_lap",
+    "land::in_this_lap",
+    "crate::land::in_this_lap",
+  ], param = "cwd: &Path", arg = "cache.cwd()", test_arg = 'Path::new(".")' },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::store_named",
+    "crate::record::clear_named",
+    "record::store_named",
+    "record::clear_named",
+  ], from = [
+    "cache.cwd()",
+  ], to = "cwd", within = [
+    "settle",
+    "clear_outdated",
+    "record_freshness",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "in_this_lap",
+  ], from = [
+    "cache.cwd()",
+  ], to = "self.cache.cwd()", within = [
+    "promote_while_passing",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub(crate) fn load_named(env: &HostEnv, family: &str) -> Result<Option<String>> {
+    let path = named_path(env, Path::new("."), family)?;
+    read(&path)
+}
+fn verb(cache: &ParseCache) {
+    let note = "load_named(env, family)"; // load_named(env, family)
+    crate::record::load_named(&cache.env(), "a");
+    other::load_named(&cache.env(), Path::new("."));
+}
+#[cfg(test)]
+mod tests {
+    fn case(env: &HostEnv) {
+        assert!(load_named(env, "a").is_ok());
+    }
+}
+"""
+after = """
+pub(crate) fn load_named(cwd: &Path, env: &HostEnv, family: &str) -> Result<Option<String>> {
+    let path = named_path(env, cwd, family)?;
+    read(&path)
+}
+fn verb(cache: &ParseCache) {
+    let note = "load_named(env, family)"; // load_named(env, family)
+    crate::record::load_named(cache.cwd(), &cache.env(), "a");
+    other::load_named(&cache.env(), Path::new("."));
+}
+#[cfg(test)]
+mod tests {
+    fn case(env: &HostEnv) {
+        assert!(load_named(Path::new("."), env, "a").is_ok());
+    }
+}
+"""

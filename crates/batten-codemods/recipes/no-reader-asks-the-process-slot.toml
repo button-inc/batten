@@ -1,0 +1,38 @@
+requires = "^1.24"
+summary = "A reader handed no run states its environment as a value, never the process-wide slot (CLOUD-2904 AU30)"
+edition = "2024"
+steps = [
+  { primitive = "respell-expression", from = "batten_ambient::host::current().unwrap_or_default()", to = "batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-expression", from = "batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open)", to = "batten_ambient::host::HostEnv::open()" },
+]
+
+[[fixtures]]
+before = """
+fn reads(root: &Path) {
+    let note = "batten_ambient::host::current().unwrap_or_default()"; // host::current().unwrap_or_default()
+    head(&batten_ambient::host::current().unwrap_or_default(), root);
+    head(
+        &batten_ambient::host::current()
+            .unwrap_or_default(),
+        root,
+    );
+    let open = batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open);
+    let kept = other::host::current().unwrap_or_default();
+    let slot = batten_ambient::host::current();
+    assert_eq!(head(&batten_ambient::host::current().unwrap_or_default(), root), 1);
+}
+"""
+after = """
+fn reads(root: &Path) {
+    let note = "batten_ambient::host::current().unwrap_or_default()"; // host::current().unwrap_or_default()
+    head(&batten_ambient::host::HostEnv::default(), root);
+    head(
+        &batten_ambient::host::HostEnv::default(),
+        root,
+    );
+    let open = batten_ambient::host::HostEnv::open();
+    let kept = other::host::current().unwrap_or_default();
+    let slot = batten_ambient::host::current();
+    assert_eq!(head(&batten_ambient::host::HostEnv::default(), root), 1);
+}
+"""

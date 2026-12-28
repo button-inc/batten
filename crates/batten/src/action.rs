@@ -48,7 +48,6 @@
 //! returning before this module is reached.
 
 use std::io::Write;
-use std::path::Path;
 use std::process::Stdio;
 
 #[cfg(test)]
@@ -160,11 +159,8 @@ pub fn fire(
         // only trace, on a path that by construction cannot fail the call, so an
         // unresolved action would be the quietest of the lot. `.` is where this
         // spawn resolves a relative name, no `current_dir` being set.
-        let status = crate::rules::spawn_resolving(
-            cache,
-            Some(Path::new(".")),
-            program,
-            |program, extra| {
+        let status =
+            crate::rules::spawn_resolving(cache, Some(cache.cwd()), program, |program, extra| {
                 batten_ambient::process::declared_in(&cache.env(), program)
                     .args(extra)
                     .args(args)
@@ -172,8 +168,7 @@ pub fn fire(
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-            },
-        );
+            });
         // Pointer-only, and each outcome distinguishable: a command that could
         // not be spawned at all is a different thing to fix than one that ran
         // and failed, and reporting both as "failed" sends the reader to the

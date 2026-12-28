@@ -1757,13 +1757,9 @@ mod tests {
             }
             crate::gitwrite::commit_paths(&dir, &tracked, &format!("commit {n}")).unwrap();
             shas.push(
-                crate::git::resolve_ref(
-                    &batten_ambient::host::current().unwrap_or_default(),
-                    &dir,
-                    "HEAD",
-                )
-                .unwrap()
-                .unwrap(),
+                crate::git::resolve_ref(&batten_ambient::host::HostEnv::default(), &dir, "HEAD")
+                    .unwrap()
+                    .unwrap(),
             );
         }
         for (key, value) in [
@@ -1773,7 +1769,7 @@ mod tests {
             ("user.email", "t@example.com"),
         ] {
             crate::git::set_config_local(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &dir,
                 key,
                 value,
@@ -1781,7 +1777,7 @@ mod tests {
             .unwrap();
         }
         crate::gitwrite::set_ref(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             "refs/remotes/origin/main",
             &shas[main_at],

@@ -88,8 +88,6 @@
 //! see a judge outcome. The advisory surface is unable to block by type rather
 //! than by policy.
 
-use std::path::Path;
-
 use serde::Serialize;
 
 use crate::error::UsageError;
@@ -242,7 +240,7 @@ pub fn invoke(
     // `.` is where its own spawn resolves a relative program name and therefore
     // where rung 3 must read one from.
     let mut child =
-        crate::rules::spawn_resolving(cache, Some(Path::new(".")), program, |program, extra| {
+        crate::rules::spawn_resolving(cache, Some(cache.cwd()), program, |program, extra| {
             batten_ambient::process::declared_in(&cache.env(), program)
                 .args(extra)
                 .args(arguments)

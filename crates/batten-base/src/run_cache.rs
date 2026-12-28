@@ -67,6 +67,10 @@ pub struct ParseCache {
     /// What answers the run's commands in place of a spawn (CLOUD-3135), `None`
     /// spawning each.
     runner: Option<Runner>,
+    /// Where the run stands (task 58), `None` being the process's directory.
+    cwd: Option<PathBuf>,
+    /// The anchor of where the run stands: [`ParseCache::anchored`].
+    anchored: Arc<OnceLock<PathBuf>>,
     /// What this run counts and remembers, shared by every clone of it.
     state: Arc<State>,
 }
@@ -86,8 +90,6 @@ pub struct Placed {
 /// of the run shares it, never a copy.
 #[derive(Debug, Default)]
 struct State {
-    /// The directory the run stands in: [`ParseCache::anchored`].
-    anchored: OnceLock<PathBuf>,
     /// Whether the on-disk parse cache may answer and be written (CLOUD-2315).
     /// Off unless a caller turns it on, so a library caller and every unit test
     /// write nothing.
@@ -117,6 +119,8 @@ impl ParseCache {
             low_water: LowWater::default(),
             placed: None,
             runner: None,
+            cwd: None,
+            anchored: Arc::default(),
             state: Arc::default(),
         }
     }
@@ -170,6 +174,7 @@ impl ParseCache {
     pub fn for_one_run(&self) -> Self {
         let run = Self {
             low_water: LowWater::default(),
+            anchored: Arc::default(),
             state: Arc::default(),
             ..self.clone()
         };
@@ -290,12 +295,11 @@ impl ParseCache {
         self
     }
 
-    /// The run's host environment: the one handed; else, while readers still
-    /// move off it, the scope the process slot holds; else the host's own.
+    /// The run's host environment: the one handed, else the host's own.
     #[must_use]
     pub fn env(&self) -> std::borrow::Cow<'_, HostEnv> {
         self.env.as_ref().map_or_else(
-            || std::borrow::Cow::Owned(batten_ambient::host::current().unwrap_or_default()),
+            || std::borrow::Cow::Owned(HostEnv::open()),
             std::borrow::Cow::Borrowed,
         )
     }
@@ -392,10 +396,45 @@ impl ParseCache {
         self.placed.as_deref()
     }
 
+    /// This run standing in `dir` rather than the process's directory
+    /// (CLOUD-2904 task 58): what a relative path is read against, and where its
+    /// children start. A relative `dir` is taken from where the run stands now.
+    ///
+    /// # Errors
+    ///
+    /// The process's directory cannot be read, for a relative `dir` of a run
+    /// that stands in it.
+    pub fn with_cwd(mut self, dir: &Path) -> std::io::Result<Self> {
+        let dir = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            self.standing()?.join(dir)
+        };
+        self.cwd = Some(dir);
+        self.anchored = Arc::default();
+        Ok(self)
+    }
+
+    /// Where the run stands, as a path a read or a child resolves: `.` where the
+    /// run was told nothing.
+    #[must_use]
+    pub fn cwd(&self) -> &Path {
+        self.cwd.as_deref().unwrap_or(Path::new("."))
+    }
+
+    /// Where the run stands, in full.
+    ///
+    /// # Errors
+    ///
+    /// The process's directory cannot be read, for a run that stands in it.
+    pub fn standing(&self) -> std::io::Result<PathBuf> {
+        self.cwd.clone().map_or_else(std::env::current_dir, Ok)
+    }
+
     /// The run's anchor, resolved by `resolve` on the first ask and kept for
-    /// the run.
+    /// the run while it stands where it does.
     pub fn anchored(&self, resolve: impl FnOnce() -> PathBuf) -> &Path {
-        self.state.anchored.get_or_init(resolve)
+        self.anchored.get_or_init(resolve)
     }
 
     /// The lowest free space this run's disk watchers read.
@@ -451,6 +490,10 @@ impl Stores for ParseCache {
             arm(self, root, units);
         }
     }
+
+    fn run_env(&self) -> HostEnv {
+        self.env().into_owned()
+    }
 }
 
 #[cfg(test)]
@@ -477,6 +520,32 @@ mod tests {
         assert_eq!(*second.memo::<Mutex<usize>>().lock().unwrap(), 0);
         assert_eq!(second.anchored(|| PathBuf::from("/b")), Path::new("/b"));
         assert!(!ParseCache::off().for_one_run().is_on());
+    }
+
+    /// A RUN STANDS WHERE IT IS TOLD (CLOUD-2904 task 58): two runs of one
+    /// process stand in two directories, a clone standing elsewhere resolves its
+    /// own anchor while its counts stay the run's, and a run told nothing stands
+    /// in the process's directory.
+    #[test]
+    fn a_run_stands_in_its_own_directory() {
+        let here = std::env::current_dir().unwrap();
+        let run = ParseCache::off();
+        assert_eq!(run.cwd(), Path::new("."));
+        assert_eq!(run.standing().unwrap(), here);
+        assert_eq!(run.anchored(|| PathBuf::from("/a")), Path::new("/a"));
+
+        let away = run.clone().with_cwd(Path::new("/away")).unwrap();
+        assert_eq!(away.cwd(), Path::new("/away"));
+        assert_eq!(away.standing().unwrap(), Path::new("/away"));
+        assert_eq!(away.anchored(|| PathBuf::from("/b")), Path::new("/b"));
+        assert_eq!(run.anchored(|| PathBuf::from("/c")), Path::new("/a"));
+        away.count_parse();
+        assert_eq!(run.parses(), 1, "the same run, standing elsewhere");
+
+        let under = away.clone().with_cwd(Path::new("sub")).unwrap();
+        assert_eq!(under.cwd(), Path::new("/away/sub"));
+        let from_here = run.with_cwd(Path::new("sub")).unwrap();
+        assert_eq!(from_here.cwd(), here.join("sub"));
     }
 
     /// Fails by: a store opened by a run writing under another environment, or

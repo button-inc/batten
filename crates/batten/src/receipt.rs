@@ -744,7 +744,7 @@ fn head_validity(
         check,
         &facts.head,
         &facts.main,
-        &head_bound(cache, Path::new("."))?,
+        &head_bound(cache, cache.cwd())?,
     ))
 }
 
@@ -1129,7 +1129,7 @@ pub(crate) fn verdicts(
     now: std::time::SystemTime,
 ) -> Option<BTreeMap<String, Validity>> {
     let files = cache.files();
-    let facts = repo_facts(cache, Path::new(".")).ok()?;
+    let facts = repo_facts(cache, cache.cwd()).ok()?;
     // Resolved once, and only when a branch-keyed row asked for it: a head-keyed
     // caller must not pay two extra git invocations for a question it never
     // asks. `None` here is "could not look" rather than a missing receipt — see
@@ -1703,7 +1703,7 @@ pub fn head_receipt_valid(cache: &crate::run_cache::ParseCache, check: &str) -> 
     if validate_check_name(check).is_err() {
         return false;
     }
-    let Ok(facts) = repo_facts(cache, Path::new(".")) else {
+    let Ok(facts) = repo_facts(cache, cache.cwd()) else {
         return false;
     };
     // Through the published fallback (CLOUD-1544): a lifecycle reader, never
@@ -2234,7 +2234,7 @@ pub fn run_status(
         ));
     }
     let files = cache.files();
-    let facts = repo_facts(cache, Path::new("."))?;
+    let facts = repo_facts(cache, cache.cwd())?;
     let (subject, verdict) = match key {
         // REFUSED FROM THIS VERB, and stated rather than left inert (CLOUD-987).
         //
@@ -2841,8 +2841,7 @@ mod tests {
             "the_agent_sourced_subject_is_resolved_from_the_checkout",
         );
         crate::gitwrite::commit_paths(&root, &[], "fixture").unwrap();
-        let head =
-            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root).unwrap();
+        let head = git::head_commit(&batten_ambient::host::HostEnv::default(), &root).unwrap();
         assert_eq!(
             sourced_subject(
                 &crate::run_cache::ParseCache::off(),
@@ -2936,8 +2935,7 @@ mod tests {
         let checks = [(&open, &ReceiptKey::Branch), (&closed, &ReceiptKey::Head)];
         let store =
             sourced_store_in(&crate::run_cache::ParseCache::off(), &dir, &checks, None).unwrap();
-        let head =
-            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
+        let head = git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         assert_eq!(store.subjects.get("open").map(String::as_str), Some("main"));
         assert_eq!(store.subjects.get("closed"), Some(&head));
         assert_eq!(store.subjects.len(), 2);
@@ -3491,14 +3489,12 @@ mod tests {
         std::fs::write(top.join("plain"), "one\n").expect("write");
         crate::gitwrite::commit_paths(&top, &["plain".to_owned()], "seed").expect("commit");
         let head =
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .expect("head");
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top).expect("head");
         let common =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &top)
-                .expect("git dir");
+            crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &top).expect("git dir");
         let lap = top.with_extension("lap");
         crate::gitwrite::link_detached(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &common,
             &lap,
             &head,
@@ -3508,7 +3504,7 @@ mod tests {
         let receipts = common.join("batten-receipts");
         std::fs::create_dir_all(&receipts).expect("create the store");
         std::fs::write(receipts.join("claim.branch"), minted(Some(&head))).expect("mint");
-        let own = crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &lap)
+        let own = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &lap)
             .expect("own git dir");
         assert_ne!(own, common);
         assert_eq!(
@@ -4179,7 +4175,7 @@ mod tests {
         );
         assert_eq!(
             branch_facts(&crate::run_cache::ParseCache::off(), &root, "HEAD"),
-            git::current_branch(&batten_ambient::host::current().unwrap_or_default(), &root)
+            git::current_branch(&batten_ambient::host::HostEnv::default(), &root)
                 .unwrap()
                 .map(|branch| (branch, 0))
         );
@@ -4204,13 +4200,9 @@ mod tests {
         let root = crate::scratch::scratch("delta");
         crate::gitwrite::init_on_main(&root).unwrap();
         let head = || {
-            git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &root,
-                "HEAD",
-            )
-            .unwrap()
-            .unwrap()
+            git::resolve_ref(&batten_ambient::host::HostEnv::default(), &root, "HEAD")
+                .unwrap()
+                .unwrap()
         };
         crate::gitwrite::commit_paths(&root, &[], "base").unwrap();
         let base = head();
@@ -4226,12 +4218,7 @@ mod tests {
             .expect("a change has an identity");
         assert_eq!(
             Some(identity),
-            git::branch_patch_id(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &root,
-                &base
-            )
-            .unwrap(),
+            git::branch_patch_id(&batten_ambient::host::HostEnv::default(), &root, &base).unwrap(),
             "the mint's own identity"
         );
         let _ = std::fs::remove_dir_all(&root);

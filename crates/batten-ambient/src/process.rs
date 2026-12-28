@@ -86,16 +86,10 @@ pub fn compio_declared_in(
     compio_command_in(env, &Program::Declared(program.as_ref().to_os_string()))
 }
 
-/// The scope this process states, else the host's own: what a builder
-/// handed no run reads, until every caller hands its run's.
-fn process_scope() -> crate::host::HostEnv {
-    crate::host::current().unwrap_or_else(crate::host::HostEnv::open)
-}
-
 /// A blocking child builder for `program`.
 #[must_use]
 pub fn command(program: &Program) -> std::process::Command {
-    command_in(&process_scope(), program)
+    command_in(&crate::host::HostEnv::open(), program)
 }
 
 /// A blocking child builder for `program`, its environment `env`'s.
@@ -134,7 +128,7 @@ pub fn command_in(env: &crate::host::HostEnv, program: &Program) -> std::process
 /// A child builder on compio's runtime for `program`.
 #[must_use]
 pub fn compio_command(program: &Program) -> compio::process::Command {
-    compio_command_in(&process_scope(), program)
+    compio_command_in(&crate::host::HostEnv::open(), program)
 }
 
 /// A child builder on compio's runtime for `program`, its environment
@@ -180,19 +174,17 @@ mod tests {
         let scope = crate::host::HostEnv::default()
             .set("BATTEN_DOOR_SET", "scoped")
             .unset("BATTEN_DOOR_UNSET");
-        let envs = crate::host::with_env(scope, || {
-            let mut child = super::declared("true");
-            child.env("BATTEN_DOOR_CALLER", "own");
-            child
-                .get_envs()
-                .map(|(name, value)| {
-                    (
-                        name.to_string_lossy().into_owned(),
-                        value.map(|value| value.to_string_lossy().into_owned()),
-                    )
-                })
-                .collect::<std::collections::BTreeMap<_, _>>()
-        });
+        let mut child = super::declared_in(&scope, "true");
+        child.env("BATTEN_DOOR_CALLER", "own");
+        let envs = child
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(envs["BATTEN_DOOR_SET"].as_deref(), Some("scoped"));
         assert_eq!(envs["BATTEN_DOOR_UNSET"], None);
         assert_eq!(envs["BATTEN_DOOR_CALLER"].as_deref(), Some("own"));
@@ -210,14 +202,11 @@ mod tests {
         let run = crate::host::HostEnv::default()
             .sealed()
             .set("BATTEN_DOOR_RUN", "run");
-        let process = crate::host::HostEnv::default()
-            .set("BATTEN_DOOR_RUN", "process")
-            .set("BATTEN_DOOR_PROCESS_ONLY", "process");
         let named = |envs: Vec<(String, Option<String>)>| {
             envs.into_iter()
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
-        let (blocking, compio) = crate::host::with_env(process, || {
+        let (blocking, compio) = {
             let lossy = |(name, value): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| {
                 (
                     name.to_string_lossy().into_owned(),
@@ -238,7 +227,7 @@ mod tests {
                         .collect(),
                 ),
             )
-        });
+        };
         for envs in [blocking, compio] {
             assert_eq!(envs["BATTEN_DOOR_RUN"].as_deref(), Some("run"));
             assert_eq!(
@@ -257,17 +246,14 @@ mod tests {
     #[test]
     fn a_cargo_child_runs_the_runs_cargo() {
         let run = crate::host::HostEnv::default().set("CARGO", "/run/cargo");
-        let process = crate::host::HostEnv::default().set("CARGO", "/process/cargo");
-        let (blocking, compio) = crate::host::with_env(process, || {
-            (
-                super::command_in(&run, &super::Program::Cargo)
-                    .get_program()
-                    .to_os_string(),
-                super::compio_command_in(&run, &super::Program::Cargo)
-                    .get_program()
-                    .to_os_string(),
-            )
-        });
+        let (blocking, compio) = (
+            super::command_in(&run, &super::Program::Cargo)
+                .get_program()
+                .to_os_string(),
+            super::compio_command_in(&run, &super::Program::Cargo)
+                .get_program()
+                .to_os_string(),
+        );
         assert_eq!(blocking, "/run/cargo");
         assert_eq!(compio, "/run/cargo");
     }

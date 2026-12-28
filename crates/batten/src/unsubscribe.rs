@@ -341,7 +341,7 @@ pub fn drop_subscription(
         (
             &|calls: &[crate::fetch::Call<'_>]| crate::fetch::spend(answering, calls),
             &|| {
-                crate::race::repo_slug(cache, Path::new("."))
+                crate::race::repo_slug(cache, cache.cwd())
                     .as_deref()
                     .and_then(owner_repo)
             },

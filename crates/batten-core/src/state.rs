@@ -109,9 +109,7 @@ pub fn state_root_in(env: &batten_ambient::host::HostEnv) -> Result<PathBuf> {
 ///
 /// Returns an error when the platform's base directories cannot be resolved.
 pub fn data_dir() -> Result<PathBuf> {
-    data_dir_in(
-        &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
-    )
+    data_dir_in(&batten_ambient::host::HostEnv::open())
 }
 
 /// [`data_dir`] under the run's environment `env` (CLOUD-2904 AU30).
@@ -409,14 +407,10 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let (root, repo) = batten_ambient::host::with_env(process, || {
-            (
-                state_root_in(&run).unwrap(),
-                repo_state_dir_in(&run, Path::new("/a/repo")).unwrap(),
-            )
-        });
+        let (root, repo) = (
+            state_root_in(&run).unwrap(),
+            repo_state_dir_in(&run, Path::new("/a/repo")).unwrap(),
+        );
         assert_eq!(root, Path::new("/run/data").join(APP_NAMESPACE));
         assert!(
             repo.starts_with(Path::new("/run/data").join(APP_NAMESPACE)),
@@ -689,24 +683,20 @@ mod tests {
                 .set("XDG_DATA_HOME", home)
         };
         let (one, two) = (run("/runs/one-data"), run("/runs/two-data"));
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/runs/process-data");
-        batten_ambient::host::with_env(process, || {
-            record_session_authority(&one, &files, "s", first).unwrap();
-            assert_eq!(
-                recorded_session_authority(&two, &files, "s", "batten.toml"),
-                None,
-                "the second run reads no record the first wrote"
-            );
-            record_session_authority(&two, &files, "s", second).unwrap();
-            assert_eq!(
-                recorded_session_authority(&one, &files, "s", "batten.toml"),
-                Some(first.to_path_buf())
-            );
-            assert_eq!(
-                recorded_session_authority(&two, &files, "s", "batten.toml"),
-                Some(second.to_path_buf())
-            );
-        });
+        record_session_authority(&one, &files, "s", first).unwrap();
+        assert_eq!(
+            recorded_session_authority(&two, &files, "s", "batten.toml"),
+            None,
+            "the second run reads no record the first wrote"
+        );
+        record_session_authority(&two, &files, "s", second).unwrap();
+        assert_eq!(
+            recorded_session_authority(&one, &files, "s", "batten.toml"),
+            Some(first.to_path_buf())
+        );
+        assert_eq!(
+            recorded_session_authority(&two, &files, "s", "batten.toml"),
+            Some(second.to_path_buf())
+        );
     }
 }

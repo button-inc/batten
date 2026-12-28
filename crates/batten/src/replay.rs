@@ -3285,7 +3285,7 @@ mod tests {
         Journal {
             dir: crate::scratch::scratch(name).join("journal"),
             stores: &batten_facts::unit_store::OnDisk,
-            env: batten_ambient::host::current().unwrap_or_default(),
+            env: batten_ambient::host::HostEnv::default(),
             base: String::from("base"),
             build: Some(String::from("build")),
             case_build: Some(String::from("case-build")),
@@ -3431,12 +3431,12 @@ mod tests {
         let journal = || Journal {
             dir: PathBuf::from("journal"),
             stores: &batten_facts::unit_store::OnDisk,
-            env: batten_ambient::host::current().unwrap_or_default(),
+            env: batten_ambient::host::HostEnv::default(),
             base: String::from("b"),
             build: Some(String::from("c")),
             case_build: Some(String::from("w")),
             tree: crate::git::resolve_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &repo,
                 "HEAD^{tree}",
             )
@@ -3472,7 +3472,7 @@ mod tests {
         let with = |base: &str, build: Option<&str>, tree: &str, dep: bool| Journal {
             dir: PathBuf::from("journal"),
             stores: &batten_facts::unit_store::OnDisk,
-            env: batten_ambient::host::current().unwrap_or_default(),
+            env: batten_ambient::host::HostEnv::default(),
             base: base.to_owned(),
             build: build.map(str::to_owned),
             case_build: Some(String::from("w")),
@@ -3671,7 +3671,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "init").unwrap();
         let after = BTreeMap::new();
         place_tree(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             &state,
             &tree,
@@ -3682,7 +3682,7 @@ mod tests {
         assert!(tree.join("a.txt").is_file(), "materialised");
         std::fs::write(tree.join("sentinel"), "").unwrap();
         place_tree(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             &state,
             &tree,
@@ -3695,7 +3695,7 @@ mod tests {
             "the same head's tree is kept"
         );
         place_tree(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             &state,
             &tree,
@@ -3823,14 +3823,14 @@ mod tests {
         let ours = Journal {
             dir: state.join("journal"),
             stores: &held,
-            env: batten_ambient::host::current().unwrap_or_default(),
+            env: batten_ambient::host::HostEnv::default(),
             ..journal("replay-in-memory")
         };
         let other = batten_facts::unit_store::InMemory::default();
         let elsewhere = Journal {
             dir: state.join("journal"),
             stores: &other,
-            env: batten_ambient::host::current().unwrap_or_default(),
+            env: batten_ambient::host::HostEnv::default(),
             ..journal("replay-in-memory")
         };
         for (path, (_, tests)) in &splices {
@@ -4263,8 +4263,7 @@ mod structural_tests {
             std::fs::write(root.join("src/lib.rs"), text).expect("write");
             crate::gitwrite::commit_paths(&root, &[String::from("src/lib.rs")], message)
                 .expect("commit");
-            crate::git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &root)
-                .expect("head")
+            crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &root).expect("head")
         };
         let base = commit(
             "#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {\n        assert_eq!(1, 1);\n    }\n}\n",

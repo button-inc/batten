@@ -657,9 +657,10 @@ pub fn replace_let_initializer(
 /// 1.24): a value's private field read from outside its module, each read
 /// respelled as the method that now answers it. A whole expression is matched,
 /// so a longer path or a longer chain's tail is kept while a chain that starts
-/// with it changes at its head; a macro's tokens, a string and a comment are no
-/// expression and are kept. Only inside a function named in `within`, every
-/// function when empty.
+/// with it changes at its head; a string and a comment are no expression and
+/// are kept. A macro's arguments are matched by the same tokens
+/// ([`expressions_in_macros`]). Only inside a function named in `within`,
+/// every function when empty.
 ///
 /// # Errors
 ///
@@ -679,31 +680,77 @@ pub fn respell_expression(
         });
     }
     let wanted = spelled(from);
-    let mut edits: Vec<std::ops::Range<usize>> = parse
-        .syntax_node()
+    let inside = |node: &ra_ap_syntax::SyntaxNode| {
+        within.is_empty()
+            || node
+                .ancestors()
+                .find_map(ast::Fn::cast)
+                .and_then(|function| ast::HasName::name(&function))
+                .is_some_and(|function| within.contains(&function.text().to_string().as_str()))
+    };
+    let root = parse.syntax_node();
+    let mut edits: Vec<std::ops::Range<usize>> = root
         .descendants()
         .filter_map(ast::Expr::cast)
         .filter(|found| spelled(&found.syntax().to_string()) == wanted)
-        .filter(|found| {
-            within.is_empty()
-                || found
-                    .syntax()
-                    .ancestors()
-                    .find_map(ast::Fn::cast)
-                    .and_then(|function| ast::HasName::name(&function))
-                    .is_some_and(|function| within.contains(&function.text().to_string().as_str()))
-        })
+        .filter(|found| inside(found.syntax()))
         .map(|found| {
             let range = found.syntax().text_range();
             usize::from(range.start())..usize::from(range.end())
         })
         .collect();
+    for call in root.descendants().filter_map(ast::MacroCall::cast) {
+        if let Some(arguments) = call.token_tree()
+            && inside(call.syntax())
+        {
+            edits.extend(expressions_in_macros(&arguments, &wanted));
+        }
+    }
     edits.sort_by_key(|range| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
     for range in edits {
         edited.replace_range(range, to);
     }
     Ok(edited)
+}
+
+/// Where a macro's `arguments` spell the expression `wanted`: a run of whole
+/// tokens, with only whitespace between them, that neither continues a path or
+/// a chain before it nor, ending in a name, is that path's or method's own
+/// longer spelling after it.
+fn expressions_in_macros(arguments: &ast::TokenTree, wanted: &str) -> Vec<std::ops::Range<usize>> {
+    use ra_ap_syntax::SyntaxKind;
+    let tokens: Vec<ra_ap_syntax::SyntaxElement> = arguments
+        .syntax()
+        .descendants_with_tokens()
+        .filter(|item| item.as_token().is_some() && item.kind() != SyntaxKind::WHITESPACE)
+        .collect();
+    let ends_in_a_name = wanted.ends_with(|last: char| last.is_alphanumeric() || last == '_');
+    (0..tokens.len())
+        .filter(|start| bare_in_tokens(&tokens, *start))
+        .filter_map(|start| {
+            let mut run = String::new();
+            let mut last = None;
+            let mut rest = tokens.iter().skip(start);
+            while run.len() < wanted.len() {
+                let token = rest.next()?;
+                run.push_str(token.as_token()?.text());
+                last = Some(token);
+            }
+            let longer = ends_in_a_name
+                && rest.next().is_some_and(|after| {
+                    matches!(
+                        after.kind(),
+                        SyntaxKind::L_PAREN
+                            | SyntaxKind::COLON
+                            | SyntaxKind::COLON2
+                            | SyntaxKind::BANG
+                    )
+                });
+            let range = tokens.get(start)?.text_range().cover(last?.text_range());
+            (run == wanted && !longer).then(|| usize::from(range.start())..usize::from(range.end()))
+        })
+        .collect()
 }
 
 /// Route each field access `<receiver>.<field>`, for a field in `fields`,
@@ -1845,6 +1892,161 @@ pub fn keep_leading_arguments(
         out.replace_range(cut, "");
     }
     Ok(out)
+}
+
+/// Every call `from(<binding>, || BODY)` of a scope-installing function, for a
+/// binding named in `bindings`, becomes `BODY` (schema 1.25, CLOUD-2904 AU30):
+/// a scope no reader asks any more. A call that is a statement leaves its
+/// block's statements in place; a block that is one expression leaves that
+/// expression. The `let` making the binding goes with the call when nothing
+/// else in the function names it. A scope built in place, a closure taking an
+/// argument and a method of the same name are kept.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn drop_scope_calls(
+    source: &str,
+    edition: Edition,
+    from: &[&str],
+    bindings: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        if !from.contains(&spelled(&callee.syntax().to_string()).as_str()) {
+            continue;
+        }
+        let args: Vec<ast::Expr> = call.arg_list().map_or_default(|list| list.args().collect());
+        let [ast::Expr::PathExpr(scope), ast::Expr::ClosureExpr(closure)] = args.as_slice() else {
+            continue;
+        };
+        let binding = scope.syntax().to_string();
+        if !bindings.contains(&binding.as_str())
+            || closure
+                .param_list()
+                .is_some_and(|params| params.params().next().is_some())
+        {
+            continue;
+        }
+        let Some(body) = closure.body() else {
+            continue;
+        };
+        let statement = call.syntax().parent().and_then(ast::ExprStmt::cast);
+        let range = statement
+            .as_ref()
+            .map_or_else(|| call.syntax().text_range(), |it| it.syntax().text_range());
+        edits.push((
+            usize::from(range.start())..usize::from(range.end()),
+            unscoped(&body, statement.is_some(), call.syntax().parent()),
+        ));
+        edits.extend(
+            binding_read_once(scope.syntax(), &binding).map(|binding| (binding, String::new())),
+        );
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// A scope closure's `body` where its call stood: a `statement`, or a value in
+/// `parent`.
+fn unscoped(body: &ast::Expr, statement: bool, parent: Option<ra_ap_syntax::SyntaxNode>) -> String {
+    let text = body.syntax().to_string();
+    if let ast::Expr::BlockExpr(block) = body
+        && let Some(list) = block.stmt_list()
+    {
+        let tail = list.tail_expr();
+        if statement {
+            let inner = text
+                .strip_prefix('{')
+                .and_then(|text| text.strip_suffix('}'))
+                .map_or_else(|| text.clone(), |inner| inner.trim().to_owned());
+            return if tail.is_some() {
+                format!("{inner};")
+            } else {
+                inner
+            };
+        }
+        return match tail {
+            Some(tail) if list.statements().next().is_none() => tail.syntax().to_string(),
+            _ => text,
+        };
+    }
+    if statement {
+        return format!("{text};");
+    }
+    let chained = parent.is_some_and(|parent| {
+        ast::MethodCallExpr::can_cast(parent.kind())
+            || ast::FieldExpr::can_cast(parent.kind())
+            || ast::TryExpr::can_cast(parent.kind())
+            || ast::RefExpr::can_cast(parent.kind())
+    });
+    let binds_looser = matches!(
+        body,
+        ast::Expr::BinExpr(_)
+            | ast::Expr::RefExpr(_)
+            | ast::Expr::PrefixExpr(_)
+            | ast::Expr::CastExpr(_)
+            | ast::Expr::ClosureExpr(_)
+            | ast::Expr::RangeExpr(_)
+    );
+    if chained && binds_looser {
+        format!("({text})")
+    } else {
+        text
+    }
+}
+
+/// The `let` binding `name` in the function around `used`, with the whitespace
+/// before it, where `used` is the only place that function names it.
+fn binding_read_once(
+    used: &ra_ap_syntax::SyntaxNode,
+    name: &str,
+) -> Option<std::ops::Range<usize>> {
+    use ra_ap_syntax::SyntaxKind;
+    let function = used.ancestors().find_map(ast::Fn::cast)?;
+    let named = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+        .count();
+    let binding = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .find(|binding| {
+            binding
+                .pat()
+                .is_some_and(|pat| pat.syntax().to_string() == name)
+        })?;
+    let range = binding.syntax().text_range();
+    let start = binding
+        .syntax()
+        .first_token()
+        .and_then(|token| token.prev_token())
+        .filter(|before| before.kind() == SyntaxKind::WHITESPACE)
+        .map_or_else(|| range.start(), |before| before.text_range().start());
+    // The binding itself, and the one use the caller is taking out.
+    (named == 2).then(|| usize::from(start)..usize::from(range.end()))
 }
 
 /// Every call `from(ARG, || BODY)` of a scope-installing function rewritten

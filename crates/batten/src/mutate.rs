@@ -201,7 +201,7 @@ fn task_manifest(cache: &crate::run_cache::ParseCache) -> Option<String> {
 /// censuses what a lap under the task runner does. Read through the run's
 /// parse cache, which remembers the parse for the run.
 fn declared_mutate(cache: &crate::run_cache::ParseCache) -> Option<crate::config_model::Mutate> {
-    crate::resolve::committed(cache, Path::new("."), &crate::resolve::Overrides::default())
+    crate::resolve::committed(cache, cache.cwd(), &crate::resolve::Overrides::default())
         .ok()?
         .mutate()
         .clone()
@@ -217,7 +217,7 @@ pub fn changed_since(cache: &crate::run_cache::ParseCache) -> Option<String> {
     if whole_tree(cache) {
         return None;
     }
-    crate::step::env_var(cache, std::path::Path::new("."), crate::exec::LAP_BASE)
+    crate::step::env_var(cache, cache.cwd(), crate::exec::LAP_BASE)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
 }
@@ -7328,9 +7328,8 @@ mod tests {
             .and_then(Path::parent)
             .expect("the workspace root");
         let mut out = crate::exec::stdout().lock();
-        for path in
-            crate::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
-                .expect("the tracked tree")
+        for path in crate::git::tracked_paths(&batten_ambient::host::HostEnv::default(), root)
+            .expect("the tracked tree")
         {
             let rust = Path::new(&path)
                 .extension()
@@ -7614,9 +7613,8 @@ mod tests {
     /// A sweep line reaches the supervisor the run names (AU30): written
     /// through [`advance!`] under a task id stated only on the run's
     /// environment, it lands in that task's `sig` field, and a run naming no
-    /// task advances none. The record sits in the git directory the process's
-    /// working directory resolves to (task 58), under a task id no lap takes,
-    /// unregistered after.
+    /// task advances none. The record sits in the git directory of the
+    /// repository the run stands in (task 58), the case's own.
     ///
     /// Fails by: the supervisor read from the process's environment, which
     /// names no such task, so the line never reaches the record.
@@ -7626,15 +7624,16 @@ mod tests {
         use batten_facts::lap_probe::TASK_PID;
         use std::io::Write as _;
         const TASK: &str = "4000002905";
-        let git_dir = crate::git::store_git_dir(
-            &batten_ambient::host::current().unwrap_or_default(),
-            std::path::Path::new("."),
-        )
-        .unwrap();
-        crate::task::unregister(&git_dir, TASK);
+        let repo = crate::fixture_root::fixture_root("a_sweep_line_reaches_the_supervisor");
+        std::fs::write(repo.join("a"), "a").unwrap();
+        crate::gitwrite::commit_paths(&repo, &["a".to_owned()], "fixture").unwrap();
+        let git_dir = crate::git::store_git_dir(&HostEnv::default(), &repo).unwrap();
         crate::task::register(&git_dir, "probe", TASK, "mutant:changed", 1);
         let say = |env: HostEnv, line: &str| {
-            let cache = crate::run_cache::ParseCache::off().with_host_env(env);
+            let cache = crate::run_cache::ParseCache::off()
+                .with_host_env(env)
+                .with_cwd(&repo)
+                .unwrap();
             let mut out = Vec::new();
             advance!(&cache, &mut out, "mutate sweep: {line}").unwrap();
             out
@@ -7643,7 +7642,6 @@ mod tests {
         let after_unnamed = crate::task::read_field(&git_dir, TASK, "sig");
         let named = say(HostEnv::default().set(TASK_PID, TASK), "named");
         let after_named = crate::task::read_field(&git_dir, TASK, "sig");
-        crate::task::unregister(&git_dir, TASK);
         assert_eq!(unnamed, b"mutate sweep: unnamed\n");
         assert_eq!(named, b"mutate sweep: named\n");
         assert_eq!(
@@ -7760,8 +7758,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("NEXTEST_PROFILE", "run");
-        let process = batten_ambient::host::HostEnv::default().set("MUTANT_PROCESS_ONLY", "1");
-        let names = batten_ambient::host::with_env(process, || inherited(&run));
+        let names = inherited(&run);
         assert_eq!(names, vec!["NEXTEST_PROFILE".to_owned()]);
     }
 
@@ -7777,11 +7774,7 @@ mod tests {
             .sealed()
             .set("BATTEN_MUTATE_RUNNER_TIMEOUT", "7")
             .set("BATTEN_MUTATE_BUILD_TIMEOUT", "11");
-        let process = batten_ambient::host::HostEnv::default()
-            .set("BATTEN_MUTATE_RUNNER_TIMEOUT", "70")
-            .set("BATTEN_MUTATE_BUILD_TIMEOUT", "110");
-        let (runner, build) =
-            batten_ambient::host::with_env(process, || (runner_bound(&run), build_bound(&run)));
+        let (runner, build) = (runner_bound(&run), build_bound(&run));
         assert_eq!(runner, std::time::Duration::from_secs(7));
         assert_eq!(build, std::time::Duration::from_secs(11));
     }
@@ -7987,7 +7980,7 @@ mod tests {
         let diff = root.join("state").join("change.diff");
         assert_eq!(
             write_change(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &root,
                 &registry,
                 "HEAD",
@@ -8000,7 +7993,7 @@ mod tests {
         put(&root, "src/a.rs", "fn a() { b() }\n");
         assert_eq!(
             write_change(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 &root,
                 &registry,
                 "HEAD",
@@ -8344,7 +8337,7 @@ mod tests {
         ]
         .map(String::from);
         let env = suite_env(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             Path::new("/repo"),
         );
         assert_eq!(
@@ -8434,21 +8427,15 @@ mod tests {
             if sealed {
                 scope = scope.sealed();
             }
-            let ran = batten_ambient::host::with_env(scope, || {
-                spawn_scrubbed(
-                    (
-                        &batten_ambient::host::current()
-                            .unwrap_or_else(batten_ambient::host::HostEnv::open),
-                        Path::new("."),
-                    ),
-                    Program::Command("env"),
-                    &[],
-                    &[],
-                    runner_bound(&batten_ambient::host::HostEnv::default()),
-                    Said::Captured,
-                    suite_scrubbed,
-                )
-            })
+            let ran = spawn_scrubbed(
+                (&scope, Path::new("/")),
+                Program::Command("env"),
+                &[],
+                &[],
+                runner_bound(&batten_ambient::host::HostEnv::default()),
+                Said::Captured,
+                suite_scrubbed,
+            )
             .expect("run env");
             assert!(ran.passed(), "{}", ran.output);
             assert!(
@@ -8858,7 +8845,7 @@ mod tests {
     #[test]
     fn every_runner_runs_the_default_nextest_profile() {
         let env = suite_env(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             Path::new("/repo"),
         );
         assert_eq!(
@@ -8899,7 +8886,7 @@ mod tests {
     fn every_runner_builds_the_one_lap_profile_in_its_own_directory() {
         let cache = crate::run_cache::ParseCache::off();
         let suite = suite_env(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             Path::new("/repo"),
         );
         let nextest = nextest_env(&cache, Path::new("/repo"), Path::new("/staged"));
@@ -8916,7 +8903,7 @@ mod tests {
                 dir.map(PathBuf::from),
                 Some(
                     crate::lap_tree::cache_root(
-                        &batten_ambient::host::current().unwrap_or_default(),
+                        &batten_ambient::host::HostEnv::default(),
                         Path::new("/repo")
                     )
                     .join(MUTANT_BUILD_DIR)
@@ -9221,7 +9208,7 @@ mod tests {
     #[test]
     fn the_sweeps_cargo_cache_is_never_the_repositorys_own() {
         let root = Path::new("/repo");
-        let env = suite_env(&batten_ambient::host::current().unwrap_or_default(), root);
+        let env = suite_env(&batten_ambient::host::HostEnv::default(), root);
         let target = env
             .iter()
             .find(|(key, _)| key == "CARGO_TARGET_DIR")
@@ -10097,9 +10084,7 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        let dir = batten_ambient::host::with_env(process, || record_dir(&run, &root));
+        let dir = record_dir(&run, &root);
         assert!(
             !dir.starts_with(target_dir(&root)),
             "{} is under the build root",
@@ -10566,7 +10551,7 @@ mod tests {
         .expect("commit");
         let work = fixture("restage-work");
         Staged::new(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             work.clone(),
         )
@@ -10584,7 +10569,7 @@ mod tests {
             .expect("set its timestamp");
         crate::gitwrite::commit_paths(&root, &[String::from("keep.txt")], "one").expect("commit");
         Staged::new(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             work.clone(),
         )
@@ -10608,7 +10593,7 @@ mod tests {
         put(&root, "a.txt", "one\ntwo\nthree\n");
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "a").expect("commit");
         let staged = Staged::new(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             fixture("diff-shape-work"),
         )
@@ -10795,8 +10780,7 @@ mod tests {
         let changed = std::collections::BTreeSet::new();
         let run = |shard| {
             run_registered(
-                &batten_ambient::host::current()
-                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_ambient::host::HostEnv::open(),
                 &root,
                 &Registry::default(),
                 &changed,
@@ -10818,7 +10802,7 @@ mod tests {
         put(&root, "elsewhere/x.rs", "fn f() {}\n");
         let changed = std::collections::BTreeSet::from([String::from("elsewhere/x.rs")]);
         let declared = run_registered(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             &root,
             &Registry::default(),
             &changed,
@@ -10829,7 +10813,7 @@ mod tests {
         assert_eq!((declared.sources, declared.findings), (1, Vec::new()));
         let owned = Registry::parse("cargo-mutants=elsewhere/*.rs").expect("parses");
         let cargo_mutants = run_registered(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             &root,
             &owned,
             &changed,
@@ -10869,7 +10853,7 @@ mod tests {
             ),
         ];
         let ran = spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             &dir,
             Program::Suite("sh"),
             &chatty,
@@ -11085,7 +11069,7 @@ mod tests {
         let dir = crate::scratch::scratch("mutate-suite-exits");
         let bound = std::time::Duration::from_secs(60);
         let made = spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             &dir,
             Program::Suite("mkfifo"),
             &[String::from("held")],
@@ -11104,8 +11088,7 @@ mod tests {
             move || crate::fsio::stream::source_text(&fifo),
             || {
                 spawn(
-                    &batten_ambient::host::current()
-                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                    &batten_ambient::host::HostEnv::open(),
                     &dir,
                     Program::Suite("sh"),
                     &[
@@ -11144,7 +11127,7 @@ mod tests {
         }
         let dir = crate::scratch::scratch("mutate-held-pipe");
         let ran = spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             &dir,
             Program::Suite("sh"),
             &[
@@ -11179,7 +11162,7 @@ mod tests {
         let dir = crate::scratch::scratch("mutate-sweep");
         let bound = std::time::Duration::from_secs(60);
         let made = spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             &dir,
             Program::Suite("mkfifo"),
             &[String::from("ready")],
@@ -11196,8 +11179,7 @@ mod tests {
         let (ran, ()) = batten_ambient::thread::both(
             move || {
                 spawn(
-                    &batten_ambient::host::current()
-                        .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                    &batten_ambient::host::HostEnv::open(),
                     &suite,
                     Program::Suite("sh"),
                     &[
@@ -11242,8 +11224,7 @@ mod tests {
         // probe and the listing compile on every target the case is built for.
         let kill = |args: &[&str]| {
             spawn(
-                &batten_ambient::host::current()
-                    .unwrap_or_else(batten_ambient::host::HostEnv::open),
+                &batten_ambient::host::HostEnv::open(),
                 dir,
                 Program::Suite("kill"),
                 &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
@@ -11263,7 +11244,7 @@ mod tests {
             kill(&["-0", "--", &format!("-{leader}")])
         };
         let rows = spawn(
-            &batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open),
+            &batten_ambient::host::HostEnv::open(),
             dir,
             Program::Suite("ps"),
             &[
@@ -11332,7 +11313,7 @@ mod tests {
         };
         assert!(declares_own_case(&root, row), "the row names its own case");
         let mut staged = Staged::new(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             fixture("own-module-work"),
         )
@@ -11397,7 +11378,7 @@ mod tests {
             panic!("the module declares exactly one row");
         };
         let mut staged = Staged::new(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &root,
             fixture("own-module-why-work"),
         )
@@ -11474,10 +11455,15 @@ mod tests {
             put(&root, "batten.toml", config);
             crate::gitwrite::commit_paths(&root, &[String::from("crates/a/src/lib.rs")], "code")
                 .expect("commit");
-            let run = naming_its_source(&crate::run_cache::ParseCache::off(), &root)
-                .expect("the tree reads");
-            let digest = crate::engine::digest(&batten_ambient::host::HostEnv::default(), &root)
-                .expect("the tree digests");
+            // A LAP'S GATE STATES ITS OWN SOURCE, which its cases inherit.
+            let env =
+                batten_ambient::host::HostEnv::default().unset(crate::build_identity::BUILD_SOURCE);
+            let run = naming_its_source(
+                &crate::run_cache::ParseCache::off().with_host_env(env.clone()),
+                &root,
+            )
+            .expect("the tree reads");
+            let digest = crate::engine::digest(&env, &root).expect("the tree digests");
             (run.env().var(crate::build_identity::BUILD_SOURCE), digest)
         };
         let stale = "0".repeat(64);

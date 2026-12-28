@@ -123,6 +123,7 @@ fn receipts_dir(state: &Path, repo: &Path) -> PathBuf {
 /// This clone's carried stores under `state`.
 fn stores(state: &Path, repo: &Path) -> receipts::Stores {
     batten::receipt_stores(
+        &crate::common::case_env(),
         &batten::state::repo_state_dir_under(state, repo).unwrap(),
         &repo.join(".git"),
     )
@@ -262,8 +263,10 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
         Some(0)
     );
     {
-        let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
-            .expect("the first clone's store");
+        let writer = batten_facts::unit_store::open(
+            &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &one).unwrap(),
+        )
+        .expect("the first clone's store");
         receipts::publish_rows(
             &batten::run_cache::ParseCache::off(),
             &forge,
@@ -275,8 +278,10 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
         .expect("publish");
     }
     {
-        let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
-            .expect("the second clone's store");
+        let reader = batten_facts::unit_store::open(
+            &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &two).unwrap(),
+        )
+        .expect("the second clone's store");
         receipts::pull_rows(
             &batten::run_cache::ParseCache::off(),
             &forge,
@@ -403,7 +408,7 @@ fn a_lost_swap_retries_and_keeps_the_rivals_receipts() {
             let root = tree(&[("compat", kind, true), ("producer", producers, true)]);
             let commit = commit(bare, &root, &[], ("rival", "rival@localhost"), "rival");
             batten::gitwrite::set_ref(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 bare,
                 &name_for_rival,
                 &commit,
@@ -695,18 +700,13 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
     insta::assert_snapshot!(pinned.join("\n\n"));
 }
 
-/// A DRAINER PUBLISHES ONLY WHERE ITS RUN SAID (AU14): the process around a
-/// verb names another state repository, as a cloud container's environment
-/// does, and nothing the verb's drainer does reaches it, before the verb
-/// returns or after.
-///
-/// Fails by: a read on the drainer's path (the claim lookup) arming a second
-/// drainer under the scope in force once the verb's run ended, which publishes
-/// to the surrounding process's repository (18 Dec: every run in a container
-/// with `BATTEN_STATE_REPO` set, none in CI).
+/// A DRAINER PUBLISHES ONLY WHERE ITS RUN SAID (AU14): every call a verb and
+/// its drainer make, before the verb returns or after, goes to a repository its
+/// own run names. A cloud container's environment names another
+/// (`BATTEN_STATE_REPO`), and a drainer reading the process instead of its run
+/// published there.
 #[test]
 fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
-    const ELSEWHERE: &str = "elsewhere/not-this-case";
     let case = "drainer-own-run";
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
     let host = crate::common::state_host::memory_host(
@@ -715,30 +715,29 @@ fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
     );
     let one = wired_clone(case, &host);
     let state = scratch(&format!("{case}-state")).join("state");
-    let surrounding =
-        batten_ambient::host::HostEnv::default().set(batten::session::STATE_REPO_ENV, ELSEWHERE);
-    batten_ambient::host::with_env(surrounding, || {
-        record(host.forge(), &one, &state, "verify");
-        // THE PULL'S READ FAILS, as the store contract's read-fails does:
-        // that pull leaves its drainer publishing after it returns, which is
-        // where the claim lookup armed the second drainer.
-        host.fault_on(READ, crate::common::state_host::Fault::Fail);
-        let pulled = verb(&one, &state, &host, STATE_PATH, "pull");
-        assert_eq!(
-            pulled.status.code(),
-            Some(3),
-            "the faulted pull: {pulled:?}"
-        );
-    });
+    record(host.forge(), &one, &state, "verify");
+    // THE PULL'S READ FAILS, as the store contract's read-fails does: that pull
+    // leaves its drainer publishing after it returns, which is where the claim
+    // lookup armed the second drainer.
+    host.fault_on(READ, crate::common::state_host::Fault::Fail);
+    let pulled = verb(&one, &state, &host, STATE_PATH, "pull");
+    assert_eq!(
+        pulled.status.code(),
+        Some(3),
+        "the faulted pull: {pulled:?}"
+    );
+    // EVERY call, not only one to a name this case could plant: an environment
+    // is a value now, so no other run's repository can be installed around it.
+    let own = [ORIGIN_PATH, STATE_PATH].map(|path| format!("/{path}"));
     let strays: Vec<String> = host
         .requests()
         .into_iter()
-        .filter(|target| target.contains(ELSEWHERE))
+        .filter(|target| !own.iter().any(|path| target.starts_with(path)))
         .collect();
     assert_eq!(
         strays,
         Vec::<String>::new(),
-        "no call reached the surrounding repository"
+        "every call reached this run's own repositories"
     );
     assert!(
         host.requests()
@@ -1038,7 +1037,7 @@ fn a_deleted_claim_stays_deleted() {
     let root = tree(&[("compat", compat, true), ("producer", producers, true)]);
     let commit = commit(bare, &root, &[], ("old", "old@localhost"), "older engine");
     batten::gitwrite::set_ref(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         bare,
         &name,
         &commit,
@@ -2151,8 +2150,10 @@ fn a_claim_crosses_as_its_record_alone() {
     )
     .unwrap();
     let key = batten::claim::receipt_name("work");
-    let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
-        .expect("A's store");
+    let writer = batten_facts::unit_store::open(
+        &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &one).unwrap(),
+    )
+    .expect("A's store");
     assert!(
         writer
             .get(batten_facts::unit_store::CLAIM, key.as_bytes())
@@ -2170,8 +2171,10 @@ fn a_claim_crosses_as_its_record_alone() {
     )
     .expect("publish");
     drop(writer);
-    let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
-        .expect("B's store");
+    let reader = batten_facts::unit_store::open(
+        &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &two).unwrap(),
+    )
+    .expect("B's store");
     receipts::pull_rows(
         &batten::run_cache::ParseCache::off(),
         &forge,
@@ -2236,9 +2239,13 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
         "2026-12-05T00:00:00Z",
     )
     .unwrap();
+    let units_of = |dir: &Path| {
+        let env = batten_ambient::host::HostEnv::default();
+        batten_facts::unit_store::open(&batten::record::units_path(&env, dir).unwrap())
+            .expect("the clone's store")
+    };
     let carry = |from: &Path, to: &Path| {
-        let writer = batten_facts::unit_store::open(&batten::record::units_path(from).unwrap())
-            .expect("writer's store");
+        let writer = units_of(from);
         receipts::publish_rows(
             &batten::run_cache::ParseCache::off(),
             &forge,
@@ -2249,8 +2256,7 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
         )
         .expect("publish");
         drop(writer);
-        let reader = batten_facts::unit_store::open(&batten::record::units_path(to).unwrap())
-            .expect("reader's store");
+        let reader = units_of(to);
         receipts::pull_rows(
             &batten::run_cache::ParseCache::off(),
             &forge,
@@ -2260,15 +2266,13 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
         )
         .expect("pull");
     };
+    let held = |receipts: &Path| {
+        let (stores, files) = (&batten_facts::unit_store::OnDisk, &batten::fsio::disk::Disk);
+        batten::claim::claimed_token(stores, files, receipts, "work")
+    };
     carry(&one, &two);
     assert_eq!(
-        batten::claim::claimed_token(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-            &receipts_two,
-            "work"
-        )
-        .as_deref(),
+        held(&receipts_two).as_deref(),
         Some("CLOUD-7"),
         "B holds the claim before the release"
     );
@@ -2281,38 +2285,20 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     )
     .unwrap();
     assert_eq!(
-        batten::claim::claimed_token(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-            &receipts_one,
-            "work"
-        ),
+        held(&receipts_one),
         None,
         "A reads no claim once released, record included"
     );
     carry(&one, &two);
     assert_eq!(
-        batten::claim::claimed_token(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-            &receipts_two,
-            "work"
-        ),
+        held(&receipts_two),
         None,
         "B took the tombstone over the claim it held"
     );
 
     // A stale copy of the claim pulled again never revives it.
     carry(&two, &two);
-    assert_eq!(
-        batten::claim::claimed_token(
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-            &receipts_two,
-            "work"
-        ),
-        None
-    );
+    assert_eq!(held(&receipts_two), None);
 }
 
 /// The X13 scenario in process (conformance X13): a store whose pre-receive
@@ -2473,7 +2459,7 @@ pub(crate) fn store_answers(
     let two = second_clone(case, &one);
     let open = |dir: &Path| {
         seed_local(dir);
-        let path = batten::record::units_path(dir).unwrap();
+        let path = batten::record::units_path(&crate::common::case_env(), dir).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         batten_facts::unit_store::open(&path).unwrap()
     };
@@ -2561,7 +2547,7 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
         }),
     ));
     let one = first_clone(case);
-    let path = batten::record::units_path(&one).unwrap();
+    let path = batten::record::units_path(&crate::common::case_env(), &one).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
     let step = batten_facts::unit_store::STEP;
@@ -2640,7 +2626,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         }),
     ));
     let open = |dir: &Path| {
-        let path = batten::record::units_path(dir).unwrap();
+        let path = batten::record::units_path(&crate::common::case_env(), dir).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         batten_facts::unit_store::open(&path).unwrap()
     };
@@ -2719,7 +2705,7 @@ pub(crate) fn published_unanswered(case: &str, dir: &Path) {
         }
         Ok(answered)
     }));
-    let path = batten::record::units_path(dir).unwrap();
+    let path = batten::record::units_path(&crate::common::case_env(), dir).unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
     let _ = receipts::publish_rows(
         &batten::run_cache::ParseCache::off(),

@@ -1180,13 +1180,11 @@ mod tests {
         let dir = crate::scratch::scratch("commit-read-range");
         crate::gitwrite::init_on_main(&dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "first").unwrap();
-        let base =
-            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
+        let base = git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         crate::gitwrite::commit_paths(&dir, &[], "feat: second").unwrap();
-        let head =
-            git::head_commit(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
+        let head = git::head_commit(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         let read = read_range(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &base,
             "HEAD",

@@ -572,7 +572,7 @@ fn release_previous_names_the_nearest_ancestor_release_only() {
     let previous = |tag: &str| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = batten::release::run_previous(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             tag,
             "v[0-9]*",

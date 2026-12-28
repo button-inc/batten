@@ -1,0 +1,68 @@
+requires = "^1.24"
+summary = "A row's modifiers read the policy they belong to, and a beat's git directory the run that files it: both stand where the run stands (CLOUD-2904 task 58)"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/reclaim.rs",
+]
+steps = [
+  { primitive = "add-struct-field", ty = "Policy", after = "env", field = "cwd", value = 'std::path::PathBuf::from(".")' },
+  { primitive = "respell-leading-argument", functions = [
+    "modifier_admits",
+  ], from = [
+    "&self.env",
+  ], to = "self" },
+  { primitive = "respell-leading-argument", functions = [
+    "modifier_admits",
+  ], from = [
+    "&policy.env",
+  ], to = "policy" },
+  { primitive = "respell-leading-argument", functions = [
+    "git_dir",
+  ], from = [
+    "&cache.env()",
+  ], to = "cache" },
+]
+
+[[fixtures]]
+before = """
+fn gated(policy: &Policy, rule: &Rule) -> bool {
+    let note = "modifier_admits(&policy.env, rule)"; // modifier_admits(&policy.env, rule)
+    modifier_admits(&policy.env, rule) && !other::modifier_admits(&policy.env, rule)
+}
+impl Policy {
+    fn any(&self, rule: &Rule) -> bool {
+        modifier_admits(&self.env, rule) && reads(&self.env)
+    }
+}
+fn nothing() -> Policy {
+    Policy {
+        env: HostEnv::default(),
+        shapes: Vec::new(),
+    }
+}
+fn beat(cache: &ParseCache) -> Option<PathBuf> {
+    git_dir(&cache.env())
+}
+"""
+after = """
+fn gated(policy: &Policy, rule: &Rule) -> bool {
+    let note = "modifier_admits(&policy.env, rule)"; // modifier_admits(&policy.env, rule)
+    modifier_admits(policy, rule) && !other::modifier_admits(&policy.env, rule)
+}
+impl Policy {
+    fn any(&self, rule: &Rule) -> bool {
+        modifier_admits(self, rule) && reads(&self.env)
+    }
+}
+fn nothing() -> Policy {
+    Policy {
+        env: HostEnv::default(),
+        cwd: std::path::PathBuf::from("."),
+        shapes: Vec::new(),
+    }
+}
+fn beat(cache: &ParseCache) -> Option<PathBuf> {
+    git_dir(cache)
+}
+"""

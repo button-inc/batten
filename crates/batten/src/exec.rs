@@ -1072,7 +1072,7 @@ fn output_stall(cache: &crate::run_cache::ParseCache, stderr: bool) {
         if console.is_collected() || poll_writable(&console) || !cache.streams().stall() {
             return;
         }
-        note_wait(cache, Path::new("."), "output");
+        note_wait(cache, cache.cwd(), "output");
         batten_ambient::stop::at(&cache.env(), "P1");
     }
     #[cfg(not(unix))]
@@ -2256,7 +2256,7 @@ pub fn run_with(
     // `cannot derive a repository name from .`. Resolving through `git::repo_root`
     // also means a capture taken from a subdirectory lands in the same store as one
     // taken from the top, which is what makes a handle portable within a checkout.
-    let root = crate::git::repo_root(Path::new("."))?;
+    let root = crate::git::repo_root(cache.cwd())?;
     run_in_with(cache, &root, command, patterns, settings, report)
 }
 
@@ -3273,14 +3273,14 @@ pub enum LockOutcome {
 ///
 /// Propagates a write failure on the report channel.
 pub fn hold(
-    clock: &batten_ambient::clock::Clock,
-    env: &batten_ambient::host::HostEnv,
+    cache: &crate::run_cache::ParseCache,
     want: Option<&Lock>,
     err: &mut dyn Write,
 ) -> Result<LockOutcome> {
     let Some(want) = want else {
         return Ok(LockOutcome::Unlocked);
     };
+    let clock = &cache.clock();
     let pid = std::process::id().to_string();
     let (lock, claim) = match &want.place {
         LockPlace::Key(key) => {
@@ -3310,7 +3310,7 @@ pub fn hold(
                 )?;
                 return Ok(LockOutcome::Refused(ExitCode::Usage));
             }
-            let Ok(git_dir) = crate::git::store_git_dir(env, Path::new(".")) else {
+            let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), cache.cwd()) else {
                 writeln!(
                     err,
                     "::error:: exec: --lock names a lock under the git dir, and this is not a git repository — use --lock-path for a lock outside one"
@@ -5254,17 +5254,14 @@ mod tests {
         );
         let bare = batten_ambient::host::HostEnv::default().sealed();
         let marked = bare.clone().set(TASK_PGID_MANAGED_ENV, "1");
-        let process = batten_ambient::host::HostEnv::default().set(TASK_PGID_MANAGED_ENV, "1");
-        batten_ambient::host::with_env(process, || {
-            assert!(
-                GroupDecision::observe(&bare, true).groups(),
-                "a run stating no marker owns its group"
-            );
-            assert!(
-                !GroupDecision::observe(&marked, true).groups(),
-                "a run stating the marker declines it"
-            );
-        });
+        assert!(
+            GroupDecision::observe(&bare, true).groups(),
+            "a run stating no marker owns its group"
+        );
+        assert!(
+            !GroupDecision::observe(&marked, true).groups(),
+            "a run stating the marker declines it"
+        );
     }
 
     #[test]
@@ -5560,28 +5557,24 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", data.to_str().unwrap());
-        let process =
-            batten_ambient::host::HostEnv::default().set("XDG_DATA_HOME", "/process/data");
-        batten_ambient::host::with_env(process, || {
-            let record =
-                GroupRecord::write(&run, &repo, GroupDecision::decide(true, false, false), 4242)
-                    .expect("the run's state root takes the record");
-            let written = record
-                .path
-                .clone()
-                .expect("a managed run writes its record");
-            assert!(
-                written.starts_with(&data),
-                "written under the run's state root: {}",
-                written.display()
-            );
-            assert_eq!(
-                recorded_group(&run, &repo, std::process::id()),
-                Some((written, 4242)),
-                "found under the run's state root"
-            );
-            record.clear();
-        });
+        let record =
+            GroupRecord::write(&run, &repo, GroupDecision::decide(true, false, false), 4242)
+                .expect("the run's state root takes the record");
+        let written = record
+            .path
+            .clone()
+            .expect("a managed run writes its record");
+        assert!(
+            written.starts_with(&data),
+            "written under the run's state root: {}",
+            written.display()
+        );
+        assert_eq!(
+            recorded_group(&run, &repo, std::process::id()),
+            Some((written, 4242)),
+            "found under the run's state root"
+        );
+        record.clear();
     }
 
     /// A spool under this process's own scratch directory.
@@ -5853,13 +5846,9 @@ mod tests {
             label: "the test".to_owned(),
         };
         let mut err = Vec::new();
-        let LockOutcome::Held(guard) = hold(
-            &batten_ambient::clock::Clock::default(),
-            &batten_ambient::host::HostEnv::default(),
-            Some(&want),
-            &mut err,
-        )
-        .expect("hold") else {
+        let LockOutcome::Held(guard) =
+            hold(&crate::run_cache::ParseCache::off(), Some(&want), &mut err).expect("hold")
+        else {
             panic!("a free lock is taken: {}", String::from_utf8_lossy(&err));
         };
         assert!(path.exists(), "premise: holding it put it on disk");
@@ -6342,16 +6331,13 @@ mod tests {
         let seen = Fifo::at(root.join("seen"));
         let script = seen.write(&format!("${PROBE}"));
         let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
-        let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
-        batten_ambient::host::with_env(process, || {
-            detached_in(
-                &run,
-                Path::new("/bin/sh"),
-                &["-c".to_owned(), script],
-                &[],
-                &root,
-            )
-        })
+        detached_in(
+            &run,
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script],
+            &[],
+            &root,
+        )
         .expect("the child starts");
         assert_eq!(seen.awaited(), "run");
     }

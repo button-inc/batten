@@ -971,18 +971,16 @@ pub(crate) fn wired_in_process_on(
     // THE LAP AND ITS ENVIRONMENT ARE THE RUN'S (AU30), carried by its cache.
     let cache = batten::run_cache::ParseCache::process()
         .for_one_run()
-        .with_host_env(hosted.clone())
+        .with_host_env(hosted)
         .with_lap_env(lap);
-    let ran = batten_ambient::host::with_env(hosted, || {
-        common::run_in_entry(
-            dir,
-            args,
-            batten::Entry::in_process()
-                .with_suite(suite)
-                .with_forge(host.forge().clone())
-                .with_parse_cache(std::sync::Arc::new(cache)),
-        )
-    });
+    let ran = common::run_in_entry(
+        dir,
+        args,
+        batten::Entry::in_process()
+            .with_suite(suite)
+            .with_forge(host.forge().clone())
+            .with_parse_cache(std::sync::Arc::new(cache)),
+    );
     Output {
         #[cfg(unix)]
         status: std::process::ExitStatus::from_raw(ran.code << 8),
@@ -3202,7 +3200,7 @@ fn lap_stopped_by(
             common::await_gone(pid);
         }
     }
-    if let Ok(path) = batten::record::units_path(&dir) {
+    if let Ok(path) = batten::record::units_path(&crate::common::case_env(), &dir) {
         batten_facts::unit_store::forget_shared(&path);
     }
     let from = ran(&ledger, 0).len();
@@ -4285,7 +4283,8 @@ fn seed_store(dir: &Path) {
         }
         path
     });
-    let target = batten::record::units_path(dir).expect("the fixture's store path");
+    let target = batten::record::units_path(&crate::common::case_env(), dir)
+        .expect("the fixture's store path");
     std::fs::create_dir_all(target.parent().expect("the store's directory"))
         .expect("create the store's directory");
     std::fs::copy(template, &target).expect("copy the seeded store");
@@ -7935,7 +7934,7 @@ fn in_process_lap(dir: &Path, stops: &Stops) -> bool {
         }
     }))
     .is_ok();
-    if let Ok(path) = batten::record::units_path(dir) {
+    if let Ok(path) = batten::record::units_path(&crate::common::case_env(), dir) {
         batten_facts::unit_store::forget_shared(&path);
     }
     ended
@@ -7962,7 +7961,7 @@ fn node_step(dir: &Path, step: &str, stops: &Stops) -> bool {
             .is_ok_and(|out| out.status.success())
     }))
     .unwrap_or(false);
-    if let Ok(path) = batten::record::units_path(dir) {
+    if let Ok(path) = batten::record::units_path(&crate::common::case_env(), dir) {
         batten_facts::unit_store::forget_shared(&path);
     }
     ended
@@ -8704,7 +8703,7 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> Option<(Outcome, Outcome
         }
         // THE STORE THE STOPPED STEP OPENED IS RELEASED, so this case and the next
         // run each open it as a fresh process would.
-        if let Ok(path) = batten::record::units_path(&dir) {
+        if let Ok(path) = batten::record::units_path(&crate::common::case_env(), &dir) {
             batten_facts::unit_store::forget_shared(&path);
         }
         // THE START RECORDS THE KILLED LAP LEFT OPEN, counted in its own store:
@@ -10336,20 +10335,16 @@ struct BaseFacts {
 /// [`BaseFacts`] in `clone`, against the tree a lap recorded, `lapped`.
 fn base_facts(clone: &Path, lapped: &str) -> BaseFacts {
     use batten::git;
-    let head = git::head_commit(&batten_ambient::host::current().unwrap_or_default(), clone)
-        .expect("a head");
-    let target = batten::worktree::land_target(
-        &batten_ambient::host::current().unwrap_or_default(),
-        clone,
-        None,
-    )
-    .ok()
-    .flatten();
+    let head = git::head_commit(&batten_ambient::host::HostEnv::default(), clone).expect("a head");
+    let target =
+        batten::worktree::land_target(&batten_ambient::host::HostEnv::default(), clone, None)
+            .ok()
+            .flatten();
     let branch = target
         .as_deref()
         .and_then(|target| {
             git::commits_in_range(
-                &batten_ambient::host::current().unwrap_or_default(),
+                &batten_ambient::host::HostEnv::default(),
                 clone,
                 target,
                 &head,
@@ -10360,41 +10355,27 @@ fn base_facts(clone: &Path, lapped: &str) -> BaseFacts {
     let walk = target
         .as_deref()
         .and_then(|target| {
-            git::merge_base(
-                &batten_ambient::host::current().unwrap_or_default(),
-                clone,
-                target,
-            )
-            .ok()
-            .flatten()
+            git::merge_base(&batten_ambient::host::HostEnv::default(), clone, target)
+                .ok()
+                .flatten()
         })
         .and_then(|start| {
-            git::first_parents(
-                &batten_ambient::host::current().unwrap_or_default(),
-                clone,
-                &start,
-                64,
-            )
-            .ok()
+            git::first_parents(&batten_ambient::host::HostEnv::default(), clone, &start, 64).ok()
         })
         .map(|parents| parents.len());
     let inputs: Vec<String> = UNITS.iter().map(|unit| unit.file.to_owned()).collect();
-    let changed = git::tree_of(
-        &batten_ambient::host::current().unwrap_or_default(),
-        clone,
-        &head,
-    )
-    .ok()
-    .and_then(|tree| {
-        git::paths_changed_in(
-            &batten_ambient::host::current().unwrap_or_default(),
-            clone,
-            lapped,
-            &tree,
-            &inputs,
-        )
+    let changed = git::tree_of(&batten_ambient::host::HostEnv::default(), clone, &head)
         .ok()
-    });
+        .and_then(|tree| {
+            git::paths_changed_in(
+                &batten_ambient::host::HostEnv::default(),
+                clone,
+                lapped,
+                &tree,
+                &inputs,
+            )
+            .ok()
+        });
     BaseFacts {
         target,
         branch,

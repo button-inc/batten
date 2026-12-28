@@ -142,21 +142,21 @@ fn record_the_forge() {
     let config: toml::Table = common::committed_config_text().parse().unwrap();
     let fixture = Fixture::live().with_forge(Some(config["forge"].clone().try_into().unwrap()));
     let (harness, route) = recording_as();
-    let read = || get(&fixture, RECORDED_READ, None);
-    let answer = if route == Route::Anonymous {
-        let bare = batten_ambient::host::HostEnv::default()
-            .unset("https_proxy")
-            .unset("HTTPS_PROXY");
-        batten_ambient::host::with_env(bare, read)
+    let fixture = if route == Route::Anonymous {
+        fixture.with_env(
+            batten_ambient::host::HostEnv::default()
+                .unset("https_proxy")
+                .unset("HTTPS_PROXY"),
+        )
     } else {
         assert_eq!(
             Route::here(&fixture),
             Ok(route),
             "the environment is not the route named"
         );
-        read()
+        fixture
     };
-    let answer = answer.expect("the live client reached the forge");
+    let answer = get(&fixture, RECORDED_READ, None).expect("the live client reached the forge");
     let harness = clap::ValueEnum::to_possible_value(&harness).unwrap();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(RECORDINGS)
@@ -259,9 +259,11 @@ fn the_rest_fixture_answers_what_the_recorded_forge_answers() {
         let home = common::scratch("rest-contract");
         let forge = httpmock::MockServer::start();
         forge.playback_from_yaml(recording);
-        let live = batten_ambient::host::with_env(through(&forge, &home), || {
-            get(&Fixture::live(), &read, None)
-        });
+        let live = get(
+            &Fixture::live().with_env(through(&forge, &home)),
+            &read,
+            None,
+        );
 
         let canned = home.join("forge");
         std::fs::create_dir_all(&canned).unwrap();

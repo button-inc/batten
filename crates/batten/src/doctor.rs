@@ -721,7 +721,7 @@ fn rustup(cache: &crate::run_cache::ParseCache, args: &[&str]) -> Option<(bool, 
         .collect();
     let (code, merged) = crate::exec::piped_argv(
         cache,
-        Path::new("."),
+        cache.cwd(),
         &invocation,
         "",
         crate::exec::Diagnostics::Keep,
@@ -750,7 +750,7 @@ fn rustlib_dir(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     let argv = ["rustc", "--print", "sysroot"].map(ToOwned::to_owned);
     let (code, stdout) = crate::exec::piped_argv(
         cache,
-        Path::new("."),
+        cache.cwd(),
         &argv,
         "",
         crate::exec::Diagnostics::Drop,
@@ -980,7 +980,7 @@ pub fn run_target(
     };
     // HELD ACROSS EVERYTHING BELOW. The binding is the lifetime: `HeldLock::drop`
     // releases it on every exit path, including the error ones.
-    let _held = match crate::exec::hold(&cache.clock(), &cache.env(), Some(&want), err)? {
+    let _held = match crate::exec::hold(cache, Some(&want), err)? {
         crate::exec::LockOutcome::Refused(code) => return Ok(code),
         held => held,
     };
@@ -5318,8 +5318,8 @@ mod probe_tests {
     #[test]
     fn gaps_count_each_pair_and_keep_its_latest_day() {
         let root = repository("doctor-run-gaps", None);
-        let git_dir = git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)
-            .expect("a git dir");
+        let git_dir =
+            git::git_dir(&batten_ambient::host::HostEnv::default(), &root).expect("a git dir");
         let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
         let shard = crate::journal::shard_id(&root);
         for (rule, subject, date) in [

@@ -10839,17 +10839,14 @@ mod tests {
         // process's scope.
         const PROBE: &str = "BATTEN_QUIET_STATUS_PROBE";
         let run = batten_ambient::host::HostEnv::default().set(PROBE, "run");
-        let process = batten_ambient::host::HostEnv::default().set(PROBE, "process");
         let dir = crate::scratch::scratch("rules-quiet-status");
-        let status = batten_ambient::host::with_env(process, || {
-            super::quiet_status(
-                &run,
-                &dir,
-                "sh",
-                &["-c"],
-                &[format!("test \"${PROBE}\" = run")],
-            )
-        })
+        let status = super::quiet_status(
+            &run,
+            &dir,
+            "sh",
+            &["-c"],
+            &[format!("test \"${PROBE}\" = run")],
+        )
         .expect("sh ran");
         assert!(status.success(), "the child read the process's value");
     }
@@ -10863,38 +10860,31 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", scratch.join("run").display().to_string());
-        let process = batten_ambient::host::HostEnv::default().set(
-            "XDG_DATA_HOME",
-            scratch.join("process").display().to_string(),
-        );
         let stores = batten_facts::unit_store::OnDisk;
         let text = "pub fn memo_probe(x: u8) -> u8 { x.saturating_add(1) }\n";
-        batten_ambient::host::with_env(process, || {
-            let first =
-                super::unit_nodes(&run, &stores, "memo_probe.rs", text).expect("a parsed file");
-            // FAILS rather than skips without a state root: a stated
-            // `XDG_DATA_HOME` always yields one, and a case that could pass
-            // without asserting proves nothing (`silent_skip.rs`).
-            let dir = super::units_cache(&run).expect("the run states a state root");
-            assert!(
-                dir.starts_with(scratch.join("run")),
-                "the memo is under the run's state root: {}",
-                dir.display()
-            );
-            let at = dir.join(
-                blake3::hash(&[b"rs".as_slice(), b"\0", text.as_bytes()].concat())
-                    .to_hex()
-                    .as_str(),
-            );
-            let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
-            let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
-                &crate::cache::read(&stores, &at, &key).expect("the entry was written"),
-            )
-            .expect("the entry is the node list");
-            assert_eq!(held, first);
-            let again = super::unit_nodes(&run, &stores, "memo_probe.rs", text);
-            assert_eq!(again, Some(first));
-        });
+        let first = super::unit_nodes(&run, &stores, "memo_probe.rs", text).expect("a parsed file");
+        // FAILS rather than skips without a state root: a stated
+        // `XDG_DATA_HOME` always yields one, and a case that could pass
+        // without asserting proves nothing (`silent_skip.rs`).
+        let dir = super::units_cache(&run).expect("the run states a state root");
+        assert!(
+            dir.starts_with(scratch.join("run")),
+            "the memo is under the run's state root: {}",
+            dir.display()
+        );
+        let at = dir.join(
+            blake3::hash(&[b"rs".as_slice(), b"\0", text.as_bytes()].concat())
+                .to_hex()
+                .as_str(),
+        );
+        let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
+        let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
+            &crate::cache::read(&stores, &at, &key).expect("the entry was written"),
+        )
+        .expect("the entry is the node list");
+        assert_eq!(held, first);
+        let again = super::unit_nodes(&run, &stores, "memo_probe.rs", text);
+        assert_eq!(again, Some(first));
     }
 
     /// CLOUD-2075 §7 case 21: a `check` finding labels its rule.
@@ -14503,7 +14493,7 @@ mod tests {
         // The premise, asserted rather than assumed: this match set really does
         // split. Without it a fixture that stopped splitting would report one
         // finding for the trivial reason and still pass.
-        let files = tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir).unwrap();
+        let files = tree_files(&batten_ambient::host::HostEnv::default(), &dir).unwrap();
         let matched: Vec<&String> = files.iter().collect();
         assert!(
             batches(&matched).len() > 1,
@@ -17005,7 +16995,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         assert!(facts.head.is_some(), "{facts:?}");
         assert_eq!(
             facts.head,
-            crate::git::head_fact(&batten_ambient::host::current().unwrap_or_default(), &dir).ok()
+            crate::git::head_fact(&batten_ambient::host::HostEnv::default(), &dir).ok()
         );
     }
 
@@ -17038,12 +17028,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             &rows,
             &dir,
         );
-        let expected = crate::git::history_facts(
-            &batten_ambient::host::current().unwrap_or_default(),
-            &dir,
-            &distinct,
-        )
-        .ok();
+        let expected =
+            crate::git::history_facts(&batten_ambient::host::HostEnv::default(), &dir, &distinct)
+                .ok();
         assert!(expected.is_some());
         assert_eq!(facts.history, expected);
     }
@@ -17168,11 +17155,10 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_forge_verdict_is_read_for_its_declared_ref() {
         let dir = seeded("rules-forge-facts");
-        let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("a git dir");
+        let git_dir = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir)
+            .expect("a git dir");
         let head = crate::git::ref_facts(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &dir,
             &[String::from("HEAD")],
         )
@@ -17221,9 +17207,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_tool_verdict_is_read_for_its_declared_row() {
         let dir = seeded("rules-tool-facts");
-        let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("a git dir");
+        let git_dir = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir)
+            .expect("a git dir");
         let query = tool_query("probe", "validator", "1.0", "a.txt");
         let key = crate::tools::record_key(&query, &crate::tools::digest(b"a\n"));
         let files = crate::fsio::memory::Memory::new();
@@ -17305,9 +17290,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_minted_field_is_read_for_its_declared_row() {
         let dir = seeded("rules-minted-facts");
-        let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("a git dir");
+        let git_dir = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir)
+            .expect("a git dir");
         let files = crate::fsio::memory::Memory::new();
         let store = crate::minted::store_path(&git_dir);
         files.create_dir_all_at(&store).expect("mkdir");
@@ -18363,12 +18347,10 @@ violation contains {
     #[test]
     fn a_policy_row_sees_this_branchs_records_and_blocked_lines() {
         let dir = seeded("rules-run-records");
-        let git_dir =
-            crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("a git dir");
-        let branch =
-            crate::git::record_key(&batten_ambient::host::current().unwrap_or_default(), &dir)
-                .expect("a record key");
+        let git_dir = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), &dir)
+            .expect("a git dir");
+        let branch = crate::git::record_key(&batten_ambient::host::HostEnv::default(), &dir)
+            .expect("a record key");
         let record = crate::recorder::record_path(&git_dir, "plan", &branch, None);
         fs::create_dir_all(record.parent().expect("a directory")).expect("mkdir");
         fs::write(&record, "planned\n").expect("record");
@@ -18547,12 +18529,8 @@ violation contains {
     fn a_moved_base_is_a_new_changed_set_with_head_unmoved() {
         let dir = ratchet_repo("rules-changed-base-moved", &[("a.bats", ONE_CASE)], &[]);
         let head = || {
-            crate::git::rev_ids(
-                &batten_ambient::host::current().unwrap_or_default(),
-                &dir,
-                &["HEAD"],
-            )
-            .expect("ids")[0]
+            crate::git::rev_ids(&batten_ambient::host::HostEnv::default(), &dir, &["HEAD"])
+                .expect("ids")[0]
                 .clone()
                 .expect("HEAD resolves")
         };
@@ -18576,7 +18554,7 @@ violation contains {
                 .collect::<Vec<_>>()
         };
         let before = changed_sets(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &moving,
             &dir,
@@ -18587,7 +18565,7 @@ violation contains {
         assert_eq!(paths(before), ["b.bats", "t.bats"]);
         point_base(head());
         let after = changed_sets(
-            &batten_ambient::host::current().unwrap_or_default(),
+            &batten_ambient::host::HostEnv::default(),
             &batten_facts::unit_store::OnDisk,
             &moving,
             &dir,
@@ -19736,7 +19714,7 @@ violation contains {
         write(&dir, "sub/.git/HEAD", "ref\n");
         write(&dir, "sub/b.txt", "b\n");
         assert_eq!(
-            tree_files(&batten_ambient::host::current().unwrap_or_default(), &dir).expect("walks"),
+            tree_files(&batten_ambient::host::HostEnv::default(), &dir).expect("walks"),
             ["a.txt"]
         );
     }

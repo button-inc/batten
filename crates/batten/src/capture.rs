@@ -2214,7 +2214,9 @@ pub fn is_view(
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |here| here.join(path))
+        cache
+            .standing()
+            .map_or_else(|_| path.to_path_buf(), |here| here.join(path))
     };
     // Both sides through the same resolution, so a platform's verbatim
     // prefix is on both or neither.
@@ -4256,21 +4258,18 @@ mod tests {
     use super::*;
 
     /// A CHILD REBUILT ON THE RUNTIME KEEPS ITS RUN'S ENVIRONMENT (CLOUD-2904
-    /// AU30): the rebuilt command carries what the run's door stated, and
-    /// none of what the process slot states. Read off the builder, so nothing
-    /// runs.
+    /// AU30): the rebuilt command carries exactly what the run's door stated,
+    /// so two runs' children never share a name. Read off the builder, so
+    /// nothing runs.
     ///
-    /// Fails by: `on_runtime` stating the process slot under the command's
-    /// own names, so a run's child took a name only another run stated.
+    /// Fails by: `on_runtime` dropping the command's own names, or adding one
+    /// the run did not state.
     #[test]
     fn a_rebuilt_child_keeps_its_runs_environment_and_no_other() {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("BATTEN_REBUILT_RUN", "run");
-        let process = batten_ambient::host::HostEnv::default()
-            .set("BATTEN_REBUILT_RUN", "process")
-            .set("BATTEN_REBUILT_PROCESS_ONLY", "process");
-        let envs = batten_ambient::host::with_env(process, || {
+        let envs = {
             let command = batten_ambient::process::declared_in(&run, "true");
             on_runtime(&command)
                 .get_envs()
@@ -4281,12 +4280,13 @@ mod tests {
                     )
                 })
                 .collect::<std::collections::BTreeMap<_, _>>()
-        });
+        };
         assert_eq!(envs["BATTEN_REBUILT_RUN"].as_deref(), Some("run"));
-        assert_eq!(
-            envs.get("BATTEN_REBUILT_PROCESS_ONLY"),
-            None,
-            "a name only the process states never reaches the run's child"
+        assert!(
+            !envs
+                .iter()
+                .any(|(name, value)| name != "BATTEN_REBUILT_RUN" && value.is_some()),
+            "a name the run never stated reached its child: {envs:?}"
         );
     }
 

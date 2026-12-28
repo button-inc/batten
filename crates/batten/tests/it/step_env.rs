@@ -96,7 +96,7 @@ fn a_count_reaches_the_supervisor_the_run_names() {
     use batten_facts::lap_probe::TASK_PID;
     const TASK: u32 = 4_000_002_904;
     let git_dir = batten::git::store_git_dir(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         std::path::Path::new("."),
     )
     .expect("a checkout");

@@ -389,7 +389,7 @@ fn a_mutation_whose_sed_times_out_is_not_unappliable() {
 /// The tracked sources whose rows the declared runner applies: everything but
 /// the Rust sources `MUTANT_RUNNERS` gives cargo-mutants.
 fn declared_runner_sources(root: &Path) -> Vec<String> {
-    batten::git::tracked_paths(&batten_ambient::host::current().unwrap_or_default(), root)
+    batten::git::tracked_paths(&batten_ambient::host::HostEnv::default(), root)
         .expect("list the tracked tree")
         .into_iter()
         .filter(|path| {
@@ -552,7 +552,7 @@ fn the_in_diff_patch_is_written_without_git() {
 
     let sources = ["a.rs", "new.rs", "same.rs"].map(String::from);
     let patch = batten::mutate::in_diff_patch(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &root,
         "HEAD",
         &sources,
@@ -622,7 +622,7 @@ fn numbered_patch(name: &str, lines: u32, changed: &[u32]) -> String {
         .build();
     common::write(&root, "a.rs", &text(changed));
     batten::mutate::in_diff_patch(
-        &batten_ambient::host::current().unwrap_or_default(),
+        &batten_ambient::host::HostEnv::default(),
         &root,
         "HEAD",
         &[String::from("a.rs")],
