@@ -131,7 +131,7 @@ fn a_floor_above_this_build_is_reported_on_load() {
         "floor-above",
         "version = 1\nmin_batten_version = \"999.0.0\"\n",
     );
-    let output = common::batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")

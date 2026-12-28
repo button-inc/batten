@@ -1,0 +1,12 @@
+---
+when:
+  scheme: https
+  host: github.com
+  method: GET
+  path: /button-inc/batten/releases/download/v0.0.0/SHA256SUMS
+then:
+  status: 404
+  header:
+    - name: content-type
+      value: text/html; charset=utf-8
+  body: ""

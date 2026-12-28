@@ -1233,10 +1233,10 @@ static SERVED: std::sync::OnceLock<std::sync::Arc<Vec<u8>>> = std::sync::OnceLoc
 /// the row's URL with the fixture release and declines every other address,
 /// so a run handed it reaches the network for nothing else. Never installed
 /// for the whole process.
-pub(crate) fn mutants_release() -> batten::rest::Fixture {
+pub(crate) fn mutants_release() -> batten::rest::RunForge {
     let _ = mutants_provision();
     let served = std::sync::Arc::clone(SERVED.get().expect("the release is packed with its row"));
-    batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(Box::new(
+    batten::rest::RunForge::live().with_answering(batten::fetch::Answering::by(Box::new(
         move |calls| {
             calls
                 .iter()

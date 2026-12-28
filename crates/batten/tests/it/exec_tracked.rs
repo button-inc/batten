@@ -24,7 +24,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn exec(dir: &Path, args: &[&str]) -> Output {
-    crate::common::batten()
+    crate::common::in_process()
         .arg("exec")
         .args(args)
         .current_dir(dir)

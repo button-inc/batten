@@ -1125,7 +1125,7 @@ fn raced(repo: &std::path::Path, forge: &std::path::Path) -> Ran {
 fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&str>) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let answered = {
-        let fixture = batten::rest::Fixture::at(forge);
+        let fixture = batten::rest::RunForge::at(forge);
         batten::run_claim_race(
             (&crate::common::standing_in(repo), &fixture),
             repo,

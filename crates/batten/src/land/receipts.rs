@@ -225,7 +225,7 @@ pub fn access_of(answer: &Result<u16>) -> Access {
 
 /// [`Access`] to the state repository at `remote`: one ref discovery.
 #[must_use]
-pub fn access(fixture: &crate::rest::Fixture, remote: &str) -> Access {
+pub fn access(fixture: &crate::rest::RunForge, remote: &str) -> Access {
     access_of(&lease::discovery_status(
         fixture,
         remote,
@@ -807,7 +807,7 @@ fn entries(body: &[u8]) -> Result<Vec<lease::TreeEntry>> {
 /// `claim` the one claim receipt the ref may carry.
 fn held(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -824,7 +824,7 @@ fn held(
 /// as empty and the next publish's swap dropped every row it held (CLOUD-1544).
 fn held_slot(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -885,7 +885,7 @@ fn held_slot(
 /// what a receipt set or the mutate ref holds.
 fn held_by(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -984,7 +984,7 @@ pub struct Moved {
 /// A transport failure (could-not-look, exit `3`), or [`CAS_TRIES`] swaps lost
 /// in a row.
 pub fn publish(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1016,7 +1016,7 @@ pub fn publish(
 ///
 /// As [`publish`].
 pub fn publish_mutate(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1058,7 +1058,7 @@ pub fn publish_mutate(
 ///
 /// As [`publish`], or an `additions` that fails.
 fn publish_with(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -1106,7 +1106,7 @@ fn publish_with(
 /// One union and swap onto `name`: `Ok(Ok(moved))` when it applied or there
 /// was nothing to move, `Ok(Err(reason))` when the swap was refused.
 fn attempt(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     local: BTreeMap<String, Vec<u8>>,
@@ -1203,7 +1203,7 @@ fn attempt(
 /// as the union did. A lost swap is `Err`, and the caller tries the next slot.
 fn publish_slot(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     run: &State,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
@@ -1280,7 +1280,7 @@ fn take_listed_absent(run: &State, remote: &str, name: &str) -> bool {
 /// patch, the commit and the swap that expects `observed`.
 fn publish_over(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     (remote, repo, name, store): (&str, &Path, &str, &str),
     entries: &BTreeMap<String, Vec<u8>>,
     seconds: i64,
@@ -1584,7 +1584,7 @@ fn unexported_entries(
 /// A remote that cannot be read, or one that refused every slot.
 pub fn publish_rows(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
@@ -1654,7 +1654,7 @@ fn mark_pushed(run: &State, units: &batten_facts::unit_store::Units, marks: &[Ma
 }
 
 fn publish_batch(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     run: &State,
     remote: &str,
     repo: &Path,
@@ -1791,7 +1791,7 @@ fn pushed_receipt(units: &batten_facts::unit_store::Units, key: &[u8]) {
 /// A transport failure on every slot: a store that could not be reached.
 fn publish_entries(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     run: &State,
     (remote, repo, store): (&str, &Path, &str),
     entries: &BTreeMap<String, Vec<u8>>,
@@ -1848,7 +1848,7 @@ struct Drain {
     cache: crate::run_cache::ParseCache,
     /// The forge of the run that armed it: whose credential every push and
     /// pull of this drain carries, never another run's.
-    fixture: crate::rest::Fixture,
+    fixture: crate::rest::RunForge,
     remote: String,
     repo: std::path::PathBuf,
     units: std::sync::Arc<batten_facts::unit_store::Units>,
@@ -1898,7 +1898,7 @@ pub(crate) struct State {
     listed_absent: std::sync::Mutex<Option<(String, std::collections::BTreeSet<String>)>>,
     /// The run's forge ([`serve`]), which [`arm`] hands its drain: the
     /// store's open arms it with no fixture of its own to pass.
-    forge: std::sync::Mutex<Option<crate::rest::Fixture>>,
+    forge: std::sync::Mutex<Option<crate::rest::RunForge>>,
 }
 
 /// [`State`] as the run's carrier keeps it: shared, so a drainer on the reactor
@@ -1957,7 +1957,7 @@ pub fn answer_only(cache: &crate::run_cache::ParseCache) -> Answering {
 /// Hand the run its forge (CLOUD-2904): the drain [`arm`] installs for it
 /// pushes and pulls with this run's credential. `run` serves the one it
 /// carries before any verb opens a store.
-pub fn serve(cache: &crate::run_cache::ParseCache, fixture: &crate::rest::Fixture) {
+pub fn serve(cache: &crate::run_cache::ParseCache, fixture: &crate::rest::RunForge) {
     if let Ok(mut forge) = of_run(cache).forge.lock() {
         *forge = Some(fixture.clone());
     }
@@ -1980,7 +1980,7 @@ pub fn arm(
     let env = cache.env();
     let served = run.forge.lock().ok().and_then(|forge| forge.clone());
     let fixture = served.unwrap_or_else(|| {
-        crate::rest::Fixture::live()
+        crate::rest::RunForge::live()
             .with_env(env.clone().into_owned())
             .with_clock(cache.clock())
     });
@@ -2278,7 +2278,7 @@ pub fn pushed_line(cache: &crate::run_cache::ParseCache) -> Option<String> {
 #[must_use]
 pub fn pull_at_start(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
 ) -> Option<usize> {
     let value = cache.env().var(crate::session::STATE_REPO_ENV);
@@ -2383,7 +2383,7 @@ fn moved_slots(
 /// A remote that cannot be listed or a slot that cannot be fetched.
 pub fn pull_rows(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     units: &batten_facts::unit_store::Units,
@@ -2616,7 +2616,7 @@ type SlotListings = (
 /// to 33 round trips at 0.37–0.62 s an advertisement.
 fn slot_listings(
     env: &batten_ambient::host::HostEnv,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     advertised: &lease::Advertisement,
@@ -2692,7 +2692,7 @@ const RETAIN_PASSES: usize = 64;
 /// A remote that cannot be read or written.
 pub fn retain_shared(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     (remote, repo): (&str, &Path),
     budget: u64,
     own_branch: &str,
@@ -2776,7 +2776,7 @@ pub fn retain_shared(
 /// that removes rows, where [`attempt`] only ever unions. Whether it applied.
 fn replace_slot(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     (remote, repo, name): (&str, &Path, &str),
     theirs: Held,
     set: &BTreeMap<String, Vec<u8>>,
@@ -2968,7 +2968,7 @@ fn destination(
 /// A transport failure (could-not-look, exit `3`), or a store that cannot be
 /// written.
 pub fn pull(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     remote: &str,
     repo: &Path,
     name: &str,
@@ -3481,7 +3481,7 @@ fn in_flight_additions(
 /// As [`publish`].
 pub fn publish_reach_in_flight(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     (remote, repo, name): (&str, &Path, &str),
     reach: &Path,
     (k, records): (usize, &[std::path::PathBuf]),
@@ -3687,7 +3687,7 @@ pub fn mutate_prune(union: &mut BTreeMap<String, Vec<u8>>, producer: &str) {
 /// Read `remote`'s mutate ref `name`, through [`admissible_mutate`].
 fn held_mutate(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -3883,7 +3883,7 @@ fn newer_verdicts(local: &str, theirs: &str) -> String {
 /// written.
 pub fn pull_mutate(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &Path,
     name: &str,
@@ -3953,7 +3953,7 @@ mod tests {
         let served = |cache: &crate::run_cache::ParseCache| {
             super::of_run(cache).forge.lock().unwrap().is_some()
         };
-        super::serve(&one, &crate::rest::Fixture::live());
+        super::serve(&one, &crate::rest::RunForge::live());
         let check = super::answer_only(&one);
         assert_eq!(
             [answering(&one), answering(&one.clone()), answering(&two)],
@@ -4019,7 +4019,7 @@ mod tests {
             assert!(
                 super::replace_slot(
                     &cache,
-                    &crate::rest::Fixture::live(),
+                    &crate::rest::RunForge::live(),
                     (&remote, &nested, name),
                     theirs,
                     &set,

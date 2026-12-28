@@ -571,7 +571,7 @@ fn the_session_owner_is_read_from_the_runs_environment() {
         .set("GIT_CONFIG_GLOBAL", "/dev/null")
         .set("GIT_CONFIG_SYSTEM", "/dev/null");
     let entry = batten::Entry::in_process()
-        .with_forge(batten::rest::Fixture::at(forge))
+        .with_forge(batten::rest::RunForge::at(forge))
         .with_parse_cache(std::sync::Arc::new(
             batten::run_cache::ParseCache::process()
                 .for_one_run()

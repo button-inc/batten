@@ -110,7 +110,7 @@ pub fn parse_shared(
     // NO FORGE WRITE HERE (CLOUD-2904): a load once declared the `[forge]` row
     // into a process-wide slot, which kept the first run's credential for every
     // run after it. The run reads its own row at its start
-    // ([`declared_forge`], from `run`), onto the run's `rest::Fixture`, which
+    // ([`declared_forge`], from `run`), onto the run's `rest::RunForge`, which
     // covers a verb that loads no config too (`land lap`, CLOUD-1622).
     Ok(config)
 }
@@ -147,7 +147,7 @@ pub fn parse_shared(
 /// than half a table.
 ///
 /// **THE RUN'S ROW, NEVER THE PROCESS'S** (CLOUD-2904): returned for the run's
-/// own [`crate::rest::Fixture`], so a second run in one process reads its own
+/// own [`crate::rest::RunForge`], so a second run in one process reads its own
 /// authority's `[forge]`, never the first's.
 #[must_use]
 pub fn declared_forge(cache: &ParseCache, dir: &Path) -> Option<crate::rest::Forge> {
@@ -5869,7 +5869,7 @@ mod tests {
     /// Measured, not imagined — it is what `land lap`'s entry gates did, and the
     /// 403 they reported was read as an environment fault for most of a session.
     /// The repair is that the declaration is the RUN's — `run` reads the
-    /// authority's `[forge]` row into the run's `rest::Fixture` (unless the
+    /// authority's `[forge]` row into the run's `rest::RunForge` (unless the
     /// caller handed one) — so the gate is over `run`'s prologue rather than
     /// over any one verb: the read must stand before the dispatch table, where
     /// no arm added later can route around it. Scanning the source is the only thing that can see "before" — a

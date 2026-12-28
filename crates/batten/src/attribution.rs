@@ -434,7 +434,7 @@ pub fn read_message(
 ///
 /// Returns an error when the deny list does not compile or the write fails.
 pub fn set_identity(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     dir: &Path,
     attribution: &Attribution,
     env: &batten_ambient::host::HostEnv,
@@ -680,7 +680,7 @@ fn session_owner(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
 
 /// The forge user, through the in-process REST tier; `None` where it did not
 /// answer with a reading.
-fn forge_user(fixture: &crate::rest::Fixture) -> Option<Identity> {
+fn forge_user(fixture: &crate::rest::RunForge) -> Option<Identity> {
     let answer = crate::rest::get(fixture, "user", None)?;
     if !answer.is_reading() {
         return None;
@@ -1346,7 +1346,7 @@ mod tests {
             .set("CLAUDE_CODE_USER_EMAIL", "o@example.test");
         let forge = crate::rest::routed("attribution-half-forge", &[("/user", 401, "{}")]);
         assert_eq!(
-            set_identity(&crate::rest::Fixture::at(&forge), &dir, &policy(), &owner).unwrap(),
+            set_identity(&crate::rest::RunForge::at(&forge), &dir, &policy(), &owner).unwrap(),
             Outcome::Written {
                 identity: Identity {
                     name: "o".to_owned(),

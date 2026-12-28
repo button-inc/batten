@@ -102,7 +102,7 @@ fn could(why: &str) -> Produced {
 /// [`ExitCode::Internal`].
 pub fn run(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     tag: Option<&str>,
     binary: &str,
     verifier: Option<&str>,
@@ -151,7 +151,7 @@ fn verifier_of(verifier: Option<&str>) -> &str {
 /// The reading, from the probe to the last archive's verdict.
 fn produce(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     tag: Option<&str>,
     binary: &str,
@@ -205,7 +205,7 @@ fn produce(
 }
 
 /// The latest release's tag, or `None` where it could not be read.
-fn latest_tag(fixture: &crate::rest::Fixture, slug: &str) -> Option<String> {
+fn latest_tag(fixture: &crate::rest::RunForge, slug: &str) -> Option<String> {
     let answer = crate::rest::get(fixture, &format!("repos/{slug}/releases/latest"), None)?;
     if !answer.is_reading() {
         return None;

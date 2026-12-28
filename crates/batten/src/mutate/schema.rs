@@ -4389,7 +4389,8 @@ pub fn unviable(schema: &Schema, messages: &str) -> Refused {
 /// for the next) or a const caller handed a mutant back.
 ///
 /// MEASURED on #1276's listing (13,805 mutants), cold and under `CI`: clean in
-/// round 11, 2,182 unviable. That is a six-crate chain (fsio, facts, base,
+/// round 11, 2,182 unviable; at 15,354 mutants it still built within the
+/// bound (28 Dec). That is a six-crate chain (fsio, facts, base,
 /// core, batten, codemods), with batten-facts taking 2 rounds, batten-core 2
 /// and batten-codemods 4. Two rounds per crate in the chain is the allowance
 /// this bound covers, and `the_round_bound_covers_the_workspace_chain` fails
@@ -7531,7 +7532,7 @@ pub struct Identity<'a> {
     /// Each mutant no probed function encloses, with the digest of every
     /// probed function in its file ([`file_fns`]); absent where the file has
     /// no probe.
-    pub file_fns: &'a std::collections::BTreeMap<u32, BTreeSet<String>>,
+    pub file_fns: &'a FileFns,
     /// Each mutant in a file no probed function covers, by its file
     /// (CLOUD-2959): a record goes back for it only when its read listing
     /// names that file. Empty where unknown, which sends every record back.
@@ -7550,10 +7551,9 @@ fn unswitched(classic: &BTreeSet<u32>, unviable: &BTreeSet<u32>) -> BTreeSet<u32
 /// [`Identity::file_fns`] for `mutants` over `schema`: each mutant with no
 /// innermost probed function, mapped to every probed function digest its own
 /// file's rendering holds. A file with no probe maps nothing.
-fn file_fns(
-    mutants: &[Listed],
-    schema: &Schema,
-) -> std::collections::BTreeMap<u32, BTreeSet<String>> {
+fn file_fns(mutants: &[Listed], schema: &Schema) -> FileFns {
+    let mut of_file: std::collections::BTreeMap<&str, std::sync::Arc<BTreeSet<String>>> =
+        std::collections::BTreeMap::new();
     mutants
         .iter()
         .enumerate()
@@ -7562,16 +7562,55 @@ fn file_fns(
             if schema.mutant_fns.contains_key(&id) {
                 return None;
             }
-            let probes: BTreeSet<String> = schema
-                .files
-                .get(&mutant.file)?
-                .probes
-                .iter()
-                .cloned()
-                .collect();
-            (!probes.is_empty()).then_some((id, probes))
+            let rendered = schema.files.get(&mutant.file)?;
+            let probes = of_file
+                .entry(&mutant.file)
+                .or_insert_with(|| std::sync::Arc::new(rendered.probes.iter().cloned().collect()));
+            (!probes.is_empty()).then(|| (id, std::sync::Arc::clone(probes)))
         })
         .collect()
+}
+
+/// Each mutant's file's probed functions, ONE SET PER FILE, SHARED: a copy per
+/// mutant was 379 MB of the seal's context on #1276 (15,354 mutants), read
+/// back whole at every seal, and the kernel ended the sweep at 2.9 GB.
+type FileFns = std::collections::BTreeMap<u32, std::sync::Arc<BTreeSet<String>>>;
+
+/// [`FileFns`] in the seal's context: each distinct set written once, and each
+/// mutant by its set's place, so what was shared is shared again when read.
+mod shared_fns {
+    use super::{BTreeSet, FileFns};
+    use serde::{Deserialize as _, Serialize as _};
+    use std::sync::Arc;
+
+    pub(super) fn serialize<S: serde::Serializer>(fns: &FileFns, to: S) -> Result<S::Ok, S::Error> {
+        let mut place = std::collections::BTreeMap::new();
+        let mut sets: Vec<&BTreeSet<String>> = Vec::new();
+        let mut of = Vec::new();
+        for (id, set) in fns {
+            let at = *place.entry(Arc::as_ptr(set)).or_insert_with(|| {
+                sets.push(set);
+                sets.len() - 1
+            });
+            of.push((*id, at));
+        }
+        (sets, of).serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        from: D,
+    ) -> Result<FileFns, D::Error> {
+        let (sets, of) = <(Vec<BTreeSet<String>>, Vec<(u32, usize)>)>::deserialize(from)?;
+        let sets: Vec<_> = sets.into_iter().map(Arc::new).collect();
+        of.into_iter()
+            .map(|(id, at)| {
+                let set = sets.get(at).ok_or_else(|| {
+                    serde::de::Error::custom(format!("mutant {id} names no set at {at}"))
+                })?;
+                Ok((id, Arc::clone(set)))
+            })
+            .collect()
+    }
 }
 
 /// [`Identity::unplaced`] for `mutants` over `schema`: each mutant no probed
@@ -7580,7 +7619,7 @@ fn file_fns(
 fn unplaced_files(
     mutants: &[Listed],
     schema: &Schema,
-    in_file: &std::collections::BTreeMap<u32, BTreeSet<String>>,
+    in_file: &FileFns,
 ) -> std::collections::BTreeMap<u32, String> {
     mutants
         .iter()
@@ -8457,8 +8496,10 @@ struct SealContext {
     mutant_fns: std::collections::BTreeMap<u32, String>,
     /// A context written before it existed charges no mutant to its file, so
     /// an unplaced one clears every record, as it did then.
-    #[serde(default)]
-    file_fns: std::collections::BTreeMap<u32, BTreeSet<String>>,
+    /// Under its own name since each set is written once: a context holding
+    /// one copy per mutant reads as one written before it existed.
+    #[serde(default, rename = "fns_by_file", with = "shared_fns")]
+    file_fns: FileFns,
     /// [`Identity::unplaced`]; a context written before it existed knows
     /// none, so an unplaced mutant sends every record back, as it did then.
     #[serde(default)]
@@ -17877,6 +17918,7 @@ pub fn seal_tested_with(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::capture::Streamed as _;
     use crate::fsio::files::FilesAt as _;
     use batten_facts::unit_store::OnDisk;
 
@@ -19278,8 +19320,7 @@ mod tests {
 
     fn no_identity() -> Identity<'static> {
         static FNS: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
-        static FILE_FNS: std::collections::BTreeMap<u32, BTreeSet<String>> =
-            std::collections::BTreeMap::new();
+        static FILE_FNS: FileFns = std::collections::BTreeMap::new();
         static CLASSIC: BTreeSet<u32> = BTreeSet::new();
         static UNPLACED: std::collections::BTreeMap<u32, String> =
             std::collections::BTreeMap::new();
@@ -20453,8 +20494,11 @@ mod tests {
                 .map(|case| (case.clone(), String::from("same")))
                 .collect()
         };
-        let in_file: std::collections::BTreeMap<u32, BTreeSet<String>> =
-            [(1, BTreeSet::from([String::from("fa"), String::from("fb")]))].into();
+        let in_file: FileFns = [(
+            1,
+            std::sync::Arc::new(BTreeSet::from([String::from("fa"), String::from("fb")])),
+        )]
+        .into();
         let base = fresh("schema-reach-unplaced");
         let identity = Identity {
             probes: &probes,
@@ -22288,17 +22332,14 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("src/lib.rs"), prelude_allowing(2, &forbidden)).unwrap();
         // PROCESS-BOUNDARY: the subject is the lint level cargo hands rustc.
-        let built = {
-            use crate::capture::Streamed as _;
-            batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
-                .args(["build", "--quiet", "--offline", "--manifest-path"])
-                .arg(dir.join("Cargo.toml"))
-                .arg("--target-dir")
-                .arg(dir.join("target"))
-                .env_remove("RUSTC_WRAPPER")
-                .streamed_output()
-                .unwrap()
-        };
+        let built = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
+            .args(["build", "--quiet", "--offline", "--manifest-path"])
+            .arg(dir.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(dir.join("target"))
+            .env_remove("RUSTC_WRAPPER")
+            .streamed_output()
+            .unwrap();
         assert!(
             built.status.success(),
             "{}",
@@ -23672,14 +23713,32 @@ mod tests {
         };
         let mut bare = listed("binary", "-", (1, 1), (1, 2));
         bare.file = String::from("src/bare.rs");
-        let mutants = [listed("binary", "-", (1, 1), (1, 2)), bare];
-        assert_eq!(
-            file_fns(&mutants, &schema),
-            std::collections::BTreeMap::from([(
-                0,
-                BTreeSet::from([String::from("d1"), String::from("d2")])
-            )])
-        );
+        let one = listed("binary", "-", (1, 1), (1, 2));
+        let mutants = [one.clone(), bare, one];
+        let mapped = file_fns(&mutants, &schema);
+        let both = BTreeSet::from([String::from("d1"), String::from("d2")]);
+        let sets: Vec<_> = mapped.iter().map(|(id, set)| (*id, set.as_ref())).collect();
+        assert_eq!(sets, [(0, &both), (2, &both)]);
+        // Fails by: a set per mutant, which held the sweep's memory at 2.9 GB.
+        assert!(std::sync::Arc::ptr_eq(&mapped[&0], &mapped[&2]));
+    }
+
+    /// Fails by: a set written once per mutant, one read back unshared, a
+    /// mutant given another file's set, or a place past the last set trusted.
+    #[test]
+    fn each_files_functions_are_written_once_and_shared_when_read() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Held(#[serde(with = "shared_fns")] FileFns);
+        let set = |name: &str| std::sync::Arc::new(BTreeSet::from([String::from(name)]));
+        let (a, b) = (set("fa"), set("fb"));
+        let share = std::sync::Arc::clone;
+        let fns: FileFns = [(0, share(&a)), (1, share(&b)), (4, share(&a))].into();
+        let text = batten_facts::json::to_string(&Held(fns.clone())).unwrap();
+        assert_eq!(text, r#"[[["fa"],["fb"]],[[0,0],[1,1],[4,0]]]"#);
+        let Held(read) = batten_facts::json::from_str(&text).unwrap();
+        assert_eq!(read, fns);
+        assert!(std::sync::Arc::ptr_eq(&read[&0], &read[&4]));
+        assert!(batten_facts::json::from_str::<Held>(r#"[[["fa"]],[[0,1]]]"#).is_err());
     }
 
     /// An error is owned by the mutant whose region holds its primary span;

@@ -33,7 +33,7 @@ crates/batten/src/lib.rs 43
 crates/batten/src/mcp.rs 1
 crates/batten/src/mutate.rs 71
 crates/batten/src/mutate/cover.rs 10
-crates/batten/src/mutate/resume.rs 86
+crates/batten/src/mutate/resume.rs 85
 crates/batten/src/mutate/schema.rs 160
 crates/batten/src/mutate/shown.rs 6
 crates/batten/src/mutate/stable.rs 1

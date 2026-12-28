@@ -1,0 +1,10 @@
+requires = "^1.2"
+summary = "A spawned engine cannot be handed the in-memory release host, so the pin's follow cases name the TLS one (CLOUD-2904 AU23)"
+edition = "2024"
+roots = ["crates/batten/tests/it/engine_pin.rs"]
+steps = [
+  { primitive = "redirect-calls", from = ["release_host"], to = "tls_release_host" },
+]
+fixtures = [
+  { before = "fn f() { let a = release_host(&dir, X, Y); let b = tls_release_host(&dir, X, Y); }\n", after = "fn f() { let a = tls_release_host(&dir, X, Y); let b = tls_release_host(&dir, X, Y); }\n" },
+]

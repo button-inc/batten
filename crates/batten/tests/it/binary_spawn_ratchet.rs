@@ -255,7 +255,7 @@ const LICENSES: &[&str] = &[
 const TOOL_BASELINE: &str = "bench/suites/TOOL_SPAWNS";
 
 /// The calls that reach a real suite tool or a real TLS host from a case.
-const TOOL_SPAWNERS: &[&str] = &["Program::Cargo", "https_host("];
+const TOOL_SPAWNERS: &[&str] = &["Program::Cargo", "https_host(", "tls_serve(", "tls_www("];
 
 /// `(unannotated, annotated-without-reason)` real-tool call sites in `source`.
 fn tool_census(source: &str) -> (usize, usize) {
@@ -275,6 +275,7 @@ fn tool_census(source: &str) -> (usize, usize) {
 const FAKES: &[(&str, &str, &str)] = &[
     ("in_process", "in_process", "spawned_batten"),
     ("memory_host", "memory_host", "https_host"),
+    ("memory_www", "memory_www", "live"),
     ("PromiseSuite", "PromiseSuite", "seed_reach"),
     ("kill_point", "Armed", "Killed"),
     ("collecting_streams", "verify", "spawned_batten"),
@@ -295,6 +296,10 @@ const FAKES: &[(&str, &str, &str)] = &[
 /// and the cases' factories build from the same recording.
 const RECORDINGS: &[(&str, &str)] = &[
     ("rest_fixture", "tests/fixtures/forge"),
+    (
+        "memory_www",
+        "tests/fixtures/forge/claude-code/agent-proxy/release-200.yaml",
+    ),
     ("PromiseSuite", "tests/fixtures/suite/units-list.json"),
     ("git_cli", "tests/fixtures/git_cli_contract.sh"),
     ("smart_http", "tests/fixtures/smart_http_contract.sh"),

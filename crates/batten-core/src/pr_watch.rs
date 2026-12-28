@@ -517,7 +517,7 @@ impl Poll {
 /// anything is reported as [`ExitCode::Usage`] before the first request, which
 /// is what keeps a config error out of the unbounded loop.
 pub fn watch(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     config: &Config,
     roster: &Roster,
     out: &mut dyn Write,
@@ -764,7 +764,7 @@ fn render(findings: &[checks_green::Finding]) -> String {
 /// detector rather than a source of spurious movement.
 #[must_use]
 pub fn read(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     config: &Config,
     etag: Option<&str>,
 ) -> Option<crate::rest::Answer> {
@@ -1540,7 +1540,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = watch(
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             &config(),
             &empty,
             &mut out,

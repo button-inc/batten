@@ -1,6 +1,6 @@
 //! The forge fake proven against the forge's real transport (CLOUD-2904 AU23).
 //!
-//! `rest::Fixture::at(dir)` answers a case's REST reads from canned response
+//! `rest::RunForge::at(dir)` answers a case's REST reads from canned response
 //! files, and nearly every forge case leans on it. Its contract case must run
 //! the PRODUCTION client over the network, not another fake: the earlier case
 //! compared the fixture with `fetch::stand_in`, which proves only that two
@@ -27,7 +27,7 @@ use std::path::Path;
 
 use crate::common;
 
-use batten::rest::{Fixture, get};
+use batten::rest::{RunForge, get};
 
 /// Where the recordings live, under the crate's manifest directory.
 const RECORDINGS: &str = "tests/fixtures/forge";
@@ -64,7 +64,7 @@ impl Route {
     /// The route this environment's evidence shows, or why it shows none: a
     /// proxy and a declared token both in reach say nothing about which one
     /// carried a request.
-    fn here(fixture: &Fixture) -> Result<Self, &'static str> {
+    fn here(fixture: &RunForge) -> Result<Self, &'static str> {
         let set =
             |name: &str| batten_ambient::host::var(name).is_some_and(|value| !value.is_empty());
         let proxied = set("https_proxy") || set("HTTPS_PROXY");
@@ -140,7 +140,7 @@ const RECORDED_READ: &str = "repos/button-inc/batten";
 #[test]
 fn record_the_forge() {
     let config: toml::Table = common::committed_config_text().parse().unwrap();
-    let fixture = Fixture::live().with_forge(Some(config["forge"].clone().try_into().unwrap()));
+    let fixture = RunForge::live().with_forge(Some(config["forge"].clone().try_into().unwrap()));
     let (harness, route) = recording_as();
     let fixture = if route == Route::Anonymous {
         fixture.with_env(
@@ -164,26 +164,86 @@ fn record_the_forge() {
         .join(route.as_str())
         .join(format!("{}.yaml", answer.status));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, recording_of(RECORDED_READ, &answer)).unwrap();
+    let headers = answer
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    let recording = recording_of(
+        ("api.github.com", RECORDED_READ),
+        answer.status,
+        headers,
+        &answer.body,
+    );
+    std::fs::write(path, recording).unwrap();
 }
 
-/// `answer` to the read of `path`, as one httpmock recording: the request it
-/// answers under `when`, and status, every header and body under `then`.
-fn recording_of(path: &str, answer: &batten::rest::Answer) -> String {
+/// The release downloads the recorder makes: a manifest this repository
+/// published, and one it never did.
+const RECORDED_DOWNLOADS: [&str; 2] = [
+    "button-inc/batten/releases/download/v0.0.225/SHA256SUMS",
+    "button-inc/batten/releases/download/v0.0.0/SHA256SUMS",
+];
+
+/// Records [`RECORDED_DOWNLOADS`] as [`record_the_forge`] does its read, into
+/// `<harness>/<route>/release-<status>.yaml`: the forge's answer to the
+/// download `engine install` makes, redirects followed. Of the headers only the
+/// body's own type and length are kept: the rest name the reader's session and
+/// a signed storage address, and a download reads none of them.
+#[ignore = "records the live forge into the committed recordings"]
+#[test]
+fn record_a_release_download() {
+    let fixture = RunForge::live();
+    let (harness, route) = recording_as();
+    assert_eq!(
+        Route::here(&fixture),
+        Ok(route),
+        "the environment is not the route named"
+    );
+    let harness = clap::ValueEnum::to_possible_value(&harness).unwrap();
+    let under = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(RECORDINGS)
+        .join(harness.get_name())
+        .join(route.as_str());
+    for path in RECORDED_DOWNLOADS {
+        let url = format!("https://github.com/{path}");
+        let got = batten::fetch::get(fixture.answering(), &url, &[]).expect("the forge answered");
+        let kept = got
+            .headers
+            .iter()
+            .filter(|(name, _)| ["content-type", "content-length"].contains(&name.as_str()))
+            .map(|(name, value)| (name.as_str(), value.as_str()));
+        // A REFUSAL'S PAGE IS LEFT OUT: 230 KB of the forge's own web markup,
+        // which no download reads and which can carry per-request tokens.
+        let body = if got.status == 200 {
+            std::str::from_utf8(&got.body).expect("a manifest is text")
+        } else {
+            ""
+        };
+        std::fs::write(
+            under.join(format!("release-{}.yaml", got.status)),
+            recording_of(("github.com", path), got.status, kept, body),
+        )
+        .unwrap();
+    }
+}
+
+/// One answer to the read of `path` on `host`, as an httpmock recording: the
+/// request it answers under `when`, and `status`, `headers` and `body` under
+/// `then`.
+fn recording_of<'a>(
+    (host, path): (&str, &str),
+    status: u16,
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+    body: &str,
+) -> String {
     use yaml_rust2::{Yaml, yaml::Hash};
     let text = |value: &str| Yaml::String(value.to_owned());
     let mut when = Hash::new();
-    for (key, value) in [
-        ("scheme", "https"),
-        ("host", "api.github.com"),
-        ("method", "GET"),
-    ] {
+    for (key, value) in [("scheme", "https"), ("host", host), ("method", "GET")] {
         when.insert(text(key), text(value));
     }
     when.insert(text("path"), Yaml::String(format!("/{path}")));
-    let header = answer
-        .headers
-        .iter()
+    let header = headers
         .map(|(name, value)| {
             let mut pair = Hash::new();
             pair.insert(text("name"), text(name));
@@ -192,9 +252,9 @@ fn recording_of(path: &str, answer: &batten::rest::Answer) -> String {
         })
         .collect();
     let mut then = Hash::new();
-    then.insert(text("status"), Yaml::Integer(i64::from(answer.status)));
+    then.insert(text("status"), Yaml::Integer(i64::from(status)));
     then.insert(text("header"), Yaml::Array(header));
-    then.insert(text("body"), text(&answer.body));
+    then.insert(text("body"), text(body));
     let mut doc = Hash::new();
     doc.insert(text("when"), Yaml::Hash(when));
     doc.insert(text("then"), Yaml::Hash(then));
@@ -224,8 +284,56 @@ const REPLAYED: [(&str, &str); 2] = [
     ),
 ];
 
+/// Every recorded release download, as [`REPLAYED`] holds the reads.
+const RELEASES: [(&str, &str); 2] = [
+    (
+        "claude-code/agent-proxy/release-200.yaml",
+        include_str!("../fixtures/forge/claude-code/agent-proxy/release-200.yaml"),
+    ),
+    (
+        "claude-code/agent-proxy/release-404.yaml",
+        include_str!("../fixtures/forge/claude-code/agent-proxy/release-404.yaml"),
+    ),
+];
+
+/// A run handed the in-memory release host is answered as the forge answered
+/// the same download: the status, and the bytes of what was published. The
+/// recorded manifest is published in the case's tree, and the recorded
+/// refusal's is not.
+///
+/// Fails by: the in-memory host answering a published file with another status
+/// or other bytes, or an unpublished one as if it were there.
+// CONTRACT: memory_www
+#[test]
+fn the_memory_release_host_answers_what_the_recorded_forge_answers() {
+    for (_, recording) in RELEASES {
+        let recorded = &yaml_rust2::YamlLoader::load_from_str(recording).unwrap()[0];
+        let path = recorded["when"]["path"].as_str().unwrap();
+        let home = common::scratch("release-contract");
+        let forge = httpmock::MockServer::start();
+        forge.playback_from_yaml(recording);
+        let live = RunForge::live().with_env(through(&forge, &home));
+        let real = batten::fetch::get(live.answering(), &format!("https://github.com{path}"), &[])
+            .expect("the live client reached the replayed forge");
+
+        let published = home.join("www").join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(published.parent().unwrap()).unwrap();
+        if real.status == 200 {
+            std::fs::write(&published, recorded["then"]["body"].as_str().unwrap()).unwrap();
+        }
+        let host = common::memory_www(&home.join("www"));
+        let url = format!("{}{path}", common::MEMORY_WWW);
+        let fake = batten::fetch::get(host.answering(), &url, &[]).expect("the host answers");
+
+        assert_eq!(fake.status, real.status);
+        if real.status == 200 {
+            assert_eq!(fake.body, real.body);
+        }
+    }
+}
+
 /// The fixture file for a recording: the read it answers, and the recorded
-/// answer written back as the wire bytes `Fixture::at` reads — status, every
+/// answer written back as the wire bytes `RunForge::at` reads — status, every
 /// recorded header, body — so the fixture's input is the forge's own answer,
 /// never one typed here.
 fn fixture_of(recording: &str) -> (String, String) {
@@ -260,7 +368,7 @@ fn the_rest_fixture_answers_what_the_recorded_forge_answers() {
         let forge = httpmock::MockServer::start();
         forge.playback_from_yaml(recording);
         let live = get(
-            &Fixture::live().with_env(through(&forge, &home)),
+            &RunForge::live().with_env(through(&forge, &home)),
             &read,
             None,
         );
@@ -268,7 +376,7 @@ fn the_rest_fixture_answers_what_the_recorded_forge_answers() {
         let canned = home.join("forge");
         std::fs::create_dir_all(&canned).unwrap();
         std::fs::write(canned.join("resp.1"), wire).unwrap();
-        let fake = get(&Fixture::at(&canned), &read, None);
+        let fake = get(&RunForge::at(&canned), &read, None);
 
         assert!(live.is_some(), "the live client reached the replayed forge");
         assert_eq!(fake, live);
@@ -300,6 +408,7 @@ fn every_recorded_forge_answer_is_replayed() {
     found.sort();
     let mut replayed: Vec<String> = REPLAYED
         .iter()
+        .chain(&RELEASES)
         .map(|(path, _)| (*path).to_owned())
         .collect();
     replayed.sort();

@@ -32,7 +32,8 @@ fn initialised() -> Arc<Memory> {
 #[test]
 #[ignore = "a recorder: run it on purpose to re-record the base"]
 fn record_an_initialised_repository() {
-    let produced = std::env::temp_dir().join(format!("batten-record-init-{}", std::process::id()));
+    let produced =
+        crate::common::outside_tmp().join(format!("batten-record-init-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&produced);
     std::fs::create_dir_all(&produced).expect("a scratch repository");
     let disk = batten::fsio::disk::Disk;

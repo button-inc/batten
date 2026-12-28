@@ -142,14 +142,14 @@ impl Advertisement {
 /// convention its own documentation and tooling use, so it is what a reader
 /// grepping for this will recognise.
 ///
-/// The credential is the run's ([`crate::rest::Fixture::credential`]), read
+/// The credential is the run's ([`crate::rest::RunForge::credential`]), read
 /// here rather than through a reader of this module's own: the four spawns
 /// CLOUD-1338 removed all justified themselves with *"this crate carries no
 /// HTTP client that resolves a forge credential"*, so the reader has one home.
 /// THE RUN'S, NEVER THE PROCESS'S (CLOUD-2904): a second run in one process
 /// carries its own `[forge]` row's credential.
 fn headers(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     accept: &str,
     content_type: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -225,7 +225,7 @@ fn base64_of(raw: &str) -> String {
 /// transport failure — all could-not-look (exit `3`), never a verdict about the
 /// lease. A lease gate that could not read the lease has not judged it.
 pub fn advertise(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     service: Service,
 ) -> Result<Advertisement> {
@@ -253,7 +253,7 @@ pub fn advertise(
 /// A transport failure, which is could-not-look and never an answer about
 /// access: a remote that did not answer has not said the session lacks it.
 pub fn discovery_status(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     service: Service,
 ) -> Result<u16> {
@@ -388,7 +388,7 @@ mod local {
 /// One ref-discovery exchange with `remote` for `service`: the answer as the
 /// transport returned it, whatever its status.
 fn discovery(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     service: Service,
 ) -> Result<fetch::Response> {
@@ -702,7 +702,7 @@ pub fn receive_pack_body(update: &Update, pack: &[u8]) -> Result<Vec<u8>> {
 /// lease gate fails OPEN on that**, per the landing loop's own asymmetry — the
 /// cost of failing open is one matrix and the cost of failing closed is the fleet.
 pub fn swap(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     update: &Update,
     pack: &[u8],
@@ -1537,7 +1537,7 @@ fn pack_header(rest: &[u8]) -> Result<(u8, usize, usize)> {
 /// not carry the id that was asked for. The last is the load-bearing one: a
 /// server answering with some OTHER object is not an answer about this lease, and
 /// accepting it would let a stale or unrelated body decide who holds the matrix.
-pub fn fetch_object(fixture: &crate::rest::Fixture, remote: &str, id: &str) -> Result<Object> {
+pub fn fetch_object(fixture: &crate::rest::RunForge, remote: &str, id: &str) -> Result<Object> {
     if let Some(path) = local_remote(remote) {
         return local::fetch_object_at(&fixture.env(), path, id);
     }
@@ -2479,7 +2479,7 @@ pub struct Paired(std::sync::Mutex<Option<(std::path::PathBuf, Terms, Observed)>
 fn paired_reading(
     env: &batten_ambient::host::HostEnv,
     paired: &Paired,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
 ) -> Option<(Terms, Observed)> {
     // A poisoned lock is could-not-look like any other unreadable input; it is
@@ -2549,7 +2549,7 @@ pub fn adjudicate(
     env: &batten_ambient::host::HostEnv,
     paired: &Paired,
     files: &dyn crate::fsio::files::Files,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     asked: Asked,
     root: &Path,
     now: i64,
@@ -2611,7 +2611,7 @@ pub fn adjudicate(
 /// lease. **An unreachable remote read as free is the misread that lets two
 /// sessions land at once**, so it is an error here and every caller decides for
 /// itself which way to fail.
-pub fn observe(fixture: &crate::rest::Fixture, terms: &Terms) -> Result<Observed> {
+pub fn observe(fixture: &crate::rest::RunForge, terms: &Terms) -> Result<Observed> {
     let advertisement = advertise(fixture, &terms.remote, Service::ReceivePack)?;
     let Some(sha) = advertisement.refs.get(&terms.reference) else {
         return Ok(Observed::Absent);
@@ -2649,7 +2649,7 @@ pub fn observe(fixture: &crate::rest::Fixture, terms: &Terms) -> Result<Observed
 /// is [`Outcome::Rejected`], because reporting a rival's win as a failure makes
 /// every caller that fails open on could-not-look fail open on a lease it lost.
 pub fn cas(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     terms: &Terms,
     observed: &Observed,
     body: &Body,
@@ -2854,7 +2854,7 @@ pub enum Beat {
 pub fn beat(
     env: &batten_ambient::host::HostEnv,
     files: &dyn crate::fsio::files::Files,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     terms: &Terms,
     progress: Option<&str>,
@@ -3749,7 +3749,7 @@ fn successor_clause(body: &Body) -> String {
 /// A transport failure or an unreadable report. A ref that already reads
 /// something else is [`Outcome::Rejected`], not an error.
 pub fn delete_ref(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     reference: &str,
 ) -> Result<Outcome> {
@@ -3802,7 +3802,7 @@ pub fn delete_ref(
 /// not enumerate. **A lost race is not an error** — it is [`Outcome::Rejected`],
 /// for the reason [`cas`] states.
 pub fn push(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
@@ -3893,7 +3893,7 @@ fn advertised_head<'a>(
 /// "there is nothing to fetch" and "the thing you named is not there" are
 /// different answers and only one of them is safe to continue from.
 pub fn fetch(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
@@ -3911,7 +3911,7 @@ pub fn fetch(
 ///
 /// As [`fetch`].
 pub fn fetch_filtered(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
@@ -3936,7 +3936,7 @@ pub fn fetch_filtered(
 ///
 /// As [`fetch`].
 pub fn fetch_complete(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
@@ -3947,7 +3947,7 @@ pub fn fetch_complete(
 /// [`fetch_filtered`] and [`fetch_complete`]'s one body: `negotiate` false
 /// sends no `have` and skips the "already in hand" shortcut.
 fn fetch_negotiated(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
@@ -3991,7 +3991,7 @@ impl std::error::Error for Moved {}
 
 /// One advertisement and one request: [`fetch_negotiated`]'s attempt.
 fn fetch_advertised(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     reference: &str,
@@ -4126,7 +4126,7 @@ fn fetch_advertised(
 /// A transport failure, a non-200 answer, a want the server no longer reaches
 /// ([`Moved`]), or a pack that will not read.
 pub fn fetch_heads(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     remote: &str,
     repo: &std::path::Path,
     advertisement: &Advertisement,
@@ -4416,7 +4416,7 @@ pub fn guard(carries: &Carries, authority: Option<&Authority>) -> Guarded {
 /// caller reports and then runs anyway: a guard that could not stop a run must
 /// not also fail the job it is standing in.
 #[must_use]
-pub fn cancel_run(fixture: &crate::rest::Fixture, repo: &str, run: &str) -> crate::rest::Posted {
+pub fn cancel_run(fixture: &crate::rest::RunForge, repo: &str, run: &str) -> crate::rest::Posted {
     crate::rest::post(fixture, &format!("repos/{repo}/actions/runs/{run}/cancel"))
 }
 
@@ -4473,7 +4473,7 @@ pub enum Carries {
 /// [`crate::rest::Answer::is_reading`] is the one test, and this file's own
 /// siblings already take it.
 #[must_use]
-fn forge_read(fixture: &crate::rest::Fixture, path: &str) -> String {
+fn forge_read(fixture: &crate::rest::RunForge, path: &str) -> String {
     crate::rest::get(fixture, path, None).map_or_else(String::new, |answer| {
         if answer.is_reading() {
             answer.body
@@ -4583,7 +4583,7 @@ fn query_value(raw: &str) -> String {
 /// the caller fails open on both.
 #[must_use]
 pub fn newest_landing_commit(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     repo: &str,
     trunk: &str,
     paths: &[String],
@@ -4662,7 +4662,7 @@ pub fn newest_landing_commit(
 /// where a clone exists.
 #[must_use]
 pub fn head_carries(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     repo: &str,
     wanted: &str,
     head: &str,
@@ -4741,7 +4741,7 @@ pub fn decide(
 /// function, which is what keeps the suite's verdict and production's the same.
 #[must_use]
 pub fn carries(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     repo: &str,
     trunk: &str,
     head: &str,
@@ -4849,12 +4849,12 @@ mod tests {
     /// their own, never whichever installed last.
     struct Standing {
         shared: Shared,
-        forge: crate::rest::Fixture,
+        forge: crate::rest::RunForge,
     }
 
     impl Standing {
         /// The forge this remote answers.
-        fn forge(&self) -> &crate::rest::Fixture {
+        fn forge(&self) -> &crate::rest::RunForge {
             &self.forge
         }
     }
@@ -4913,7 +4913,7 @@ mod tests {
         });
         Standing {
             shared: stand,
-            forge: crate::rest::Fixture::live().with_answering(fetch::Answering::by(remote)),
+            forge: crate::rest::RunForge::live().with_answering(fetch::Answering::by(remote)),
         }
     }
 
@@ -7087,7 +7087,7 @@ mod tests {
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
         let fetched =
-            fetch(&crate::rest::Fixture::live(), &remote, repo, &reference).expect("fetch");
+            fetch(&crate::rest::RunForge::live(), &remote, repo, &reference).expect("fetch");
         assert_eq!(fetched.head.len(), 40, "the head must be a full sha");
         // Every object must hash to the id the reader computed for it — the pack
         // reader derives the id from the bytes, so a delta applied wrongly yields
@@ -7124,7 +7124,7 @@ mod tests {
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
         let fetched =
-            fetch(&crate::rest::Fixture::live(), &remote, repo, &reference).expect("fetch");
+            fetch(&crate::rest::RunForge::live(), &remote, repo, &reference).expect("fetch");
         let written = crate::gitwrite::write_objects(
             &batten_ambient::host::HostEnv::default(),
             repo,
@@ -7178,7 +7178,7 @@ mod tests {
             .expect("`live-remote` names the ref in BATTEN_LIVE_DELETE_REF");
         let remote = batten_ambient::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let outcome =
-            delete_ref(&crate::rest::Fixture::live(), &remote, &reference).expect("delete");
+            delete_ref(&crate::rest::RunForge::live(), &remote, &reference).expect("delete");
         assert_eq!(outcome, Outcome::Applied, "the scratch delete must apply");
     }
 
@@ -7200,7 +7200,7 @@ mod tests {
         let head =
             crate::git::head_commit(&batten_ambient::host::HostEnv::default(), repo).expect("head");
         let outcome = push(
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             &remote,
             repo,
             &reference,
@@ -7386,7 +7386,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            headers(&crate::rest::Fixture::live(), "a/b", None)[0],
+            headers(&crate::rest::RunForge::live(), "a/b", None)[0],
             ("Accept".to_owned(), "a/b".to_owned())
         );
     }
@@ -7961,7 +7961,7 @@ mod file_remote {
     }
 
     fn create(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         remote: &str,
         name: &str,
         object: &Object,
@@ -7988,7 +7988,7 @@ mod file_remote {
         let object = minted("holder: a\nexpires: 1\nnonce: aa\n");
         assert_eq!(
             create(
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &remote,
                 "refs/heads/main",
                 &object
@@ -7998,7 +7998,7 @@ mod file_remote {
         let local = crate::scratch::scratch("lease-file-fetch-local");
         crate::gitwrite::init_bare_on_main(&local).expect("bare");
         let fetched =
-            fetch(&crate::rest::Fixture::live(), &remote, &local, "main").expect("fetched");
+            fetch(&crate::rest::RunForge::live(), &remote, &local, "main").expect("fetched");
         assert_eq!(fetched.head, object.id);
         assert!(
             fetched
@@ -8029,7 +8029,7 @@ mod file_remote {
             Some(object.id.clone())
         );
         assert_eq!(
-            fetch_object(&crate::rest::Fixture::live(), &remote, &object.id).expect("object"),
+            fetch_object(&crate::rest::RunForge::live(), &remote, &object.id).expect("object"),
             object
         );
     }
@@ -8126,7 +8126,7 @@ mod file_remote {
         );
         assert!(
             advertise(
-                &crate::rest::Fixture::live().with_env(open),
+                &crate::rest::RunForge::live().with_env(open),
                 &remote,
                 Service::UploadPack
             )
@@ -8135,7 +8135,7 @@ mod file_remote {
         );
         assert!(
             advertise(
-                &crate::rest::Fixture::live().with_env(fenced),
+                &crate::rest::RunForge::live().with_env(fenced),
                 &remote,
                 Service::UploadPack
             )
@@ -8149,14 +8149,14 @@ mod file_remote {
         let (_dir, remote) = bare("lease-file-absent");
         let object = minted("holder: a\nexpires: 1\nnonce: ab\n");
         create(
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             &remote,
             "refs/heads/main",
             &object,
         );
         for service in [Service::UploadPack, Service::ReceivePack] {
             let advertisement =
-                advertise(&crate::rest::Fixture::live(), &remote, service).expect("advertised");
+                advertise(&crate::rest::RunForge::live(), &remote, service).expect("advertised");
             assert_eq!(advertisement.head_of("refs/heads/main"), object.id);
             assert_eq!(advertisement.head_of("refs/heads/absent"), ZERO);
         }
@@ -8170,7 +8170,7 @@ mod file_remote {
         let object = minted("holder: a\nexpires: 1\nnonce: ac\n");
         assert_eq!(
             create(
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &remote,
                 "refs/heads/lease",
                 &object
@@ -8183,9 +8183,13 @@ mod file_remote {
             &object.id
         ));
         assert_eq!(
-            advertise(&crate::rest::Fixture::live(), &remote, Service::ReceivePack)
-                .expect("advertised")
-                .head_of("refs/heads/lease"),
+            advertise(
+                &crate::rest::RunForge::live(),
+                &remote,
+                Service::ReceivePack
+            )
+            .expect("advertised")
+            .head_of("refs/heads/lease"),
             object.id
         );
     }
@@ -8198,7 +8202,7 @@ mod file_remote {
         let first = minted("holder: a\nexpires: 1\nnonce: ad\n");
         let second = minted("holder: b\nexpires: 1\nnonce: ae\n");
         create(
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             &remote,
             "refs/heads/lease",
             &first,
@@ -8209,7 +8213,7 @@ mod file_remote {
             name: "refs/heads/lease".to_owned(),
         };
         let outcome = swap(
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             &remote,
             &update,
             &pack_of(std::slice::from_ref(&second)).expect("pack"),
@@ -8218,7 +8222,7 @@ mod file_remote {
         assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
         assert_eq!(
             create(
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &remote,
                 "refs/heads/lease",
                 &second
@@ -8226,9 +8230,13 @@ mod file_remote {
             outcome
         );
         assert_eq!(
-            advertise(&crate::rest::Fixture::live(), &remote, Service::ReceivePack)
-                .expect("advertised")
-                .head_of("refs/heads/lease"),
+            advertise(
+                &crate::rest::RunForge::live(),
+                &remote,
+                Service::ReceivePack
+            )
+            .expect("advertised")
+            .head_of("refs/heads/lease"),
             first.id
         );
     }
@@ -8241,7 +8249,7 @@ mod file_remote {
         let held = minted("holder: a\nexpires: 1\nnonce: af\n");
         let other = minted("holder: b\nexpires: 1\nnonce: b0\n");
         create(
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             &remote,
             "refs/heads/lease",
             &held,
@@ -8253,7 +8261,7 @@ mod file_remote {
                 name: "refs/heads/lease".to_owned(),
             };
             swap(
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &remote,
                 &update,
                 &pack_of(&[]).expect("pack"),
@@ -8262,7 +8270,7 @@ mod file_remote {
         };
         assert!(matches!(delete(&other.id), Outcome::Rejected { .. }));
         let remote_head = |remote: &str| {
-            advertise(&crate::rest::Fixture::live(), remote, Service::ReceivePack)
+            advertise(&crate::rest::RunForge::live(), remote, Service::ReceivePack)
                 .expect("advertised")
                 .head_of("refs/heads/lease")
                 .to_owned()
@@ -8271,7 +8279,7 @@ mod file_remote {
         assert_eq!(delete(&held.id), Outcome::Applied);
         assert_eq!(remote_head(&remote), ZERO);
         assert_eq!(
-            delete_ref(&crate::rest::Fixture::live(), &remote, "refs/heads/lease")
+            delete_ref(&crate::rest::RunForge::live(), &remote, "refs/heads/lease")
                 .expect("idempotent"),
             Outcome::Applied
         );
@@ -8283,8 +8291,8 @@ mod file_remote {
     fn a_file_remote_that_will_not_open_is_could_not_look() {
         let dir = crate::scratch::scratch("lease-file-absent-repo");
         let remote = format!("file://{}", dir.join("nowhere").display());
-        assert!(advertise(&crate::rest::Fixture::live(), &remote, Service::UploadPack).is_err());
-        assert!(fetch_object(&crate::rest::Fixture::live(), &remote, ZERO).is_err());
+        assert!(advertise(&crate::rest::RunForge::live(), &remote, Service::UploadPack).is_err());
+        assert!(fetch_object(&crate::rest::RunForge::live(), &remote, ZERO).is_err());
         let update = Update {
             old: ZERO.to_owned(),
             new: ZERO.to_owned(),
@@ -8292,7 +8300,7 @@ mod file_remote {
         };
         assert!(
             swap(
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &remote,
                 &update,
                 &pack_of(&[]).expect("pack")

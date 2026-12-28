@@ -151,7 +151,7 @@ impl Files for Standing {
     }
 }
 
-#[cfg(all(test, feature = "memory"))]
+#[cfg(all(test, feature = "test-util"))]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a case's own setup")]
     use super::*;

@@ -16,9 +16,9 @@ authors.workspace = true
 # whichever crate the code lives in.
 
 [features]
-# The in-memory filesystem a test mocks files with (CLOUD-2904 AU31): only test
-# builds turn it on, so a release never compiles `vfs`.
-memory = ["dep:vfs"]
+# What a test needs and a release never compiles: the in-memory filesystem and
+# its `vfs` (CLOUD-2904 AU31). One feature, so a crate's doubles are found by name.
+test-util = ["dep:vfs"]
 
 [dependencies]
 compio.workspace = true
@@ -29,7 +29,7 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 # Its race tests fan out through the one owner of threads (CLOUD-3135).
 batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 # Its own tests prove the in-memory filesystem against the disk (AU31).
-batten-fsio = { path = ".", features = ["memory"] }
+batten-fsio = { path = ".", features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -524,7 +524,11 @@ fn pick(forge: &Forge, lookup: impl Fn(&str) -> Option<String>) -> Option<String
 /// **An absent credential is not an error.** A public repository needs none, and
 /// a private one answers `401` — which every caller here already reports as
 /// could-not-look rather than as a verdict about the work.
-fn headers(fixture: &Fixture, conditional: Option<&str>, json_body: bool) -> Vec<(String, String)> {
+fn headers(
+    fixture: &RunForge,
+    conditional: Option<&str>,
+    json_body: bool,
+) -> Vec<(String, String)> {
     let mut headers = vec![
         (String::from("Accept"), ACCEPT.to_owned()),
         // **REQUIRED, AND ITS ABSENCE IS A 403 ON EVERY CALL.** The forge
@@ -703,7 +707,7 @@ impl Answer {
 /// — which is the spelling the forge's own client takes, so a call site moving
 /// here keeps its endpoint string byte for byte.
 #[must_use]
-pub fn get(fixture: &Fixture, path: &str, etag: Option<&str>) -> Option<Answer> {
+pub fn get(fixture: &RunForge, path: &str, etag: Option<&str>) -> Option<Answer> {
     exchange(fixture, path, etag, None, Method::ByBody)
 }
 
@@ -712,7 +716,7 @@ pub fn get(fixture: &Fixture, path: &str, etag: Option<&str>) -> Option<Answer> 
 /// travels in the answer, because a 404 on a tag that is already gone is
 /// success to the one caller.
 #[must_use]
-pub fn delete(fixture: &Fixture, path: &str) -> Option<Answer> {
+pub fn delete(fixture: &RunForge, path: &str) -> Option<Answer> {
     exchange(fixture, path, None, None, Method::Delete)
 }
 
@@ -732,7 +736,7 @@ pub enum Posted {
 
 /// One POST against the REST tier, with no body.
 #[must_use]
-pub fn post(fixture: &Fixture, path: &str) -> Posted {
+pub fn post(fixture: &RunForge, path: &str) -> Posted {
     posted(exchange(fixture, path, None, Some(&[]), Method::ByBody).map(|answer| answer.status))
 }
 
@@ -756,7 +760,7 @@ fn posted(status: Option<u16>) -> Posted {
 /// return the object.
 #[must_use]
 pub fn post_json(
-    fixture: &Fixture,
+    fixture: &RunForge,
     path: &str,
     body: &batten_facts::json::Value,
 ) -> Option<Answer> {
@@ -783,7 +787,7 @@ pub fn post_json(
 /// Under [`FIXTURE`] the canned response's body is served as the bytes, so a
 /// suite's assets are text files it wrote — which is all a hash needs.
 #[must_use]
-pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
+pub fn download(fixture: &RunForge, path: &str) -> Option<(u16, Vec<u8>)> {
     // AN ABSOLUTE URL IS TAKEN AS GIVEN (CLOUD-2033): a published release's
     // public download is what an installer fetches, and G1 hashes those bytes.
     let url = if path.starts_with("https://") {
@@ -818,7 +822,7 @@ pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
 /// takes only as a `PATCH`, such as rewriting a pull request's body (CLOUD-1924).
 #[must_use]
 pub fn patch_json(
-    fixture: &Fixture,
+    fixture: &RunForge,
     path: &str,
     body: &batten_facts::json::Value,
 ) -> Option<Answer> {
@@ -862,7 +866,7 @@ const FIXTURE: &str = "BATTEN_REST_FIXTURE";
 /// forge's own recorded answers, replayed to the live client through an HTTPS
 /// proxy, so the live client needs no address but [`API`] (CLOUD-2904 AU23).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Fixture {
+pub struct RunForge {
     /// The fixture directory every exchange is answered from, if any.
     dir: Option<std::path::PathBuf>,
     /// The `[forge]` row this run's config declared, if any: where its
@@ -877,7 +881,7 @@ pub struct Fixture {
     answering: fetch::Answering,
 }
 
-impl Fixture {
+impl RunForge {
     /// The live forge: every production run.
     #[must_use]
     pub const fn live() -> Self {
@@ -1006,7 +1010,7 @@ pub fn fixture_get(dir: &std::path::Path, path: &str) -> Option<Answer> {
     )
 }
 
-/// A fixture directory for [`Fixture::at`] answering by endpoint: each
+/// A fixture directory for [`RunForge::at`] answering by endpoint: each
 /// `(needle, status, body)` answers the first request whose `<METHOD> <url>`
 /// contains `needle`, and a request no needle matches finds no answer.
 ///
@@ -1187,7 +1191,7 @@ struct Wire {
 /// taken before the wire is built — so the `Content-Type` an empty body must not
 /// claim, and the method a body's default is overridden to, were read by no
 /// case at all.
-fn wire(fixture: &Fixture, etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
+fn wire(fixture: &RunForge, etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
     Wire {
         headers: headers(fixture, etag, body.is_some_and(|bytes| !bytes.is_empty())),
         patch: chosen == Method::Patch,
@@ -1196,7 +1200,7 @@ fn wire(fixture: &Fixture, etag: Option<&str>, body: Option<&[u8]>, chosen: Meth
 }
 
 fn exchange(
-    fixture: &Fixture,
+    fixture: &RunForge,
     path: &str,
     etag: Option<&str>,
     body: Option<&[u8]>,
@@ -1270,7 +1274,7 @@ fn answer_of(response: &fetch::Response, now: u64) -> Answer {
 /// polled together, each answered or unanswered on its own, in order
 /// (CLOUD-2692). A fan-out of reads is this, never a thread per read.
 #[must_use]
-pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
+pub fn get_many(fixture: &RunForge, paths: &[String]) -> Vec<Option<Answer>> {
     let now = fixture.clock().unix_seconds();
     if fixture.dir().is_some() {
         return paths.iter().map(|path| get(fixture, path, None)).collect();
@@ -1434,7 +1438,7 @@ mod tests {
     #[test]
     fn the_wire_claims_json_only_for_a_body_and_overrides_only_the_chosen_method() {
         let json = |wire: &Wire| wire.headers.iter().any(|(name, _)| name == "Content-Type");
-        let live = Fixture::live();
+        let live = RunForge::live();
         let posted = wire(&live, None, Some(b"{}"), Method::ByBody);
         assert!(json(&posted) && !posted.patch && !posted.delete);
         assert!(!json(&wire(&live, None, Some(&[]), Method::ByBody)));
@@ -1587,13 +1591,13 @@ mod tests {
     /// that never reaches the wire makes the news arrive late.
     #[test]
     fn the_validator_is_attached_only_when_one_was_read() {
-        let first = headers(&Fixture::live(), None, false);
+        let first = headers(&RunForge::live(), None, false);
         assert!(
             !first.iter().any(|(name, _)| name == "If-None-Match"),
             "nothing to validate against yet: {first:?}"
         );
 
-        let second = headers(&Fixture::live(), Some("W/\"a\""), false);
+        let second = headers(&RunForge::live(), Some("W/\"a\""), false);
         assert!(
             second
                 .iter()
@@ -1609,12 +1613,12 @@ mod tests {
     #[test]
     fn a_json_body_declares_its_type_and_a_bodyless_call_does_not() {
         assert!(
-            headers(&Fixture::live(), None, true)
+            headers(&RunForge::live(), None, true)
                 .iter()
                 .any(|(name, value)| name == "Content-Type" && value == "application/json"),
         );
         assert!(
-            !headers(&Fixture::live(), None, false)
+            !headers(&RunForge::live(), None, false)
                 .iter()
                 .any(|(name, _)| name == "Content-Type"),
         );
@@ -1765,7 +1769,7 @@ mod tests {
     #[test]
     fn a_runs_fixture_answers_on_every_thread_it_is_handed_to() {
         let dir = routed("rest-fixture-value", &[("repos/o/r", 200, "held")]);
-        let fixture = Fixture::at(&dir);
+        let fixture = RunForge::at(&dir);
         // Asked of the value before any exchange, so one that answers nothing
         // fails here rather than reaching the network and waiting it out.
         assert_eq!(fixture.dir(), Some(dir.clone()));
@@ -1816,11 +1820,11 @@ mod tests {
     /// over a declared list.
     #[test]
     fn each_run_answers_its_own_forge_rows_graded_statuses() {
-        let declared = Fixture::live().with_forge(Some(Forge {
+        let declared = RunForge::live().with_forge(Some(Forge {
             nothing_graded: Some(vec![404]),
             ..Forge::default()
         }));
-        let bare = Fixture::live();
+        let bare = RunForge::live();
         assert!(declared.nothing_graded(404) && !declared.nothing_graded(422));
         assert!(bare.nothing_graded(422) && !bare.nothing_graded(404));
         assert_eq!(bare.credential(), None);
@@ -1828,7 +1832,7 @@ mod tests {
         // bearer is its own row's, never the other's (rest::DECLARED was one
         // row per process, so the second run sent the first's token).
         let named = |name: &str| {
-            Fixture::live().with_forge(Some(Forge {
+            RunForge::live().with_forge(Some(Forge {
                 credential_names: vec![name.to_owned()],
                 ..Forge::default()
             }))
@@ -1843,7 +1847,7 @@ mod tests {
             named("BATTEN_REST_ONE").with_env(stated.clone()),
             named("BATTEN_REST_TWO").with_env(stated),
         );
-        let bearer = |fixture: &Fixture| {
+        let bearer = |fixture: &RunForge| {
             headers(fixture, None, false)
                 .into_iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))

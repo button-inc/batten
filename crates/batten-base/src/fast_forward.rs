@@ -91,7 +91,7 @@ const MAX_PAGES: u32 = 20;
 /// through, and this function would answer `None` for every one of them.
 #[must_use]
 pub fn open_pull_request(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     repo: &str,
     branch: &str,
 ) -> Option<String> {
@@ -119,7 +119,7 @@ pub fn open_pull_request(
 /// read as *not merged*, because the caller's action on that is to keep lapping,
 /// which is the safe direction — where reading it as merged deletes things.
 #[must_use]
-pub fn merged(fixture: &crate::rest::Fixture, repo: &str, pr: &str) -> Merged {
+pub fn merged(fixture: &crate::rest::RunForge, repo: &str, pr: &str) -> Merged {
     merged_of(crate::rest::get(
         fixture,
         &format!("repos/{repo}/pulls/{pr}"),
@@ -205,7 +205,7 @@ pub enum Lookup {
 /// branch*, and this asks *what became of the work there was*.
 #[must_use]
 pub fn pull_request_in_any_state(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     repo: &str,
     branch: &str,
 ) -> Lookup {
@@ -220,7 +220,7 @@ pub fn pull_request_in_any_state(
 
 /// The three-valued lookup [`open_pull_request`] flattens.
 #[must_use]
-pub fn look_up_pull_request(fixture: &crate::rest::Fixture, repo: &str, branch: &str) -> Lookup {
+pub fn look_up_pull_request(fixture: &crate::rest::RunForge, repo: &str, branch: &str) -> Lookup {
     let owner = repo.split('/').next().unwrap_or(repo);
     look_up(
         fixture,
@@ -233,7 +233,7 @@ pub fn look_up_pull_request(fixture: &crate::rest::Fixture, repo: &str, branch: 
 /// The path is the whole of the question: both callers bake the repository and
 /// the branch into it, so carrying them again as arguments was two more ways for
 /// a caller to name a different pull request than the one it asks for.
-fn look_up(fixture: &crate::rest::Fixture, path: &str) -> Lookup {
+fn look_up(fixture: &crate::rest::RunForge, path: &str) -> Lookup {
     look_up_of(crate::rest::get(fixture, path, None))
 }
 
@@ -279,7 +279,7 @@ fn look_up_of(answer: Option<crate::rest::Answer>) -> Lookup {
 /// the number is not `Found`.
 #[must_use]
 pub fn look_up_pull_request_with_body(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     repo: &str,
     branch: &str,
 ) -> (Lookup, Option<String>) {
@@ -374,7 +374,7 @@ pub enum Asked {
 ///
 /// Only for an [`Ask`] naming no pull request. Every failure to REACH the forge
 /// is an [`Asked::Refused`], because a lap must survive one.
-pub fn ask(fixture: &crate::rest::Fixture, ask: &Ask) -> Result<Asked> {
+pub fn ask(fixture: &crate::rest::RunForge, ask: &Ask) -> Result<Asked> {
     if ask.pr.is_empty() {
         return Err(UsageError::raise(String::from(
             "land: no pull request to ask for a fast-forward",
@@ -488,7 +488,7 @@ pub fn answer_request(ask: &Ask, since: &str, page: u32) -> String {
 pub const ANSWER_POLL_SECONDS: f64 = 2.0;
 
 #[must_use]
-pub fn answer(fixture: &crate::rest::Fixture, ask: &Ask, since: &str, comment: &str) -> Answer {
+pub fn answer(fixture: &crate::rest::RunForge, ask: &Ask, since: &str, comment: &str) -> Answer {
     answer_with(ask, since, comment, |path| run(fixture, path))
 }
 
@@ -607,7 +607,7 @@ fn grade(conclusion: &Conclusion) -> Answer {
 /// here. Both are could-not-look, and neither may become a claim about the
 /// branch.
 #[must_use]
-pub fn refusal(fixture: &crate::rest::Fixture, ask: &Ask) -> Option<String> {
+pub fn refusal(fixture: &crate::rest::RunForge, ask: &Ask) -> Option<String> {
     let path = format!("repos/{}/issues/{}/comments?per_page=100", ask.repo, ask.pr);
     let raw = run(fixture, &path)?;
     let value = batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok()?;
@@ -661,7 +661,7 @@ const REFUSAL_OPENER: &str = "Refusing to fast-forward";
 /// `None` rather than an error, for [`crate::main_watch::read`]'s reason: every
 /// failure to reach the forge is a could-not-look the caller's own loop must
 /// survive.
-fn run(fixture: &crate::rest::Fixture, path: &str) -> Option<String> {
+fn run(fixture: &crate::rest::RunForge, path: &str) -> Option<String> {
     crate::rest::get(fixture, path, None).map(|answer| answer.body)
 }
 
@@ -860,7 +860,7 @@ mod tests {
             ],
         );
         {
-            let fixture = crate::rest::Fixture::at(&dir);
+            let fixture = crate::rest::RunForge::at(&dir);
             assert_eq!(
                 open_pull_request(&fixture, "o/r", "b").as_deref(),
                 Some("12")

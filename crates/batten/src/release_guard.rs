@@ -168,7 +168,7 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
 /// Only a failed write to `out` or `err`.
 pub fn run_settings(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     last_run: Option<&str>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,

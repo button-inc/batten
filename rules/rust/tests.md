@@ -28,9 +28,9 @@ boundary: `rust/boundaries.md`. Case shape: `rust/cases.md`.
   registries are its named causes. Here: the recorded base read-only beneath a
   per-case `OverlayFS` layer.
 - **Bookkeeping lives on the instance** (Gjengset ch. 6); shared test utilities
-  sit behind ONE `test-util` feature (Gjengset; MS M-TEST-UTIL) —
-  `batten-fsio`'s `memory` feature is misnamed, owed (AU34). Every feature
-  combination built and tested (`cargo-hack`) — owed (AU35).
+  sit behind ONE `test-util` feature (Gjengset; MS M-TEST-UTIL), as
+  `batten-fsio`'s do. Every feature combination is checked
+  (`cargo-hack`, step `feature-powerset`).
 - **`cargo test` runs a crate's tests on threads** — a case passing only
   serialised has shared state; serialising is never the fix.
 - **Concurrency defects hide on one thread** (Async Rust ch. 11); interleavings

@@ -41,6 +41,7 @@ fn install_with(
     command
         .args(global)
         .args(["engine", "install"])
+        .forge(&releases_of(home))
         .current_dir(home)
         .env("HOME", home)
         .env_remove("XDG_BIN_HOME")
@@ -178,21 +179,59 @@ pub(crate) fn published(home: &Path, tag: &str, target: &str) -> String {
     batten::engine::published_digest(&sums, &batten::engine::release_asset(tag, target)).unwrap()
 }
 
-/// Serve, over loopback TLS, a ref `main` whose `batten.toml` pins [`WANTED`], and
-/// [`WANTED`]'s release for this build's target. Returns the host and the
-/// environment `engine install` needs to reach and trust it.
-fn ref_release_host(home: &Path) -> (common::TlsWww, Vec<(String, String)>) {
+/// Publish a ref `main` whose `batten.toml` pins [`WANTED`], and [`WANTED`]'s
+/// release for this build's target. Returns the published tree and the
+/// environment that names it.
+fn ref_release_host(home: &Path) -> (PathBuf, Vec<(String, String)>) {
     release_host(home, WANTED, WANTED)
 }
 
 /// [`ref_release_host`] with `main` pinning `main_pin` and the one published
 /// release `served`, so a case can stand a worktree's pin on either side of
-/// `main`'s.
+/// `main`'s. An in-process run handed [`releases_of`] `home` reads it.
 pub(crate) fn release_host(
     home: &Path,
     main_pin: &str,
     served: &str,
+) -> (PathBuf, Vec<(String, String)>) {
+    let root = publish(home, main_pin, served);
+    let named = format!("{}/{REPO}", common::MEMORY_WWW);
+    (root, vec![("BATTEN_RELEASES".to_owned(), named)])
+}
+
+/// The forge an in-process run in `home` reads what [`release_host`] published
+/// there through. A home that published nothing answers 404.
+pub(crate) fn releases_of(home: &Path) -> batten::rest::RunForge {
+    common::memory_www(&home.join("www"))
+}
+
+/// [`release_host`] over loopback TLS, for a spawned engine, which reads no
+/// value of this process: the host, and the environment to reach and trust it.
+pub(crate) fn tls_release_host(
+    home: &Path,
+    main_pin: &str,
+    served: &str,
 ) -> (common::TlsWww, Vec<(String, String)>) {
+    let root = publish(home, main_pin, served);
+    let tls = home.join("tls");
+    std::fs::create_dir_all(&tls).unwrap();
+    // PROCESS-BOUNDARY: a spawned engine fetches its release over its own client
+    let host = common::tls_www(&tls, &root);
+    let env = vec![
+        (
+            "BATTEN_RELEASES".to_owned(),
+            format!("https://localhost:{}/{REPO}", host.port),
+        ),
+        (
+            "SSL_CERT_FILE".to_owned(),
+            tls.join("ca.pem").display().to_string(),
+        ),
+    ];
+    (host, env)
+}
+
+/// Write the tree both hosts serve under `home`, and name it.
+fn publish(home: &Path, main_pin: &str, served: &str) -> PathBuf {
     let root = home.join("www");
     let repo = root.join(REPO);
     std::fs::create_dir_all(repo.join("main")).unwrap();
@@ -256,21 +295,7 @@ pub(crate) fn release_host(
         "each asset is published once: {sums}"
     );
     std::fs::write(download.join("SHA256SUMS"), sums).unwrap();
-
-    let tls = home.join("tls");
-    std::fs::create_dir_all(&tls).unwrap();
-    let host = common::tls_www(&tls, &root);
-    let env = vec![
-        (
-            "BATTEN_RELEASES".to_owned(),
-            format!("https://localhost:{}/{REPO}", host.port),
-        ),
-        (
-            "SSL_CERT_FILE".to_owned(),
-            tls.join("ca.pem").display().to_string(),
-        ),
-    ];
-    (host, env)
+    root
 }
 
 /// `BATTEN_VERSION_FROM_REF` installs the release the ref's `batten.toml` pins,
@@ -423,6 +448,7 @@ fn engine_verb(
     let mut command = common::batten();
     command
         .args(["engine", verb])
+        .forge(&releases_of(home))
         .current_dir(home)
         .env("HOME", home)
         .env_remove("XDG_BIN_HOME")
@@ -813,6 +839,7 @@ fn batten_in(home: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::
     command
         .state_dir(&home.join("data"))
         .args(args)
+        .forge(&releases_of(home))
         .current_dir(home)
         .env("HOME", home)
         .env_remove("CI")
@@ -1796,7 +1823,7 @@ mod repair {
         std::fs::create_dir_all(hook_bin(&dir)).unwrap();
         std::fs::copy(&binary, &on_path).unwrap();
         common::write(&hook_bin(&dir), "batten.source", &stamp);
-        let (_host, served) = super::release_host(&dir, &tag, &tag);
+        let (_host, served) = super::tls_release_host(&dir, &tag, &tag);
         let output = run_with(&binary, &dir, &dir, &["engine", "install"], "", &served);
         assert!(output.status.success(), "{}", text(&output));
         assert!(

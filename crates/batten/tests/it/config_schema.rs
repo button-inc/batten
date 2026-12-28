@@ -21,7 +21,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
 
-use common::{Fixture, at_root, batten};
+use common::{Fixture, at_root};
 
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059) for `schema-check`, whose
 // predicate this file already held over the compiled binary before the program
@@ -338,7 +338,7 @@ fn every_verb_that_reads_config_reports_a_too_old_build() {
         // program alike, and this case failed that way under `verify` three laps
         // running while passing alone, so the bare `expect` could not tell the
         // two concurrency failures apart.
-        let output = batten()
+        let output = crate::common::in_process()
             .args(args)
             .current_dir(&dir)
             .streamed_output()

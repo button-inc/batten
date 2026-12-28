@@ -1150,6 +1150,7 @@ fn host_ca_configuration_reaches_the_fetch() {
 
     // Served from the reactor with the CA it mints, over `tls` itself; the
     // listener holds its own port, so no parallel run can take it.
+    // PROCESS-BOUNDARY: the certificate the client trusts is the subject
     let server = common::tls_www(&tls, &tls);
     let port = server.port;
     fs::write(tls.join("payload.bin"), BINARY).unwrap();

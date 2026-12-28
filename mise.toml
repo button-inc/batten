@@ -121,6 +121,9 @@ hk = "1.56.1"                                                 # git-hook runner 
 # so this tool's own requirement is the only number in play. Reasoning in
 # `mise-tasks/semver.sh`.
 "github:obi1kenobi/cargo-semver-checks" = "0.51.0"
+# Every feature combination compiles (CLOUD-2904): the `feature-powerset` step.
+# aqua has no registry entry for it.
+"github:taiki-e/cargo-hack" = "0.6.48"
 # The Rego type checker, and the ONLY thing that refuses a rule reading a field
 # the engine never emits (CLOUD-876). regorus evaluates at runtime and has no
 # static undefined-field check; `opa check -s` has one, so the corpus is type

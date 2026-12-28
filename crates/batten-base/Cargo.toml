@@ -56,7 +56,7 @@ rustix.workspace = true
 # The connect bound's case listens with a zero backlog, which `std` cannot ask.
 rustix = { workspace = true, features = ["net"] }
 # Cases own an in-memory filesystem, never a scratch directory (AU31).
-batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["memory"] }
+batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["test-util"] }
 
 [lints]
 workspace = true

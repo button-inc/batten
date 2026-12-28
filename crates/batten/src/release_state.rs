@@ -782,7 +782,7 @@ fn trunk(
 /// Only a failed write to `out` or `err`.
 pub fn run_discard(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     tag: &str,
     out: &mut dyn std::io::Write,
@@ -798,7 +798,7 @@ pub fn run_discard(
 /// than a second copy of it (CLOUD-2509).
 fn run_discard_in(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     here: &std::path::Path,
     tag: &str,
     out: &mut dyn std::io::Write,
@@ -851,7 +851,7 @@ fn run_discard_in(
 /// Only a failed write to `out` or `err`.
 pub fn run_in_flight(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     workflows: &[String],
     out: &mut dyn std::io::Write,
@@ -884,7 +884,7 @@ pub fn run_in_flight(
 /// `land`'s step (a) facts, read from the forge and the local clone.
 fn land_facts(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     here: &std::path::Path,
     slug: &str,
     (tag, sha): (&str, &str),
@@ -942,7 +942,7 @@ fn land_facts(
 /// Only a failed write to `out` or `err`.
 pub fn run_land_state(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     tag: &str,
     sha: &str,
@@ -987,7 +987,7 @@ fn read_release(slug: &str, tag: &str, get: Get<'_>) -> Result<Read, String> {
 /// Only a failed write to `out` or `err`.
 pub fn run_guard(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     tag: &str,
     sha: &str,
@@ -1076,7 +1076,7 @@ fn judge_unusable(
 /// move the branch to it, fast-forward only. No checkout of the branch is made
 /// and nothing on it runs: the four texts were read with `git show`.
 fn commit_onto(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     slug: &str,
     (branch, head): (&str, &str),
     files: &[(&str, &str, &str)],
@@ -1147,7 +1147,7 @@ fn commit_onto(
 /// Only a failed write to `out` or `err`.
 pub fn run_bump_unusable(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     tag: &str,
     (branch, changelog): (&str, &str),
@@ -1262,7 +1262,7 @@ pub fn section(changelog: &str, version: &str) -> Option<String> {
 /// Delete whatever `discard` says to for `tag`, stopping at the first deletion
 /// the forge refuses.
 fn perform_discard(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     slug: &str,
     tag: &str,
     get: Get<'_>,
@@ -1317,7 +1317,7 @@ enum Discarded {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_cut(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     root: &Path,
     tag: &str,
     sha: &str,
@@ -1331,7 +1331,7 @@ pub fn run_cut(
 /// [`run_cut`] in the clone at `here`.
 fn run_cut_in(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     here: &std::path::Path,
     (tag, sha): (&str, &str),
     (changelog, workflow, land_workflow): (&str, &str, Option<&str>),
@@ -1431,7 +1431,7 @@ fn run_cut_in(
 /// for a draft or its public URL once published, cut to the bootstrap's targets.
 /// `Ok(Err)` is the release's fault, `Err` could-not-look.
 fn read_lock(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     slug: &str,
     tag: &str,
     get: Get<'_>,
@@ -1449,7 +1449,7 @@ fn read_lock(
 /// Release `tag`'s `SHA256SUMS` text: through the assets API for a draft, its
 /// public URL once published. `Ok(Err)` for a release carrying none.
 fn release_sums(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     slug: &str,
     tag: &str,
     get: Get<'_>,
@@ -1471,7 +1471,7 @@ fn release_sums(
         tag,
         release.draft,
         manifest,
-        &crate::rest::Fixture::downloading(fixture),
+        &crate::rest::RunForge::downloading(fixture),
     )?;
     Ok(Ok(String::from_utf8_lossy(&sums).into_owned()))
 }
@@ -1543,7 +1543,7 @@ pub const BOOTSTRAP_FILE: &str = "install.sh";
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bake(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     root: &Path,
     tag: &str,
     onto: (Option<&str>, Option<&str>),
@@ -1556,7 +1556,7 @@ pub fn run_bake(
 
 /// [`run_bake`] in the clone at `here`.
 fn run_bake_in(
-    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::Fixture),
+    (cache, fixture): (&crate::run_cache::ParseCache, &crate::rest::RunForge),
     here: &std::path::Path,
     tag: &str,
     (sha, branch): (Option<&str>, Option<&str>),
@@ -1793,7 +1793,7 @@ mod tests {
 
     /// The forge read a case's `fixture` answers, as the seam the code takes.
     fn rest_get(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
     ) -> impl Fn(&str) -> Option<crate::rest::Answer> + '_ {
         move |path| crate::rest::get(fixture, path, None)
     }
@@ -1848,7 +1848,7 @@ mod tests {
     #[test]
     fn a_discard_deletes_the_draft_and_tolerates_only_a_tag_already_gone() {
         let over = |case: &str, release: u16, tag: u16| {
-            let fixture = crate::rest::Fixture::at(discarding(case, release, tag));
+            let fixture = crate::rest::RunForge::at(discarding(case, release, tag));
             perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
         };
         assert_eq!(over("discard-gone-tag", 204, 422), Discarded::Deleted);
@@ -1878,7 +1878,7 @@ mod tests {
         );
         assert_eq!(
             {
-                let fixture = crate::rest::Fixture::at(&absent);
+                let fixture = crate::rest::RunForge::at(&absent);
                 perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
             },
             Discarded::Nothing
@@ -1887,7 +1887,7 @@ mod tests {
             crate::rest::routed("discard-published", &[("releases/tags/v1", 200, "{}")]);
         assert!(matches!(
             {
-                let fixture = crate::rest::Fixture::at(&published);
+                let fixture = crate::rest::RunForge::at(&published);
                 perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
             },
             Discarded::Refused(_)
@@ -1901,7 +1901,7 @@ mod tests {
         let run = |fixture: &std::path::Path| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = {
-                let fixture = crate::rest::Fixture::at(fixture);
+                let fixture = crate::rest::RunForge::at(fixture);
                 run_discard_in(&cache, &fixture, &dir, "v1", &mut out, &mut err).unwrap()
             };
             (
@@ -1992,7 +1992,7 @@ mod tests {
             ],
         );
         let facts = {
-            let fixture = crate::rest::Fixture::at(&published);
+            let fixture = crate::rest::RunForge::at(&published);
             land_facts(
                 &crate::run_cache::ParseCache::off(),
                 &fixture,
@@ -2018,7 +2018,7 @@ mod tests {
             ],
         );
         let moved = {
-            let fixture = crate::rest::Fixture::at(&draft);
+            let fixture = crate::rest::RunForge::at(&draft);
             land_facts(
                 &crate::run_cache::ParseCache::off(),
                 &fixture,
@@ -2033,7 +2033,7 @@ mod tests {
         assert_eq!(moved.head.map(|head| head.parent), Some(Some(a.to_owned())));
         assert_eq!(moved.draft_sums.as_deref(), Some("sums"));
         let at_target = {
-            let fixture = crate::rest::Fixture::at(&draft);
+            let fixture = crate::rest::RunForge::at(&draft);
             land_facts(
                 &crate::run_cache::ParseCache::off(),
                 &fixture,
@@ -2064,7 +2064,7 @@ mod tests {
                 ],
             );
             {
-                let fixture = crate::rest::Fixture::at(&fixture);
+                let fixture = crate::rest::RunForge::at(&fixture);
                 judge_unusable(
                     &crate::run_cache::ParseCache::off(),
                     &dir,
@@ -2100,7 +2100,7 @@ mod tests {
     fn a_commit_onto_a_branch_answers_the_commit_the_forge_made() {
         let files = [("x", "text", "100644")];
         let made = |case: &str, moved: u16| {
-            let fixture = crate::rest::Fixture::at(writing(case, "h", moved));
+            let fixture = crate::rest::RunForge::at(writing(case, "h", moved));
             commit_onto(
                 &fixture,
                 "o/r",
@@ -2137,7 +2137,7 @@ mod tests {
             );
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = {
-                let fixture = crate::rest::Fixture::at(&fixture);
+                let fixture = crate::rest::RunForge::at(&fixture);
                 run_cut_in(
                     &crate::run_cache::ParseCache::off(),
                     &fixture,
@@ -2211,7 +2211,7 @@ mod tests {
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
-            let fixture = crate::rest::Fixture::at(&fixture);
+            let fixture = crate::rest::RunForge::at(&fixture);
             run_cut_in(
                 &crate::run_cache::ParseCache::off(),
                 &fixture,
@@ -2250,7 +2250,7 @@ mod tests {
         let fixture = published_with_sums("bake-write", &[]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
-            let fixture = crate::rest::Fixture::at(&fixture);
+            let fixture = crate::rest::RunForge::at(&fixture);
             run_bake_in(
                 (&cache, &fixture),
                 &dir,
@@ -2287,7 +2287,7 @@ mod tests {
         );
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
-            let fixture = crate::rest::Fixture::at(&fixture);
+            let fixture = crate::rest::RunForge::at(&fixture);
             run_bake_in(
                 (&cache, &fixture),
                 &dir,

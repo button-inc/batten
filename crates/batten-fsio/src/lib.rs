@@ -28,7 +28,7 @@
 pub mod disk;
 pub mod durable;
 pub mod files;
-#[cfg(feature = "memory")]
+#[cfg(feature = "test-util")]
 pub mod memory;
 pub mod standing;
 pub mod stream;

@@ -1078,7 +1078,7 @@ mod claim {
         let forge = dir.join(".git").join("forge-fixture");
         std::fs::create_dir_all(&forge).unwrap();
         let overrides = batten::Overrides::default();
-        let fixture = batten::rest::Fixture::at(&forge);
+        let fixture = batten::rest::RunForge::at(&forge);
         let cache = batten::run_cache::ParseCache::off();
         let site = batten::Checkout {
             cache: &cache,

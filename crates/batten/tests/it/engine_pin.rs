@@ -403,7 +403,7 @@ fn a_local_override_cannot_set_the_pin() {
 // of a `#!/bin/sh` script.
 // ---------------------------------------------------------------------------
 
-use crate::engine_install::{WANTED, release_host, served_env};
+use crate::engine_install::{WANTED, served_env, tls_release_host};
 
 /// What the fixture release's binary prints when a follow runs it.
 const FIXTURE_SAYS: &str = "the fixture release";
@@ -464,7 +464,7 @@ fn a_pin_over_a_file_this_build_refuses_is_followed_before_the_parse() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-followed-unparsed");
-    let (_host, served) = release_host(&dir, WANTED, WANTED);
+    let (_host, served) = tls_release_host(&dir, WANTED, WANTED);
     // A file THIS build refuses, so only a pin read before the parse can get
     // the call judged — and a `[[provision]] batten` row, which pins nothing,
     // never stands in for the key (CLOUD-2595's row pin is retired).
@@ -502,7 +502,7 @@ fn every_invocation_shape_is_answered_by_the_pinned_engine() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-every-shape");
-    let (_host, served) = release_host(&dir, WANTED, WANTED);
+    let (_host, served) = tls_release_host(&dir, WANTED, WANTED);
     common::write(
         &dir,
         "batten.toml",
@@ -549,7 +549,7 @@ fn every_invocation_shape_is_answered_by_the_pinned_engine() {
 /// this build is not.
 fn pinned_to_the_fixture(name: &str) -> (PathBuf, impl Sized, Vec<(String, String)>) {
     let dir = common::scratch_repo(name);
-    let (host, served) = release_host(&dir, WANTED, WANTED);
+    let (host, served) = tls_release_host(&dir, WANTED, WANTED);
     common::write(
         &dir,
         "batten.toml",
@@ -558,8 +558,52 @@ fn pinned_to_the_fixture(name: &str) -> (PathBuf, impl Sized, Vec<(String, Strin
     (dir, host, served)
 }
 
-// The self-describing verbs' refusal to follow is `lib.rs`'s
-// `only_the_self_describing_verbs_run_as_this_build`, in-process (trophy).
+/// `artifacts write` and `generate schema` DESCRIBE THE RUNNING ENGINE, NOT
+/// THE PIN (CLOUD-2985), under a pin every other verb is handed to: handed on,
+/// a branch that adds a config field writes the pinned engine's schema.
+///
+/// Fails by: the dispatch not consulting `own_surface`, which the unit case
+/// over that list cannot see.
+#[test]
+fn the_self_describing_verbs_are_answered_by_this_build_under_a_pin() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (dir, _host, served) = pinned_to_the_fixture("engine-pin-describes-itself");
+    let env = served_env(&served);
+    let derived = batten::loader::config::schema().expect("the schema derives");
+    let handed_on =
+        |output: &Output| String::from_utf8_lossy(&output.stdout).contains(FIXTURE_SAYS);
+
+    let checked = following(&dir, &["config", "show"], &env, None);
+    assert!(
+        handed_on(&checked),
+        "the pin is followed: {}",
+        text(&checked)
+    );
+
+    let wrote = following(
+        &dir,
+        &["artifacts", "write", "--schema", "schema"],
+        &env,
+        None,
+    );
+    assert!(
+        wrote.status.success() && !handed_on(&wrote),
+        "{}",
+        text(&wrote)
+    );
+    let schema = batten::fsio::stream::source_text(dir.join("schema/batten.schema.json"))
+        .expect("the running engine wrote its schema");
+    assert_eq!(schema.trim_end(), derived.trim_end());
+
+    let printed = following(&dir, &["generate", "schema"], &env, None);
+    assert!(printed.status.success(), "{}", text(&printed));
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stdout).trim_end(),
+        derived.trim_end()
+    );
+}
 
 #[test]
 fn a_config_without_a_pin_gains_one_after_a_clean_load() {
@@ -568,7 +612,7 @@ fn a_config_without_a_pin_gains_one_after_a_clean_load() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-written");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", "version = 1\n");
     let output = installing(&dir, &served_env(&served));
     assert!(output.status.success(), "{}", text(&output));
@@ -594,7 +638,7 @@ fn the_setup_task_writes_the_pin_and_the_hook_does_not() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-session");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", "version = 1\n");
     let payload = batten_facts::json::json!({
         "session_id": "cloud-2595-start",
@@ -635,7 +679,7 @@ fn a_session_under_config_in_never_writes_the_pin() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-config-in");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", "version = 1\n");
     let elsewhere = dir.join("elsewhere");
     common::write(&elsewhere, "batten.toml", "version = 1\n");
@@ -680,7 +724,7 @@ fn a_config_that_fails_to_load_is_never_written() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-unloaded");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", REFUSED_HERE);
     let _ = installing(&dir, &served_env(&served));
     assert_eq!(
@@ -697,7 +741,7 @@ fn the_written_pin_preserves_every_other_byte() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-bytes");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     let original = "# the consumer's own words\nversion   =   1\n\n# trailing comment, no newline";
     common::write(&dir, "batten.toml", original);
     let output = installing(&dir, &served_env(&served));
@@ -715,7 +759,7 @@ fn init_writes_the_pin() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-init");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     let _ = std::fs::remove_file(dir.join("batten.toml"));
     let output = following(&dir, &["init"], &served_env(&served), None);
     assert!(output.status.success(), "{}", text(&output));
@@ -740,7 +784,7 @@ fn an_install_of_a_named_version_writes_no_pin() {
     // THE RUNNING ENGINE'S OWN RELEASE IS SERVED, sums and all, so the only
     // thing keeping its pin out of the file is that a NAMED version installed.
     let dir = common::scratch_repo("engine-pin-key-named");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", "version = 1\n");
     let mut env = served_env(&served);
     env.push(("BATTEN_VERSION", &release));
@@ -762,7 +806,7 @@ fn ci_never_writes_the_pin() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-ci");
-    let (_host, served) = release_host(&dir, &release, &release);
+    let (_host, served) = tls_release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", "version = 1\n");
     let mut env = served_env(&served);
     env.push(("CI", "true"));
@@ -783,7 +827,7 @@ fn a_followed_pin_names_itself_once() {
         return;
     }
     let dir = common::scratch_repo("engine-pin-key-says-once");
-    let (_host, served) = release_host(&dir, WANTED, WANTED);
+    let (_host, served) = tls_release_host(&dir, WANTED, WANTED);
     common::write(
         &dir,
         "batten.toml",

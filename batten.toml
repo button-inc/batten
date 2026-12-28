@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "68e7e0a274767b35bfa6d98116b9849127ddd7d09c5427a174cf42473e0b32fb" }
+engine = { source = "2f3bb8073978c8d486ae2e74fea63d13f256fba428e9c534b184d41ff60e643f" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -19771,6 +19771,48 @@ tools = [
   ["rustc", "-vV"],
 ]
 
+# EVERY FEATURE COMBINATION COMPILES (CLOUD-2904; Effective Rust items 30 and
+# 32): features are additive only if each set builds, and the row above builds
+# one. Library and binary targets alone, since a feature is a promise to a
+# dependant; the test targets' own feature (`test-util`) is a dev-dependency and
+# is built by every row that builds tests.
+[[step]]
+id = "feature-powerset"
+group = "ci"
+depends_on = ["tree-clean", "lint:clippy"]
+run = [
+  "cargo",
+  "hack",
+  "check",
+  "--workspace",
+  "--exclude",
+  "workspace-hack",
+  "--feature-powerset",
+  "--message-format",
+  "short",
+]
+inputs = [
+  "crates",
+  "Cargo.toml",
+  "Cargo.lock",
+  "batten.toml",
+  "clippy.toml",
+  ".clippy.toml",
+  "policy",
+  "bench",
+  ".cargo",
+  "vendor",
+  ".gitignore",
+  "rust-toolchain",
+  "rust-toolchain.toml",
+]
+tools = [
+  ["batten", "step", "at-commit"],
+  ["batten", "step", "config", "--", "pattern"],
+  ["cargo", "hack", "--version"],
+  ["rustc", "-vV"],
+]
+
 [[step]]
 id = "test:cargo"
 # ONE WHOLE-WORKSPACE SUITE AT A TIME (CLOUD-3038): three of these side by side
@@ -23033,10 +23075,6 @@ name = "skill-budget-tokens"
 file = "crates/batten-codemods/recipes/skill-budget-tokens.toml"
 
 [[codemod]]
-name = "land-race-pairs-the-runs-stores"
-file = "crates/batten-codemods/recipes/land-race-pairs-the-runs-stores.toml"
-
-[[codemod]]
 name = "disk-cases-hand-the-disk-stores"
 file = "crates/batten-codemods/recipes/disk-cases-hand-the-disk-stores.toml"
 
@@ -23217,14 +23255,6 @@ name = "policy-bundle-carries-a-census"
 file = "crates/batten-codemods/recipes/policy-bundle-carries-a-census.toml"
 
 [[codemod]]
-name = "policy-load-cases-hand-a-census"
-file = "crates/batten-codemods/recipes/policy-load-cases-hand-a-census.toml"
-
-[[codemod]]
-name = "declared-acquisition-counts-its-reads"
-file = "crates/batten-codemods/recipes/declared-acquisition-counts-its-reads.toml"
-
-[[codemod]]
 name = "rule-census-cases-read-their-own-run"
 file = "crates/batten-codemods/recipes/rule-census-cases-read-their-own-run.toml"
 
@@ -23241,10 +23271,6 @@ name = "step-bookkeeping-on-the-run"
 file = "crates/batten-codemods/recipes/step-bookkeeping-on-the-run.toml"
 
 [[codemod]]
-name = "program-reach-on-the-call"
-file = "crates/batten-codemods/recipes/program-reach-on-the-call.toml"
-
-[[codemod]]
 name = "sweep-memo-on-the-run"
 file = "crates/batten-codemods/recipes/sweep-memo-on-the-run.toml"
 
@@ -23255,10 +23281,6 @@ file = "crates/batten-codemods/recipes/selection-parts-on-the-run.toml"
 [[codemod]]
 name = "lease-reading-on-the-evaluation"
 file = "crates/batten-codemods/recipes/lease-reading-on-the-evaluation.toml"
-
-[[codemod]]
-name = "pauses-hold-on-the-runs-clock"
-file = "crates/batten-codemods/recipes/pauses-hold-on-the-runs-clock.toml"
 
 [[codemod]]
 name = "lib-env-reads-on-the-run"
@@ -23489,10 +23511,6 @@ name = "attribution-reads-the-environment-handed"
 file = "crates/batten-codemods/recipes/attribution-reads-the-environment-handed.toml"
 
 [[codemod]]
-name = "git-config-readers-take-the-runs-environment"
-file = "crates/batten-codemods/recipes/git-config-readers-take-the-runs-environment.toml"
-
-[[codemod]]
 name = "macro-passes-share-the-bare-name-test"
 file = "crates/batten-codemods/recipes/macro-passes-share-the-bare-name-test.toml"
 
@@ -23501,24 +23519,12 @@ name = "git-index-reads-the-environment-handed"
 file = "crates/batten-codemods/recipes/git-index-reads-the-environment-handed.toml"
 
 [[codemod]]
-name = "hk-fingerprint-reads-the-environment-handed"
-file = "crates/batten-codemods/recipes/hk-fingerprint-reads-the-environment-handed.toml"
-
-[[codemod]]
 name = "lap-tree-own-reads-the-environment-handed"
 file = "crates/batten-codemods/recipes/lap-tree-own-reads-the-environment-handed.toml"
 
 [[codemod]]
-name = "lap-tree-reads-the-environment-handed"
-file = "crates/batten-codemods/recipes/lap-tree-reads-the-environment-handed.toml"
-
-[[codemod]]
 name = "worktree-status-reads-the-environment-handed"
 file = "crates/batten-codemods/recipes/worktree-status-reads-the-environment-handed.toml"
-
-[[codemod]]
-name = "working-tree-readers-take-the-runs-environment"
-file = "crates/batten-codemods/recipes/working-tree-readers-take-the-runs-environment.toml"
 
 [[codemod]]
 name = "sweep-checkout-reads-the-environment-handed"
@@ -23541,16 +23547,8 @@ name = "pinned-reads-the-environment-handed"
 file = "crates/batten-codemods/recipes/pinned-reads-the-environment-handed.toml"
 
 [[codemod]]
-name = "pinned-readers-take-the-runs-environment"
-file = "crates/batten-codemods/recipes/pinned-readers-take-the-runs-environment.toml"
-
-[[codemod]]
 name = "lap-settings-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/lap-settings-read-the-runs-environment.toml"
-
-[[codemod]]
-name = "children-take-the-runs-environment"
-file = "crates/batten-codemods/recipes/children-take-the-runs-environment.toml"
 
 [[codemod]]
 name = "sweep-registered-runner-hands-the-runs-environment"
@@ -23693,10 +23691,6 @@ name = "gitwrite-takes-the-runs-environment"
 file = "crates/batten-codemods/recipes/gitwrite-takes-the-runs-environment.toml"
 
 [[codemod]]
-name = "gitwrite-callers-hand-an-environment"
-file = "crates/batten-codemods/recipes/gitwrite-callers-hand-an-environment.toml"
-
-[[codemod]]
 name = "gitwrite-replay-pairs-the-runs-environment"
 file = "crates/batten-codemods/recipes/gitwrite-replay-pairs-the-runs-environment.toml"
 
@@ -23737,10 +23731,6 @@ name = "lap-tree-readers-take-an-environment"
 file = "crates/batten-codemods/recipes/lap-tree-readers-take-an-environment.toml"
 
 [[codemod]]
-name = "lap-tree-callers-hand-an-environment"
-file = "crates/batten-codemods/recipes/lap-tree-callers-hand-an-environment.toml"
-
-[[codemod]]
 name = "perf-readers-take-the-runs-cache"
 file = "crates/batten-codemods/recipes/perf-readers-take-the-runs-cache.toml"
 
@@ -23759,10 +23749,6 @@ file = "crates/batten-codemods/recipes/land-receipts-slots-read-the-runs-environ
 [[codemod]]
 name = "speculation-readers-take-an-environment"
 file = "crates/batten-codemods/recipes/speculation-readers-take-an-environment.toml"
-
-[[codemod]]
-name = "speculation-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/speculation-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "release-state-reads-the-runs-environment"
@@ -23785,16 +23771,8 @@ name = "recorder-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/recorder-reads-the-runs-environment.toml"
 
 [[codemod]]
-name = "recorder-callers-hand-an-environment"
-file = "crates/batten-codemods/recipes/recorder-callers-hand-an-environment.toml"
-
-[[codemod]]
 name = "resume-run-state-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/resume-run-state-reads-the-runs-environment.toml"
-
-[[codemod]]
-name = "resume-run-state-callers-hand-an-environment"
-file = "crates/batten-codemods/recipes/resume-run-state-callers-hand-an-environment.toml"
 
 [[codemod]]
 name = "policy-history-reads-the-runs-environment"
@@ -23803,10 +23781,6 @@ file = "crates/batten-codemods/recipes/policy-history-reads-the-runs-environment
 [[codemod]]
 name = "engine-identity-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/engine-identity-reads-the-runs-environment.toml"
-
-[[codemod]]
-name = "engine-identity-callers-hand-an-environment"
-file = "crates/batten-codemods/recipes/engine-identity-callers-hand-an-environment.toml"
 
 [[codemod]]
 name = "race-authored-log-reads-the-runs-environment"
@@ -23833,20 +23807,8 @@ name = "release-plan-takes-the-runs-environment"
 file = "crates/batten-codemods/recipes/release-plan-takes-the-runs-environment.toml"
 
 [[codemod]]
-name = "slot-readers-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/slot-readers-callers-hand-the-runs-environment.toml"
-
-[[codemod]]
-name = "reclaim-git-dir-takes-the-runs-environment"
-file = "crates/batten-codemods/recipes/reclaim-git-dir-takes-the-runs-environment.toml"
-
-[[codemod]]
 name = "land-trunk-takes-the-runs-environment"
 file = "crates/batten-codemods/recipes/land-trunk-takes-the-runs-environment.toml"
-
-[[codemod]]
-name = "land-trunk-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/land-trunk-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "range-and-surface-readers-take-the-runs-environment"
@@ -23857,14 +23819,6 @@ name = "range-and-surface-callers-hand-the-runs-environment"
 file = "crates/batten-codemods/recipes/range-and-surface-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
-name = "land-lap-record-reads-the-runs-environment"
-file = "crates/batten-codemods/recipes/land-lap-record-reads-the-runs-environment.toml"
-
-[[codemod]]
-name = "land-lap-record-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/land-lap-record-callers-hand-the-runs-environment.toml"
-
-[[codemod]]
 name = "land-verbs-bind-the-runs-environment-once"
 file = "crates/batten-codemods/recipes/land-verbs-bind-the-runs-environment-once.toml"
 
@@ -23873,28 +23827,8 @@ name = "land-cases-bind-the-default-environment-once"
 file = "crates/batten-codemods/recipes/land-cases-bind-the-default-environment-once.toml"
 
 [[codemod]]
-name = "collect-trees-read-the-runs-environment"
-file = "crates/batten-codemods/recipes/collect-trees-read-the-runs-environment.toml"
-
-[[codemod]]
-name = "collect-trees-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/collect-trees-callers-hand-the-runs-environment.toml"
-
-[[codemod]]
-name = "mutate-staging-reads-the-runs-environment"
-file = "crates/batten-codemods/recipes/mutate-staging-reads-the-runs-environment.toml"
-
-[[codemod]]
-name = "mutate-staging-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/mutate-staging-callers-hand-the-runs-environment.toml"
-
-[[codemod]]
 name = "admission-store-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/admission-store-reads-the-runs-environment.toml"
-
-[[codemod]]
-name = "admission-store-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/admission-store-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "engine-built-in-reads-the-runs-environment"
@@ -23907,10 +23841,6 @@ file = "crates/batten-codemods/recipes/engine-built-in-callers-hand-the-runs-env
 [[codemod]]
 name = "sweep-mirror-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/sweep-mirror-reads-the-runs-environment.toml"
-
-[[codemod]]
-name = "sweep-mirror-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/sweep-mirror-callers-hand-the-runs-environment.toml"
 
 [[codemod]]
 name = "session-setup-git-dir-reads-the-runs-environment"
@@ -23981,10 +23911,6 @@ name = "lap-corpus-finds-its-store-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/lap-corpus-finds-its-store-under-the-runs-environment.toml"
 
 [[codemod]]
-name = "lap-corpus-cases-hand-a-default-environment"
-file = "crates/batten-codemods/recipes/lap-corpus-cases-hand-a-default-environment.toml"
-
-[[codemod]]
 name = "wiring-at-load-record-reads-the-environment-handed"
 file = "crates/batten-codemods/recipes/wiring-at-load-record-reads-the-environment-handed.toml"
 
@@ -24017,20 +23943,8 @@ name = "lap-settings-read-the-runs-lap"
 file = "crates/batten-codemods/recipes/lap-settings-read-the-runs-lap.toml"
 
 [[codemod]]
-name = "exec-group-records-are-the-runs"
-file = "crates/batten-codemods/recipes/exec-group-records-are-the-runs.toml"
-
-[[codemod]]
-name = "exec-group-record-callers-hand-the-runs-environment"
-file = "crates/batten-codemods/recipes/exec-group-record-callers-hand-the-runs-environment.toml"
-
-[[codemod]]
 name = "task-templates-render-from-the-runs-environment"
 file = "crates/batten-codemods/recipes/task-templates-render-from-the-runs-environment.toml"
-
-[[codemod]]
-name = "git-caches-are-under-the-runs-state-root"
-file = "crates/batten-codemods/recipes/git-caches-are-under-the-runs-state-root.toml"
 
 [[codemod]]
 name = "checkout-claim-and-history-read-the-runs-environment"
@@ -24049,20 +23963,8 @@ name = "resource-ids-read-the-runs-environment"
 file = "crates/batten-codemods/recipes/resource-ids-read-the-runs-environment.toml"
 
 [[codemod]]
-name = "step-state-reads-take-the-runs-environment"
-file = "crates/batten-codemods/recipes/step-state-reads-take-the-runs-environment.toml"
-
-[[codemod]]
-name = "policy-bytecode-cache-reads-the-runs-environment"
-file = "crates/batten-codemods/recipes/policy-bytecode-cache-reads-the-runs-environment.toml"
-
-[[codemod]]
 name = "board-decide-compiles-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/board-decide-compiles-under-the-runs-environment.toml"
-
-[[codemod]]
-name = "row-modifiers-read-the-runs-environment"
-file = "crates/batten-codemods/recipes/row-modifiers-read-the-runs-environment.toml"
 
 [[codemod]]
 name = "policy-cases-state-a-default-environment"
@@ -24089,10 +23991,6 @@ name = "unit-memo-reads-the-runs-environment"
 file = "crates/batten-codemods/recipes/unit-memo-reads-the-runs-environment.toml"
 
 [[codemod]]
-name = "hk-children-run-under-the-runs-environment"
-file = "crates/batten-codemods/recipes/hk-children-run-under-the-runs-environment.toml"
-
-[[codemod]]
 name = "symbols-and-status-children-run-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/symbols-and-status-children-run-under-the-runs-environment.toml"
 
@@ -24103,10 +24001,6 @@ file = "crates/batten-codemods/recipes/perf-mediation-probe-runs-under-the-runs-
 [[codemod]]
 name = "detached-children-run-under-the-runs-environment"
 file = "crates/batten-codemods/recipes/detached-children-run-under-the-runs-environment.toml"
-
-[[codemod]]
-name = "singleton-waits-on-the-runs-clock"
-file = "crates/batten-codemods/recipes/singleton-waits-on-the-runs-clock.toml"
 
 [[codemod]]
 name = "call-log-lock-waits-on-the-runs-clock"
@@ -24201,10 +24095,6 @@ name = "a-case-asks-the-rule-census-by-type"
 file = "crates/batten-codemods/recipes/a-case-asks-the-rule-census-by-type.toml"
 
 [[codemod]]
-name = "a-store-is-found-under-the-runs-environment"
-file = "crates/batten-codemods/recipes/a-store-is-found-under-the-runs-environment.toml"
-
-[[codemod]]
 name = "no-reader-asks-the-process-slot"
 file = "crates/batten-codemods/recipes/no-reader-asks-the-process-slot.toml"
 
@@ -24219,10 +24109,6 @@ file = "crates/batten-codemods/recipes/a-record-is-stored-beside-its-own-path.to
 [[codemod]]
 name = "a-verb-reads-where-its-run-stands"
 file = "crates/batten-codemods/recipes/a-verb-reads-where-its-run-stands.toml"
-
-[[codemod]]
-name = "a-helper-is-handed-where-its-run-stands"
-file = "crates/batten-codemods/recipes/a-helper-is-handed-where-its-run-stands.toml"
 
 [[codemod]]
 name = "a-rows-modifiers-read-the-policys-run"
@@ -24255,3 +24141,19 @@ file = "crates/batten-codemods/recipes/hook-read-bench-reads-the-hosts-clock-thr
 [[codemod]]
 name = "the-temp-directory-is-the-runs"
 file = "crates/batten-codemods/recipes/the-temp-directory-is-the-runs.toml"
+
+[[codemod]]
+name = "repository-opens-are-counted-on-the-runs-environment"
+file = "crates/batten-codemods/recipes/repository-opens-are-counted-on-the-runs-environment.toml"
+
+[[codemod]]
+name = "a-followed-engine-reads-its-release-over-tls"
+file = "crates/batten-codemods/recipes/a-followed-engine-reads-its-release-over-tls.toml"
+
+[[codemod]]
+name = "the-runs-forge-is-named-for-what-it-is"
+file = "crates/batten-codemods/recipes/the-runs-forge-is-named-for-what-it-is.toml"
+
+[[codemod]]
+name = "the-runs-forge-in-its-own-module"
+file = "crates/batten-codemods/recipes/the-runs-forge-in-its-own-module.toml"

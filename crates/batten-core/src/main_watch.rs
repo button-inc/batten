@@ -93,7 +93,7 @@ pub fn head_from_body(body: &str) -> Option<String> {
 /// about the work, at a cost of one CI run each time.
 #[must_use]
 pub fn read(
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     config: &Config,
     etag: Option<&str>,
 ) -> Option<crate::rest::Answer> {
@@ -268,7 +268,7 @@ mod tests {
             interval: 1,
         };
         let answer = {
-            let fixture = crate::rest::Fixture::at(&dir);
+            let fixture = crate::rest::RunForge::at(&dir);
             read(&fixture, &config, None)
         }
         .expect("answered");

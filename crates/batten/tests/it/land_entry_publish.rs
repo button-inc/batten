@@ -34,7 +34,7 @@ struct Counts {
 fn stand_up(
     bare: PathBuf,
     rival: impl Fn(u32) + Send + Sync + 'static,
-) -> (batten::rest::Fixture, Arc<Counts>) {
+) -> (batten::rest::RunForge, Arc<Counts>) {
     let counts = Arc::new(Counts::default());
     let seen = Arc::clone(&counts);
     let answering = batten::fetch::Answering::by(Box::new(move |calls| {
@@ -56,7 +56,7 @@ fn stand_up(
             .collect())
     }));
     (
-        batten::rest::Fixture::live().with_answering(answering),
+        batten::rest::RunForge::live().with_answering(answering),
         counts,
     )
 }

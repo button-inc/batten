@@ -1779,9 +1779,11 @@ fn a_tree_relinked_over_a_running_one_opens() {
     let tree = hand_lap_tree(&dir, "running", &tip);
     // THE RUNNING TREE CARRIES AN EDIT the relink must not keep.
     std::fs::write(tree.dir.join("tracked.txt"), "left behind\n").expect("dirty it");
-    let opened = batten::git::opens_in_this_process();
+    let opens = batten_ambient::stops::Stops::at_nth("G1", u64::MAX);
     let (relinked, provisioned) = batten::lap_tree::provision(
-        &batten_ambient::host::HostEnv::default().sealed(),
+        &batten_ambient::host::HostEnv::default()
+            .sealed()
+            .with_stops(opens.clone()),
         &dir,
         &trunk,
     )
@@ -1789,11 +1791,7 @@ fn a_tree_relinked_over_a_running_one_opens() {
     // ONE OPEN PER PROVISION (CLOUD-2904): the linked tree's, which checks the
     // commit out. The store's common directory and the commit's id are read
     // without one.
-    assert_eq!(
-        batten::git::opens_in_this_process() - opened,
-        1,
-        "a relink opens the repository once"
-    );
+    assert_eq!(opens.seen(), 1, "a relink opens the repository once");
     assert_eq!(
         provisioned,
         batten::lap_tree::Provisioned::Linked,

@@ -283,8 +283,6 @@ pub fn get_within(
     headers: &[(String, String)],
     within: Duration,
 ) -> Result<Response> {
-    let runtime = batten_ambient::runtime::shared()
-        .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let call = Call {
         url,
         headers,
@@ -294,6 +292,16 @@ pub fn get_within(
         delete: false,
         credentials: &[],
     };
+    // THE RUN'S STAND-IN FIRST, as [`spend`] asks it: a bounded read that went
+    // straight to the network was one no case could answer.
+    #[cfg(any(test, debug_assertions))]
+    if let Some(answered) = answering.stood_in(std::slice::from_ref(&call)) {
+        return answered?
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("fetch: the stand-in answered nothing"));
+    }
+    let runtime = batten_ambient::runtime::shared()
+        .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     runtime
         .block_on(bound::total(within, Box::pin(exchange(answering, &call))))
         .map_err(|_| anyhow::anyhow!("fetch: {url} did not answer within {within:?}"))
@@ -474,11 +482,8 @@ pub fn spend(answering: &Answering, calls: &[Call<'_>]) -> Result<Vec<Response>>
     #[cfg(not(any(test, debug_assertions)))]
     let _ = answering;
     #[cfg(any(test, debug_assertions))]
-    if let Some(remote) = answering.remote() {
-        match remote(calls) {
-            Err(why) if why.is::<Declined>() => {}
-            answered => return answered,
-        }
+    if let Some(answered) = answering.stood_in(calls) {
+        return answered;
     }
     // ONE runtime, current-thread, built here and dropped with the request.
     // `clippy.toml` refuses the multi-thread builder outright (CLOUD-747), and
@@ -672,7 +677,7 @@ pub type SharedStandIn = std::sync::Arc<dyn Fn(&[Call<'_>]) -> Result<Vec<Respon
 /// slot, so two runs in one process at once (F3 and F6, a small and a big
 /// store on two threads) installed into it in turn and both were answered by
 /// the second's store. A run carries this value on its forge value
-/// (`rest::Fixture`) down to [`spend`] and [`spend_together`]; the slot is
+/// (`rest::RunForge`) down to [`spend`] and [`spend_together`]; the slot is
 /// deleted. Compiled into every build; a release build's holds nothing, so it
 /// goes to the network.
 #[derive(Clone, Default)]
@@ -754,6 +759,16 @@ impl Answering {
     #[cfg(any(test, debug_assertions))]
     fn remote(&self) -> Option<SharedStandIn> {
         self.remote.clone()
+    }
+
+    /// What the run's stand-in answers `calls`; `None` where the run has none
+    /// or it declines them ([`Declined`]), so they go to the network.
+    #[cfg(any(test, debug_assertions))]
+    fn stood_in(&self, calls: &[Call<'_>]) -> Option<Result<Vec<Response>>> {
+        match (self.remote()?)(calls) {
+            Err(why) if why.is::<Declined>() => None,
+            answered => Some(answered),
+        }
     }
 }
 

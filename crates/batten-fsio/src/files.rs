@@ -440,7 +440,7 @@ impl<T: Files + ?Sized> FilesAt for T {
     }
 }
 
-#[cfg(all(test, feature = "memory"))]
+#[cfg(all(test, feature = "test-util"))]
 #[expect(
     clippy::expect_used,
     reason = "a fixture that cannot be written is a broken test, not a reachable path"

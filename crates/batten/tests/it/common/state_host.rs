@@ -23,7 +23,7 @@ pub(crate) struct Host {
     faults: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Fault)>>>,
     /// The forge a run against this host reads (AU27): the in-memory host's
     /// answerer rides it, never a process-wide slot; a TLS host's is live.
-    forge: batten::rest::Fixture,
+    forge: batten::rest::RunForge,
     /// Where a run against this host stops: at its held reply, or where
     /// [`Host::armed`] says.
     stops: batten_ambient::stops::Stops,
@@ -177,7 +177,7 @@ pub(crate) fn handle(
 impl Host {
     /// The forge a run against this host is handed: an in-memory host answers
     /// only the runs it is handed to.
-    pub(crate) const fn forge(&self) -> &batten::rest::Fixture {
+    pub(crate) const fn forge(&self) -> &batten::rest::RunForge {
         &self.forge
     }
 
@@ -322,7 +322,7 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         arrived: std::sync::Arc::new(std::sync::Condvar::new()),
         traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
         faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        forge: batten::rest::Fixture::live(),
+        forge: batten::rest::RunForge::live(),
         stops: batten_ambient::stops::Stops::none(),
     };
     serve(listener, config, repos, &host);
@@ -357,7 +357,7 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
         arrived: std::sync::Arc::new(std::sync::Condvar::new()),
         traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
         faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        forge: batten::rest::Fixture::live(),
+        forge: batten::rest::RunForge::live(),
         stops: batten_ambient::stops::Stops::raised_by_a_fake(),
     };
     let stops = host.stops.clone();
@@ -416,7 +416,7 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
             })
             .collect()
     }));
-    host.forge = batten::rest::Fixture::live().with_answering(answering);
+    host.forge = batten::rest::RunForge::live().with_answering(answering);
     host
 }
 

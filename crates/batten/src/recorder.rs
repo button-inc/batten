@@ -485,7 +485,7 @@ pub struct Context<'a> {
 #[must_use]
 pub fn evaluate(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     value: &Value,
     context: &Context<'_>,
 ) -> Option<batten_facts::json::Value> {
@@ -684,7 +684,7 @@ fn run_program(
 #[must_use]
 pub fn render_column(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     column: &Column,
     context: &Context<'_>,
 ) -> String {
@@ -727,7 +727,7 @@ pub fn render_column(
 #[must_use]
 pub fn render(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     declared: &Declared,
     context: &Context<'_>,
 ) -> Option<String> {
@@ -817,7 +817,7 @@ pub fn append_all(
         &dyn crate::fsio::files::Files,
         &Path,
     ),
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     recorders: &[Declared],
     branch: &str,
     context: &Context<'_>,
@@ -977,7 +977,7 @@ pub fn record_path(
 /// matching on one of them is what let a comment line stand in for a filing.
 fn already_recorded(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     snapshot: &str,
     recorded: &Recorded,
     context: &Context<'_>,
@@ -1432,7 +1432,7 @@ mod outcome_tests {
         assert_eq!(
             evaluate(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &Value::Literal("k".to_owned()),
                 &context
             ),
@@ -1441,7 +1441,7 @@ mod outcome_tests {
         assert_eq!(
             evaluate(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &Value::Inputs(vec!["ids[]".to_owned()]),
                 &context
             ),
@@ -1510,7 +1510,7 @@ mod outcome_tests {
         assert_eq!(
             render_column(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &col,
                 &context
             ),
@@ -1520,7 +1520,7 @@ mod outcome_tests {
         assert_eq!(
             render_column(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &col,
                 &context
             ),
@@ -1530,7 +1530,7 @@ mod outcome_tests {
         assert_eq!(
             render_column(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &col,
                 &context
             ),
@@ -1540,7 +1540,7 @@ mod outcome_tests {
         assert_eq!(
             render_column(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &col,
                 &context
             ),
@@ -1552,7 +1552,7 @@ mod outcome_tests {
         assert_eq!(
             render(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &row,
                 &context
             ),
@@ -1562,7 +1562,7 @@ mod outcome_tests {
         assert_eq!(
             render(
                 &crate::run_cache::ParseCache::off(),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &row,
                 &context
             ),
@@ -1681,21 +1681,21 @@ mod outcome_tests {
         };
         assert!(already_recorded(
             &crate::run_cache::ParseCache::off(),
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             "comment K-1\nissue K-1 x\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
             &crate::run_cache::ParseCache::off(),
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             "comment K-1\nissue K-2\n",
             &recorded,
             &context
         ));
         assert!(!already_recorded(
             &crate::run_cache::ParseCache::off(),
-            &crate::rest::Fixture::live(),
+            &crate::rest::RunForge::live(),
             "",
             &recorded,
             &context
@@ -1784,7 +1784,7 @@ mod outcome_tests {
                     &files,
                     &git_dir
                 ),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &rows,
                 "main",
                 &context,
@@ -1804,7 +1804,7 @@ mod outcome_tests {
                     &files,
                     &git_dir
                 ),
-                &crate::rest::Fixture::live(),
+                &crate::rest::RunForge::live(),
                 &rows,
                 "main",
                 &context,

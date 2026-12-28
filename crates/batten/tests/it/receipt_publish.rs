@@ -57,8 +57,8 @@ fn serve(bare: &Path, call: &batten::fetch::Call<'_>) -> batten::fetch::Response
 fn stand_up(
     bare: PathBuf,
     before: impl Fn(&batten::fetch::Call<'_>) + Send + Sync + 'static,
-) -> batten::rest::Fixture {
-    batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(Box::new(
+) -> batten::rest::RunForge {
+    batten::rest::RunForge::live().with_answering(batten::fetch::Answering::by(Box::new(
         move |calls| {
             Ok(calls
                 .iter()
@@ -72,7 +72,7 @@ fn stand_up(
 }
 
 /// The in-process door, its run reading `forge` ([`stand_up`]'s, AU27).
-fn door(forge: &batten::rest::Fixture) -> crate::common::Batten {
+fn door(forge: &batten::rest::RunForge) -> crate::common::Batten {
     let mut door = batten();
     door.forge(forge);
     door
@@ -129,7 +129,7 @@ fn stores(state: &Path, repo: &Path) -> receipts::Stores {
     )
 }
 
-pub(crate) fn record(forge: &batten::rest::Fixture, repo: &Path, state: &Path, check: &str) {
+pub(crate) fn record(forge: &batten::rest::RunForge, repo: &Path, state: &Path, check: &str) {
     let output = door(forge)
         .args(["receipt", "record", check])
         .current_dir(repo)
@@ -141,7 +141,7 @@ pub(crate) fn record(forge: &batten::rest::Fixture, repo: &Path, state: &Path, c
 
 /// `receipt status <check>`'s exit and line, from the compiled binary.
 fn status(
-    forge: &batten::rest::Fixture,
+    forge: &batten::rest::RunForge,
     repo: &Path,
     state: &Path,
     check: &str,
@@ -157,7 +157,7 @@ fn status(
 
 /// Publish `repo`'s local set to `name`.
 fn publish(
-    forge: &batten::rest::Fixture,
+    forge: &batten::rest::RunForge,
     repo: &Path,
     state: &Path,
     name: &str,
@@ -178,7 +178,7 @@ fn publish(
 }
 
 /// Pull `name` into `repo`.
-fn pull(forge: &batten::rest::Fixture, repo: &Path, state: &Path, name: &str) -> receipts::Moved {
+fn pull(forge: &batten::rest::RunForge, repo: &Path, state: &Path, name: &str) -> receipts::Moved {
     let head = crate::common::head(repo).trim().to_owned();
     receipts::pull(
         (&batten::run_cache::ParseCache::off(), forge),
@@ -210,7 +210,7 @@ fn a_published_receipt_pulled_into_a_second_clone_is_valid() {
 
     record(&forge, &one, &state_one, "verify");
     assert_eq!(
-        status(&batten::rest::Fixture::live(), &one, &state_one, "verify").0,
+        status(&batten::rest::RunForge::live(), &one, &state_one, "verify").0,
         Some(0)
     );
     let (code, line) = status(&forge, &two, &state_two, "verify");
@@ -259,7 +259,7 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
     );
     record(&forge, &one, &state_one, "verify");
     assert_eq!(
-        status(&batten::rest::Fixture::live(), &one, &state_one, "verify").0,
+        status(&batten::rest::RunForge::live(), &one, &state_one, "verify").0,
         Some(0)
     );
     {
@@ -904,7 +904,7 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
     );
     record(host.forge(), &one, &state_one, "verify");
     assert_eq!(
-        status(&batten::rest::Fixture::live(), &two, &state_two, "verify").0,
+        status(&batten::rest::RunForge::live(), &two, &state_two, "verify").0,
         Some(2),
         "nothing pulled yet"
     );
@@ -2528,7 +2528,7 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
     let served = bare.clone();
     // THE RUN'S STAND-IN, NEVER THE PROCESS'S (AU27): F3 runs a small and a
     // big store at once, and a process slot answered both from the second.
-    let forge = batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(
+    let forge = batten::rest::RunForge::live().with_answering(batten::fetch::Answering::by(
         Box::new(move |calls| {
             Ok(calls
                 .iter()
@@ -2609,7 +2609,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
     let counted = Arc::clone(&read);
     let served = bare.clone();
     // THE RUN'S STAND-IN (AU27), as [`change_published_over`]'s.
-    let forge = batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(
+    let forge = batten::rest::RunForge::live().with_answering(batten::fetch::Answering::by(
         Box::new(move |calls| {
             Ok(calls
                 .iter()
@@ -2709,7 +2709,7 @@ pub(crate) fn published_unanswered(case: &str, dir: &Path) {
     let units = batten_facts::unit_store::open(&path).unwrap();
     let _ = receipts::publish_rows(
         &batten::run_cache::ParseCache::off(),
-        &batten::rest::Fixture::live().with_answering(answering),
+        &batten::rest::RunForge::live().with_answering(answering),
         REMOTE,
         &dir.join(".git"),
         &units,

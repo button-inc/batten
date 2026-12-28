@@ -50,9 +50,9 @@ never):
   harness, owed · a stated `HostEnv` · — · `std::env::set_var`; a process slot.
 - **git:** gix in process · `gix-testtools` scripts, built once · `git_cli`,
   `smart_http` · the git CLI is the subject · `git add` + `git commit` per case.
-- **HTTP, forge:** `rest::Fixture` + `fetch::Answering` · httpmock recordings
-  per harness and route · httpmock playback · the recorder · a hand-typed body;
-  a hand-built TLS server.
+- **HTTP, forge:** `rest::RunForge` + `fetch::Answering` · httpmock recordings
+  per harness and route · httpmock playback; `memory_www`, `memory_host` · the
+  recorder, a spawned engine · a hand-typed body; a hand-built TLS server.
 - **byte streams:** `exec` child output · owed · compio's `&[u8]`,
   `Cursor<Vec<u8>>`, `null`, `repeat` · the pipe is the subject · a pipe or file
   standing in for bytes.

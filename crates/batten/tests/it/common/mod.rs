@@ -1629,7 +1629,7 @@ pub(crate) struct Batten(
     batten::capture::Keep,
     bool,
     /// The forge an in-process run reads ([`Batten::forge`], AU27).
-    Option<batten::rest::Fixture>,
+    Option<batten::rest::RunForge>,
     /// Where an in-process run stops ([`Batten::stops`]).
     batten_ambient::stops::Stops,
     /// Where an in-process run keeps its unit stores ([`Batten::stores`]).
@@ -1958,17 +1958,17 @@ impl Batten {
         self
     }
 
-    /// The in-process run reads `forge`, a case's stand-in with it (AU27): the
-    /// case's remote answers this run alone, never the process. A spawned
-    /// door's child cannot be handed a value, so it is refused there.
-    #[track_caller]
     /// Whether this door runs the engine in this process, where it can be
     /// handed a value ([`Batten::forge`]).
     pub(crate) const fn runs_in_process(&self) -> bool {
         self.2
     }
 
-    pub(crate) fn forge(&mut self, forge: &batten::rest::Fixture) -> &mut Self {
+    /// The in-process run reads `forge`, a case's stand-in with it (AU27): the
+    /// case's remote answers this run alone, never the process. A spawned
+    /// door's child cannot be handed a value, so it is refused there.
+    #[track_caller]
+    pub(crate) fn forge(&mut self, forge: &batten::rest::RunForge) -> &mut Self {
         assert!(
             self.2,
             "a spawned engine reads no value of this process: hand the forge to \
@@ -4927,15 +4927,11 @@ pub(crate) fn tls_server_config(tls: &Path) -> std::sync::Arc<rustls::ServerConf
 /// a task per connection, never a thread or an `openssl` child (CLOUD-3135).
 pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
     let root = root.to_path_buf();
+    // PROCESS-BOUNDARY: the server's one file-serving use; its callers are what is counted
     tls_serve(tls, move |request| {
         let target = request.split_whitespace().nth(1).unwrap_or("/");
-        let path = target
-            .split('?')
-            .next()
-            .unwrap_or("")
-            .trim_start_matches('/');
-        match batten::fsio::stream::source_bytes(root.join(path)) {
-            Ok(body) => {
+        match www_file(&root, target) {
+            Some(body) => {
                 let mut response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -4946,11 +4942,51 @@ pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
                 }
                 response
             }
-            Err(_) => {
+            None => {
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             }
         }
     })
+}
+
+/// The file under `root` a request for `target` names, its query dropped, or
+/// `None` where the tree holds none.
+fn www_file(root: &Path, target: &str) -> Option<Vec<u8>> {
+    let path = target.split('?').next()?.trim_start_matches('/');
+    batten::fsio::stream::source_bytes(root.join(path)).ok()
+}
+
+/// The host [`memory_www`] answers for: a name no resolver holds, so a run
+/// that is not handed the forge fails instead of dialling somebody.
+pub(crate) const MEMORY_WWW: &str = "https://www.invalid";
+
+/// [`tls_www`] with no socket, TLS or certificate: a run's forge answering
+/// every request under [`MEMORY_WWW`] from the tree at `root`. For a case whose
+/// subject is what was published, never the transport that carried it; a
+/// spawned engine cannot be handed it and keeps [`tls_www`].
+pub(crate) fn memory_www(root: &Path) -> batten::rest::RunForge {
+    let root = root.to_path_buf();
+    batten::rest::RunForge::live().with_answering(batten::fetch::Answering::by(Box::new(
+        move |calls| {
+            calls
+                .iter()
+                .map(|call| {
+                    let target = call
+                        .url
+                        .strip_prefix(MEMORY_WWW)
+                        .ok_or_else(|| anyhow::Error::new(batten::fetch::Declined))?;
+                    let (status, body) =
+                        www_file(&root, target).map_or((404, Vec::new()), |body| (200, body));
+                    let length = body.len().to_string();
+                    Ok(batten::fetch::Response {
+                        status,
+                        body,
+                        headers: vec![("content-length".to_owned(), length)],
+                    })
+                })
+                .collect()
+        },
+    )))
 }
 
 /// Mint a CA into `tls` and answer every HTTPS request on loopback with the
@@ -6007,7 +6043,7 @@ pub(crate) fn adjudicate_under(
     // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
-    let forge = batten::rest::Fixture::live().with_env(env.clone());
+    let forge = batten::rest::RunForge::live().with_env(env.clone());
     let cache = standing_in(dir).with_host_env(env);
     let answered = batten::adjudicate_payload_promoted(
         (&cache, &forge),
@@ -6820,7 +6856,7 @@ pub(crate) struct InProcess {
     /// What the verb reads on stdin, as a spawn piped it ([`Self::stdin_text`]).
     stdin: Option<String>,
     /// The forge the run reads ([`Self::forge`]); the live forge where none.
-    forge: Option<batten::rest::Fixture>,
+    forge: Option<batten::rest::RunForge>,
     /// Where the run keeps its unit stores ([`Self::stores`]); disk where none.
     stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
 }
@@ -6935,7 +6971,7 @@ impl InProcess {
 
     /// The run reads `forge`, its own stand-in included ([`batten::Entry::with_forge`],
     /// AU27): a case's remote answers this run, never the process.
-    pub(crate) fn forge(mut self, forge: &batten::rest::Fixture) -> Self {
+    pub(crate) fn forge(mut self, forge: &batten::rest::RunForge) -> Self {
         self.forge = Some(forge.clone());
         self
     }

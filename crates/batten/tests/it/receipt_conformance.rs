@@ -1394,7 +1394,7 @@ fn lap_in_process(dir: &Path, case: &str) -> Output {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = batten::land_verify_in(
         &batten::run_cache::ParseCache::off().with_host_env(common::case_env()),
-        &batten::rest::Fixture::live(),
+        &batten::rest::RunForge::live(),
         &batten::mutate::schema::RunSuite::real(),
         dir,
         env,
@@ -3256,7 +3256,9 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
     // cases stop a lap at.
     // AND RETENTION'S: R1 (T9's hold, a budget committed) and K14 (X8, between
     // the groups a one-byte budget removes).
-    let points: [LapPoint; 5] = [
+    // AND THE COUNTED WRITE'S: N1 at the second store write (X14's stops).
+    let points: [LapPoint; 6] = [
+        (("N1", Some(2)), |_, _| {}),
         (("receipt-close", None), green_then_edit),
         (("K18", Some(2)), |_, _| {}),
         (("R1", None), |dir, _| {
@@ -3279,15 +3281,17 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
     }
 }
 
+/// A held lap: it runs its units and stops before it pushes.
+#[cfg(target_os = "linux")]
+const LAP_HELD: &[&str] = &["land", "lap", "--hold"];
+/// A verify: it runs its units and publishes.
+#[cfg(target_os = "linux")]
+const VERIFY: &[&str] = &["land", "verify"];
+
 /// What a wired `land lap --hold` stopped at `point` leaves (the lap side's
 /// worktree points, T9's WT1 hold and X9's k16/k17 cells): armed in process
 /// or killed, then the same command again, its exit and its keys.
 #[cfg(target_os = "linux")]
-/// A held lap: it runs its units and stops before it pushes.
-const LAP_HELD: &[&str] = &["land", "lap", "--hold"];
-/// A verify: it runs its units and publishes.
-const VERIFY: &[&str] = &["land", "verify"];
-
 fn wired_lap_stopped_by(point: &str, args: &[&str], how: StopBy) -> (Option<i32>, Option<String>) {
     let tag = match how {
         StopBy::Armed => "armed",
@@ -5268,9 +5272,8 @@ fn worktree_held(case: &Case, _: (&Path, &Path)) -> bool {
     // suite's environment, and the fixture declares none of them.
     let envs = [("LAND_ENTRY_GATES", "")];
     // THE LAP STOPPED IN PROCESS AT `WT1` (the testing trophy), where a held
-    // lap was SIGKILLed. WT1 is the lap's own point, which no step reaches,
-    // so `an_armed_stop_leaves_what_a_kill_there_leaves` does not yet hold it
-    // to a kill (owed on task 58).
+    // lap was SIGKILLed: `an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves`
+    // holds WT1 to that kill.
     let host = pool.host.armed(Stops::at("WT1"));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         lap_wired_command(&dir, &tag, (&host, &state), &args, &envs).streamed_output()
@@ -8892,7 +8895,8 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     // nothing on either side, and X1's cell reads it as not reached; only a
     // reached point has a kill to be held to. The armed side says which.
     // EVERY STOP POINT, not only the K ones: A0b stops at `receipt-close`.
-    // `N1` is counted (`arm_nth`), never armed, so it has no kill to match.
+    // `N1` is counted, never armed at its first visit:
+    // `an_armed_lap_stop_leaves_what_a_lap_kill_leaves` holds it.
     let points = batten_ambient::stop::POINTS
         .iter()
         .map(|(point, _)| *point)
@@ -9562,8 +9566,9 @@ fn worktree_stop_cleared(case: &Case, kind: &str, _: (&Path, &Path)) -> Result<(
     let args = ["land", "lap", "--hold"];
     let envs = [("LAND_ENTRY_GATES", "")];
     // THE LAP STOPPED IN PROCESS AT ITS WORKTREE POINT (the testing trophy),
-    // where a held lap was SIGKILLed. WT1 and K17 are the lap's own points:
-    // not yet held to a kill by the lap-side contract (owed on task 58).
+    // where a held lap was SIGKILLed:
+    // `an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves` holds WT1
+    // and K17 to that kill.
     let host = pool.host.armed(Stops::at(point));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         lap_wired_command(&dir, &tag, (&host, &state), &args, &envs).streamed_output()

@@ -1072,7 +1072,7 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         ),
         (
             &batten::mutate::schema::RunSuite::default(),
-            &batten::rest::Fixture::live(),
+            &batten::rest::RunForge::live(),
             &repo,
         ),
         &branch,

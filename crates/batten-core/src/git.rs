@@ -629,7 +629,9 @@ pub fn worktree_root(start: &Path) -> Result<PathBuf> {
             start.display()
         )));
     }
-    let repo = open_upwards(start, Vec::new()).map_err(|_| {
+    // NO RUN'S ENVIRONMENT, for [`repo_root`]'s reason below.
+    let unfenced = batten_ambient::host::HostEnv::default();
+    let repo = open_upwards(&unfenced, start, Vec::new()).map_err(|_| {
         UsageError::raise(format!(
             "{} is not inside a git repository",
             start.display()
@@ -742,8 +744,9 @@ pub fn repo_root(start: &Path) -> Result<PathBuf> {
     // that never asked about it. Every OTHER read goes through `open`, which
     // honours the ceiling, because a caller that fenced discovery on purpose is
     // relying on being refused rather than answered about whatever repository
-    // sits further up the tree.
-    let repo = open_upwards(start, Vec::new()).map_err(|_| {
+    // sits further up the tree. So it takes no run's environment at all.
+    let unfenced = batten_ambient::host::HostEnv::default();
+    let repo = open_upwards(&unfenced, start, Vec::new()).map_err(|_| {
         UsageError::raise(format!(
             "{} is not inside a git repository",
             start.display()
@@ -1122,7 +1125,7 @@ fn write_roots(path: &Path, cache_key: &str, held: &RootsEntry) {
 /// Returns a [`UsageError`] (→ exit `1`) when `dir` is not inside a repository
 /// this binary can open.
 fn open(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
-    open_upwards(dir, ceiling_dirs(env))
+    open_upwards(env, dir, ceiling_dirs(env))
 }
 
 /// `GIT_CEILING_DIRECTORIES`, as discovery ceilings.
@@ -1178,16 +1181,25 @@ fn ceiling_dirs(env: &batten_ambient::host::HostEnv) -> Vec<PathBuf> {
 /// ceilings decide every answer; within a hook call's [`open_scope`], what it
 /// found is then opened once while the files the open read are unchanged
 /// ([`Opens`]). Outside a scope every open is fresh.
-fn open_upwards(dir: &Path, ceilings: Vec<PathBuf>) -> Result<gix::Repository> {
-    open_isolated(dir, ceilings, true)
+fn open_upwards(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    ceilings: Vec<PathBuf>,
+) -> Result<gix::Repository> {
+    open_isolated(env, dir, ceilings, true)
 }
 
 /// [`open_upwards`], remembering the open only when `remember` asks and a scope
 /// is alive. A WRITE never does ([`open_for_write`]): a remembered handle is a
 /// clone that shares its index and packed-refs snapshots, and a write through
 /// one would leave every later read in the call answered from the shared copy.
-fn open_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Result<gix::Repository> {
-    found_isolated(dir, ceilings, remember)
+fn open_isolated(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    ceilings: Vec<PathBuf>,
+    remember: bool,
+) -> Result<gix::Repository> {
+    found_isolated(env, dir, ceilings, remember)
         .ok_or_else(|| UsageError::raise(format!("{} is not a git repository", dir.display())))
 }
 
@@ -1211,7 +1223,12 @@ fn absolute_start(dir: &Path) -> Option<PathBuf> {
 /// one is not free — under `RUST_BACKTRACE=1` every `anyhow` error captures a
 /// backtrace, and a hook call in a directory outside any repository built
 /// nine of them, 11.7% of its instructions, to throw each away.
-fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<gix::Repository> {
+fn found_isolated(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    ceilings: Vec<PathBuf>,
+    remember: bool,
+) -> Option<gix::Repository> {
     let ceilings = resolved_ceilings(ceilings);
     // ABSOLUTE before discovery, because callers pass a relative `"."`
     // (`receipt.rs` does, for every read) and a ceiling is an absolute path. An
@@ -1224,7 +1241,8 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // NO SCOPE, NO MEMO WORK: outside a hook call this is the plain open, without
     // a second walk or the config reads a remembered entry would need.
     if !remember || !scope_open() {
-        let repo = walked_open(start, &ceilings).or_else(|| discover_isolated(start, &ceilings))?;
+        let repo = walked_open(env, start, &ceilings)
+            .or_else(|| discover_isolated(env, start, &ceilings))?;
         crate::testing::refuse_fall_through(start, repo.git_dir());
         remember_walk(start, &ceilings, &repo);
         return Some(repo);
@@ -1256,7 +1274,7 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     // READ BEFORE THE OPEN, so a file changed while gix parses it is remembered
     // as what it was before — and the next call, reading the change, misses.
     let read = read_by_open(&key.git_dir);
-    let repo = discover_isolated(start, &ceilings)?;
+    let repo = discover_isolated(env, start, &ceilings)?;
     // Only the repository the key names: a `.git` made or removed between the
     // two walks would otherwise file another repository's handle under it.
     if repo.git_dir() == key.git_dir {
@@ -1275,12 +1293,15 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
 type Walked = (PathBuf, Option<PathBuf>);
 
 /// The repository a walk up from `start` finds, stopped at `ceilings`.
-fn discover_isolated(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
-    counted(gix::discover_opts(
-        start,
-        discovery(ceilings),
-        isolated_options(),
-    ))
+fn discover_isolated(
+    env: &batten_ambient::host::HostEnv,
+    start: &Path,
+    ceilings: &[PathBuf],
+) -> Option<gix::Repository> {
+    counted(
+        env,
+        gix::discover_opts(start, discovery(ceilings), isolated_options()),
+    )
     .ok()
 }
 
@@ -1297,7 +1318,11 @@ fn walks() -> &'static std::sync::Mutex<BTreeMap<WalkKey, Walked>> {
 /// between `start` and the work tree it found, so the same walk would end at
 /// the same place. `None` where no walk is remembered or it no longer holds,
 /// and the caller walks.
-fn walked_open(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
+fn walked_open(
+    env: &batten_ambient::host::HostEnv,
+    start: &Path,
+    ceilings: &[PathBuf],
+) -> Option<gix::Repository> {
     let key: WalkKey = (start.to_path_buf(), ceilings.to_vec());
     let (git_dir, worktree) = walks().lock().ok()?.get(&key).cloned()?;
     if !git_dir.is_dir() {
@@ -1316,7 +1341,7 @@ fn walked_open(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
         }
         at = at.parent()?;
     }
-    let repo = counted(gix::open_opts(&git_dir, isolated_options())).ok()?;
+    let repo = counted(env, gix::open_opts(&git_dir, isolated_options())).ok()?;
     (repo.git_dir() == git_dir).then_some(repo)
 }
 
@@ -1407,26 +1432,13 @@ struct Opens(
     BTreeMap<WalkKey, (gix::discover::repository::Path, gix::sec::Trust)>,
 );
 
-/// How many repositories this process has opened (CLOUD-2904): every `gix`
-/// open in this module passes [`counted`]. A test build's count alone: a
-/// production build counts nothing, and no value is ambient to a thread
-/// (CLOUD-3135). nextest runs one case to a process, so the count is the case's.
-#[cfg(any(test, debug_assertions))]
-static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Count one repository open on this thread, and hand its result back.
-fn counted<T>(opened: T) -> T {
-    #[cfg(any(test, debug_assertions))]
-    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// Count one repository open on the run that made it, and hand its result
+/// back: every `gix` open in this module passes here, so a case arming its run
+/// at `G1` reads duplicated opens from its own count. A release build counts
+/// nothing.
+fn counted<T>(env: &batten_ambient::host::HostEnv, opened: T) -> T {
+    batten_ambient::stop::nth(env, "G1");
     opened
-}
-
-/// How many repositories this process has opened through this module
-/// (CLOUD-2904): the count a case reads duplicated opens from.
-#[cfg(any(test, debug_assertions))]
-#[must_use]
-pub fn opens_in_this_process() -> u64 {
-    OPENED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// An upward walk's whole input: the canonical start and the canonical
@@ -2115,7 +2127,7 @@ fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gi
     let home = match env.answer("HOME") {
         Some(home) => home,
         None if global.is_some() || no_system.is_some() || carried.is_some() => env.var("HOME"),
-        None => return counted(gix::open(isolated.git_dir())).map_err(|_| refused()),
+        None => return counted(env, gix::open(isolated.git_dir())).map_err(|_| refused()),
     };
     let mut permissions = gix::open::Permissions::default();
     permissions.config.user = false;
@@ -2128,10 +2140,13 @@ fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gi
     {
         permissions.config.system = false;
     }
-    let mut repo = counted(gix::open_opts(
-        isolated.git_dir(),
-        gix::open::Options::default().permissions(permissions),
-    ))
+    let mut repo = counted(
+        env,
+        gix::open_opts(
+            isolated.git_dir(),
+            gix::open::Options::default().permissions(permissions),
+        ),
+    )
     .map_err(|_| refused())?;
     let user: Vec<std::path::PathBuf> = match env.var("GIT_CONFIG_GLOBAL") {
         Some(global) => vec![global.into()],
@@ -3735,7 +3750,7 @@ pub fn open_for_write(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result
 ///
 /// A directory that is not a repository, or one discovery cannot reach.
 pub fn open_fresh(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<gix::Repository> {
-    open_isolated(dir, ceiling_dirs(env), false)
+    open_isolated(env, dir, ceiling_dirs(env), false)
 }
 
 /// Spend the hook call's memo for a write that opened its own handle rather than
@@ -10033,7 +10048,12 @@ mod tests {
         crate::gitwrite::init_on_main(&repo).expect("init");
         let elsewhere = crate::scratch::scratch("git-ceiling-elsewhere");
         assert!(
-            open_upwards(&repo, vec![elsewhere]).is_ok(),
+            open_upwards(
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+                vec![elsewhere]
+            )
+            .is_ok(),
             "a ceiling that does not contain the search directory fences nothing"
         );
     }
@@ -10107,9 +10127,11 @@ mod tests {
         let other = crate::scratch::scratch("git-memo-scoped-other");
         crate::gitwrite::init_on_main(&other).expect("init other");
         let _scope = open_scope();
-        open_upwards(&dir, Vec::new()).expect("first read");
+        open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new())
+            .expect("first read");
         plant(&other);
-        let second = open_upwards(&dir, Vec::new()).expect("second read");
+        let second = open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new())
+            .expect("second read");
         assert_eq!(
             tree(&second),
             canonical(&other),
@@ -10126,7 +10148,7 @@ mod tests {
         let other = crate::scratch::scratch("git-memo-write-other");
         crate::gitwrite::init_on_main(&other).expect("init other");
         let _scope = open_scope();
-        open_upwards(&dir, Vec::new()).expect("read");
+        open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new()).expect("read");
         plant(&other);
         let written =
             open_for_write(&batten_ambient::host::HostEnv::default(), &dir).expect("write open");
@@ -10144,7 +10166,7 @@ mod tests {
         let dir = crate::scratch::scratch("git-memo-nested");
         crate::gitwrite::init_on_main(&dir).expect("init");
         let _outer = open_scope();
-        open_upwards(&dir, Vec::new()).expect("read");
+        open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new()).expect("read");
         {
             let _inner = open_scope();
         }
@@ -10163,7 +10185,12 @@ mod tests {
         let dir = kept.path();
         let linked = dir.join("linked");
         let _scope = open_scope();
-        open_upwards(&linked, Vec::new()).expect("read");
+        open_upwards(
+            &batten_ambient::host::HostEnv::default(),
+            &linked,
+            Vec::new(),
+        )
+        .expect("read");
         assert_eq!(
             with_opens(|opens| opens.0.len()),
             Some(1),
@@ -10194,7 +10221,7 @@ mod tests {
         {
             let _scope = open_scope();
         }
-        open_upwards(&dir, Vec::new()).expect("read");
+        open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new()).expect("read");
         assert_eq!(
             with_opens(|opens| opens.0.len()),
             None,
@@ -10210,14 +10237,15 @@ mod tests {
         let dir = crate::scratch::scratch(name);
         crate::gitwrite::init_on_main(&dir).expect("init");
         let _scope = open_scope();
-        open_upwards(&dir, Vec::new()).expect("read");
+        open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new()).expect("read");
         assert_eq!(
             with_opens(|opens| opens.0.len()),
             Some(1),
             "the premise: the read was remembered"
         );
         write(&dir);
-        let after = open_upwards(&dir, Vec::new()).expect("read after the write");
+        let after = open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new())
+            .expect("read after the write");
         assert_eq!(
             with_opens(|opens| opens.0.len()),
             Some(0),
@@ -10269,9 +10297,9 @@ mod tests {
         let elsewhere = crate::scratch::scratch("git-memo-cwd-elsewhere");
         let home = std::env::current_dir().expect("cwd");
         let _scope = open_scope();
-        open_upwards(&dir, Vec::new()).expect("read");
+        open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new()).expect("read");
         batten_ambient::process::stand_in(&elsewhere).expect("move");
-        let second = open_upwards(&dir, Vec::new());
+        let second = open_upwards(&batten_ambient::host::HostEnv::default(), &dir, Vec::new());
         batten_ambient::process::stand_in(&home).expect("move back");
         second.expect("read from elsewhere");
         assert_eq!(
@@ -10315,11 +10343,21 @@ mod tests {
         let nested = repo.join("a").join("b");
         fs::create_dir_all(&nested).expect("nested");
         assert!(
-            open_upwards(&nested, Vec::new()).is_ok(),
+            open_upwards(
+                &batten_ambient::host::HostEnv::default(),
+                &nested,
+                Vec::new()
+            )
+            .is_ok(),
             "the premise: unfenced, the nested directory resolves to the repository"
         );
         assert!(
-            open_upwards(&nested, vec![repo.join("a")]).is_err(),
+            open_upwards(
+                &batten_ambient::host::HostEnv::default(),
+                &nested,
+                vec![repo.join("a")]
+            )
+            .is_err(),
             "a ceiling between the directory and its repository fences the walk"
         );
     }

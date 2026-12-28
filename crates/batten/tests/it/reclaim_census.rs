@@ -150,7 +150,7 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     }
     let answered = batten::record::run(
         &run,
-        &batten::rest::Fixture::live(),
+        &batten::rest::RunForge::live(),
         command,
         &batten::Overrides::default(),
         &mut batten::input::Input::new(Some(String::new()), boot.map(str::to_owned), None),

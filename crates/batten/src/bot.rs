@@ -310,7 +310,7 @@ pub mod forge {
     ///
     /// Anything but a readable answer is an internal error (→ exit `3`): a lane
     /// that cannot read the pull request must not report that it filed nothing.
-    fn get(fixture: &crate::rest::Fixture, endpoint: &str) -> Result<batten_facts::json::Value> {
+    fn get(fixture: &crate::rest::RunForge, endpoint: &str) -> Result<batten_facts::json::Value> {
         read(endpoint, crate::rest::get(fixture, endpoint, None))
     }
 
@@ -372,7 +372,7 @@ pub mod forge {
     ///
     /// As [`get`], plus a [`UsageError`] where the answer carries no title: the
     /// derived row's title IS the PR's, so there is nothing to file.
-    pub fn pull(fixture: &crate::rest::Fixture, repo: &str, number: &str) -> Result<Pull> {
+    pub fn pull(fixture: &crate::rest::RunForge, repo: &str, number: &str) -> Result<Pull> {
         pull_of(
             number,
             &get(fixture, &format!("repos/{repo}/pulls/{number}"))?,
@@ -406,7 +406,7 @@ pub mod forge {
     /// # Errors
     ///
     /// As [`get`].
-    pub fn files(fixture: &crate::rest::Fixture, repo: &str, number: &str) -> Result<Vec<String>> {
+    pub fn files(fixture: &crate::rest::RunForge, repo: &str, number: &str) -> Result<Vec<String>> {
         let listing = get(
             fixture,
             &format!("repos/{repo}/pulls/{number}/files?per_page=100"),
@@ -428,7 +428,7 @@ pub mod forge {
     ///
     /// As [`get`].
     pub fn mirror(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         number: &str,
         marker_prefix: &str,
@@ -456,7 +456,7 @@ pub mod forge {
     ///
     /// As [`get`].
     pub fn linkback(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         issue: &str,
         marker: &str,
@@ -483,7 +483,7 @@ pub mod forge {
     /// As [`get`], plus an internal error where the forge accepted the issue and
     /// named no number — no row exists then, and none is invented.
     pub fn open_issue(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         title: &str,
         body: &str,
@@ -515,7 +515,7 @@ pub mod forge {
     /// As [`get`]: a body that could not be written means the row exists and the
     /// merge would not move it, which is a failure rather than a quiet skip.
     pub fn set_body(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         number: &str,
         body: &str,
@@ -538,7 +538,7 @@ pub mod forge {
     ///
     /// As [`get`].
     pub fn open_for(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         branch: &str,
     ) -> Result<Option<String>> {
@@ -573,7 +573,7 @@ pub mod forge {
     ///
     /// As [`get`].
     pub fn open_pulls(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
     ) -> Result<Vec<crate::race::Pull>> {
         let listing = get(
@@ -613,7 +613,7 @@ pub mod forge {
     ///
     /// As [`get`].
     pub fn commit_messages(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         number: &str,
     ) -> Result<String> {
@@ -633,7 +633,7 @@ pub mod forge {
     ///
     /// When the listing cannot be read.
     pub fn commits(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         number: &str,
     ) -> Result<Vec<(String, String)>> {
@@ -648,7 +648,7 @@ pub mod forge {
     /// in order: one runtime's requests, never a thread per pull (CLOUD-2692).
     #[must_use]
     pub fn commits_many(
-        fixture: &crate::rest::Fixture,
+        fixture: &crate::rest::RunForge,
         repo: &str,
         numbers: &[&str],
     ) -> Vec<Result<Vec<(String, String)>>> {
@@ -775,7 +775,7 @@ pub mod forge {
                 ],
             );
             {
-                let fixture = crate::rest::Fixture::at(&dir);
+                let fixture = crate::rest::RunForge::at(&dir);
                 assert_eq!(pull(&fixture, "o/r", "1").unwrap().title, "t");
                 assert!(pull(&fixture, "o/r", "2").is_err());
                 assert!(pull(&fixture, "o/r", "3").is_err());
@@ -822,7 +822,7 @@ pub mod forge {
                 ],
             );
             {
-                let fixture = crate::rest::Fixture::at(&dir);
+                let fixture = crate::rest::RunForge::at(&dir);
                 assert_eq!(
                     files(&fixture, "o/r", "7").unwrap(),
                     vec![String::from("a")]
@@ -889,7 +889,7 @@ pub mod forge {
                 ],
             );
             {
-                let fixture = crate::rest::Fixture::at(&dir);
+                let fixture = crate::rest::RunForge::at(&dir);
                 assert_eq!(open_issue(&fixture, "o/r", "t", "b").unwrap(), "42");
                 assert!(open_issue(&fixture, "o/blank", "t", "b").is_err());
                 assert!(open_issue(&fixture, "o/refused", "t", "b").is_err());

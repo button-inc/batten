@@ -2187,7 +2187,7 @@ fn a_wrapped_compile_is_refused_while_the_lap_builds_never_queued() {
         std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let compile = || {
-        let ran = common::batten()
+        let ran = crate::common::in_process()
             .current_dir(&dir)
             .arg(&rustc)
             .args(["--crate-name", "probe", "--out-dir"])

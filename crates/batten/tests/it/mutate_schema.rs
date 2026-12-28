@@ -382,7 +382,7 @@ fn a_sweep_under_a_supervising_task_moves_its_signal() {
         "{}",
         common::stderr(&registered)
     );
-    let output = crate::common::batten()
+    let output = crate::common::in_process()
         .args(["__mutate-schema", &file, "2"])
         .env("BATTEN_TASK_PID", "515151")
         .current_dir(&repo)
@@ -631,7 +631,7 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     let stopped = || {
         // PROCESS-BOUNDARY: the fixture's stopper SIGKILLs its sweep by walking
         // its parent chain; in process that sweep is this test harness, so no
-        // sweep is killed. Owed a sweep kill point (CLOUD-2904 task 58).
+        // sweep is killed.
         let mut command = common::spawned_batten();
         command
             .args(["__mutate-schema", &file, "2"])

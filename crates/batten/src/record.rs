@@ -546,7 +546,7 @@ pub fn run_forge(
     (cache, files, fixture): (
         &crate::run_cache::ParseCache,
         &dyn crate::fsio::files::Files,
-        &crate::rest::Fixture,
+        &crate::rest::RunForge,
     ),
     root: &Path,
     input: &mut crate::input::Input,
@@ -631,7 +631,7 @@ fn forge_fetch(
 fn run_forge_fetch(
     cache: &crate::run_cache::ParseCache,
     files: &dyn crate::fsio::files::Files,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     reference: &str,
     fetch: &Fetch,
@@ -910,7 +910,7 @@ fn flag_ratchet(
 /// an internal error when the store cannot be written.
 pub fn run(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     command: crate::cli::RecordCommand,
     overrides: &Overrides,
     input: &mut crate::input::Input,

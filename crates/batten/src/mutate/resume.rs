@@ -2517,24 +2517,44 @@ pub fn promote_passed(
     if !stood(started.as_deref(), now.as_deref()) {
         return Ok(0);
     }
+    promote_written(stores, state, |path| std::fs::remove_file(path))
+}
+
+/// Put every pass written pending under `state` into the store, `taken` told
+/// of each one's file once the store holds it. Returns how many.
+///
+/// A WRITE IN FLIGHT IS NOT A PASS (conformance N2): a pass is written to a
+/// temp beside it and renamed, and the promoter lists while cases still pass.
+/// Taken as a pass, the temp was removed, the rename failed, and the case's
+/// pass was lost: a killed lap's rerun ran 4 cases where 1 was owed.
+fn promote_written(
+    stores: &dyn batten_facts::unit_store::Stores,
+    state: &Path,
+    mut taken: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<usize> {
     let Ok(entries) = std::fs::read_dir(state.join(PENDING)) else {
         return Ok(0);
     };
     let mut promoted = 0;
     for entry in entries {
         let path = entry?.path();
-        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass_took(
-                stores,
-                state,
-                name,
-                crate::fsio::stream::whole_text(&path)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            )?;
-            std::fs::remove_file(&path)?;
-            promoted += 1;
-        }
+        let Some(name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !crate::durable::is_temp(name))
+        else {
+            continue;
+        };
+        put_pass_took(
+            stores,
+            state,
+            name,
+            crate::fsio::stream::whole_text(&path)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
+        taken(&path)?;
+        promoted += 1;
     }
     Ok(promoted)
 }
@@ -2751,24 +2771,14 @@ pub fn promote_pending(
     stood: bool,
 ) -> Result<usize> {
     let pending = state.join(PENDING);
-    let Ok(entries) = std::fs::read_dir(&pending) else {
+    if !pending.exists() {
         return Ok(0);
-    };
-    let mut promoted = 0;
-    for entry in entries {
-        let path = entry?.path();
-        if stood && let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass_took(
-                stores,
-                state,
-                name,
-                crate::fsio::stream::whole_text(&path)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            )?;
-            promoted += 1;
-        }
     }
+    let promoted = if stood {
+        promote_written(stores, state, |_| Ok(()))?
+    } else {
+        0
+    };
     std::fs::remove_dir_all(&pending)?;
     Ok(promoted)
 }
@@ -5461,6 +5471,25 @@ mod tests {
             assert_eq!((promoted == 1, has_pass(&state, "k")), (kept, kept));
             assert!(!state.join(PENDING).exists(), "pending outlives its run");
         }
+    }
+
+    /// Fails by: a pass still being written (its temp, not yet renamed) taken
+    /// as a pass, which removed it under its writer and lost the case's pass.
+    #[test]
+    fn a_pass_still_being_written_is_left_to_its_writer() {
+        let state = crate::scratch::scratch("test-run-promote-in-flight");
+        std::fs::create_dir_all(state.join(PENDING)).unwrap();
+        for name in ["k", ".late.7.7.7.tmp"] {
+            std::fs::write(state.join(PENDING).join(name), "1").unwrap();
+        }
+        let mut taken = Vec::new();
+        let promoted = promote_written(&batten_facts::unit_store::OnDisk, &state, |path| {
+            taken.push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((promoted, taken), (1, vec![state.join(PENDING).join("k")]));
+        assert!(has_pass(&state, "k"), "the written pass is in the store");
     }
 
     /// CLOUD-2970 part 2: a run killed before its clean end left its

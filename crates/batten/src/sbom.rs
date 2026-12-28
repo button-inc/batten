@@ -1908,6 +1908,20 @@ mod tests {
     }
 
     #[test]
+    fn a_scratch_directory_is_removed_when_dropped() {
+        let temp = crate::scratch::scratch("sbom-dropped");
+        let env = batten_ambient::host::HostEnv::default()
+            .set("TMPDIR", temp.to_string_lossy())
+            .sealed();
+        let cache = crate::run_cache::ParseCache::off().with_host_env(env);
+        let scratch = scratch(&cache, "drop").unwrap_or_else(|err| panic!("scratch: {err}"));
+        let dir = scratch.path().to_path_buf();
+        assert!(dir.is_dir());
+        drop(scratch);
+        assert!(!dir.exists());
+    }
+
+    #[test]
     fn record_and_conformance_are_two_producers_never_one_run() {
         let both = Options {
             record: true,

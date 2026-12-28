@@ -263,7 +263,7 @@ fn retiring_a_landed_branch_drops_every_branch_keyed_receipt() {
     let retired = batten::land::retire_branch(
         &batten::run_cache::ParseCache::off(),
         &batten::fsio::disk::Disk,
-        &batten::rest::Fixture::live(),
+        &batten::rest::RunForge::live(),
         &dir,
         "file:///nonexistent",
         branch,

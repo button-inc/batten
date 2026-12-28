@@ -479,7 +479,7 @@ fn manifest_name(verb: &str, name: &str) -> Result<()> {
 pub fn run_record(
     cache: &crate::run_cache::ParseCache,
     stores: &dyn batten_facts::unit_store::Stores,
-    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::Fixture),
+    (files, fixture): (&dyn crate::fsio::files::Files, &crate::rest::RunForge),
     root: &Path,
     tag: Option<&str>,
     manifest: &str,
@@ -492,7 +492,7 @@ pub fn run_record(
         tag,
         manifest,
         &|path: &str| crate::rest::get(fixture, path, None),
-        &crate::rest::Fixture::downloading(fixture),
+        &crate::rest::RunForge::downloading(fixture),
     );
     match produced {
         Ok(body) => {
@@ -597,7 +597,7 @@ pub fn run_sums(
     (cache, files, fixture, root): (
         &crate::run_cache::ParseCache,
         &dyn crate::fsio::files::Files,
-        &crate::rest::Fixture,
+        &crate::rest::RunForge,
         &Path,
     ),
     tag: Option<&str>,
@@ -619,7 +619,7 @@ pub fn run_sums(
         tag,
         manifest,
         &|path: &str| crate::rest::get(fixture, path, None),
-        &crate::rest::Fixture::downloading(fixture),
+        &crate::rest::RunForge::downloading(fixture),
     );
     let sums = match produced {
         Ok(sums) => sums,
@@ -925,7 +925,7 @@ pub fn sweep(
 /// [`ExitCode::Internal`] with a pointer on `err`.
 pub fn run_backfill(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     request: &Backfill,
     out: &mut dyn Write,
@@ -970,7 +970,7 @@ pub fn run_backfill(
 /// Whatever the chosen sub-verb returns.
 pub fn run(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     root: &Path,
     command: crate::cli::ReleaseCommand,
     out: &mut dyn Write,

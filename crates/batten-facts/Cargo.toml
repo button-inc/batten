@@ -53,7 +53,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 # The cases own an in-memory store through the filesystem seam (AU31).
-batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["memory"] }
+batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["test-util"] }
 
 [lints]
 workspace = true

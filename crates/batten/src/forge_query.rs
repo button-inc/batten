@@ -698,7 +698,7 @@ fn members_of(
 /// `err`, and answers [`ExitCode::Internal`].
 pub fn run(
     cache: &crate::run_cache::ParseCache,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     id: &str,
     inputs: &[String],
     overrides: &crate::resolve::Overrides,

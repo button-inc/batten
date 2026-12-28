@@ -1,0 +1,10 @@
+requires = "^1.22"
+summary = "In `rest` itself and its contract the forge type is written bare (CLOUD-2904 AU23): `Fixture` is `RunForge`"
+edition = "2024"
+roots = ["crates/batten-base/src/rest.rs", "crates/batten/tests/it/rest_contract.rs"]
+steps = [
+  { primitive = "rewrite-ident-tokens", from = "Fixture", to = "RunForge" },
+]
+fixtures = [
+  { before = "struct Fixture { dir: u8 }\nimpl Fixture { fn live() -> Self { let n = \"Fixture\"; Fixture { dir: 0 } } }\nstruct FixtureB;\n", after = "struct RunForge { dir: u8 }\nimpl RunForge { fn live() -> Self { let n = \"Fixture\"; RunForge { dir: 0 } } }\nstruct FixtureB;\n" },
+]

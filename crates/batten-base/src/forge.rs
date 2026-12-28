@@ -753,7 +753,7 @@ fn conditional_get(
 #[must_use]
 pub fn window(
     files: &dyn crate::fsio::files::Files,
-    fixture: &crate::rest::Fixture,
+    fixture: &crate::rest::RunForge,
     git_dir: &Path,
     path: &str,
     params: &[(&str, &str)],

@@ -78,6 +78,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "the `n`th unit store write of a run, across its processes, not yet committed",
     ),
     (
+        "G1",
+        "the `n`th repository open of a run, after `gix` answers and before its caller reads",
+    ),
+    (
         "receipt-close",
         "a step's run, after its receipt is durable and before its record closes",
     ),

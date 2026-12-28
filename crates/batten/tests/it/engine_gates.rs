@@ -406,6 +406,7 @@ fn a_release_pin_naming_a_dev_prerelease_passes_and_a_source_pin_still_does_not(
         common::batten()
             .state_dir(&data_dir(dir))
             .args(["engine", "gate", "--lane", "lane.yml"])
+            .forge(&crate::engine_install::releases_of(dir))
             .envs(served.iter().map(|(name, value)| (name, value)))
             .current_dir(dir)
             .streamed_output()
