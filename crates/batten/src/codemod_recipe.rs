@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 25, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 26, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -582,6 +582,10 @@ pub enum Step {
         /// The door constructor the command must be rooted in, by its last
         /// path segment: a plain `Command` handed in is left alone.
         root: String,
+        /// The door's type, by its last path segment: a function of the same
+        /// file returning it starts a door too (schema 1.26).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        door: Option<String>,
         /// The function the child is finished by, by its last path segment.
         finish: String,
         /// The method the command's run becomes.
@@ -904,12 +908,7 @@ fn door_step(
             let (methods, terminals) = (strs(methods), strs(terminals));
             crate::codemod::redirect_chain_root(text, edition, (root, &methods, &terminals), to)
         }
-        Step::FoldStdinPipe { root, finish, to } => {
-            crate::codemod::fold_stdin_pipe(text, edition, (root, finish), to)
-        }
-        Step::FoldHeldWait { held, to, both } => {
-            crate::codemod::fold_held_wait(text, edition, (held, to), both)
-        }
+        Step::FoldStdinPipe { .. } | Step::FoldHeldWait { .. } => child_step(step, text, edition),
         Step::RedirectSpawnedRoot { root, to, mark } => {
             crate::codemod::redirect_spawned_root(text, edition, (root, to), mark)
         }
@@ -940,6 +939,26 @@ fn door_step(
         Step::HereToParam { param, here } => {
             let here = strs(here);
             crate::codemod::here_to_param(text, edition, param, &here)
+        }
+        _ => Ok(text.to_owned()),
+    }
+}
+
+/// The steps that fold a live child into a run — split from [`door_step`].
+fn child_step(
+    step: &Step,
+    text: &str,
+    edition: crate::codemod::Edition,
+) -> Result<String, crate::codemod::CouldNotLook> {
+    match step {
+        Step::FoldStdinPipe {
+            root,
+            door,
+            finish,
+            to,
+        } => crate::codemod::fold_stdin_pipe(text, edition, (root, door.as_deref()), finish, to),
+        Step::FoldHeldWait { held, to, both } => {
+            crate::codemod::fold_held_wait(text, edition, (held, to), both)
         }
         _ => Ok(text.to_owned()),
     }

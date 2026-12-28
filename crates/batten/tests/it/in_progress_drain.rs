@@ -58,7 +58,6 @@
 
 use crate::common;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -140,13 +139,7 @@ impl Board {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn the drain");
-        let _ = child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(stdin.as_bytes());
-        let out = crate::common::finished(child).expect("run the drain");
+        let out = command.output_with_stdin(stdin).expect("run the drain");
         (
             out.status.code(),
             format!(

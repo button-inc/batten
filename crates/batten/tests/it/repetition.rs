@@ -208,14 +208,9 @@ fn channels(dir: &Path, home: &Path, transcript: Option<&Path>) -> (String, Stri
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = invocation.spawn().expect("spawn batten hook");
-    {
-        use std::io::Write as _;
-        let mut sink = child.stdin.take().expect("the child's stdin");
-        sink.write_all(envelope.as_bytes())
-            .expect("write the envelope");
-    }
-    let outcome = crate::common::finished(child).expect("run batten hook");
+    let outcome = invocation
+        .output_with_stdin(&envelope)
+        .expect("run batten hook");
     (
         String::from_utf8_lossy(&outcome.stdout).into_owned(),
         String::from_utf8_lossy(&outcome.stderr).into_owned(),

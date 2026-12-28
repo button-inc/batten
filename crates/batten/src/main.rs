@@ -33,8 +33,8 @@ fn main() -> ExitCode {
     }
     // AS CARGO'S `RUSTC_WRAPPER`, for the same reason and before the same
     // parsing (CLOUD-2197): everything after the compiler's path is rustc's.
-    if let Some(code) = batten::rustc_wrapped(cache, std::env::args_os()) {
-        return code;
+    if let Some(compile) = batten::rustc_wrapped(cache, std::env::args_os()) {
+        return ExitCode::from(compile.become_it(&mut batten::exec::stderr()));
     }
     // AS A LOCK-WAIT HELPER (CLOUD-2789): a waiter off Linux re-enters this
     // binary to block on a lock it can end; the argv is the mode and the path.
@@ -205,15 +205,6 @@ fn real_main(
             return Ok(batten::ExitCode::Usage);
         }
     };
-    // Nothing emits at `Verbose` or above yet — the ladder is the mechanism, and
-    // the messages that will use it belong to the verbs that grow them (G10).
-    // This one line proves the gated channel is wired to the resolved mode.
-    let _ = output::message(
-        mode,
-        batten::Verbosity::Verbose,
-        err,
-        "resolved the output mode; running",
-    );
     // stdout is the answer channel. Deliberately unlocked, for the reason given on
     // the stderr handle above; flushed explicitly before exit so buffered output is
     // never dropped.

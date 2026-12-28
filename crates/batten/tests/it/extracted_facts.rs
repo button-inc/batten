@@ -252,14 +252,9 @@ fn adjudicate(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = invocation.spawn().expect("spawn batten hook");
-    {
-        use std::io::Write as _;
-        let mut sink = child.stdin.take().expect("the child's stdin");
-        sink.write_all(envelope.as_bytes())
-            .expect("write the envelope");
-    }
-    crate::common::finished(child).expect("run batten hook")
+    invocation
+        .output_with_stdin(&envelope)
+        .expect("run batten hook")
 }
 
 /// Both channels of one run, as one pair.

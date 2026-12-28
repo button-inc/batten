@@ -302,19 +302,7 @@ fn the_env_spelling_of_the_ladder_promotes_too() {
         .args(["design", "audit"])
         .current_dir(&dir)
         .env("BATTEN_STRICTNESS", "strict")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            child
-                .stdin
-                .take()
-                .expect("stdin is piped")
-                .write_all(corpus(&[row]).as_bytes())?;
-            crate::common::finished(child)
-        })
+        .output_with_stdin(&corpus(&[row]))
         .expect("run batten");
 
     assert_eq!(code(&output), 2);

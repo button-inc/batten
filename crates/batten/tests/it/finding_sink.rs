@@ -646,7 +646,8 @@ fn a_concurrent_decide_waits_for_the_one_holding_the_record() {
         .expect("the decide lock");
     lock.try_lock()
         .expect("hold it, as a concurrent decide would; free in a fresh fixture");
-    let mut child = common::batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut child = common::spawned_batten()
         .args(committed_argv())
         .current_dir(&turns.repo)
         .stdin(Stdio::piped())
@@ -704,7 +705,8 @@ fn a_decide_killed_waiting_on_its_lock_leaves_the_lock_to_its_holder() {
     };
     let lock = open();
     lock.try_lock().expect("hold it; free in a fresh fixture");
-    let mut child = common::batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut child = common::spawned_batten()
         .args(committed_argv())
         .current_dir(&turns.repo)
         .stdin(Stdio::piped())

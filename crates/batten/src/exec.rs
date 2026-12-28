@@ -4382,9 +4382,12 @@ fn spawn_child(
                 }
             }
             builder.envs(published.iter().map(|(name, value)| (name, value)));
-            // Every other run inherits the caller's working directory.
+            // Every other run's child starts where its run stands: the caller's
+            // working directory, for one that was handed none.
             if let Some(tree) = &lap_tree {
                 builder.current_dir(tree.path());
+            } else if cache.cwd().is_absolute() {
+                builder.current_dir(cache.cwd());
             }
             group_at_spawn(&mut builder, decision);
             builder.spawn()

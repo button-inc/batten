@@ -2005,9 +2005,11 @@ impl Batten {
         stdios: batten::capture::Stdios,
     ) -> std::io::Result<Output> {
         use batten::capture::Streamed as _;
-        if self.2 {
-            return self.in_process();
-        }
+        assert!(
+            !self.2,
+            "a run in process collects its own streams and holds no handed one: its subject is the \
+             binary's own stream, so it takes the spawned door"
+        );
         self.refuse_fall_through();
         self.0.streamed_output_set(stdios)
     }
@@ -2462,21 +2464,14 @@ fn scrub(command: &mut std::process::Command, dir: &Path) {
 /// engine the suite built and [`batten`]'s scrubbed environment, `stdin` piped
 /// in — so a developer's shell cannot move a producer's reading.
 pub(crate) fn produce(dir: &Path, task: &str, stdin: &str) -> Output {
-    use std::io::Write as _;
     use std::process::Stdio;
 
-    let mut child = task_command(dir, task)
+    task_command(dir, task)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the producer");
-    let _ = child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(stdin.as_bytes());
-    finished(child).expect("run the producer")
+        .output_with_stdin(stdin)
+        .expect("run the producer")
 }
 
 /// Whether the committed authority declares the OWNER'S protected-path set.
@@ -6638,9 +6633,22 @@ pub(crate) struct Ran {
     pub(crate) code: i32,
     pub(crate) out: String,
     pub(crate) err: String,
+    /// `out` as it was written: a decode replaces a byte valid nowhere in
+    /// UTF-8, which a spawn's `Output` never did.
+    raw: Vec<u8>,
 }
 
 impl Ran {
+    /// A run that answered `code`, having said `out` and `err`.
+    pub(crate) fn said(code: i32, out: String, err: String) -> Self {
+        Self {
+            code,
+            raw: out.clone().into_bytes(),
+            out,
+            err,
+        }
+    }
+
     /// A verb's `Result` and the two channels it wrote, its error mapped to the
     /// exit the binary's boundary maps it to.
     pub(crate) fn of(answered: anyhow::Result<batten::ExitCode>, out: &[u8], err: &[u8]) -> Self {
@@ -6672,6 +6680,7 @@ impl Ran {
             code,
             out: String::from_utf8_lossy(out).into_owned(),
             err,
+            raw: out.to_vec(),
         }
     }
 }
@@ -6982,6 +6991,10 @@ impl InProcess {
                 stderr: err,
             });
         }
+        // A WRAPPED COMPILE, the same way: `main` decides it before argv parses.
+        if let Some(ran) = compiled(&dir, &self.args, &self.env)? {
+            return Ok(ran);
+        }
         let mut entry = batten::Entry::in_process();
         if let Some(input) = &self.stdin {
             entry = entry.with_stdin(input);
@@ -6994,7 +7007,7 @@ impl InProcess {
         let ran = run_in_entry(&dir, &args, entry);
         Ok(Output {
             status: exit_status(ran.code),
-            stdout: ran.out.into_bytes(),
+            stdout: ran.raw,
             stderr: ran.err.into_bytes(),
         })
     }
@@ -7013,6 +7026,56 @@ impl InProcess {
     pub(crate) fn output(self) -> std::io::Result<Output> {
         self.streamed_output()
     }
+}
+
+/// `batten <args>` as cargo's `RUSTC_WRAPPER`, decided as `main` decides it, or
+/// `None` where `args` is no compile. `main` then becomes the compile; this
+/// process cannot, so it starts the same argv and answers for it.
+fn compiled(
+    dir: &Path,
+    args: &[String],
+    env: &batten_ambient::host::HostEnv,
+) -> std::io::Result<Option<Output>> {
+    let streams = batten::exec::Streams::collecting();
+    let cache = run_under(env.clone())
+        .as_ref()
+        .clone()
+        .with_streams(streams.clone())
+        .with_cwd(dir)?;
+    let command_line = std::iter::once("batten")
+        .chain(args.iter().map(String::as_str))
+        .map(std::ffi::OsString::from);
+    let Some(decided) = batten::rustc_wrapped(&cache, command_line) else {
+        return Ok(None);
+    };
+    let (through, compiler) = match decided {
+        batten::Compile::Answered(code) => {
+            let said = streams.collected();
+            return Ok(Some(Output {
+                status: exit_status(i32::from(code)),
+                stdout: said.stdout,
+                stderr: said.stderr,
+            }));
+        }
+        batten::Compile::Run { through, compiler } => (through, compiler),
+    };
+    let start = |argv: &[std::ffi::OsString]| {
+        let (program, rest) = argv.split_first().expect("a compile names its compiler");
+        batten_ambient::process::declared_in(env, program)
+            .args(rest)
+            .current_dir(dir)
+            .streamed_output()
+    };
+    // The next wrapper first, and past it where it cannot be started, as
+    // `Compile::become_it` goes.
+    let mut ran = match through.map(|argv| start(&argv)) {
+        Some(Ok(ran)) => ran,
+        Some(Err(_)) | None => start(&compiler)?,
+    };
+    let said = streams.collected();
+    ran.stdout.splice(0..0, said.stdout);
+    ran.stderr.splice(0..0, said.stderr);
+    Ok(Some(ran))
 }
 
 /// THE IN-PROCESS BUILDER ANSWERS AS THE SPAWN IT REPLACES (CLOUD-3135): the
@@ -7109,11 +7172,11 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
         Ok(cli) => cli,
         // `--help` AND `--version` ARE AN ANSWER ON STDOUT, as `main` maps them.
         Err(refused) if !refused.use_stderr() => {
-            return Ran {
-                code: batten::exit::ExitCode::Success.code(),
-                out: refused.render().to_string(),
-                err: String::new(),
-            };
+            return Ran::said(
+                batten::exit::ExitCode::Success.code(),
+                refused.render().to_string(),
+                String::new(),
+            );
         }
         Err(refused) => {
             // AS `main` RENDERS IT: one classed finding, not clap's own text.
@@ -7123,23 +7186,35 @@ pub(crate) fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> R
                 batten::output::Mode::default(),
                 &mut said,
             );
-            return Ran {
-                code: batten::exit::ExitCode::Usage.code(),
-                out: String::new(),
-                err: String::from_utf8_lossy(&said).into_owned(),
-            };
+            return Ran::said(
+                batten::exit::ExitCode::Usage.code(),
+                String::new(),
+                String::from_utf8_lossy(&said).into_owned(),
+            );
         }
     };
     // REFUSED WHERE A SPAWN IS REFUSED, BEFORE THE VERB RUNS (#1276): a
     // fixture falling through to this checkout, or this checkout itself.
     refuse_fall_through_at(dir);
     refuse_in_checkout(dir);
-    // ENTERED AND LEFT, AS A SPAWN LEAVES ITS CALLER'S DIRECTORY (#1276): the
-    // case's own relative paths after the run resolve where they did before.
-    // LEFT ON AN UNWIND TOO (X2, 17 Dec): see [`Leave`].
+    // THE RUN STANDS IN `dir`, as a value, AND SO DOES THIS PROCESS until every
+    // reader takes the value (task 58): a reader left on the process's own
+    // directory wrote its fixture's records into this checkout. Entered and left
+    // as a spawn leaves its caller's directory, on an unwind too ([`Leave`]).
     let _leave = Leave(std::env::current_dir().ok());
     std::env::set_current_dir(dir).expect("enter the fixture");
-    run_entered(&command_line, cli, entry)
+    let mut entry = entry;
+    let standing = entry
+        .settle_cache()
+        .as_ref()
+        .clone()
+        .with_cwd(dir)
+        .expect("the fixture's directory");
+    run_entered(
+        &command_line,
+        cli,
+        entry.with_parse_cache(std::sync::Arc::new(standing)),
+    )
 }
 
 /// The caller's directory, entered again when dropped, unwinding included: an

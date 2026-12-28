@@ -32,7 +32,7 @@ use std::path::Path;
 
 use batten::land::{self, Answered, Arm, Replay};
 
-use common::{Fixture, batten, scratch, stderr, stdout};
+use common::{Fixture, scratch, spawned_batten, stderr, stdout};
 
 /// A repository with the `landing-loop` preset enabled and nothing else.
 ///
@@ -772,7 +772,8 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
             leak.display()
         ),
     );
-    let mut first = batten();
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut first = spawned_batten();
     first
         .args(["land", "verify"])
         .env_remove("MISE_TASK_PGID_MANAGED")
@@ -878,7 +879,8 @@ fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
             leak.display()
         ),
     );
-    let mut first = batten();
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut first = spawned_batten();
     first
         .args(["land", "lap", "refs/heads/main"])
         .env_remove("MISE_TASK_PGID_MANAGED")
@@ -1585,7 +1587,8 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     // reads until the SECOND lap opens, which is the first one over the dirty
     // tree done, and stops land with `SIGTERM` (`every_stop_ends_land_and_its_
     // stage_tree` proves that stop). Every wait is a line, never a clock.
-    let mut child = batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut child = spawned_batten()
         .args(["land", "lap", "refs/heads/main"])
         .env("LAND_VERIFY", "true")
         .env("LAND_WORKFLOW", "fast-forward.yml")
@@ -2487,7 +2490,7 @@ fn a_step_run_is_the_lap_filtered_to_one_step() {
     std::fs::write(
         clone.join("batten.toml"),
         format!(
-            "{config}\n[[step]]\nid = \"show\"\ninputs = [\"f.txt\"]\n\
+            "must_land_on = \"origin/main\"\n{config}\n[[step]]\nid = \"show\"\ninputs = [\"f.txt\"]\n\
              tools = [[\"batten\", \"step\", \"untraced\"]]\n\
              run = [\"sh\", \"-c\", \"cat f.txt >&2; exit 1\"]\n"
         ),

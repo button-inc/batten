@@ -15,7 +15,6 @@ use batten::rules::RuleKindExt as _;
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -6824,14 +6823,9 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = spawned.spawn().expect("spawn the census post-tool hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(envelope.as_bytes())
-        .expect("write the census response");
-    let recorded = crate::common::finished(child).expect("record the census response");
+    let recorded = spawned
+        .output_with_stdin(&envelope)
+        .expect("record the census response");
     assert_eq!(
         recorded.status.code(),
         Some(0),
@@ -13825,14 +13819,9 @@ fn record_response(dir: &Path, home: &Path, tool: &str, document: &batten_facts:
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = output.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(post_tool_result(tool, document).as_bytes())
-        .expect("write payload");
-    let done = crate::common::finished(child).expect("run batten hook");
+    let done = output
+        .output_with_stdin(&(post_tool_result(tool, document)))
+        .expect("run batten hook");
     assert!(
         done.status.success(),
         "recording a post-tool response must not fail: {}",
@@ -14759,7 +14748,8 @@ fn a_reader_that_hangs_up_ends_the_run_without_a_diagnosis() {
     common::init_repo(&dir);
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
-    let output = batten()
+    // PROCESS-BOUNDARY: the closed pipe on the binary's own stdout is the subject
+    let output = common::spawned_batten()
         .args(["policy", "explain", "input parse refused"])
         .current_dir(&dir)
         .env("RUST_BACKTRACE", "1")

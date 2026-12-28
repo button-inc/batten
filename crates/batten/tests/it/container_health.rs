@@ -90,17 +90,7 @@ fn hook_with(dir: &Path, payload: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-    }
-    let output = crate::common::finished(child).unwrap();
+    let output = command.output_with_stdin(payload).unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),

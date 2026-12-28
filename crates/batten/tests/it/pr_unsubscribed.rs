@@ -147,8 +147,6 @@ struct HostEnv<'a> {
 
 /// Run the committed argv with `verb` and `pr` appended, as `mise run` would.
 fn task(dir: &Path, verb: &str, pr: &str, stdin: &str, host: &HostEnv<'_>) -> Output {
-    use std::io::Write as _;
-
     let mut argv = committed_argv();
     if let Some(endpoint) = host.endpoint {
         let at = argv
@@ -173,18 +171,12 @@ fn task(dir: &Path, verb: &str, pr: &str, stdin: &str, host: &HostEnv<'_>) -> Ou
         Some(token) => command.env(TOKEN_ENV, token),
         None => command.env_remove(TOKEN_ENV),
     };
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the verb");
-    let _ = child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(stdin.as_bytes());
-    crate::common::finished(child).expect("run the verb")
+        .output_with_stdin(stdin)
+        .expect("run the verb")
 }
 
 fn in_session(session: &str) -> HostEnv<'_> {

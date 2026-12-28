@@ -87,13 +87,16 @@ fn alive(pid: i32) -> bool {
 /// Block until `pid`'s main thread is blocked waiting on a child, read off the
 /// process table: a fact about the process, never a clock. For a Batten that has
 /// spawned its command, that wait is `exec`'s own, the last point before which
-/// it runs any code of its own.
+/// it runs any code of its own: its runtime's ring, or a `wait` where the kernel
+/// gives it none.
 ///
 /// Off Linux there is no table to read and this answers at once, which is the
 /// case's timing before CLOUD-2936. Answers as well once the process is gone.
 fn await_in_wait(pid: u32) {
     let wchan = PathBuf::from(format!("/proc/{pid}/wchan"));
-    while batten::fsio::stream::source_text(&wchan).is_ok_and(|now| now.trim() != "do_wait") {
+    while batten::fsio::stream::source_text(&wchan)
+        .is_ok_and(|now| !["io_cqring_wait", "do_wait", "ep_poll"].contains(&now.trim()))
+    {
         std::thread::yield_now();
     }
 }
@@ -184,7 +187,8 @@ fn spawn_exec(dir: &Path, home: &Path, child: &Path, env: &[(&str, &str)]) -> Ch
 /// capturing the stderr a teardown's recorded reason lands on.
 fn exec_command(dir: &Path, home: &Path, child: &Path, env: &[(&str, &str)]) -> common::Batten {
     fs::create_dir_all(home).expect("create home");
-    let mut command = common::batten();
+    // PROCESS-BOUNDARY: signals and process groups are this file's subject
+    let mut command = common::spawned_batten();
     command
         .args(["exec", "--", child.to_str().expect("utf-8")])
         .current_dir(dir)

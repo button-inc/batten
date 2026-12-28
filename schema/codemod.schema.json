@@ -1233,6 +1233,13 @@
           "description": "A spawn that only carries bytes to stdin — bound, written, then handed\nto `<finish>(child)` and named nowhere else — folded into\n`<command>.<to>(&input)` (schema 1.4).",
           "type": "object",
           "properties": {
+            "door": {
+              "description": "The door's type, by its last path segment: a function of the same\nfile returning it starts a door too (schema 1.26).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "finish": {
               "description": "The function the child is finished by, by its last path segment.",
               "type": "string"

@@ -1180,7 +1180,6 @@ fn hooked(name: &str, band: bool) -> PathBuf {
 
 /// One hook event through `batten adjudicate`, with `env` set.
 fn hook(dir: &Path, event: &str, env: &[(&str, &str)]) -> std::process::Output {
-    use std::io::Write as _;
     let payload = batten_facts::json::json!({
         "hook_event_name": event,
         "session_id": common::session_id("disk"),
@@ -1199,14 +1198,10 @@ fn hook(dir: &Path, event: &str, env: &[(&str, &str)]) -> std::process::Output {
     for (key, value) in env {
         command.env(key, value);
     }
-    let mut child = command.spawn().expect("the binary runs");
     // A child that answers before reading stdin is a legitimate outcome.
-    let _ = child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(payload.as_bytes());
-    crate::common::finished(child).expect("wait for batten")
+    command
+        .output_with_stdin(&payload)
+        .expect("wait for batten")
 }
 
 #[test]
@@ -1367,7 +1362,8 @@ fn step_released_at(case: &str, dir: &Path, event: &str) -> (Option<i32>, String
     let temp = common::scratch(&format!("{case}-tmp"));
     let fifo = temp.join("release");
     crate::common::fifo(&fifo);
-    let mut step = common::batten();
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut step = common::spawned_batten();
     step.current_dir(dir)
         .env("TMPDIR", &temp)
         .env("TARGET_PRUNE_FREE_MB", "50")
@@ -1553,7 +1549,8 @@ fn a_forced_collection_exits_from_a_worktree_and_waits_out_a_held_tree() {
         return;
     }
     let forced = |dir: &Path| {
-        let mut prune = common::batten();
+        // PROCESS-BOUNDARY: a pass watched while it waits on a held tree
+        let mut prune = common::spawned_batten();
         prune
             .current_dir(dir)
             .env("TARGET_PRUNE_FREE_MB", "50")
@@ -2116,6 +2113,47 @@ fn a_wrapped_compile_collects_under_pressure() {
         "aged",
         "dddddddddddddddd"
     ));
+}
+
+/// The door's wrapped compile answers as the binary's (`common::compiled`): the
+/// same exit, the same streams and the same argv at the compiler, with a next
+/// wrapper that cannot start passed over by both.
+#[test]
+fn a_wrapped_compile_in_process_answers_as_the_binary() {
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = common::scratch_outside_tree("prune_watch", "rustc-wrapped-contract");
+    let home = dir.join("cargo-home");
+    let manifest = home.join("registry/src/index.crates.io-0000/dep-1.0.0");
+    std::fs::create_dir_all(&manifest).unwrap();
+    let rustc = dir.join("rustc");
+    std::fs::write(
+        &rustc,
+        "#!/bin/sh\necho \"$PWD $@\"\necho \"${CARGO_HOME}\" >&2\nexit 7\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let compile = |mut command: common::Batten| {
+        let ran = command
+            .current_dir(&manifest)
+            .arg(&rustc)
+            .args(["--crate-name", "probe"])
+            .env("CARGO_HOME", &home)
+            .env("CARGO_MANIFEST_DIR", &manifest)
+            .env(batten::RUSTC_NEXT, dir.join("no-such-wrapper"))
+            .streamed_output()
+            .expect("the compile runs");
+        (ran.status.code(), ran.stdout, ran.stderr)
+    };
+    // PROCESS-BOUNDARY: the in-process wrapped compile's real side
+    let spawned = compile(common::spawned_batten());
+    assert_eq!(spawned.0, Some(7), "THE PREMISE: the compiler ran");
+    assert_eq!(compile(common::batten()), spawned);
 }
 
 /// A compile in a linked worktree reads `[prune]` from the WORKTREE's
@@ -2692,8 +2730,7 @@ fn a_lap_below_the_floor_waits_for_its_own_background_build() {
     let lock = std::fs::File::create(&build_lock).unwrap();
     lock.try_lock()
         .expect("hold the build lock, free in a fresh fixture");
-    let verify = || {
-        let mut command = common::batten();
+    let verify = |mut command: common::Batten| {
         command
             .current_dir(&dir)
             .env("TMPDIR", own_temp(&dir))
@@ -2706,7 +2743,9 @@ fn a_lap_below_the_floor_waits_for_its_own_background_build() {
         command
     };
 
-    let alone = verify().streamed_output().expect("the binary runs");
+    let alone = verify(common::batten())
+        .streamed_output()
+        .expect("the verb runs");
     let said = common::stderr(&alone);
     assert_eq!(alone.status.code(), Some(2), "{said}");
     assert!(!said.contains("disk-waited"), "{said}");
@@ -2715,7 +2754,19 @@ fn a_lap_below_the_floor_waits_for_its_own_background_build() {
     let singleton = dir.join(".git/batten-singleton/cross-turn");
     std::fs::create_dir_all(&singleton).unwrap();
     std::fs::write(singleton.join("pid"), std::process::id().to_string()).unwrap();
-    let mut child = verify().spawn().expect("the binary runs");
+    // PROCESS-BOUNDARY: a lap blocked on a lock this case holds
+    let mut door = common::spawned_batten();
+    // Its gate is `batten` by name.
+    let engine = Path::new(common::batten_exe()).parent().unwrap();
+    let path = batten_ambient::host::var("PATH").unwrap_or_default();
+    door.env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(engine.to_path_buf()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap(),
+    );
+    let mut child = verify(door).spawn().expect("the binary runs");
     let taken = child.stderr.take().unwrap();
     // THE CASE AND THE CHILD WAIT ON EACH OTHER (CLOUD-2376), AND THE WAIT IS
     // ON THE EVENT (CLOUD-2789). The child blocks on the build lock this case

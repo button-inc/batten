@@ -6979,20 +6979,19 @@ pub fn run_graph_staged(
         );
     }
     let tree = crate::lap_tree::staged(&cache.env(), &here, &index)?;
-    std::env::set_current_dir(&tree.dir)
-        .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
-    let ran = run_graph_over(
-        cache,
+    let staged = cache
+        .clone()
+        .with_cwd(&tree.dir)
+        .with_context(|| format!("step graph: no directory for {}", tree.dir.display()))?;
+    run_graph_over(
+        &staged,
         run_suite,
-        cache.cwd(),
+        staged.cwd(),
         groups,
         jobs,
         Some(&range),
         err,
-    );
-    std::env::set_current_dir(&here)
-        .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
-    ran
+    )
 }
 
 /// A CHILD PROCESS PER NODE, never `run_step` on a thread: `check`, `record`

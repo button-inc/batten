@@ -822,24 +822,17 @@ fn a_capture_notice_is_a_classed_finding() {
     std::fs::write(home.join("data"), b"not a directory").unwrap();
     let hook = |repo: &Path, value: &batten_facts::json::Value| -> std::process::Output {
         use common::StateHome as _;
-        use std::io::Write as _;
+
         let mut command = common::batten();
         command.state_home(&home);
-        let mut child = command
+        command
             .args(["adjudicate", "--harness", "claude-code"])
             .current_dir(repo)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
+            .output_with_stdin(&value.to_string())
             .unwrap()
-            .write_all(value.to_string().as_bytes())
-            .unwrap();
-        crate::common::finished(child).unwrap()
     };
     let unreadable = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",

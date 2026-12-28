@@ -107,7 +107,8 @@ impl Graph {
         use std::io::BufRead as _;
         let mut all = vec!["step", "graph", "run"];
         all.extend_from_slice(args);
-        let mut command = common::batten();
+        // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+        let mut command = common::spawned_batten();
         command
             .args(&all)
             .current_dir(&self.dir)
@@ -882,7 +883,8 @@ fn killed_lap_of(name: &str, table: &str) -> (Graph, u32) {
     common::git_in(&graph.dir, &["commit", "-qm", "input"]);
     let tick = graph.dir.join("hold.tick");
     crate::common::fifo(&tick);
-    let mut starter = common::batten();
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut starter = common::spawned_batten();
     starter
         .args(["step", "graph", "run", "outer"])
         .current_dir(&graph.dir)
@@ -1048,7 +1050,7 @@ fn a_step_run_whose_lap_owner_is_gone_starts_nothing() {
     // PROCESS-BOUNDARY: the subject is the process ending itself
     // (`exec::end_with_starter` exits when the lap's owner is gone), which in
     // this process would end the test harness, not the verb.
-    let out = common::batten()
+    let out = common::spawned_batten()
         .args(["step", "run", "hold"])
         .current_dir(&graph.dir)
         .env("GRAPH_LOG", &graph.log)

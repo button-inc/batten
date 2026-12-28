@@ -910,6 +910,14 @@ pub fn run(
         config_in,
         command,
     } = cli;
+    // THE GATED CHANNEL'S PROOF, said here and not in `main`, so a run in process
+    // says it too.
+    let _ = output::message(
+        mode,
+        Verbosity::Verbose,
+        err,
+        "resolved the output mode; running",
+    );
     batten_core::lease::supply_local_writes(batten_core::lease::LocalWrites {
         write_objects: batten_core::gitwrite::write_objects,
         compare_and_swap_ref: batten_core::gitwrite::compare_and_swap_ref,
@@ -19735,11 +19743,14 @@ pub const RUSTC_WRAPPER_PROBE: &str = "--batten-wrapper-probe";
 ///
 /// `None` when this process is not a wrapped compile: the binary parses its
 /// own arguments as ever.
+///
+/// It decides and never replaces the process: `main` does that with
+/// [`Compile::become_it`], and a run in process starts the same argv itself.
 #[must_use]
 pub fn rustc_wrapped(
     cache: &crate::run_cache::ParseCache,
     args: impl Iterator<Item = std::ffi::OsString>,
-) -> Option<std::process::ExitCode> {
+) -> Option<Compile> {
     let args: Vec<std::ffi::OsString> = args.collect();
     let compiles = |program: &std::ffi::OsString| {
         Path::new(program)
@@ -19771,7 +19782,7 @@ pub fn rustc_wrapped(
     if args.get(2).is_some_and(|arg| arg == RUSTC_WRAPPER_PROBE) {
         let exe = std::env::current_exe().ok()?;
         let _ = writeln!(cache.stdout(), "{}", exe.display());
-        return Some(std::process::ExitCode::SUCCESS);
+        return Some(Compile::Answered(0));
     }
     // NOT GATED ON `CARGO`: cargo's own target probe (`rustc - --print=...`)
     // reaches the wrapper without it, and refusing it there broke every build.
@@ -19793,7 +19804,7 @@ pub fn rustc_wrapped(
                 cache.stderr(),
                 "batten: the shared target was last built by the other side (the lap or the checkout); its workspace units are invalidated, so run the build again"
             );
-            return Some(std::process::ExitCode::from(101));
+            return Some(Compile::Answered(COMPILE_REFUSED));
         }
     }
     // THE DECLARED NEXT WRAPPER, AFTER THE GUARD (CLOUD-2907): the collector
@@ -19818,27 +19829,67 @@ pub fn rustc_wrapped(
     );
     let args = capped.as_ref().unwrap_or(&args);
     let next = cache.env().var(RUSTC_NEXT).map(std::ffi::OsString::from);
-    if let Some(next) = chained_wrapper(
+    let through = chained_wrapper(
         stem,
         manifest_dir.as_deref().map(Path::new),
         cargo_home(cache).as_deref(),
         next.as_deref(),
-    ) {
-        let chained: Vec<&std::ffi::OsStr> = std::iter::once(next)
-            .chain(args[1..].iter().map(std::ffi::OsString::as_os_str))
-            .collect();
-        match exec::become_argv(&chained) {
-            Ok(never) => match never {},
-            Err(_unstartable) => {}
+    )
+    .map(|next| {
+        std::iter::once(next.to_owned())
+            .chain(args[1..].iter().cloned())
+            .collect()
+    });
+    Some(Compile::Run {
+        through,
+        compiler: args[1..].to_vec(),
+    })
+}
+
+/// The exit a wrapped compile that did not run answers, as rustc's own refusal
+/// exits.
+const COMPILE_REFUSED: u8 = 101;
+
+/// What [`rustc_wrapped`] decided for one compile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum Compile {
+    /// Answered here, with this exit code: nothing is left to run.
+    Answered(u8),
+    /// The compile runs.
+    Run {
+        /// The declared next wrapper's argv, tried first where there is one; one
+        /// that cannot be started is passed over.
+        through: Option<Vec<std::ffi::OsString>>,
+        /// The compiler's own argv.
+        compiler: Vec<std::ffi::OsString>,
+    },
+}
+
+impl Compile {
+    /// Replace this process with the compile, or answer its exit code where
+    /// there is none to run or none starts.
+    ///
+    /// THROUGH `exec::become_argv`, the spawn the inventory already holds for
+    /// becoming a named program: a wrapper adds no spawn of its own.
+    #[must_use]
+    pub fn become_it(self, err: &mut dyn Write) -> u8 {
+        let (through, compiler) = match self {
+            Self::Answered(code) => return code,
+            Self::Run { through, compiler } => (through, compiler),
+        };
+        if let Some(through) = through {
+            match exec::become_argv(&through) {
+                Ok(never) => match never {},
+                Err(_unstartable) => {}
+            }
         }
-    }
-    // THROUGH `exec::become_argv`, the spawn the inventory already holds for
-    // becoming a named program: a wrapper adds no spawn of its own.
-    match exec::become_argv(&args[1..]) {
-        Ok(never) => match never {},
-        Err(why) => {
-            let _ = writeln!(cache.stderr(), "batten: {why}");
-            Some(std::process::ExitCode::from(101))
+        match exec::become_argv(&compiler) {
+            Ok(never) => match never {},
+            Err(why) => {
+                let _ = writeln!(err, "batten: {why}");
+                COMPILE_REFUSED
+            }
         }
     }
 }

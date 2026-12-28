@@ -202,14 +202,9 @@ fn hook(dir: &Path, home: &Path, event: &str, command: &str) -> std::process::Ou
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = invocation.spawn().expect("spawn batten hook");
-    {
-        use std::io::Write as _;
-        let mut sink = child.stdin.take().expect("the child's stdin");
-        sink.write_all(envelope(event, command).as_bytes())
-            .expect("write the envelope");
-    }
-    crate::common::finished(child).expect("run batten hook")
+    invocation
+        .output_with_stdin(&(envelope(event, command)))
+        .expect("run batten hook")
 }
 
 /// Mint the receipt the way a session does, then return the fixture.

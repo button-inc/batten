@@ -256,7 +256,8 @@ fn a_session_start_spawns_nothing_and_names_the_dispatch() {
     assert!(!setup_process_in(&repo), "no setup process runs");
     assert!(!read_by_anyone(&gate), "no handler waits on the gate");
     // ANTI-VACUITY: the same probes see the task once the agent dispatches it.
-    let mut child = dispatch(&repo, common::batten())
+    // PROCESS-BOUNDARY: a running task the case finds by its process
+    let mut child = dispatch(&repo, common::spawned_batten())
         .spawn()
         .expect("the task starts");
     let held = reader(&mut child, &repo, &gate);
@@ -277,7 +278,8 @@ fn a_blocking_handler_holds_nothing_and_is_said_once() {
     let (out, _) = door(&repo, "SessionStart", &batten_facts::json::json!({}));
     assert!(!out.contains("step finished"), "{out}");
 
-    let mut child = dispatch(&repo, common::batten())
+    // PROCESS-BOUNDARY: a running task the registry names by its pid
+    let mut child = dispatch(&repo, common::spawned_batten())
         .spawn()
         .expect("the task starts");
     // The task registers itself before its handler runs: once the handler

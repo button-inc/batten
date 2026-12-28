@@ -59,7 +59,6 @@
 
 use crate::common;
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -846,19 +845,12 @@ fn a_row_torn_mid_json_is_partial() {
 /// Write the `check-runs` record through `batten record named`, which stores its
 /// stdin verbatim — the one writer that can hand the preset a torn record.
 fn record_by_hand(dir: &Path, body: &str) {
-    let mut writer = common::batten()
+    let written = common::batten()
         .args(["record", "named", FAMILY])
         .current_dir(dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the compiled binary runs");
-    writer
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(body.as_bytes())
-        .expect("the torn record reaches the child");
-    assert_eq!(writer.wait().expect("the writer answers").code(), Some(0));
+        .output_with_stdin(body)
+        .expect("the writer answers");
+    assert_eq!(written.status.code(), Some(0));
 }
 
 /// The gate's decision step over whatever is recorded is `check read partial` at 2.

@@ -810,7 +810,8 @@ fn a_signalled_sweep_takes_its_suite_with_it() {
     use std::os::unix::process::ExitStatusExt as _;
 
     let (root, hung) = hung_toy("signalled");
-    let mut sweep = common::batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut sweep = common::spawned_batten()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy")

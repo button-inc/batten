@@ -3260,6 +3260,11 @@ fn on_disk(full: &Path, prior: Mode, filemode: bool) -> Option<(Mode, Vec<u8>)> 
     if meta.is_dir() {
         return (prior == Mode::COMMIT).then(|| (Mode::COMMIT, Vec::new()));
     }
+    // A PIPE, A SOCKET OR A DEVICE IS NOTHING TO GIT, and reading a pipe no
+    // writer closes never ends.
+    if !meta.is_file() {
+        return None;
+    }
     let body = batten::fsio::stream::source_bytes(full).ok()?;
     let mode = if !filemode && (prior == Mode::FILE || prior == Mode::FILE_EXECUTABLE) {
         prior
@@ -3416,7 +3421,7 @@ fn walk_with(repo: &Repository, workdir: &Path, index: &Staged, exclude: bool) -
                 {
                     stack.push(path);
                 }
-            } else {
+            } else if kind.is_file() || kind.is_symlink() {
                 let ignored = exclude
                     && excludes
                         .at_path(&path, Some(Mode::FILE))
@@ -4113,6 +4118,11 @@ fn the_git_fake_answers_as_real_git_does() {
         match op {
             ["write", path, content] => {
                 std::fs::write(fake.join(path), format!("{content}\n")).expect("write");
+            }
+            #[cfg(unix)]
+            ["pipe", path] => super::fifo(&fake.join(path)),
+            ["unpipe", path] => {
+                std::fs::remove_file(fake.join(path)).expect("remove the pipe");
             }
             ["ask", args @ ..] => {
                 let answer = run_with(&fake, args, CONTRACT_ENV).map_or_else(

@@ -563,7 +563,8 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
         let _ = std::fs::remove_file(&leak);
         common::fifo(&leak);
         common::declare_land_gate(&dir, &lap_gate());
-        let mut first = common::batten();
+        // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+        let mut first = common::spawned_batten();
         batten_on_path(&mut first);
         first
             .args(["land", "verify"])
@@ -974,7 +975,8 @@ fn killed_in_or_after_each_step() {
                 std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             common::declare_land_gate(&dir, &gate.display().to_string());
-            let mut first = common::batten();
+            // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+            let mut first = common::spawned_batten();
             batten_on_path(&mut first);
             first
                 .args(["land", "verify"])

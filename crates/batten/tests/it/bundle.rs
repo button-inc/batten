@@ -442,7 +442,8 @@ fn a_second_process_reads_a_live_capture_and_never_passes_the_watermark() {
     // Speaks, then holds the stream open. The capture is live for as long as the
     // case keeps the child alive, which is the window this case reads in.
     let (child, child_pid) = live_child("live-read-child", "committed");
-    let mut batten = common::batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut batten = common::spawned_batten()
         .args(["exec", "--", child.to_str().expect("utf-8")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -519,7 +520,8 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
     let home = scratch("live-killed-home");
     fs::create_dir_all(&home).expect("create home");
     let (child, child_pid) = live_child("live-killed-child", "durable");
-    let mut batten = common::batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut batten = common::spawned_batten()
         .args(["exec", "--", child.to_str().expect("utf-8")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -565,7 +567,8 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
 
 #[test]
 fn two_concurrent_batten_processes_store_the_same_record_without_tearing() {
-    // CLOUD-412's re-check, with real second processes. `capture::store` was a
+    // CLOUD-412's re-check, six runs at once in this process: the race is over
+    // one store's files, which threads reach as processes do. `capture::store` was a
     // `File::create` + `write_all`, which is two observable states — and the
     // first of them is an EMPTY file under a digest that promises bytes. Two
     // `batten` runs writing the same content-addressed record at the same moment
@@ -576,24 +579,17 @@ fn two_concurrent_batten_processes_store_the_same_record_without_tearing() {
     fs::create_dir_all(&home).expect("create home");
     let child = script("live-concurrent-child", "echo identical");
 
-    let mut running = Vec::new();
-    for _ in 0..6 {
-        running.push(
-            common::batten()
-                .args(["exec", "--", child.to_str().expect("utf-8")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .state_home(&home)
-                .spawn()
-                .expect("spawn batten exec"),
-        );
-    }
-    for mut one in running {
-        assert!(
-            one.wait().expect("batten exits").success(),
-            "a concurrent run must not fail"
-        );
-    }
+    let runs = [(); 6];
+    let ended = batten_ambient::thread::fan_out(&runs, runs.len(), &|()| {
+        common::batten()
+            .args(["exec", "--", child.to_str().expect("utf-8")])
+            .state_home(&home)
+            .output()
+            .expect("run batten exec")
+            .status
+            .success()
+    });
+    assert_eq!(ended, [Some(true); 6], "a concurrent run must not fail");
 
     let stored = captures_in(&home);
     assert!(

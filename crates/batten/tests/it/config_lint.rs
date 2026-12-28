@@ -1749,13 +1749,7 @@ fn the_drift_report_is_byte_stable_and_reads_stdin() {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = command.spawn().expect("spawn batten");
-        std::io::Write::write_all(
-            &mut child.stdin.take().expect("piped stdin"),
-            payload.as_bytes(),
-        )
-        .expect("write payload");
-        crate::common::finished(child).expect("run batten")
+        command.output_with_stdin(&payload).expect("run batten")
     };
 
     let first = piped(&["-J"]);

@@ -2321,7 +2321,7 @@ mod killed_run {
             let _ = std::fs::remove_file(&tick);
             mkfifo(&tick);
             let child = self
-                .step_command(&[step], &["loop"], &Self::loop_env(&mark, &tick))
+                .live_step_command(&[step], &["loop"], &Self::loop_env(&mark, &tick))
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -2360,13 +2360,35 @@ mod killed_run {
             command: &[&str],
             env: &[(String, String)],
         ) -> common::Batten {
+            self.step_command_on(common::batten(), step, command, env)
+        }
+
+        /// [`Repo::step_command`] on the built binary, for a run the case kills
+        /// or races.
+        fn live_step_command(
+            &self,
+            step: &[&str],
+            command: &[&str],
+            env: &[(String, String)],
+        ) -> common::Batten {
+            // PROCESS-BOUNDARY: a live `step run`, killed or raced
+            let door = common::spawned_batten();
+            self.step_command_on(door, step, command, env)
+        }
+
+        fn step_command_on(
+            &self,
+            mut invocation: common::Batten,
+            step: &[&str],
+            command: &[&str],
+            env: &[(String, String)],
+        ) -> common::Batten {
             let inherited =
                 std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
             let path = std::env::join_paths(
                 std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
             )
             .expect("a joinable PATH");
-            let mut invocation = common::batten();
             invocation
                 .args(["step", "run"])
                 .args(step)
@@ -2559,7 +2581,7 @@ mod killed_run {
         let repo = Repo::new("killed-waiter");
         let mut holder = repo.looping("mystep", "holder");
         let mut waiter = repo
-            .step_command(&["mystep"], &["true"], &[])
+            .live_step_command(&["mystep"], &["true"], &[])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -2595,7 +2617,7 @@ mod killed_run {
         let script = "s=$(sed 's/.*) //' /proc/$FIRST/stat 2>/dev/null | cut -d' ' -f1); \
                       if [ -n \"$s\" ] && [ \"$s\" != Z ]; then echo overlap; else echo alone; fi >\"$SEEN\"";
         let second = repo
-            .step_command(&["mystep"], &["sh", "-c", script], &env)
+            .live_step_command(&["mystep"], &["sh", "-c", script], &env)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()

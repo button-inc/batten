@@ -22,7 +22,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, batten, scratch, stderr, stdout, unassignable_pid};
+use common::{Fixture, batten, scratch, spawned_batten, stderr, stdout, unassignable_pid};
 
 /// A repository with somewhere to put a lock, and nothing holding one.
 fn lock_repo(name: &str) -> PathBuf {
@@ -414,7 +414,8 @@ fn a_lap_killed_waiting_on_the_singleton_leaves_the_holder_untouched() {
     let live = std::process::id().to_string();
     singleton(&repo, &["acquire", "land", &live]);
 
-    let mut waiter = batten();
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let mut waiter = spawned_batten();
     let mut waiting = waiter
         .args([
             "singleton",

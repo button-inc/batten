@@ -44,7 +44,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, batten, scratch, stderr, stdout, unassignable_pid};
+use common::{Fixture, batten, scratch, spawned_batten, stderr, stdout, unassignable_pid};
 
 /// A repository with a registry to read, and nothing in it yet.
 ///
@@ -1225,7 +1225,8 @@ fn forge_poll_every_registers_and_ticks() {
         ),
     )
     .unwrap();
-    let child = batten()
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+    let child = spawned_batten()
         .current_dir(&repo)
         .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .args(["forge", "poll", "--every", "1"])

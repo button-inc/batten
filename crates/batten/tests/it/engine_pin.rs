@@ -418,8 +418,9 @@ fn pinned(config: &str) -> Option<String> {
 /// `stdin` on a pipe when given.
 fn following(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) -> Output {
     use common::StateHome as _;
-    use std::io::Write as _;
-    let mut command = common::batten();
+
+    // PROCESS-BOUNDARY: a follow hands this process's call to another engine
+    let mut command = common::spawned_batten();
     command
         .state_dir(&dir.join("data"))
         .args(args)
@@ -438,13 +439,9 @@ fn following(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str
     for (name, value) in env {
         command.env(name, value);
     }
-    let mut child = command.spawn().expect("spawn batten");
-    let mut pipe = child.stdin.take().expect("piped stdin");
-    if let Some(input) = stdin {
-        pipe.write_all(input.as_bytes()).expect("write stdin");
-    }
-    drop(pipe);
-    crate::common::finished(child).expect("run batten")
+    command
+        .output_with_stdin(stdin.unwrap_or_default())
+        .expect("run batten")
 }
 
 /// `engine install` into a directory of the case's own, as the bootstrap's last

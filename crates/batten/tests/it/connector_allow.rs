@@ -46,7 +46,6 @@
 
 use crate::common;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -114,21 +113,15 @@ impl Fixture {
 
     /// `mcp grant` with exactly the arguments given.
     fn run_raw(&self, args: &[&str], stdin: &str) -> (Option<i32>, String, String) {
-        let mut child = common::batten()
+        let out = common::batten()
             .current_dir(&self.dir)
             .args(["mcp", "grant"])
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn the resolver");
-        let _ = child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(stdin.as_bytes());
-        let out = crate::common::finished(child).expect("run the resolver");
+            .output_with_stdin(stdin)
+            .expect("run the resolver");
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),

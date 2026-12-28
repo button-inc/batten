@@ -14,6 +14,9 @@ export GIT_COMMITTER_DATE='2000-01-01 00:00:00 +0000'
 op() {
 	case "$1" in
 	write) printf '%s\n' "$3" >"$2" ;;
+	# A pipe no writer closes: nothing to git, whatever names it.
+	pipe) mkfifo "$2" ;;
+	unpipe) rm "$2" ;;
 	at)
 		# `at DIR op...`: the op runs in DIR, under the repository.
 		local dir=$2
@@ -62,6 +65,7 @@ op ask ls-files
 op write .gitignore ignored
 op write ignored kept-out
 op write d four
+op pipe held
 op add -A
 op commit -q --allow-empty -m four
 op commit -q --allow-empty -m empty
@@ -79,6 +83,7 @@ op write f six
 op ask ls-files --others --exclude-standard
 op ask ls-files --others --exclude-standard -- f
 op ask ls-files --others
+op unpipe held
 op tag v0
 op tag -a -m note v1
 op ask for-each-ref --sort=refname '--format=%(refname:short):%(creatordate:unix)' refs/tags

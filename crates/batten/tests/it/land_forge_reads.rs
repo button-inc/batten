@@ -161,8 +161,9 @@ fn a_lap_killed_in_the_fast_forward_poll_resumes_the_poll() {
         "pulls?head=\tpulls\nPOST \tcomment\nactions/\truns\n",
     )
     .unwrap();
+    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
     let poll = || {
-        common::batten()
+        common::spawned_batten()
             .args(["land", "fast-forward"])
             .env("GH_REPO", REPO)
             .env("LAND_WORKFLOW", "land.yml")
@@ -257,7 +258,8 @@ fn a_lap_killed_in_the_ci_wait_resumes_the_wait() {
     std::fs::write(dir.join("routes"), "check-runs\tchecks\n").unwrap();
     for round in 1..=2 {
         let _ = std::fs::remove_file(dir.join("args"));
-        let mut child = common::batten()
+        // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
+        let mut child = common::spawned_batten()
             .args(["land", "wait", "refs/heads/main"])
             .env("GH_REPO", REPO)
             .env("CI_REQUIRED_CHECKS", "build")

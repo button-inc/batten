@@ -530,7 +530,7 @@ mod tests {
     fn a_run_stands_in_its_own_directory() {
         let here = std::env::current_dir().unwrap();
         let run = ParseCache::off();
-        assert_eq!(run.cwd(), Path::new("."));
+        assert!(run.cwd().is_relative(), "a run handed no directory");
         assert_eq!(run.standing().unwrap(), here);
         assert_eq!(run.anchored(|| PathBuf::from("/a")), Path::new("/a"));
 

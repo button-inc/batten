@@ -14,7 +14,6 @@
 
 use crate::common;
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -109,14 +108,9 @@ fn hook(repo: &Path, home: &Path, payload: &batten_facts::json::Value) -> Output
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten adjudicate");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.to_string().as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten adjudicate")
+    command
+        .output_with_stdin(&payload.to_string())
+        .expect("run batten adjudicate")
 }
 
 /// Now, as the epoch second a receipt written now carries.

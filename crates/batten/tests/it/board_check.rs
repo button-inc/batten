@@ -230,11 +230,11 @@ fn board_check(dir: &Path, config: &Path, args: &[&str], input: &str) -> Ran {
             }
         }
     };
-    Ran {
+    Ran::said(
         code,
-        out: String::from_utf8_lossy(&out).into_owned(),
-        err: String::from_utf8_lossy(&err).into_owned(),
-    }
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
 }
 
 /// The answer channel alone, from a process or from [`Ran`].

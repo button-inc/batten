@@ -92,17 +92,7 @@ fn hook(dir: &Path, tool: &str, input: &batten_facts::json::Value) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-    }
-    crate::common::finished(child).unwrap()
+    command.output_with_stdin(&payload).unwrap()
 }
 
 /// The deny reason, or `None` when the call is not refused.

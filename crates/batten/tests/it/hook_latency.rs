@@ -139,7 +139,8 @@ fn shimmed(repo: &Path, shims: &Path, home: &Path, args: &[&str]) -> common::Bat
     let path = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let mut dirs = vec![shims.to_path_buf()];
     dirs.extend(std::env::split_paths(&path));
-    let mut command = common::batten();
+    // PROCESS-BOUNDARY: the shims record the pid of the engine that ran them
+    let mut command = common::spawned_batten();
     common::state_home(&mut command, home);
     command
         .current_dir(repo)

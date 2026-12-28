@@ -131,11 +131,11 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     ) {
         Ok(parsed) => parsed,
         Err(refused) => {
-            return common::Ran {
-                code: batten::exit::ExitCode::Usage.code(),
-                out: String::new(),
-                err: refused.to_string(),
-            };
+            return common::Ran::said(
+                batten::exit::ExitCode::Usage.code(),
+                String::new(),
+                refused.to_string(),
+            );
         }
     };
     let Some(batten::cli::Command::Record { command }) = parsed.command else {

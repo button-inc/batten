@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "79704184810c73bad5577d8d400be640649447383530318e0e0aa7395b3c4d6f" }
+engine = { source = "e1b1f571e6d5a2e05c2b34e237b4a6eb91df34c55b26300cd0e792943fdeba5d" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24233,3 +24233,11 @@ file = "crates/batten-codemods/recipes/a-record-case-stands-in-its-own-repositor
 [[codemod]]
 name = "a-receipt-helper-reads-its-cases-environment"
 file = "crates/batten-codemods/recipes/a-receipt-helper-reads-its-cases-environment.toml"
+
+[[codemod]]
+name = "a-live-child-is-the-built-binary"
+file = "crates/batten-codemods/recipes/a-live-child-is-the-built-binary.toml"
+
+[[codemod]]
+name = "stdin-through-output"
+file = "crates/batten-codemods/recipes/stdin-through-output.toml"

@@ -3107,24 +3107,25 @@ pub fn verify(
     }
     let classified = match in_process {
         Some(groups) => {
-            graph_in_process(cache, run_suite, &started, &groups, &published).map(
-                |(code, bytes)| {
-                    let found =
-                        crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
-                    // STORED AND POINTED AT, as the spawned gate's output is
-                    // (CLOUD-2223): an in-process graph named no log (#1276).
-                    if let Ok(capture) = crate::capture::store(
-                        cache,
-                        cache.files(),
-                        &started,
-                        crate::capture::Stream::Stderr,
-                        &bytes,
-                    ) {
-                        log = vec![capture.handle()];
-                    }
-                    (code, found)
-                },
-            )
+            // IN THE TREE THIS LAP JUDGES, never the owner's root `started`
+            // names: a spawned gate gets there by `BATTEN_LAP_TREE`, and one
+            // handed the owner judged the checkout's uncommitted edits.
+            graph_in_process(cache, run_suite, root, &groups, &published).map(|(code, bytes)| {
+                let found =
+                    crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
+                // STORED AND POINTED AT, as the spawned gate's output is
+                // (CLOUD-2223): an in-process graph named no log (#1276).
+                if let Ok(capture) = crate::capture::store(
+                    cache,
+                    cache.files(),
+                    &started,
+                    crate::capture::Stream::Stderr,
+                    &bytes,
+                ) {
+                    log = vec![capture.handle()];
+                }
+                (code, found)
+            })
         }
         None => crate::exec::classify_bounded(
             cache,
@@ -3194,7 +3195,8 @@ fn graph_groups(command: &[String]) -> Option<Vec<String>> {
 /// `step graph run <groups>` in this process, in `root`, with `published` as
 /// its published variables (CLOUD-2904): the gate a spawned lap starts. Its
 /// lines go to this process's stderr, as a spawned gate's echo did, and are
-/// returned for the output patterns. The working directory is put back.
+/// returned for the output patterns. The run stands in `root`; this process's
+/// own working directory never moves.
 fn graph_in_process(
     cache: &crate::run_cache::ParseCache,
     run_suite: &crate::mutate::schema::RunSuite,
@@ -3202,20 +3204,6 @@ fn graph_in_process(
     groups: &[String],
     published: &[(String, String)],
 ) -> Result<(i32, Vec<u8>)> {
-    /// Puts the working directory back when dropped, unwinding included: an
-    /// armed stop unwinds through the graph, and a process left in the lap's
-    /// checkout read every later relative path there, a deleted one included
-    /// (X2, 17 Dec).
-    struct Restore(std::path::PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = std::env::set_current_dir(&self.0);
-        }
-    }
-    let here = std::env::current_dir().context("land: no working directory")?;
-    let restore = Restore(here);
-    std::env::set_current_dir(root)
-        .with_context(|| format!("land: {} will not enter", root.display()))?;
     let mut lines = Vec::new();
     // THE GATE'S OWN WORDS IN ITS LOG (#1276): the nodes' children write into
     // the collection, as a spawned graph's wrote into the stderr its caller
@@ -3223,11 +3211,12 @@ fn graph_in_process(
     let streams = crate::exec::Streams::collecting();
     let gate = cache
         .clone()
+        .with_cwd(root)
+        .with_context(|| format!("land: no working directory for {}", root.display()))?
         .with_published(published.to_vec())
         .with_streams(streams.clone());
     let ran = crate::step::run_graph(&gate, run_suite, groups, None, &mut lines);
     let lines = [streams.collected().merged, lines].concat();
-    drop(restore);
     // ITS PROGRESS LINES ONLY, as a spawned gate's capture echoed them
     // (`ChildSink`'s discard with echo): the gate's own words are in the log,
     // never streamed.
