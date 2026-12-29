@@ -384,7 +384,7 @@ pub fn state(
     let session = files
         .source_text(&dir(host_env, git_dir).join(SESSION))
         .unwrap_or_default();
-    let (running, _) = task::partition(git_dir);
+    let (running, _) = task::partition(files, git_dir);
     if let Some(live) = running
         .into_iter()
         .find(|entry| entry.task == TASK && task::state(entry) == task::State::Running)
@@ -570,7 +570,7 @@ pub fn run(
     // THE SINGLETON BEFORE THE RECORD: a second dispatch while one runs leaves
     // no record of its own, so the gate reads the one task that is installing.
     if !matches!(
-        task::singleton_acquire(clock, git_dir, TASK, &pid, std::time::Duration::ZERO),
+        task::singleton_acquire(files, clock, git_dir, TASK, &pid, std::time::Duration::ZERO),
         task::Claim::Taken | task::Claim::Reclaimed(_)
     ) {
         return true;
@@ -580,7 +580,7 @@ pub fn run(
     // A NEW RUN'S OUTCOME REPLACES THE LAST ONE'S, surfaced or not.
     let _ = files.remove_file(&here.join(OUTCOME));
     let _ = files.remove_file(&here.join(SURFACED));
-    task::register(git_dir, TASK, &pid, "start", clock.unix_seconds());
+    task::register(files, git_dir, TASK, &pid, "start", clock.unix_seconds());
     // THE SESSION THIS TASK RUNS FOR: the one `SessionStart` last prepared.
     let session = files.source_text(&here.join(SESSION)).unwrap_or_default();
     let _ = files.remove_file(&here.join(DONE));
@@ -593,6 +593,7 @@ pub fn run(
     // cross-session message the child later reads is judged by a file read.
     // A failed read records nothing, and every verdict is then `unverified`.
     task::push(
+        files,
         git_dir,
         &pid,
         task::Signal::Phase,
@@ -608,6 +609,7 @@ pub fn run(
     let (installs, rest): (Vec<_>, Vec<_>) =
         rows.iter().cloned().partition(|row| row.preset.is_some());
     task::push(
+        files,
         git_dir,
         &pid,
         task::Signal::Phase,
@@ -617,6 +619,7 @@ pub fn run(
     install(host_env, files, git_dir, &installs, &session, steps);
 
     task::push(
+        files,
         git_dir,
         &pid,
         task::Signal::Phase,
@@ -630,6 +633,7 @@ pub fn run(
     steps.fire_actions(&session);
 
     task::push(
+        files,
         git_dir,
         &pid,
         task::Signal::Phase,
@@ -639,6 +643,7 @@ pub fn run(
     steps.repair(&rest);
 
     task::push(
+        files,
         git_dir,
         &pid,
         task::Signal::Phase,
@@ -660,13 +665,14 @@ pub fn run(
         format!("{session}\t{last}\t{pid}").as_bytes(),
     );
     task::push(
+        files,
         git_dir,
         &pid,
         task::Signal::Phase,
         last,
         clock.unix_seconds(),
     );
-    task::singleton_release(git_dir, TASK);
+    task::singleton_release(files, git_dir, TASK);
     passed
 }
 
@@ -879,8 +885,10 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(zombie, "premise: the child exited unreaped");
-        task::register(&git_dir, TASK, &pid, "start", 100);
-        let task::Reading::Lines(lines) = task::alive(&git_dir, task::Alive { now: 160 }) else {
+        task::register(&batten_fsio::disk::Disk, &git_dir, TASK, &pid, "start", 100);
+        let task::Reading::Lines(lines) =
+            task::alive(&batten_fsio::disk::Disk, &git_dir, task::Alive { now: 160 })
+        else {
             panic!("one whole record");
         };
         assert!(
@@ -1238,6 +1246,7 @@ mod tests {
                 "s1"
             ));
             task::register(
+                &files,
                 &live,
                 TASK,
                 &std::process::id().to_string(),
@@ -1262,7 +1271,7 @@ mod tests {
         let files = crate::fsio::memory::Memory::new();
         let git_dir = files.scratch("session-setup-live");
         let own = std::process::id().to_string();
-        task::register(&git_dir, TASK, &own, "handlers", 100);
+        task::register(&files, &git_dir, TASK, &own, "handlers", 100);
         if cfg!(unix) {
             assert_eq!(
                 state(
@@ -1275,6 +1284,7 @@ mod tests {
         }
         let other = files.scratch("session-setup-live-other");
         task::register(
+            &files,
             &other,
             "another-task",
             &std::process::id().to_string(),
@@ -1399,7 +1409,9 @@ mod tests {
             "the payload is spooled for the task"
         );
         assert!(
-            task::partition(&git_dir).0.is_empty(),
+            task::partition(&batten_fsio::disk::Disk, &git_dir)
+                .0
+                .is_empty(),
             "prepare registers nothing"
         );
         left(

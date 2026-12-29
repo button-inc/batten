@@ -1,0 +1,108 @@
+requires = "^1.28"
+summary = "A lap reads its own progress from the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten-core/src/lease.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/lease_health.rs",
+]
+bases = [
+  { under = "crates/batten-core/src/lease.rs", base = "" },
+  { under = "", base = "lease::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}progress_of",
+    "{base}own_progress",
+    "batten::lease::own_progress",
+    "stall_progress",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}progress_of",
+    "{base}own_progress",
+    "batten::lease::own_progress",
+    "stall_progress",
+  ], from = [
+    "files",
+  ], to = "self.files", within = [
+    "progress",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}progress_of",
+    "{base}own_progress",
+    "batten::lease::own_progress",
+    "stall_progress",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run_land_laps",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir",
+  ], to = "files.create_dir", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all_at", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}progress_of",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn own_progress(root: &Path) -> bool {
+    let s = "own_progress(root)";
+    own_progress(root) && other::own_progress(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""", after = """
+fn own_progress(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let s = "own_progress(root)";
+    own_progress(files, root) && other::own_progress(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""" },
+]

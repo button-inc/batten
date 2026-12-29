@@ -125,6 +125,7 @@ fn log_with(name: &str, records: &[DecisionRecord]) -> std::path::PathBuf {
     clear_state(&dir);
     for record in records {
         append(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &dir,
             &dir,
@@ -149,8 +150,13 @@ fn the_join_answers_a_mediated_commit_with_all_three_fields() {
         )],
     );
 
-    let found = attribution_for(&batten_ambient::host::HostEnv::default(), &dir, &commit)
-        .expect("query the log");
+    let found = attribution_for(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+        &commit,
+    )
+    .expect("query the log");
     assert_eq!(
         found.len(),
         1,
@@ -175,8 +181,13 @@ fn the_degraded_host_answers_unknown_in_every_field() {
         &[record_for(&commit, false, Caller::undeclared())],
     );
 
-    let found = attribution_for(&batten_ambient::host::HostEnv::default(), &dir, &commit)
-        .expect("query the log");
+    let found = attribution_for(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+        &commit,
+    )
+    .expect("query the log");
     assert_eq!(found.len(), 1, "a degraded record still answers: {found:?}");
     assert_eq!(found[0].caller.model_id.as_str(), UNKNOWN);
     assert_eq!(found[0].caller.harness.as_str(), UNKNOWN);
@@ -190,8 +201,13 @@ fn the_degraded_host_answers_unknown_in_every_field() {
     // The other half of the distinction, in the same case so neither can drift:
     // a sha the log knows nothing about answers with NO rows, which is not the
     // same as a row full of `unknown`.
-    let absent = attribution_for(&batten_ambient::host::HostEnv::default(), &dir, OTHER)
-        .expect("query the log");
+    let absent = attribution_for(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+        OTHER,
+    )
+    .expect("query the log");
     assert!(
         absent.is_empty(),
         "an unrecorded sha is empty, never an unknown row: {absent:?}"
@@ -221,10 +237,20 @@ fn the_answer_is_byte_stable_across_runs() {
         ],
     );
 
-    let first = attribution_for(&batten_ambient::host::HostEnv::default(), &dir, &commit)
-        .expect("query the log");
-    let second = attribution_for(&batten_ambient::host::HostEnv::default(), &dir, &commit)
-        .expect("query the log again");
+    let first = attribution_for(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+        &commit,
+    )
+    .expect("query the log");
+    let second = attribution_for(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+        &commit,
+    )
+    .expect("query the log again");
     assert_eq!(first, second, "two runs over one log agree");
     assert_eq!(
         batten_facts::json::to_string(&first).unwrap(),
@@ -264,8 +290,13 @@ fn no_planted_subject_or_context_byte_reaches_the_answer() {
     );
 
     let rendered = batten_facts::json::to_string(
-        &attribution_for(&batten_ambient::host::HostEnv::default(), &dir, &commit)
-            .expect("query the log"),
+        &attribution_for(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &dir,
+            &commit,
+        )
+        .expect("query the log"),
     )
     .expect("render the answer");
     for planted in [

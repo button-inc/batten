@@ -3536,7 +3536,7 @@ impl Envelope {
     /// refusal either. That is the same line `claim-needs-receipt` already draws
     /// for its own predicate. A relative path is left alone too — it is already
     /// what the globs are written against.
-    pub fn relativise_writes(&mut self, root: &Path) {
+    pub fn relativise_writes(&mut self, files: &dyn crate::fsio::files::Files, root: &Path) {
         // BOTH TARGETS, in one place, for the reason this function's own doc
         // gives: there is more than one reader, and a fix at one of them leaves
         // the next author the same trap. `reads` arrived from the same host keys
@@ -3546,7 +3546,7 @@ impl Envelope {
             let Some(path) = target.as_deref() else {
                 continue;
             };
-            let Some(relative) = relative_to(root, path) else {
+            let Some(relative) = relative_to(files, root, path) else {
                 continue;
             };
             *target = Some(relative);
@@ -3596,7 +3596,7 @@ fn read_target(operation: &Operation, input: &Value) -> Option<String> {
 /// That is CLOUD-1133's own bypass, reachable by writing one directory deeper
 /// than the case that closed it, which is why the loop is the fix rather than a
 /// second special case.
-fn relative_to(root: &Path, path: &str) -> Option<String> {
+fn relative_to(files: &dyn crate::fsio::files::Files, root: &Path, path: &str) -> Option<String> {
     const MAX_HOPS: usize = 40;
     // ROOTED, NOT ABSOLUTE, is what the host means by "not relative" (CLOUD-2390):
     // on Windows `\repo\src\a.rs` has a root but no drive, so `is_relative` is
@@ -3615,7 +3615,7 @@ fn relative_to(root: &Path, path: &str) -> Option<String> {
         drived = std::path::absolute(sent).ok()?;
         drived.as_path()
     };
-    let root = root.canonicalize().ok()?;
+    let root = files.canonicalize(root).ok()?;
     // The DEEPEST ancestor that canonicalizes, the path itself first, resolves
     // the most symlinks, which is the reading the prefix test below needs; the
     // tail, `.` and `..` included (CLOUD-2390), is replayed onto it one
@@ -3631,7 +3631,7 @@ fn relative_to(root: &Path, path: &str) -> Option<String> {
     // (CLOUD-2445). Every call here answers in one spelling, the verbatim one
     // on Windows, so the prefix test compares like with like.
     let resolved = candidate.ancestors().find_map(|ancestor| {
-        let mut walked = ancestor.canonicalize().ok()?;
+        let mut walked = files.canonicalize(ancestor).ok()?;
         // A stack, so the NEXT component is the last: reversed going in.
         let mut pending: Vec<std::ffi::OsString> = candidate
             .strip_prefix(ancestor)
@@ -3650,10 +3650,10 @@ fn relative_to(root: &Path, path: &str) -> Option<String> {
                 continue;
             }
             walked.push(&component);
-            if let Ok(real) = walked.canonicalize() {
+            if let Ok(real) = files.canonicalize(&walked) {
                 walked = real;
             } else if hops < MAX_HOPS
-                && let Ok(target) = std::fs::read_link(&walked)
+                && let Ok(target) = files.read_link(&walked)
             {
                 hops += 1;
                 walked.pop();
@@ -6271,12 +6271,7 @@ fn command_line_gates(
             match receipt_rules(policy, envelope, receipts) {
                 decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
                 Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {
-                    protected_write(
-                        &crate::fsio::disk::Disk,
-                        policy,
-                        envelope,
-                        WriteStage::CommandParsed,
-                    )
+                    protected_write(files, policy, envelope, WriteStage::CommandParsed)
                 }
             }
         }
@@ -7754,6 +7749,7 @@ fn pipeline_rules(
         // the call's own working directory. It was decoded and unconsumed.
         if let Some(substitutes) = rule.substitutes.as_deref()
             && let Some(refusal) = substitution_decision(
+                files,
                 rule,
                 substitutes,
                 &parsed,
@@ -7892,6 +7888,7 @@ fn pipeline_rules(
 /// "$dir"` carries no path this can see, and guessing at one would refuse work
 /// over a target nobody can name. Stated on the row rather than fixed here.
 fn substitution_decision(
+    files: &dyn crate::fsio::files::Files,
     rule: &Rule,
     substitutes: &[String],
     parsed: &[Segment],
@@ -7925,7 +7922,9 @@ fn substitution_decision(
             .iter()
             .take_while(|token| !token.contains('>') && !token.contains('<'))
             .map(|token| program_token(token))
-            .find(|token| !token.starts_with('-') && names_a_repository_path(token, root, cwd))
+            .find(|token| {
+                !token.starts_with('-') && names_a_repository_path(files, token, root, cwd)
+            })
         else {
             continue;
         };
@@ -8055,12 +8054,12 @@ fn interpreter_decision(
         // tree. Asked only on the refusal path, so the ordinary call never
         // opens a repository here.
         if files.is_dir(root)
-            && outside_repository(&resolved, root)
+            && outside_repository(files, &resolved, root)
             && stage
                 .cwd
                 .as_deref()
                 .and_then(|here| crate::git::worktree_root(here).ok())
-                .is_none_or(|tree| outside_repository(&resolved, &tree))
+                .is_none_or(|tree| outside_repository(files, &resolved, &tree))
         {
             return Some(operand_refusal(
                 rule,
@@ -8076,8 +8075,8 @@ fn interpreter_decision(
 /// Whether `path` lies outside `root`, an existing directory. The root ITSELF
 /// is inside — `node .` runs the package's own entry — though `relative_to`
 /// answers `None` for its empty remainder.
-fn outside_repository(path: &Path, root: &Path) -> bool {
-    relative_to(root, &path.display().to_string()).is_none()
+fn outside_repository(files: &dyn crate::fsio::files::Files, path: &Path, root: &Path) -> bool {
+    relative_to(files, root, &path.display().to_string()).is_none()
         && crate::git::canonical(path) != crate::git::canonical(root)
 }
 
@@ -8343,7 +8342,12 @@ fn written_start(
 /// where the writes could not be placed (an unplaced `cd`, an unparsed
 /// command), so a module reads could-not-look rather than "writes nothing".
 #[must_use]
-pub fn written(envelope: &Envelope, root: &Path, start: &Path) -> Value {
+pub fn written(
+    files: &dyn crate::fsio::files::Files,
+    envelope: &Envelope,
+    root: &Path,
+    start: &Path,
+) -> Value {
     let Some(sites) = write_sites(envelope, start) else {
         return Value::Null;
     };
@@ -8367,7 +8371,7 @@ pub fn written(envelope: &Envelope, root: &Path, start: &Path) -> Value {
             // path, so `./tests/x.bats` would be shown unresolved and miss
             // every repository-relative comparison.
             let at = std::path::absolute(at).unwrap_or_else(|_| at.clone());
-            let shown = relative_to(root, &at.to_string_lossy())
+            let shown = relative_to(files, root, &at.to_string_lossy())
                 .unwrap_or_else(|| at.to_string_lossy().into_owned());
             batten_facts::json::json!({ "path": shown, "types": table.of(&at) })
         })
@@ -9105,7 +9109,12 @@ fn repo_relative_path(token: &str) -> bool {
 /// found nothing looking exactly like a gate that passed. So the lexical reading
 /// stands where there is nothing better, which is the same could-not-look
 /// posture the rest of this module takes.
-fn names_a_repository_path(token: &str, root: Option<&Path>, cwd: Option<&Path>) -> bool {
+fn names_a_repository_path(
+    files: &dyn crate::fsio::files::Files,
+    token: &str,
+    root: Option<&Path>,
+    cwd: Option<&Path>,
+) -> bool {
     if !repo_relative_path(token) {
         return false;
     }
@@ -9115,7 +9124,7 @@ fn names_a_repository_path(token: &str, root: Option<&Path>, cwd: Option<&Path>)
     // `relative_to` answers `None` for a path outside `root`, which is exactly
     // the question — and it is the same primitive `protects` asks, so the two
     // readers cannot disagree about containment the way two resolvers would.
-    relative_to(root, &cwd.join(token).display().to_string()).is_some()
+    relative_to(files, root, &cwd.join(token).display().to_string()).is_some()
 }
 
 /// Compose a substitution refusal: what was reached for, and what answers it.
@@ -10387,7 +10396,7 @@ fn call_document_wanting(
             // route: a module keys a gate on what is written, never on which
             // tool wrote it. Projected only for a reader, as every fact is.
             crate::facts::Fact::Written => {
-                Some(written(envelope, root, &written_start(files, envelope, root)))
+                Some(written(files, envelope, root, &written_start(files, envelope, root)))
             }
             // WHAT THIS SESSION HAS READ (task #49), from the receipts the
             // post-call records under the session home's git directory, where
@@ -13717,7 +13726,7 @@ fn protected_write(
     }
     match stage {
         WriteStage::ToolNamed => protected_tool_write(files, policy, envelope),
-        WriteStage::CommandParsed => protected_mutation(policy, &envelope.command),
+        WriteStage::CommandParsed => protected_mutation(files, policy, &envelope.command),
     }
 }
 
@@ -13796,7 +13805,7 @@ fn protected_tool_write(
     // changes no verdict here — which is the point: the two readers can no longer
     // drift apart, and a future call site that forgets the upstream step is
     // covered rather than silently open.
-    if !protects(policy, path) {
+    if !protects(files, policy, path) {
         return Decision::Allow;
     }
     // A REGO TEST IS NOT A RULE CHANGE (the owner's ruling, 16 Dec): a write to
@@ -13867,7 +13876,11 @@ fn proposed_write(
     Some((before, after))
 }
 
-fn protected_mutation(policy: &Policy, command: &str) -> Decision {
+fn protected_mutation(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    command: &str,
+) -> Decision {
     let crate::facts::Look::Is(parsed) = segments(command) else {
         return Decision::Allow;
     };
@@ -13951,7 +13964,7 @@ fn protected_mutation(policy: &Policy, command: &str) -> Decision {
             }
 
             for target in candidates {
-                if !protects(policy, target.path) {
+                if !protects(files, policy, target.path) {
                     continue;
                 }
                 return Decision::Deny(protected_refusal(&policy.redirects, &target));
@@ -14072,7 +14085,7 @@ fn protected_mutation(policy: &Policy, command: &str) -> Decision {
                         // had the same hole: an absolute operand was not recognised as
                         // protected here either, and the unknown program was allowed
                         // through the branch built to refuse it (CLOUD-1236).
-                        if protects(policy, path) {
+                        if protects(files, policy, path) {
                             return Decision::Deny(unknown_program_refusal(program, path));
                         }
                     }
@@ -14095,7 +14108,7 @@ fn protected_mutation(policy: &Policy, command: &str) -> Decision {
                         && let Some(path) = script_texts(program, &arguments, &segment.stdin_text)
                             .into_iter()
                             .filter(|text| text_mutates(text))
-                            .find_map(|text| protected_in_text(policy, &text))
+                            .find_map(|text| protected_in_text(files, policy, &text))
                     {
                         return Decision::Deny(unknown_program_refusal(program, &path));
                     }
@@ -14118,7 +14131,11 @@ fn script_texts(program: &str, arguments: &[&str], stdin: &[String]) -> Vec<Stri
 
 /// The first protected path a script names, split on the characters that
 /// cannot be part of a path a program spells as a literal.
-fn protected_in_text(policy: &Policy, text: &str) -> Option<String> {
+fn protected_in_text(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    text: &str,
+) -> Option<String> {
     text.split(|c: char| {
         c.is_whitespace()
             || matches!(
@@ -14141,7 +14158,7 @@ fn protected_in_text(policy: &Policy, text: &str) -> Option<String> {
             )
     })
     .filter(|word| !word.is_empty())
-    .find(|word| protects(policy, word))
+    .find(|word| protects(files, policy, word))
     .map(ToOwned::to_owned)
 }
 
@@ -14435,7 +14452,7 @@ fn normalise(path: &str) -> &str {
 /// for a relative operand, and `relative_to` returns before touching the
 /// filesystem for one too, so the syscalls are paid only when an absolute operand
 /// is not already a literal member.
-fn protects(policy: &Policy, path: &str) -> bool {
+fn protects(files: &dyn crate::fsio::files::Files, policy: &Policy, path: &str) -> bool {
     // `encloses` rather than `contains` (CLOUD-609): a DIRECTORY operand means
     // "write inside it", so membership is the wrong question and answering it
     // let `cp /tmp/draft.md .serena/memories/` through while the same copy
@@ -14447,7 +14464,7 @@ fn protects(policy: &Policy, path: &str) -> bool {
     let Some(root) = policy.root.as_deref() else {
         return false;
     };
-    let Some(relative) = relative_to(root, path) else {
+    let Some(relative) = relative_to(files, root, path) else {
         return false;
     };
     policy.protected.encloses(normalise(&relative))
@@ -16902,7 +16919,12 @@ mod tests {
     /// The written-files fact (task #49) over a root that does not exist, so
     /// every path stays as resolved and the case reads no disk.
     fn written_by(envelope: &Envelope) -> Value {
-        written(envelope, Path::new("/nonexistent-root"), Path::new("/repo"))
+        written(
+            &batten_fsio::disk::Disk,
+            envelope,
+            Path::new("/nonexistent-root"),
+            Path::new("/repo"),
+        )
     }
 
     /// Every route a shell call writes by is one entry, with the types its
@@ -16951,6 +16973,7 @@ mod tests {
     fn a_relative_start_yields_an_absolute_entry() -> anyhow::Result<()> {
         use anyhow::Context as _;
         let got = written(
+            &batten_fsio::disk::Disk,
             &envelope("echo x > tests/a.bats"),
             Path::new("/nonexistent-root"),
             Path::new("nested"),
@@ -21149,7 +21172,7 @@ deny contains "refused by themodule" if {
             format!("{program} config show"),
         ] {
             assert_eq!(
-                protected_mutation(&policy, &command),
+                protected_mutation(&batten_fsio::disk::Disk, &policy, &command),
                 Decision::Allow,
                 "our own read must not read its subcommand as a path: {command}"
             );
@@ -21161,7 +21184,11 @@ deny contains "refused by themodule" if {
         // path after it is still a protected path.
         assert!(
             matches!(
-                protected_mutation(&policy, &format!("{program} receipt record policy/x.rego")),
+                protected_mutation(
+                    &batten_fsio::disk::Disk,
+                    &policy,
+                    &format!("{program} receipt record policy/x.rego")
+                ),
                 Decision::Deny(_)
             ),
             "a declared write of ours still refuses a protected operand"
@@ -21172,7 +21199,11 @@ deny contains "refused by themodule" if {
         // the narrowing reaches only where the surface actually answers.
         assert!(
             matches!(
-                protected_mutation(&policy, &format!("{program} frobnicate policy/x.rego")),
+                protected_mutation(
+                    &batten_fsio::disk::Disk,
+                    &policy,
+                    &format!("{program} frobnicate policy/x.rego")
+                ),
                 Decision::Deny(_)
             ),
             "an undeclared path of ours narrows nothing"
@@ -21189,7 +21220,11 @@ deny contains "refused by themodule" if {
             format!("/usr/local/bin/{program}"),
         ] {
             assert_eq!(
-                protected_mutation(&policy, &format!("{reach} policy budget")),
+                protected_mutation(
+                    &batten_fsio::disk::Disk,
+                    &policy,
+                    &format!("{reach} policy budget")
+                ),
                 Decision::Allow,
                 "the identity is the program, never the path it was reached through: {reach}"
             );
@@ -21206,7 +21241,11 @@ deny contains "refused by themodule" if {
         ] {
             assert!(
                 matches!(
-                    protected_mutation(&policy, &format!("{other} policy budget")),
+                    protected_mutation(
+                        &batten_fsio::disk::Disk,
+                        &policy,
+                        &format!("{other} policy budget")
+                    ),
                     Decision::Deny(_)
                 ),
                 "another program's argv is not read through our surface: {other}"
@@ -21224,7 +21263,11 @@ deny contains "refused by themodule" if {
         let mut policy = protected_policy_with(vec![verb("rm", None)], Vec::new());
         policy.protected_readers = vec!["cat".to_owned()];
         assert_eq!(
-            protected_mutation(&policy, "cat .serena/memories/core.md"),
+            protected_mutation(
+                &batten_fsio::disk::Disk,
+                &policy,
+                "cat .serena/memories/core.md"
+            ),
             Decision::Allow
         );
     }
@@ -24585,14 +24628,19 @@ deny contains "refused by themodule" if {
         let root = scratch_root("relativize");
         let target = root.join("new-dir").join(".").join("file.txt");
         assert_eq!(
-            relative_to(&root, &target.display().to_string()).as_deref(),
+            relative_to(
+                &batten_fsio::disk::Disk,
+                &root,
+                &target.display().to_string()
+            )
+            .as_deref(),
             Some("new-dir/file.txt")
         );
         let mut envelope = decoded(&format!(
             r#"{{"tool_name":"Write","tool_input":{{"file_path":{}}}}}"#,
             json_string(&target.display().to_string())
         ));
-        envelope.relativise_writes(&root);
+        envelope.relativise_writes(&batten_fsio::disk::Disk, &root);
         assert_eq!(envelope.writes.as_deref(), Some("new-dir/file.txt"));
     }
 
@@ -24625,7 +24673,12 @@ deny contains "refused by themodule" if {
             symlink(&next, &root.join(format!("l{n}")));
         }
         assert_eq!(
-            relative_to(&root, &root.join("l0").display().to_string()).as_deref(),
+            relative_to(
+                &batten_fsio::disk::Disk,
+                &root,
+                &root.join("l0").display().to_string()
+            )
+            .as_deref(),
             Some("l40")
         );
     }

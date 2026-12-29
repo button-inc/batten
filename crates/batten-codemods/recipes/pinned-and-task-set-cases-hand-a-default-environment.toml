@@ -10,7 +10,6 @@ roots = [
 steps = [
   { primitive = "add-leading-argument", functions = [
     "batten::taskset::refresh",
-    "batten::taskset::record",
   ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
 ]
 
@@ -26,7 +25,7 @@ fn case(repo: &Path) {
 after = """
 fn case(repo: &Path) {
     let note = "batten::taskset::refresh(&repo)";
-    assert!(batten::taskset::record(&batten_ambient::host::HostEnv::default(), repo, &configs(repo), &set));
+    assert!(batten::taskset::record(repo, &configs(repo), &set));
     let kept = pinned::repaired(&env, &memo, repo);
     batten::taskset::refresh(&batten_ambient::host::HostEnv::default(), &repo);
 }

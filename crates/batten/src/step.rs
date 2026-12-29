@@ -474,7 +474,14 @@ fn push_to_supervisor(
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return;
     };
-    crate::task::push(&git_dir, &pid, signal, value, cache.clock().unix_seconds());
+    crate::task::push(
+        cache.files(),
+        &git_dir,
+        &pid,
+        signal,
+        value,
+        cache.clock().unix_seconds(),
+    );
 }
 
 /// The row the keyed tree's own committed `batten.toml` declares for `step`.
@@ -1195,7 +1202,7 @@ fn record_at_start(
     let record = StepRecord {
         tree,
         nonfile: String::from("-"),
-        branch: crate::record::origin(&cache.env(), root).1,
+        branch: crate::record::origin(cache.files(), &cache.env(), root).1,
         engine: env!("CARGO_PKG_VERSION").to_owned(),
         key: None,
         owed: true,
@@ -1375,7 +1382,7 @@ fn record_close(
         tree,
         nonfile,
         inproc,
-        branch: crate::record::origin(&cache.env(), root).1,
+        branch: crate::record::origin(cache.files(), &cache.env(), root).1,
         engine: env!("CARGO_PKG_VERSION").to_owned(),
         key: Some(key.to_owned()),
         owed: false,
@@ -1649,7 +1656,7 @@ fn base_answer(
     // name, by its write order. A rebase gives every commit a new id, so none
     // of the branch's records is on `target..HEAD`, but its last one still
     // holds the tree the branch was judged at.
-    let branch = crate::record::origin(&cache.env(), root).1;
+    let branch = crate::record::origin(cache.files(), &cache.env(), root).1;
     let bases = Bases::of(
         &records,
         branch_commits,
@@ -2360,7 +2367,7 @@ fn toolchain_line_in(
         .first()
         .filter(|program| crate::pinned::TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
     let pin = root.join("rust-toolchain.toml");
-    let channel = crate::pinned::toolchain_channel(&pin)?;
+    let channel = crate::pinned::toolchain_channel(files, &pin)?;
     let toolchain = files
         .read_dir_at(rustup.join("toolchains"))
         .ok()?
@@ -3273,12 +3280,7 @@ fn record_as(
     if let Some(git_dir) = git_dir.as_deref() {
         // Housekeeping after the receipt is durable, so its failure costs disk,
         // never the receipt just written.
-        let _ = crate::record::keyed_remove(
-            &crate::fsio::disk::Disk,
-            git_dir,
-            SUPERSEDED_RECEIPTS,
-            step,
-        );
+        let _ = crate::record::keyed_remove(cache.files(), git_dir, SUPERSEDED_RECEIPTS, step);
     }
     let what = if failed.is_some() { "failure " } else { "" };
     writeln!(
@@ -4008,7 +4010,7 @@ fn keep_config_reads(
     };
     let body: Vec<String> = parts.into_iter().collect();
     let _ = crate::record::keyed_write(
-        &crate::fsio::disk::Disk,
+        cache.files(),
         &git_dir,
         CONFIG_READS_FAMILY,
         &config_reads_key(step, command),
@@ -4033,7 +4035,7 @@ fn observed_config_said(
     let stores = cache.stores();
     let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
     let body = crate::record::keyed_read(
-        &crate::fsio::disk::Disk,
+        cache.files(),
         &git_dir,
         CONFIG_READS_FAMILY,
         &config_reads_key(step, command),
@@ -6267,7 +6269,9 @@ fn step_lock_ending(
                 if let Some(root) = root {
                     drop(
                         holder
-                            .and_then(|pid| crate::exec::recorded_group(&cache.env(), root, pid))
+                            .and_then(|pid| {
+                                crate::exec::recorded_group(cache.files(), &cache.env(), root, pid)
+                            })
                             .map(|(record, _)| cache.files().remove_file_at(record)),
                     );
                 }
@@ -6294,7 +6298,7 @@ fn end_orphaned_run(
 ) {
     let held = probe.try_lock().is_err();
     drop(probe);
-    if let Some((record, pgid)) = crate::exec::recorded_group(env, root, holder) {
+    if let Some((record, pgid)) = crate::exec::recorded_group(files, env, root, holder) {
         if held {
             crate::exec::kill_group(pgid);
         }
@@ -8053,14 +8057,15 @@ pub fn tree_inputs_digest(cache: &crate::run_cache::ParseCache, root: &Path) -> 
         "baseline",
         read(crate::baseline::path(cache, files, root)?).as_deref(),
     );
-    let mut records: Vec<(String, Vec<u8>)> = crate::admission::store_dir(&cache.env(), root)
-        .ok()
-        .and_then(|dir| files.list(&dir).ok().map(|names| (dir, names)))
-        .into_iter()
-        .flat_map(|(dir, names)| names.into_iter().map(move |name| (dir.join(&name), name)))
-        .filter(|(path, _)| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|(path, name)| Some((name, read(Some(path))?)))
-        .collect();
+    let mut records: Vec<(String, Vec<u8>)> =
+        crate::admission::store_dir(files, &cache.env(), root)
+            .ok()
+            .and_then(|dir| files.list(&dir).ok().map(|names| (dir, names)))
+            .into_iter()
+            .flat_map(|(dir, names)| names.into_iter().map(move |name| (dir.join(&name), name)))
+            .filter(|(path, _)| path.extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|(path, name)| Some((name, read(Some(path))?)))
+            .collect();
     records.sort();
     frame(
         &mut hasher,
@@ -10412,10 +10417,17 @@ mod tests {
         use crate::fsio::files::Files as _;
         let root = crate::scratch::scratch("step-inputs-digest-files");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
+        // The store's address is the repository's canonical path, so the run's
+        // filesystem holds that directory too.
+        let holding_the_root = || {
+            let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
+            files.create_dir_all(&root).unwrap();
+            files
+        };
+        let files = holding_the_root();
         let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
         let before = tree_inputs_digest_in(&cache, &root).unwrap();
-        let store = crate::admission::store_dir(&cache.env(), &root).unwrap();
+        let store = crate::admission::store_dir(cache.files(), &cache.env(), &root).unwrap();
         files.create_dir_all(&store).unwrap();
         files.replace(&store.join("a.json"), b"{}").unwrap();
         assert_ne!(
@@ -10425,8 +10437,7 @@ mod tests {
         );
         assert_eq!(
             tree_inputs_digest_in(
-                &crate::run_cache::ParseCache::off()
-                    .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new())),
+                &crate::run_cache::ParseCache::off().with_files(holding_the_root()),
                 &root
             )
             .unwrap(),

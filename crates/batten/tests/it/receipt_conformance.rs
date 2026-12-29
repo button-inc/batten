@@ -3250,7 +3250,9 @@ fn lap_stopped_by(
             common::await_gone(pid);
         }
     }
-    if let Ok(path) = batten::record::units_path(&crate::common::case_env(), &dir) {
+    if let Ok(path) =
+        batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), &dir)
+    {
         batten_facts::unit_store::forget_shared(&path);
     }
     let from = ran(&ledger, 0).len();
@@ -4351,8 +4353,9 @@ fn seed_store(dir: &Path, building: &str) {
         }
         path
     });
-    let target = batten::record::units_path(&crate::common::case_env(), dir)
-        .expect("the fixture's store path");
+    let target =
+        batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), dir)
+            .expect("the fixture's store path");
     std::fs::create_dir_all(target.parent().expect("the store's directory"))
         .expect("create the store's directory");
     std::fs::copy(template, &target).expect("copy the seeded store");
@@ -6092,6 +6095,26 @@ fn engine_counters_outcome(out: &Output, _ledger: &Path) -> Outcome {
         counters: engine_counters(out),
         broken: BTreeSet::new(),
     }
+}
+
+/// What each red step of the lap `out` said on its own stderr: the lap prints
+/// only its handle, and the capture behind it goes with the case's state.
+fn red_steps_said(out: &Output) -> String {
+    let text = stderr(out);
+    let handles: BTreeSet<&str> = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("step graph: red "))
+        .filter_map(|line| line.split("stderr:").nth(1))
+        .map(|rest| rest.split([',', ' ']).next().unwrap_or(rest))
+        .collect();
+    let mut said = String::new();
+    for handle in handles {
+        let capture = find_file(common::scratch_state_root(), &format!("stderr-{handle}"));
+        let body = capture.and_then(|path| batten::fsio::stream::source_text(path).ok());
+        said.push_str("\nthe red step said: ");
+        said.push_str(body.as_deref().unwrap_or("(its capture is gone)"));
+    }
+    said
 }
 
 /// Add to `outcome` the counter lines of every node the lap RAN, read from
@@ -8015,7 +8038,9 @@ fn in_process_lap(dir: &Path, stops: &Stops) -> bool {
         }
     }))
     .is_ok();
-    if let Ok(path) = batten::record::units_path(&crate::common::case_env(), dir) {
+    if let Ok(path) =
+        batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), dir)
+    {
         batten_facts::unit_store::forget_shared(&path);
     }
     ended
@@ -8042,7 +8067,9 @@ fn node_step(dir: &Path, step: &str, stops: &Stops) -> bool {
             .is_ok_and(|out| out.status.success())
     }))
     .unwrap_or(false);
-    if let Ok(path) = batten::record::units_path(&crate::common::case_env(), dir) {
+    if let Ok(path) =
+        batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), dir)
+    {
         batten_facts::unit_store::forget_shared(&path);
     }
     ended
@@ -8417,12 +8444,12 @@ fn case_x2(_case: &Case) -> Outcome {
 /// last recovery is green and leaves no process, and that a lap after it runs
 /// nothing (I1). A recovery that exits before reaching the point again ends the
 /// chain there: it is that depth's recovery.
-fn x3_cell(point: &str) -> Option<usize> {
+fn x3_cell(point: &str) -> Option<(usize, String)> {
     use batten_ambient::stop::{GO, REPORT, STOP};
     let (dir, ledger) = fixture(&format!("x3-{point}"));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let case = format!("x3-{point}-{}", std::process::id());
-    let mut depth = 0;
+    let (mut depth, mut ended) = (0, String::new());
     for level in 0..3 {
         let (report, go) = (
             root.join(format!("report-{level}")),
@@ -8437,7 +8464,8 @@ fn x3_cell(point: &str) -> Option<usize> {
             (GO, go_path.as_ref()),
         ];
         let held = lap_armed(&dir, &case, ("", false), (&report, &go), None, None, &envs);
-        if stop_reached(held, &report).is_err() {
+        if let Err(why) = stop_reached(held, &report) {
+            ended = why;
             break;
         }
         kill_marked(&case);
@@ -8450,9 +8478,10 @@ fn x3_cell(point: &str) -> Option<usize> {
     assert_eq!(
         last.status.code(),
         Some(0),
-        "{point} after depth {depth}: {}{}",
+        "{point} after depth {depth}: {}{}{}",
         stdout(&last),
-        stderr(&last)
+        stderr(&last),
+        red_steps_said(&last)
     );
     assert_eq!(procs_left(&case), 0, "{point}: no process survives");
     let from = ran(&ledger, 0).len();
@@ -8463,7 +8492,7 @@ fn x3_cell(point: &str) -> Option<usize> {
         again.is_empty(),
         "{point}: a lap after the recovery ran {again:?}"
     );
-    Some(depth)
+    Some((depth, ended))
 }
 
 /// X3: every engine stop point, its recoveries stopped at that point again to
@@ -8475,22 +8504,24 @@ fn case_x3(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let cells: Vec<(&str, Option<usize>)> = every(
+    let cells: Vec<(&str, Option<(usize, String)>)> = every(
         batten_ambient::stop::POINTS,
         &|&(point, _)| (point, x3_cell(point)),
         "an X3 cell held its invariants",
     );
     let reached = cells.iter().filter(|(_, depth)| depth.is_some()).count();
     let mut outcome = measured(&[("reached", &reached.to_string())]);
-    let k3 = cells
-        .iter()
+    let (depth, ended) = cells
+        .into_iter()
         .find(|(point, _)| *point == "K3")
-        .and_then(|(_, depth)| *depth);
+        .and_then(|(_, chain)| chain)
+        .unwrap_or_default();
     outcome
         .counters
-        .insert(String::from("k3_depth"), k3.unwrap_or(0).to_string());
-    if k3 != Some(3) {
+        .insert(String::from("k3_depth"), depth.to_string());
+    if depth != 3 {
         outcome.broken.insert(String::from("behaviour"));
+        outcome.counters.insert(String::from("k3_ended"), ended);
     }
     outcome
 }
@@ -8784,7 +8815,9 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> Option<(Outcome, Outcome
         }
         // THE STORE THE STOPPED STEP OPENED IS RELEASED, so this case and the next
         // run each open it as a fresh process would.
-        if let Ok(path) = batten::record::units_path(&crate::common::case_env(), &dir) {
+        if let Ok(path) =
+            batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), &dir)
+        {
             batten_facts::unit_store::forget_shared(&path);
         }
         // THE START RECORDS THE KILLED LAP LEFT OPEN, counted in its own store:
@@ -9325,7 +9358,7 @@ fn lap_armed(
     dir: &Path,
     case: &str,
     (unit, _): (&str, bool),
-    _fifos: (&Path, &Path),
+    fifos: (&Path, &Path),
     _record: Option<&Path>,
     wired: Option<(&crate::common::state_host::Host, &Path)>,
     envs: &[(&str, &str)],
@@ -9354,9 +9387,10 @@ fn lap_armed(
             &["land", "verify"],
             &rest,
         ),
-        None => common::in_process()
-            .current_dir(dir)
-            .args(["land", "verify"])
+        // THE SPAWNED LAP'S OWN COMMAND, its `LAND_VERIFY` and marker with it: a
+        // lap told nothing to verify reached a point only when an incidental
+        // record happened to be written first (X3, 29 Dec).
+        None => lap_held_command(dir, case, (unit, false), fifos, None, None, &rest)
             .stops(&stops)
             .streamed_output()
             .expect("run the lap"),

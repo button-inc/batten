@@ -88,7 +88,9 @@ fn sealed_under(
     let sealed = batten::mutate::schema::sealed_cases(&batten_facts::unit_store::OnDisk, &base);
     let probed = sealed
         .iter()
-        .filter_map(|record| batten::mutate::schema::Format::load(&base, &record.format))
+        .filter_map(|record| {
+            batten::mutate::schema::Format::load(&batten_fsio::disk::Disk, &base, &record.format)
+        })
         .flat_map(|format| format.probed)
         .collect();
     (

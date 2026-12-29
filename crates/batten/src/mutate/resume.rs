@@ -1534,7 +1534,7 @@ pub fn held_census_over(
     for (key, records) in formats {
         // A FORMAT THAT CANNOT BE READ, OR A SUITE BUILT UNDER OTHER FLAGS, is
         // unknown for every record read in it.
-        let Some(format) = schema::Format::load(base, key) else {
+        let Some(format) = schema::Format::load(cache.files(), base, key) else {
             census.unreadable += records.len();
             continue;
         };
@@ -2680,7 +2680,12 @@ pub fn pass_of_line(line: &str) -> Option<(String, String, u64)> {
 /// runs, the pass of every expected case `chunk`'s nextest lines report
 /// ([`pass_of_line`]), keyed as the wrapper keys it ([`dependency_key`]).
 /// Returns how many it left. A case with no expectation leaves none.
-pub fn pending_from_output(tail: &std::sync::Mutex<Vec<u8>>, state: &Path, chunk: &[u8]) -> usize {
+pub fn pending_from_output(
+    files: &dyn crate::fsio::files::Files,
+    tail: &std::sync::Mutex<Vec<u8>>,
+    state: &Path,
+    chunk: &[u8],
+) -> usize {
     // A LINE SPLIT ACROSS TWO CHUNKS IS READ WHOLE: its head is kept until
     // the chunk holding its end arrives. Read per chunk, 9 of 29 passes a
     // killed lap had earned were lost (conformance N2). The head is the
@@ -2693,29 +2698,30 @@ pub fn pending_from_output(tail: &std::sync::Mutex<Vec<u8>>, state: &Path, chunk
         return 0;
     };
     let whole: Vec<u8> = tail.drain(..=end).collect();
-    pending_from_lines(state, &String::from_utf8_lossy(&whole))
+    pending_from_lines(files, state, &String::from_utf8_lossy(&whole))
 }
 
 /// [`pending_from_output`] over the run state `state` and `text`.
-fn pending_from_lines(state: &Path, text: &str) -> usize {
+fn pending_from_lines(files: &dyn crate::fsio::files::Files, state: &Path, text: &str) -> usize {
     let mut left = 0;
     for (binary, name, took) in text.lines().filter_map(pass_of_line) {
-        let Some(expected) =
-            crate::fsio::stream::whole_text(state.join(EXPECT).join(expect_name(&name, &binary)))
-                .ok()
-                .filter(|held| !held.is_empty())
+        let Some(expected) = files
+            .source_text(&state.join(EXPECT).join(expect_name(&name, &binary)))
+            .ok()
+            .filter(|held| !held.is_empty())
         else {
             continue;
         };
         let pending = state.join(PENDING);
         // An economy: a pending pass that cannot be written costs the next
         // run this case, never this run its verdict.
-        if std::fs::create_dir_all(&pending).is_ok()
-            && crate::durable::replace(
-                pending.join(case_key(Key::Dep(&expected), &[])),
-                took.max(1).to_string(),
-            )
-            .is_ok()
+        if files.create_dir_all(&pending).is_ok()
+            && files
+                .replace(
+                    &pending.join(case_key(Key::Dep(&expected), &[])),
+                    took.max(1).to_string().as_bytes(),
+                )
+                .is_ok()
         {
             left += 1;
         }
@@ -2780,7 +2786,7 @@ impl Promoter {
     /// The passes `chunk` of this run's output leaves pending (see
     /// [`pending_from_output`]), its split line kept for this run alone.
     pub fn pending_from_output(&self, chunk: &[u8]) -> usize {
-        pending_from_output(&self.tail, &self.state, chunk)
+        pending_from_output(self.cache.files(), &self.tail, &self.state, chunk)
     }
 
     /// The run state its passes leave pending under.
@@ -2893,7 +2899,7 @@ pub(crate) fn lap_stage_here(cache: &crate::run_cache::ParseCache, git_dir: &Pat
             .env()
             .var(batten_facts::unit_store::LAP_PID_ENV)
             .as_deref(),
-        batten_base::task::singleton_holder(git_dir, LAND_TASK).as_deref(),
+        batten_base::task::singleton_holder(cache.files(), git_dir, LAND_TASK).as_deref(),
     )
 }
 
@@ -3043,7 +3049,7 @@ fn request_seed(cache: &crate::run_cache::ParseCache, root: &Path) -> Seeded {
     if lap_live(cache.files(), &cache.env(), root) {
         return Seeded::Deferred;
     }
-    if batten_base::task::singleton_holder(&git_dir, SEED_TASK).is_some() {
+    if batten_base::task::singleton_holder(cache.files(), &git_dir, SEED_TASK).is_some() {
         return Seeded::Spawned;
     }
     let Ok(exe) = crate::own_image::running_image() else {
@@ -3069,7 +3075,7 @@ pub fn lap_live(
     let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return false;
     };
-    if batten_base::task::singleton_holder(&git_dir, LAND_TASK).is_none() {
+    if batten_base::task::singleton_holder(files, &git_dir, LAND_TASK).is_none() {
         return false;
     }
     if let Ok(state) = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))
@@ -3123,14 +3129,14 @@ pub fn preempt(
     let Ok(git_dir) = crate::git::store_git_dir(env, root) else {
         return false;
     };
-    let Some(holder) = batten_base::task::singleton_holder(&git_dir, SEED_TASK) else {
+    let Some(holder) = batten_base::task::singleton_holder(files, &git_dir, SEED_TASK) else {
         return false;
     };
     // A DETACHED SEED LEADS ITS OWN GROUP (`exec::detached`), so its pid is
     // the group's id and every build and case it spawned goes with it.
     let ended = crate::exec::terminate_group(&holder);
-    batten_base::task::unregister(&git_dir, &holder);
-    batten_base::task::singleton_release(&git_dir, SEED_TASK);
+    batten_base::task::unregister(files, &git_dir, &holder);
+    batten_base::task::singleton_release(files, &git_dir, SEED_TASK);
     if let Ok(state) = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root))
         .map(|dir| dir.join("test-run"))
     {
@@ -4776,15 +4782,13 @@ mod tests {
     /// padded counter, `( 3/30)`, still reads as a pass.
     #[test]
     fn a_bare_pass_is_left_pending_as_its_line_prints() {
-        let dir = std::env::temp_dir().join(format!("bare-pass-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(super::EXPECT)).unwrap();
-        std::fs::write(
-            dir.join(super::EXPECT)
-                .join(super::expect_name("u1", "units::u")),
-            "k-u1",
-        )
-        .unwrap();
+        use batten_fsio::files::{Files as _, FilesAt as _};
+        let (files, dir) = (batten_fsio::memory::Memory::new(), Path::new("/state"));
+        let expect = dir.join(super::EXPECT);
+        files.create_dir_all(&expect).unwrap();
+        files
+            .replace_at(expect.join(super::expect_name("u1", "units::u")), "k-u1")
+            .unwrap();
         // Of four lines, three passes: coloured and counted, bare, padded.
         let text = concat!(
             "        \x1b[32;1mPASS\x1b[0m [   0.004s] (1/30) \x1b[35munits::u\x1b[0m \x1b[34mu1\x1b[0m\n",
@@ -4793,14 +4797,18 @@ mod tests {
             "        FAIL [   0.001s] units::u u3\n",
         );
         let parsed: Vec<_> = text.lines().filter_map(super::pass_of_line).collect();
-        let left = super::pending_from_lines(&dir, text);
+        let left = super::pending_from_lines(&files, dir, text);
         let key = super::case_key(super::Key::Dep("k-u1"), &[]);
         assert_eq!(
             (
                 parsed,
                 left,
-                crate::fsio::stream::source_text(dir.join(super::PENDING).join(key)).ok(),
-                std::fs::read_dir(dir.join(super::PENDING)).map_or(0, Iterator::count),
+                files
+                    .source_text_at(dir.join(super::PENDING).join(key))
+                    .ok(),
+                files
+                    .list(&dir.join(super::PENDING))
+                    .map_or(0, |names| names.len()),
             ),
             (
                 vec![
@@ -4814,7 +4822,6 @@ mod tests {
             ),
             "two passes parsed; the expected one left pending under the wrapper's key"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Fails by: a split pass line's head kept for the whole process, so a
@@ -6534,6 +6541,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 LAND_TASK,
@@ -6560,7 +6568,7 @@ mod tests {
             matches!(ended, Some(Seeded::NotOnCi | Seeded::Deferred)),
             "{ended:?}"
         );
-        batten_base::task::singleton_release(&git_dir, LAND_TASK);
+        batten_base::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, LAND_TASK);
     }
 
     /// A JOURNALED STEP'S RUN STATE LIVES UNDER THE RUN'S STATE ROOT (26 Dec,
@@ -6633,6 +6641,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 LAND_TASK,
@@ -6647,10 +6656,11 @@ mod tests {
         );
         assert!(owed.is_file(), "the seed is owed to the lap's end");
         assert!(
-            batten_base::task::singleton_holder(&git_dir, SEED_TASK).is_none(),
+            batten_base::task::singleton_holder(&batten_fsio::disk::Disk, &git_dir, SEED_TASK)
+                .is_none(),
             "no seed runs beside a lap"
         );
-        batten_base::task::singleton_release(&git_dir, LAND_TASK);
+        batten_base::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, LAND_TASK);
     }
 
     /// A JOURNALED CASE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276, 10 Dec):

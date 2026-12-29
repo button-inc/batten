@@ -461,11 +461,13 @@ fn read_trace(
 ///
 /// The record cannot be written.
 fn record_trace(
+    files: &dyn crate::fsio::files::Files,
     dir: &std::path::Path,
     text: Option<&str>,
     tree: &std::path::Path,
 ) -> anyhow::Result<()> {
-    let roots: Vec<std::path::PathBuf> = std::fs::canonicalize(tree)
+    let roots: Vec<std::path::PathBuf> = files
+        .canonicalize(tree)
         .ok()
         .into_iter()
         .chain(std::iter::once(tree.to_path_buf()))
@@ -477,9 +479,9 @@ fn record_trace(
                 listing.push('\n');
                 listing
             });
-            crate::durable::replace(dir.join(READ), listing)?;
+            files.replace_at(dir.join(READ), listing)?;
         }
-        Err(reason) => crate::durable::replace(dir.join(UNTRACED), reason.name())?,
+        Err(reason) => files.replace_at(dir.join(UNTRACED), reason.name())?,
     }
     Ok(())
 }
@@ -5208,7 +5210,7 @@ fn prebuilt(
     known: &Known,
 ) -> anyhow::Result<Option<Built>> {
     let dir = state.join("reuse");
-    let Ok(packed) = crate::fsio::stream::whole_text(dir.join(PACKED_TREE)) else {
+    let Ok(packed) = stores.files().source_text_at(dir.join(PACKED_TREE)) else {
         return Ok(None);
     };
     let recorded: Option<Known> = CaseRecord::at(stores, &dir)
@@ -6188,11 +6190,38 @@ fn period_seconds(text: &str) -> Option<f64> {
     Some(total)
 }
 
-/// When the judging profile's own `slow-timeout` cuts a case, in seconds: its
-/// period times its `terminate-after`, the judging profile's own or else the
-/// default profile's. `None` when neither cuts.
-fn profile_cut(doc: &toml_edit::DocumentMut) -> Option<f64> {
-    [JUDGE_PROFILE, "default"].iter().find_map(|profile| {
+/// The coverage profile `config` adds, its cut set to [`TIMEOUT_MULTIPLIER`]
+/// times the consumer's own; `config` as it stands when the consumer cuts no
+/// case.
+///
+/// THE TRACER'S TIME IS NOT THE CASE'S (CLOUD-2904): this pass records what a
+/// case reaches, under a tracer that slows it, and inherited the 10 s cut the
+/// plain run judges each case by. 92 of 14,855 cases were killed at it on
+/// 29 Dec, every one green in the plain run, and a killed case leaves no
+/// record. The judge gives a slowed case the same multiple ([`case_limit`]).
+fn traced_config(config: String) -> String {
+    let cut = config
+        .parse::<toml_edit::DocumentMut>()
+        .ok()
+        .and_then(|doc| profile_cut(&doc, "batten-cover"));
+    let Some(cut) = cut else {
+        return config;
+    };
+    config.replacen(
+        "[profile.batten-cover]\n",
+        &format!(
+            "[profile.batten-cover]\nslow-timeout = {{ period = \"{:.0}ms\", terminate-after = 1 }}\n",
+            cut * TIMEOUT_MULTIPLIER * 1000.0
+        ),
+        1,
+    )
+}
+
+/// When `profile`'s `slow-timeout` cuts a case, in seconds: its period times
+/// its `terminate-after`, the profile's own or else the default profile's.
+/// `None` when neither cuts.
+fn profile_cut(doc: &toml_edit::DocumentMut, profile: &str) -> Option<f64> {
+    [profile, "default"].iter().find_map(|profile| {
         let held = doc.get("profile")?.get(profile)?.get("slow-timeout")?;
         let period = period_seconds(held.get("period")?.as_str()?)?;
         let after = u32::try_from(held.get("terminate-after")?.as_integer()?).ok()?;
@@ -6266,7 +6295,7 @@ fn judge_config(
         .entry(JUDGE_PROFILE)
         .or_insert_with(toml_edit::table);
     doc["profile"][JUDGE_PROFILE]["junit"]["path"] = toml_edit::value(JUDGE_REPORT);
-    let tighter = profile_cut(&doc);
+    let tighter = profile_cut(&doc, JUDGE_PROFILE);
     let mut overrides = toml_edit::ArrayOfTables::new();
     if limits.is_empty() {
         return Ok(doc.to_string());
@@ -7009,10 +7038,12 @@ fn record_into(
         return Ok(0);
     }
     CaseRecord::at(stores, &dir).drop_all();
-    std::fs::create_dir_all(&dir)?;
-    crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
-    if let Ok(over) = crate::fsio::stream::whole_text(base.join(TREE)) {
-        crate::durable::replace(dir.join(OVER), over)?;
+    stores.files().create_dir_all_at(&dir)?;
+    stores
+        .files()
+        .replace_at(dir.join("case"), format!("{name}\t{binary}"))?;
+    if let Ok(over) = stores.files().source_text_at(base.join(TREE)) {
+        stores.files().replace_at(dir.join(OVER), over)?;
     }
     let cwd = std::env::current_dir()?;
     let env = [(String::from(RECORD), dir.to_string_lossy().into_owned())];
@@ -7053,7 +7084,7 @@ fn record_into(
     let mut ran = run(traced.as_deref())?;
     // A CASE THAT ASKED FOR ITS OWN TRACER RUNS AGAIN UNTRACED (U3): under
     // this one it took the branch no judging run takes.
-    if traced.is_some() && untraced_again(&dir)? {
+    if traced.is_some() && untraced_again(stores.files(), &dir)? {
         traced = None;
         why_untraced = Some(Untraced::Nested);
         ran = run(None)?;
@@ -7074,16 +7105,23 @@ fn record_into(
     };
     match (traced, tree, why_untraced) {
         (Some(_), Some(tree), _) => {
-            record_trace(&dir, trace::await_trace(&trace).as_deref(), &tree)?;
+            record_trace(
+                stores.files(),
+                &dir,
+                trace::await_trace(&trace).as_deref(),
+                &tree,
+            )?;
             trace::reap_tracers(&trace);
-            let _ = std::fs::remove_file(&trace);
+            let _ = stores.files().remove_file_at(&trace);
         }
-        (_, _, reason) => crate::durable::replace(
+        (_, _, reason) => stores.files().replace_at(
             dir.join(UNTRACED),
             reason.unwrap_or(Untraced::NoTree).name(),
         )?,
     }
-    crate::durable::replace(dir.join(DONE), code.to_string())?;
+    stores
+        .files()
+        .replace_at(dir.join(DONE), code.to_string())?;
     // ONE ROW PER FINISHED CASE (CLOUD-2979): the directory the case spooled
     // into goes into the unit store whole, and no file per case is left.
     pack_record(stores, &dir)?;
@@ -7097,14 +7135,17 @@ fn record_into(
 /// # Errors
 ///
 /// The record directory cannot be read.
-fn untraced_again(dir: &std::path::Path) -> anyhow::Result<bool> {
-    if !dir.join(trace::REFUSED).is_file() {
+fn untraced_again(
+    files: &dyn crate::fsio::files::Files,
+    dir: &std::path::Path,
+) -> anyhow::Result<bool> {
+    if !files.is_file(&dir.join(trace::REFUSED)) {
         return Ok(false);
     }
-    for file in std::fs::read_dir(dir)? {
+    for file in files.read_dir_at(dir)? {
         let path = file?.path();
         if !path.file_name().is_some_and(|f| f == "case" || f == OVER) {
-            let _ = std::fs::remove_file(&path);
+            let _ = files.remove_file_at(&path);
         }
     }
     Ok(true)
@@ -7162,10 +7203,17 @@ impl<'a> CaseRecord<'a> {
         Self { stores, dir }
     }
 
+    /// The run's filesystem, where the case is still running and its record is
+    /// a directory; `None` once it is a row.
+    fn live(self) -> Option<&'a dyn crate::fsio::files::Files> {
+        let files = self.stores.files();
+        files.is_dir(self.dir).then_some(files)
+    }
+
     /// Whether the record holds `name`.
     fn has(self, name: &str) -> bool {
-        if self.dir.is_dir() {
-            return self.dir.join(name).is_file();
+        if let Some(files) = self.live() {
+            return files.is_file(&self.dir.join(name));
         }
         row_file(self.stores, self.dir, name, |_| ()).is_some()
     }
@@ -7173,8 +7221,8 @@ impl<'a> CaseRecord<'a> {
     /// What the record holds under `name`, or `None` when it holds nothing
     /// there or it cannot be read.
     fn read(self, name: &str) -> Option<String> {
-        if self.dir.is_dir() {
-            return crate::fsio::stream::whole_text(self.dir.join(name)).ok();
+        if let Some(files) = self.live() {
+            return files.source_text_at(self.dir.join(name)).ok();
         }
         row_file(self.stores, self.dir, name, |held| {
             std::str::from_utf8(held).ok().map(str::to_owned)
@@ -7183,14 +7231,15 @@ impl<'a> CaseRecord<'a> {
 
     /// Every (name, text) the record holds.
     fn files(self) -> Vec<(String, String)> {
-        if self.dir.is_dir() {
-            return std::fs::read_dir(self.dir)
+        if let Some(files) = self.live() {
+            return files
+                .read_dir_at(self.dir)
                 .into_iter()
                 .flatten()
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let name = entry.file_name().into_string().ok()?;
-                    let text = crate::fsio::stream::source_text(entry.path()).unwrap_or_default();
+                    let text = files.source_text_at(entry.path()).unwrap_or_default();
                     Some((name, text))
                 })
                 .collect();
@@ -7209,8 +7258,8 @@ impl<'a> CaseRecord<'a> {
     ///
     /// The file or the row cannot be written.
     fn write(self, name: &str, text: impl AsRef<[u8]>) -> anyhow::Result<()> {
-        if self.dir.is_dir() {
-            crate::durable::replace(self.dir.join(name), text.as_ref())?;
+        if let Some(files) = self.live() {
+            files.replace_at(self.dir.join(name), text.as_ref())?;
             return Ok(());
         }
         let mut files = row_of(self.stores, self.dir).unwrap_or_default();
@@ -7224,10 +7273,10 @@ impl<'a> CaseRecord<'a> {
     ///
     /// The row cannot be written.
     fn retain(self, keep: impl Fn(&str) -> bool) -> anyhow::Result<()> {
-        if self.dir.is_dir() {
+        if let Some(files) = self.live() {
             for (name, _) in self.files() {
                 if !keep(&name) {
-                    let _ = std::fs::remove_file(self.dir.join(&name));
+                    let _ = files.remove_file_at(self.dir.join(&name));
                 }
             }
             return Ok(());
@@ -7242,7 +7291,7 @@ impl<'a> CaseRecord<'a> {
     /// Remove the record, directory and row alike. Best-effort: a record that
     /// stays is one the next carry drops again.
     fn drop_all(self) {
-        let _ = std::fs::remove_dir_all(self.dir);
+        let _ = self.stores.files().remove_dir_all_at(self.dir);
         if let (Some(units), Some(key)) =
             (units_of(self.stores, self.dir, false), row_key(self.dir))
         {
@@ -7349,7 +7398,7 @@ pub fn pack_record(
         .map(|(name, text)| (name, text.into_bytes()))
         .collect();
     put_row(stores, dir, &files)?;
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = stores.files().remove_dir_all_at(dir);
     Ok(())
 }
 
@@ -7359,14 +7408,18 @@ fn case_dirs(
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
 ) -> Vec<std::path::PathBuf> {
-    let mut dirs: BTreeSet<std::path::PathBuf> = std::fs::read_dir(base)
+    let mut dirs: BTreeSet<std::path::PathBuf> = stores
+        .files()
+        .read_dir_at(base)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter(|path| stores.files().is_dir(path))
         .collect();
-    if base.join(batten_facts::unit_store::REACH_FILE).is_file()
+    if stores
+        .files()
+        .is_file(&base.join(batten_facts::unit_store::REACH_FILE))
         && let Some(units) = units_for(stores, base, false)
     {
         for key in units
@@ -8200,7 +8253,7 @@ fn retest_carried(
     if due.is_empty() {
         return Ok(());
     }
-    format.store(base)?;
+    format.store(files, base)?;
     let index = dependency_index(files, root, format)?;
     let cases: std::collections::BTreeMap<Case, Ran> = due
         .iter()
@@ -8417,12 +8470,12 @@ pub fn seal_reach(
             identity,
         )?;
     }
-    write_listed(base, identity)?;
+    write_listed(stores.files(), base, identity)?;
     // NO LEFTOVERS ONCE SEALED (CLOUD-2904): every record this run left
     // unsealed has no digest, and over the same context never will. Kept, the
     // context made the next sweep's [`seal_leftovers`] derive each of them
     // again and seal none: 837 s on #1276 before anything else ran.
-    match std::fs::remove_file(base.join(CONTEXT)) {
+    match stores.files().remove_file_at(base.join(CONTEXT)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
@@ -8430,7 +8483,7 @@ pub fn seal_reach(
     // the suite, which after a failed baseline would skip the refusal too. Each
     // passing case's `depends` is written either way, which is what carries.
     if whole {
-        crate::durable::replace(base.join(SEALED), &reach.tree)?;
+        stores.files().replace_at(base.join(SEALED), &reach.tree)?;
     }
     Ok(())
 }
@@ -8452,7 +8505,11 @@ pub fn seal_reach(
 /// # Errors
 ///
 /// The file cannot be written.
-fn write_listed(base: &std::path::Path, identity: &Identity<'_>) -> anyhow::Result<()> {
+fn write_listed(
+    files: &dyn crate::fsio::files::Files,
+    base: &std::path::Path,
+    identity: &Identity<'_>,
+) -> anyhow::Result<()> {
     let listing = identity
         .sites
         .iter()
@@ -8464,7 +8521,7 @@ fn write_listed(base: &std::path::Path, identity: &Identity<'_>) -> anyhow::Resu
             listing.push('\n');
             listing
         });
-    crate::durable::replace(base.join(LISTED), listing)?;
+    files.replace_at(base.join(LISTED), listing)?;
     Ok(())
 }
 
@@ -8679,7 +8736,6 @@ fn seal_leftovers(
     if context.snapshot.is_none() || context.snapshot != tree_digest(&context.root).ok() {
         return Ok((0, 0));
     }
-    let identity = context.identity();
     // AND ONLY A RECORD MADE OVER THAT TREE (round 4 #11): one an earlier
     // run left names another tree in its `OVER`, and sealed under this
     // context it would key a run it never made.
@@ -8696,13 +8752,6 @@ fn seal_leftovers(
     if dirs.is_empty() {
         return Ok((0, 0));
     }
-    let reach = collect_dirs(stores, dirs.clone(), &identity)?;
-    let mut executed = reach.executed.clone();
-    for dir in &dirs {
-        if let Some(case) = kept_case(stores, dir) {
-            executed.entry(case).or_default();
-        }
-    }
     let store = base
         .parent()
         .zip(context.build.as_deref())
@@ -8712,12 +8761,56 @@ fn seal_leftovers(
                 .with_twin(Derived::shared(build))
         });
     let sources = Sources::new(host_env, &context.root);
+    let mut sealed = 0;
+    for batch in dirs.chunks(SEAL_BATCH) {
+        sealed += seal_batch(stores, &context, batch, &sources, store.as_ref())?;
+    }
+    if let Some(format) = &context.format {
+        seal_tested_with(
+            files,
+            stores,
+            base,
+            &sources,
+            &context.resources,
+            format,
+            None,
+        )?;
+    }
+    Ok((sealed, dirs.len()))
+}
+
+/// How many records [`seal_leftovers`] holds at once. A record's seal is a
+/// function of that record and the context, so the batch bounds the memory and
+/// changes no digest: sealed whole, a pass over 14,855 cases took the sweep to
+/// 3.5 GB and the kernel killed it (29 Dec, CLOUD-2904).
+const SEAL_BATCH: usize = 1024;
+
+/// Seal the records `dirs` in `context`'s identity: how many were sealed.
+///
+/// # Errors
+///
+/// A record cannot be read or written.
+fn seal_batch(
+    stores: &dyn batten_facts::unit_store::Stores,
+    context: &SealContext,
+    dirs: &[std::path::PathBuf],
+    sources: &Sources,
+    store: Option<&Derived>,
+) -> anyhow::Result<usize> {
+    let identity = context.identity();
+    let reach = collect_dirs(stores, dirs.iter().cloned(), &identity)?;
+    let mut executed = reach.executed.clone();
+    for dir in dirs {
+        if let Some(case) = kept_case(stores, dir) {
+            executed.entry(case).or_default();
+        }
+    }
     let digests = case_digests(
-        &sources,
+        sources,
         executed.keys(),
         &context.dirs,
         &executed,
-        &context.depends(&reach.read, store.as_ref()),
+        &context.depends(&reach.read, store),
     );
     let digests = match &context.build {
         Some(build) => under_build(digests, (build, &context.unprobed)),
@@ -8731,7 +8824,7 @@ fn seal_leftovers(
         }
     }
     let mut sealed = 0;
-    for dir in &dirs {
+    for dir in dirs {
         let Some(case) = kept_case(stores, dir) else {
             continue;
         };
@@ -8751,18 +8844,7 @@ fn seal_leftovers(
             sealed += 1;
         }
     }
-    if let Some(format) = &context.format {
-        seal_tested_with(
-            files,
-            stores,
-            base,
-            &sources,
-            &context.resources,
-            format,
-            None,
-        )?;
-    }
-    Ok((sealed, dirs.len()))
+    Ok(sealed)
 }
 
 /// Remove `target`'s scratch parent, `tmp/`, before a recording pass: absent
@@ -9398,7 +9480,7 @@ pub fn record_reach(
         (&counting, over),
         index,
     )?;
-    write_listed(&base, identity)?;
+    write_listed(cache.files(), &base, identity)?;
     advance!(cache, out, "{}", carry_line(carried, resumed, &reasons))?;
     advance!(cache, out, "{}", opened_line(opened.get(), held))?;
     // EACH PHASE TIMED (CLOUD-2959): a stage that took 1,655 s to run 30 cases
@@ -9410,7 +9492,9 @@ pub fn record_reach(
         .reach()
         .binaries((work, target, state), packages)?;
     let (files, into) = (cache.files(), state.join("nextest"));
-    let text = super::cover::wrapped_config(files, work, &recorder, RECORD_ARG, &into)?;
+    let text = traced_config(super::cover::wrapped_config(
+        files, work, &recorder, RECORD_ARG, &into,
+    )?);
     let dirs = (work, state, base.as_path());
     let lists = (binaries.as_path(), metadata.as_path());
     let text = filtered_config(cache, stores, run_suite, text, dirs, lists, out)?;
@@ -11681,6 +11765,9 @@ const VERSIONS: &str = "versions";
 #[derive(Debug)]
 pub struct Derived {
     dir: std::path::PathBuf,
+    /// The filesystem `dir` is on: the run's ([`Derived::on`]), and the disk
+    /// for a store no run owns ([`Derived::shared`]).
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     touched: std::sync::Mutex<BTreeSet<std::path::PathBuf>>,
     /// The machine-wide store a code-only artifact falls back to
     /// ([`Derived::beside`], [`Derived::derive_code`]); none reads only this.
@@ -11724,11 +11811,19 @@ impl Derived {
             dir: state
                 .join(DERIVED)
                 .join(&code.finalize().to_hex().as_str()[..16]),
+            files: std::sync::Arc::new(crate::fsio::disk::Disk),
             touched: std::sync::Mutex::default(),
             shared: None,
             twin: None,
             made: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// This store kept on `files`, the run's filesystem.
+    #[must_use]
+    pub fn on(mut self, files: std::sync::Arc<dyn crate::fsio::files::Files>) -> Self {
+        self.files = files;
+        self
     }
 
     /// How many artifacts this store derived itself — each one a parse it
@@ -11803,8 +11898,13 @@ impl Derived {
     /// ([`Derived::drop_other_versions`]); here that would delete another
     /// engine's live store mid-run, so the bound is a count of versions kept.
     #[must_use]
-    pub fn shared_in(root: &std::path::Path, build: &str, keep: usize) -> Self {
-        let store = Self::at(root, build);
+    pub fn shared_in(
+        files: std::sync::Arc<dyn crate::fsio::files::Files>,
+        root: &std::path::Path,
+        build: &str,
+        keep: usize,
+    ) -> Self {
+        let store = Self::at(root, build).on(files);
         store.retain(keep);
         store
     }
@@ -11820,7 +11920,8 @@ impl Derived {
             .ok()?
             .cache_dir()
             .join("batten");
-        Some(Self::shared_in(&root, build, SHARED_VERSIONS))
+        let disk = std::sync::Arc::new(crate::fsio::disk::Disk);
+        Some(Self::shared_in(disk, &root, build, SHARED_VERSIONS))
     }
 
     /// Record this version as the most recently opened under its root's
@@ -11835,8 +11936,9 @@ impl Derived {
             return;
         };
         let list = versions.join(VERSIONS);
-        let mut order: Vec<String> = std::fs::File::open(&list)
-            .map(|file| std::io::BufRead::lines(std::io::BufReader::new(file)))
+        let mut order: Vec<String> = self
+            .files
+            .lines_at(&list)
             .into_iter()
             .flatten()
             .map_while(Result::ok)
@@ -11845,13 +11947,16 @@ impl Derived {
         order.push(this.to_owned());
         let dropped = order.len().saturating_sub(keep.max(1));
         let kept = order.split_off(dropped);
-        if std::fs::create_dir_all(versions).is_err()
-            || crate::durable::replace(&list, kept.join("\n") + "\n").is_err()
+        if self.files.create_dir_all(versions).is_err()
+            || self
+                .files
+                .replace(&list, (kept.join("\n") + "\n").as_bytes())
+                .is_err()
         {
             return;
         }
         for gone in order {
-            let _ = std::fs::remove_dir_all(versions.join(gone));
+            let _ = self.files.remove_dir_all_at(versions.join(gone));
         }
     }
 
@@ -11865,13 +11970,10 @@ impl Derived {
     /// on device"), leaving 48 mutants uncovered and 9 cases red.
     fn drop_other_versions(&self) -> usize {
         let mut removed = 0;
-        if let Some(versions) = self
-            .dir
-            .parent()
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-        {
-            for version in versions.flatten().map(|entry| entry.path()) {
-                if version != self.dir && std::fs::remove_dir_all(&version).is_ok() {
+        if let Some(versions) = self.dir.parent() {
+            for version in self.files.list(versions).unwrap_or_default() {
+                let version = versions.join(version);
+                if version != self.dir && self.files.remove_dir_all_at(&version).is_ok() {
                     removed += 1;
                 }
             }
@@ -11889,13 +11991,12 @@ impl Derived {
         let touched = self.touched.lock().map_or_default(|held| held.clone());
         let mut removed = self.drop_other_versions();
         let mut kept = 0;
-        if let Ok(artifacts) = std::fs::read_dir(&self.dir) {
-            for artifact in artifacts.flatten().map(|entry| entry.path()) {
-                if touched.contains(&artifact) {
-                    kept += 1;
-                } else if std::fs::remove_file(&artifact).is_ok() {
-                    removed += 1;
-                }
+        for artifact in self.files.list(&self.dir).unwrap_or_default() {
+            let artifact = self.dir.join(artifact);
+            if touched.contains(&artifact) {
+                kept += 1;
+            } else if self.files.remove_file(&artifact).is_ok() {
+                removed += 1;
             }
         }
         (kept, removed)
@@ -11939,7 +12040,7 @@ impl Derived {
     /// short or overwritten in part reads as none and is derived again.
     fn read<T: serde::de::DeserializeOwned>(&self, kind: &str, bytes: &[u8]) -> Option<T> {
         let path = self.path(kind, bytes);
-        let mut reader = std::io::BufReader::new(std::fs::File::open(&path).ok()?);
+        let mut reader = std::io::BufReader::new(self.files.open(&path).ok()?);
         let mut digest = String::new();
         std::io::BufRead::read_line(&mut reader, &mut digest).ok()?;
         // The JSON is hashed as it streams into the parser, and whatever
@@ -11969,14 +12070,19 @@ impl Derived {
     /// miss ([`Derived::read`]).
     fn write<T: serde::Serialize>(&self, kind: &str, bytes: &[u8], artifact: &T) {
         if let Ok(json) = batten_facts::json::to_string(artifact)
-            && std::fs::create_dir_all(&self.dir).is_ok()
+            && self.files.create_dir_all(&self.dir).is_ok()
         {
             let path = self.path(kind, bytes);
             let text = format!("{}\n{json}", blake3::hash(json.as_bytes()).to_hex());
             // ATOMIC, NEVER WAITING FOR THE DISK (CLOUD-2904): an artifact is
             // rederivable, so a crash may lose one but never tear it, and its
             // digest header turns a torn one into a miss besides.
-            if crate::durable::replace_as(&path, text, crate::durable::Persist::Atomic).is_ok() {
+            let atomic = crate::durable::Persist::Atomic;
+            if self
+                .files
+                .replace_as(&path, text.as_bytes(), atomic)
+                .is_ok()
+            {
                 self.touch(path);
             }
         }
@@ -16177,15 +16283,14 @@ impl DigestMemo {
     /// The memo kept at `file` when it was kept under `key`, else an empty
     /// one under `key`. An unreadable file is an empty memo: it costs time,
     /// never a wrong digest.
-    fn loaded(file: &std::path::Path, key: &str) -> Self {
+    fn loaded(files: &dyn crate::fsio::files::Files, file: &std::path::Path, key: &str) -> Self {
         let memo = Self {
             key: key.to_owned(),
             ..Self::default()
         };
-        let kept: Option<(String, Vec<MemoEntry>)> =
-            crate::fsio::stream::open(file).ok().and_then(|stream| {
-                batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok()
-            });
+        let kept: Option<(String, Vec<MemoEntry>)> = files.open(file).ok().and_then(|stream| {
+            batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok()
+        });
         if let Some((held_key, entries)) = kept
             && held_key == key
         {
@@ -16203,14 +16308,19 @@ impl DigestMemo {
     /// # Errors
     ///
     /// The file cannot be written.
-    fn save(&self, file: &std::path::Path) -> anyhow::Result<()> {
+    fn save(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        file: &std::path::Path,
+    ) -> anyhow::Result<()> {
         let entries: Vec<MemoEntry> = self
             .held
             .borrow()
             .iter()
             .map(|(case, (inputs, digest))| (case.clone(), inputs.clone(), digest.clone()))
             .collect();
-        crate::durable::replace(file, batten_facts::json::to_string(&(&self.key, entries))?)?;
+        let text = batten_facts::json::to_string(&(&self.key, entries))?;
+        files.replace(file, text.as_bytes())?;
         Ok(())
     }
 
@@ -16394,13 +16504,10 @@ fn reached(
     };
     let packages: BTreeSet<&str> = mutants.iter().map(|m| m.package.as_str()).collect();
     let (build, unprobed) = build_keys(cache, root, ids.0, format)?;
-    advance!(
-        cache,
-        out,
-        "{}",
-        build_line(cache, root, ids.0, format, &build)
-    )?;
+    let said = build_line(cache, root, ids.0, format, &build);
+    advance!(cache, out, "{}", said)?;
     let derived = Derived::at(state, &build)
+        .on(cache.shared_files())
         .beside(shared_store())
         .with_twin(Derived::shared(&build));
     derived.drop_other_versions();
@@ -16416,7 +16523,8 @@ fn reached(
     // unchanged tip takes none of them again, where the carry used to
     // recompute every candidate's on every lap.
     let memo_file = state.join(DIGEST_MEMO);
-    let memo = DigestMemo::loaded(&memo_file, &memo_key(&context, crate::step::scheme(cache)));
+    let key = memo_key(&context, crate::step::scheme(cache));
+    let memo = DigestMemo::loaded(cache.files(), &memo_file, &key);
     let own = |case: &Case| case_own_text(root, &dirs, case);
     let recompute =
         |executed: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
@@ -16462,7 +16570,7 @@ fn reached(
     derived_said(cache, root, before, out)?;
     let digests = recompute(&recorded, &reach.read);
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
-    let _ = memo.save(&memo_file);
+    let _ = memo.save(cache.files(), &memo_file);
     let at = stage_took(cache, out, "reach digests", &at)?;
     let seconds = sweep_seconds(cache.files(), state, &reach)?;
     seal_reach(
@@ -16905,17 +17013,25 @@ impl Format {
     /// The format a record under `base` names by `key`, or `None` when none
     /// was written or it does not parse.
     #[must_use]
-    pub fn load(base: &std::path::Path, key: &str) -> Option<Self> {
-        let stream = crate::fsio::stream::open(base.join(format!("format-{key}.json"))).ok()?;
+    pub fn load(
+        files: &dyn crate::fsio::files::Files,
+        base: &std::path::Path,
+        key: &str,
+    ) -> Option<Self> {
+        let stream = files.open(&base.join(format!("format-{key}.json"))).ok()?;
         let format: Self = batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok()?;
         (format.key() == key).then_some(format)
     }
 
-    fn store(&self, base: &std::path::Path) -> anyhow::Result<String> {
+    fn store(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        base: &std::path::Path,
+    ) -> anyhow::Result<String> {
         let key = self.key();
         let path = base.join(format!("format-{key}.json"));
-        if !path.is_file() {
-            crate::durable::replace(&path, batten_facts::json::to_string(self)?)?;
+        if !files.is_file(&path) {
+            files.replace(&path, batten_facts::json::to_string(self)?.as_bytes())?;
         }
         Ok(key)
     }
@@ -17962,7 +18078,7 @@ pub fn prune_unreadable(
         else {
             continue;
         };
-        if Format::load(base, &format).is_some()
+        if Format::load(files, base, &format).is_some()
             || over.is_some() && record.read(OVER).as_deref() == over.as_deref()
         {
             continue;
@@ -18081,7 +18197,7 @@ pub fn seal_tested_with(
             .read(TESTED)
             .as_deref()
             .and_then(read_tested)
-            .is_some_and(|(read_in, _, _)| Format::load(base, read_in).is_some());
+            .is_some_and(|(read_in, _, _)| Format::load(files, base, read_in).is_some());
         if readable
             || !finished_passing(stores, &dir)
             || record_at.read(OVER).as_deref() != Some(over.as_str())
@@ -18102,7 +18218,7 @@ pub fn seal_tested_with(
     if todo.is_empty() {
         return Ok((0, 0));
     }
-    let key = format.store(base)?;
+    let key = format.store(files, base)?;
     let cases: std::collections::BTreeMap<Case, Ran> = todo
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
@@ -19155,7 +19271,10 @@ mod tests {
         }
         let sealed = sealed_cases(&OnDisk, &base);
         assert_eq!(sealed.len(), 1);
-        assert_eq!(Format::load(&base, &sealed[0].format), Some(format.clone()));
+        assert_eq!(
+            Format::load(disk, &base, &sealed[0].format),
+            Some(format.clone())
+        );
         assert_eq!(
             test_digests(
                 &Sources::new(host_env, &root),
@@ -19186,7 +19305,7 @@ mod tests {
             "a digest naming a missing format is taken again"
         );
         assert_eq!(
-            Format::load(&base, &sealed_cases(&OnDisk, &base)[0].format),
+            Format::load(disk, &base, &sealed_cases(&OnDisk, &base)[0].format),
             Some(format.clone())
         );
         // A RECORD THE SEAL CAN STILL TAKE IS KEPT, ONE IT NEVER CAN IS PRUNED
@@ -19376,7 +19495,10 @@ mod tests {
             "other\tkept",
             "a digest read in another format is that format's"
         );
-        assert_eq!(Format::load(&base, &format.key()), Some(format.clone()));
+        assert_eq!(
+            Format::load(disk, &base, &format.key()),
+            Some(format.clone())
+        );
         assert_eq!(
             sealed_cases(&batten_facts::unit_store::OnDisk, &base).len(),
             2,
@@ -20137,10 +20259,10 @@ mod tests {
         };
         let asked = |memo: &DigestMemo, executed: &Due| asked_over(memo, executed, "t");
         let key = memo_key("context", 1);
-        let first = DigestMemo::loaded(&file, &key);
+        let first = DigestMemo::loaded(&batten_fsio::disk::Disk, &file, &key);
         assert_eq!(asked(&first, &executed), 1);
-        first.save(&file).unwrap();
-        let again = DigestMemo::loaded(&file, &key);
+        first.save(&batten_fsio::disk::Disk, &file).unwrap();
+        let again = DigestMemo::loaded(&batten_fsio::disk::Disk, &file, &key);
         assert_eq!(
             asked(&again, &executed),
             0,
@@ -20151,19 +20273,26 @@ mod tests {
             "d"
         );
         assert_eq!(
-            asked_over(&DigestMemo::loaded(&file, &key), &executed, "edited"),
+            asked_over(
+                &DigestMemo::loaded(&batten_fsio::disk::Disk, &file, &key),
+                &executed,
+                "edited"
+            ),
             1,
             "a case whose own text was edited is taken afresh (CLOUD-3043 G2)"
         );
         assert!(again.recalled.get());
         for other in [memo_key("moved", 1), memo_key("context", 2)] {
-            let fresh = DigestMemo::loaded(&file, &other);
+            let fresh = DigestMemo::loaded(&batten_fsio::disk::Disk, &file, &other);
             assert_eq!(asked(&fresh, &executed), 1, "another key takes it afresh");
             assert!(!fresh.recalled.get());
         }
         let grown: Due = [(case, [1, 2].into())].into();
         assert_eq!(
-            asked(&DigestMemo::loaded(&file, &key), &grown),
+            asked(
+                &DigestMemo::loaded(&batten_fsio::disk::Disk, &file, &key),
+                &grown
+            ),
             1,
             "a case that ran more is taken afresh"
         );
@@ -20943,6 +21072,33 @@ mod tests {
         }
     }
 
+    /// A record's seal does not depend on the batch it is sealed in, and every
+    /// batch's seals are counted.
+    ///
+    /// Fails by: a digest taken over what the batch's other records reached, or
+    /// a batch left unsealed or uncounted.
+    #[test]
+    fn a_record_seals_alike_alone_and_beside_others() {
+        let host_env = &batten_ambient::host::HostEnv::default().sealed();
+        let context = seal_context("schema-seal-batch-root");
+        let sources = Sources::new(host_env, &context.root);
+        let sealed = |case: &str, batch: usize| {
+            let base = crate::scratch::scratch(case);
+            record(&base, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
+            record(&base, "two", "two", Some("0"), &[("101", "f0\n")]);
+            let dirs = [base.join("one"), base.join("two")];
+            let count: usize = dirs
+                .chunks(batch)
+                .map(|dirs| seal_batch(&OnDisk, &context, dirs, &sources, None).unwrap())
+                .sum();
+            let seals = dirs.map(|dir| CaseRecord::at(&OnDisk, &dir).read(DEPENDS).unwrap());
+            (count, seals.map(|seal| unproven(&seal)))
+        };
+        let together = sealed("schema-seal-batch-both", 2);
+        assert_eq!(together.0, 2);
+        assert_eq!(sealed("schema-seal-batch-each", 1), together);
+    }
+
     /// A stopped run's finished records are sealed by the next sweep exactly
     /// as the stopped run's own end-of-run seal would have, so a sweep killed
     /// partway leaves every finished case carryable across a moving head.
@@ -21041,7 +21197,7 @@ mod tests {
         assert!(untimed(&by_recorder).contains("Ffb\nSkey-0"));
         // THE LISTING AS A KILLED RUN LEFT IT: written when reach started, and
         // no end-of-run seal followed.
-        write_listed(&by_recorder, &identity).unwrap();
+        write_listed(disk, &by_recorder, &identity).unwrap();
         assert!(!by_recorder.join(SEALED).exists());
         let recompute =
             |_: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
@@ -22511,7 +22667,10 @@ mod tests {
     fn a_case_refused_a_tracer_is_recorded_again_untraced() {
         let dir = crate::scratch::scratch("schema-refused-tracer");
         assert!(!trace::refused(false, Some(&dir)));
-        assert!(!untraced_again(&dir).unwrap(), "untraced: no mark");
+        assert!(
+            !untraced_again(&batten_fsio::disk::Disk, &dir).unwrap(),
+            "untraced: no mark"
+        );
         assert!(trace::refused(true, None), "outside a record still refused");
         for (file, text) in [
             ("case", "tests::t\tfix"),
@@ -22522,14 +22681,17 @@ mod tests {
             std::fs::write(dir.join(file), text).unwrap();
         }
         assert!(trace::refused(true, Some(&dir)));
-        assert!(untraced_again(&dir).unwrap());
+        assert!(untraced_again(&batten_fsio::disk::Disk, &dir).unwrap());
         let mut left: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
         assert_eq!(left, ["case", OVER]);
-        assert!(!untraced_again(&dir).unwrap(), "once");
+        assert!(
+            !untraced_again(&batten_fsio::disk::Disk, &dir).unwrap(),
+            "once"
+        );
     }
 
     /// ONLY A TRACED RUN IS RUN AGAIN (U3, CLOUD-2789): a case recorded
@@ -27536,6 +27698,7 @@ mod tests {
         // ITS OWN MACHINE STORE, COLD: what an earlier process left in the
         // real one never decides a count here.
         let shared: &'static Derived = Box::leak(Box::new(Derived::shared_in(
+            std::sync::Arc::new(batten_fsio::memory::Memory::new()),
             &crate::fixture_root::fixture_root("schema-derived-shared"),
             "code",
             SHARED_VERSIONS,
@@ -28233,10 +28396,11 @@ mod tests {
     /// under one engine removes another's store mid-run.
     #[test]
     fn a_shared_store_leaves_another_versions_store_standing() {
-        let root = crate::fixture_root::fixture_root("schema-shared-standing");
-        let one = Derived::shared_in(&root, "one", SHARED_VERSIONS);
+        let files = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = std::path::Path::new("/cache");
+        let one = Derived::shared_in(files.clone(), root, "one", SHARED_VERSIONS);
         assert_eq!(one.derive("kind", b"bytes", || 7_u32), 7);
-        let _other = Derived::shared_in(&root, "other", SHARED_VERSIONS);
+        let _other = Derived::shared_in(files, root, "other", SHARED_VERSIONS);
         assert_eq!(
             one.derive("kind", b"bytes", || 0_u32),
             7,
@@ -28252,17 +28416,22 @@ mod tests {
     /// newest dropped before the oldest, or a reopened version dropped.
     #[test]
     fn the_shared_store_drops_the_oldest_version_past_its_count() {
-        let root = crate::fixture_root::fixture_root("schema-shared-bound");
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         let open = |build: &str| {
-            let store = Derived::shared_in(&root, build, 2);
+            let root = std::path::Path::new("/cache");
+            let store = Derived::shared_in(files.clone(), root, build, 2);
             store.derive("kind", b"bytes", || 1_u32);
             store.dir
         };
         let (a, b) = (open("a"), open("b"));
         let _ = open("a");
         let c = open("c");
-        assert!(!b.exists(), "the oldest past the count is removed");
-        assert!(a.exists() && c.exists(), "the two most recent stand");
+        assert!(!files.exists(&b), "the oldest past the count is removed");
+        assert!(
+            files.exists(&a) && files.exists(&c),
+            "the two most recent stand"
+        );
     }
 
     /// A stored artifact cut short reads as missing and is derived again,
@@ -28272,8 +28441,9 @@ mod tests {
     /// cut short (no fsync stands behind it) is taken for a value.
     #[test]
     fn a_torn_artifact_is_derived_again() {
-        let state = crate::scratch::scratch("schema-torn-artifact");
-        let store = Derived::at(&state, "build");
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let store = Derived::at(std::path::Path::new("/state"), "build").on(files.clone());
         let made = std::cell::Cell::new(0);
         let derive = || {
             store.derive("kind", b"input", || {
@@ -28285,13 +28455,10 @@ mod tests {
         assert_eq!(derive(), fresh, "a whole artifact is read");
         assert_eq!(made.get(), 1, "and not derived again");
         let path = store.path("kind", b"input");
-        let text: String =
-            std::io::BufRead::lines(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
-                .map(|line| line.unwrap() + "\n")
-                .collect();
+        let text = files.source_text(&path).unwrap();
         // Cut inside the first number: what is left still parses as JSON.
         let cut = text.find("1234567").unwrap() + 4;
-        std::fs::write(&path, &text[..cut]).unwrap();
+        files.replace(&path, &text.as_bytes()[..cut]).unwrap();
         assert_eq!(derive(), fresh, "a torn artifact gives the fresh answer");
         assert_eq!(made.get(), 2, "because it was derived again");
     }
@@ -30765,7 +30932,7 @@ mod tests {
             (whole(git).as_str(), "git-read"),
         ] {
             let dir = crate::scratch::scratch("schema-record-trace");
-            record_trace(&dir, Some(text), tree).unwrap();
+            record_trace(&batten_fsio::disk::Disk, &dir, Some(text), tree).unwrap();
             assert_eq!(
                 crate::fsio::stream::source_text(dir.join(UNTRACED)).unwrap(),
                 reason
@@ -30773,13 +30940,13 @@ mod tests {
             assert!(!dir.join(READ).exists(), "{reason}: no read listing");
         }
         let dir = crate::scratch::scratch("schema-record-trace-none");
-        record_trace(&dir, None, tree).unwrap();
+        record_trace(&batten_fsio::disk::Disk, &dir, None, tree).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(dir.join(UNTRACED)).unwrap(),
             "unfinished"
         );
         let dir = crate::scratch::scratch("schema-record-trace-whole");
-        record_trace(&dir, Some(&whole(read)), tree).unwrap();
+        record_trace(&batten_fsio::disk::Disk, &dir, Some(&whole(read)), tree).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(dir.join(READ)).unwrap(),
             "a.toml\n"
@@ -33001,6 +33168,26 @@ pub fn repo() -> u8 {{ scratch() }}
         let args = nextest_args(&mutant, &cases);
         let filter = args.windows(2).find(|pair| pair[0] == "-E").unwrap()[1].clone();
         assert_eq!(filter, pair_filterset(&cases));
+    }
+
+    /// The coverage pass cuts a traced case at [`TIMEOUT_MULTIPLIER`] times the
+    /// consumer's own cut, on its own profile, and adds no cut where the
+    /// consumer has none.
+    ///
+    /// Fails by: the consumer's plain cut inherited under the tracer, which
+    /// killed 92 green cases and left them unrecorded; the consumer's own
+    /// profile rewritten; or a cut invented for a consumer with none.
+    #[test]
+    fn a_traced_case_is_cut_at_a_multiple_of_the_consumers_own() {
+        let cover = "[profile.batten-cover]\nfail-fast = false\n";
+        let plain =
+            "[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 1000 }\n";
+        let text = traced_config(format!("{plain}{cover}"));
+        assert!(text.starts_with(plain), "{text}");
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        assert_eq!(profile_cut(&doc, "batten-cover"), Some(50.0), "{text}");
+        assert_eq!(profile_cut(&doc, "default"), Some(10.0), "{text}");
+        assert_eq!(traced_config(cover.to_owned()), cover);
     }
 
     /// Each case a judging run selects is cut at its own limit, by binary and

@@ -2243,7 +2243,7 @@ fn rule_loaders_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check
     let Ok(root) = git::repo_root(dir) else {
         return Check::passed(RULE_LOADERS);
     };
-    match crate::rule_loaders::owed_at(cache, &crate::fsio::disk::Disk, &root, true) {
+    match crate::rule_loaders::owed_at(cache, cache.files(), &root, true) {
         Ok(owed) if !owed.is_empty() => Check::failed(RULE_LOADERS, "rule-loaders-drift"),
         Ok(_) | Err(_) => Check::passed(RULE_LOADERS),
     }
@@ -3241,7 +3241,7 @@ fn minted(
             Look::CouldNotLook
         )),
         Fact::Tasks => Some(!matches!(
-            crate::taskset::cached(env, root),
+            crate::taskset::cached(files, env, root),
             Look::CouldNotLook
         )),
         _ => None,
@@ -5663,6 +5663,7 @@ mod probe_tests {
         std::fs::write(&manifest, "[tasks.a]\nrun = \"x\"\n").expect("the manifest");
         let tasks = std::collections::BTreeMap::from([("a".to_owned(), None)]);
         assert!(crate::taskset::record(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             &[manifest],

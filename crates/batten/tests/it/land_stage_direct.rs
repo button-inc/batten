@@ -62,6 +62,7 @@ fn root() -> std::path::PathBuf {
     }
     common::init_repo(&root);
     let minted = batten::taskset::refresh(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         &root,
         &[batten::facts::TaskQuery {
@@ -137,6 +138,7 @@ fn judge() -> &'static Judge {
         let root = common::scratch(&format!("land-stage-tasks-{}", std::process::id()));
         common::write(&root, "mise.toml", STAGE_TASKS);
         let bodies = batten::taskset::bodies(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             &[batten::facts::TaskQuery {

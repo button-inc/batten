@@ -10,6 +10,8 @@
 //! since running it again rewrites nothing.
 //!
 //! This crate is never released. What stays in Rust is [`fix`], which applies
-//! the compiler's own suggestions and is no recipe.
+//! the compiler's own suggestions and is no recipe, and [`arms`], which
+//! applies clippy's for a `_` over an enum of ours.
 
+pub mod arms;
 pub mod fix;

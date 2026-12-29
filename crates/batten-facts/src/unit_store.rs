@@ -424,6 +424,13 @@ pub trait Stores: Send + Sync + std::fmt::Debug {
     fn run_env(&self) -> HostEnv {
         HostEnv::default()
     }
+
+    /// The filesystem of the run these stores belong to: a record still being
+    /// written is a directory there before it is a row here (AU31). The disk
+    /// by default.
+    fn files(&self) -> &dyn batten_fsio::files::Files {
+        &Disk
+    }
 }
 
 /// A run's `stores` with the shared store its rows are also `kept` in, handed
@@ -460,6 +467,10 @@ impl Stores for Published<'_> {
 
     fn run_env(&self) -> HostEnv {
         self.stores.run_env()
+    }
+
+    fn files(&self) -> &dyn batten_fsio::files::Files {
+        self.stores.files()
     }
 }
 

@@ -85,7 +85,11 @@ fn fixture(name: &str) -> PathBuf {
     // Clearing it here is what makes each run independent. It is also the only
     // place in this file that reaches into the store as a directory rather than
     // through the module's own API, which is why it is here and not in a case.
-    if let Ok(store) = admission::store_dir(&batten_ambient::host::HostEnv::default(), &root) {
+    if let Ok(store) = admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+    ) {
         let _ = std::fs::remove_dir_all(&store);
     }
     root
@@ -342,8 +346,13 @@ fn a_spend_reads_spent_from_its_unit_row_when_the_file_is_gone() {
     .expect("the store answered")
     .expect("the first consume wins");
     std::fs::remove_file(
-        admission::record_path(&batten_ambient::host::HostEnv::default(), &root, &issued)
-            .expect("path"),
+        admission::record_path(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            &issued,
+        )
+        .expect("path"),
     )
     .expect("drop");
     assert_eq!(refusal(&root, &issued, &situation), Refused::Spent);
@@ -421,8 +430,13 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
     )
     .expect("issued");
 
-    let path = admission::record_path(&batten_ambient::host::HostEnv::default(), &root, &issued)
-        .expect("record path");
+    let path = admission::record_path(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &issued,
+    )
+    .expect("record path");
     let mut record: Record =
         batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
             .expect("parse");
@@ -479,8 +493,13 @@ fn a_cycle_cannot_be_constructed_without_breaking_an_address() {
             binding: forged.clone(),
             state: State::Issued,
         };
-        let path = admission::record_path(&batten_ambient::host::HostEnv::default(), &root, id)
-            .expect("record path");
+        let path = admission::record_path(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            id,
+        )
+        .expect("record path");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("store dir");
         std::fs::write(
             &path,
@@ -707,8 +726,12 @@ fn the_chain_head_is_the_record_nothing_names_as_prev() {
         binding("b.rs", "head1", "epoch1", "another subject"),
     )
     .expect("issued");
-    let store = admission::store_dir(&batten_ambient::host::HostEnv::default(), &root)
-        .expect("the store resolves");
+    let store = admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+    )
+    .expect("the store resolves");
     std::fs::write(store.join("notes.txt"), "not a record").expect("write");
 
     let head = |rule: &str, subject: &str| {
@@ -1263,7 +1286,11 @@ fn admits_fixture_of(name: &str, module: &str, files: &[&str]) -> PathBuf {
     crate::common::init_main(&root);
     crate::common::commit_all(&root, "seed");
     // The store outlives the checkout, for `fixture`'s reason.
-    if let Ok(store) = admission::store_dir(&batten_ambient::host::HostEnv::default(), &root) {
+    if let Ok(store) = admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+    ) {
         let _ = std::fs::remove_dir_all(&store);
     }
     root
@@ -1278,10 +1305,14 @@ fn admits_fixture(name: &str) -> PathBuf {
 /// An absent directory and an empty one are the same answer here: the fixture
 /// removes the store at setup, so either means nothing was written.
 fn records_in(root: &Path) -> usize {
-    admission::store_dir(&batten_ambient::host::HostEnv::default(), root)
-        .ok()
-        .and_then(|store| std::fs::read_dir(store).ok())
-        .map_or(0, |entries| entries.filter_map(Result::ok).count())
+    admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        root,
+    )
+    .ok()
+    .and_then(|store| std::fs::read_dir(store).ok())
+    .map_or(0, |entries| entries.filter_map(Result::ok).count())
 }
 
 /// Mint and spend one admission for `subject`, through the verbs a human uses.
@@ -1384,8 +1415,12 @@ fn spend_block_for(root: &Path, subject: &str, reason: &str) -> (String, String)
 
 /// Delete the store, so anything admitted afterwards was read from the tree.
 fn forget_store(root: &Path) {
-    let store = admission::store_dir(&batten_ambient::host::HostEnv::default(), root)
-        .expect("the store resolves");
+    let store = admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        root,
+    )
+    .expect("the store resolves");
     let _ = std::fs::remove_dir_all(&store);
     assert!(!store.exists(), "the store is gone: {}", store.display());
 }
@@ -1874,9 +1909,13 @@ fn a_mint_for_a_rule_that_produced_no_finding_still_falls_back_to_the_call() {
         common::stderr(&issued)
     );
 
-    let path =
-        batten::admission::record_path(&batten_ambient::host::HostEnv::default(), &root, &address)
-            .expect("record path");
+    let path = batten::admission::record_path(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &address,
+    )
+    .expect("record path");
     let record: Record =
         batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
             .expect("parse");
@@ -1984,9 +2023,13 @@ fn a_mint_for_a_mediated_rule_anchors_the_call_not_a_tree_finding() {
     let address = String::from_utf8_lossy(&issued.stdout).trim().to_owned();
     assert_eq!(address.len(), 64, "an address was issued: {address:?}");
 
-    let path =
-        batten::admission::record_path(&batten_ambient::host::HostEnv::default(), &root, &address)
-            .expect("record path");
+    let path = batten::admission::record_path(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &address,
+    )
+    .expect("record path");
     let record: Record =
         batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
             .expect("parse");
@@ -2149,9 +2192,13 @@ fn a_mint_for_a_policy_predicate_anchors_the_finding_not_the_call() {
         common::stderr(&issued)
     );
 
-    let path =
-        batten::admission::record_path(&batten_ambient::host::HostEnv::default(), &root, &address)
-            .expect("record path");
+    let path = batten::admission::record_path(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &address,
+    )
+    .expect("record path");
     let record: Record =
         batten_facts::json::from_slice(&batten::fsio::stream::source_bytes(&path).expect("read"))
             .expect("parse");

@@ -205,6 +205,7 @@ fn a_live_land_lets_the_stop_pass() {
     let git_dir = repo.join(".git");
     let pid = std::process::id().to_string();
     let claim = batten::task::singleton_acquire(
+        &batten_fsio::disk::Disk,
         &batten_ambient::clock::Clock::default(),
         &git_dir,
         "land",
@@ -217,7 +218,7 @@ fn a_live_land_lets_the_stop_pass() {
         "the fixture holds the lock"
     );
     let output = stop(&repo, &home, false);
-    batten::task::singleton_release(&git_dir, "land");
+    batten::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, "land");
     assert_eq!(
         output.status.code(),
         Some(0),

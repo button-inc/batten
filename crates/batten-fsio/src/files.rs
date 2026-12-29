@@ -94,7 +94,23 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// # Errors
     ///
     /// `NotFound` when the directory is missing; any other write error.
-    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
+    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+        self.replace_as(path, contents, crate::durable::Persist::Synced)
+    }
+
+    /// [`Files::replace`] at a chosen persistence tier: a reader still never
+    /// sees a torn file; `Atomic` only skips the wait for the disk, for a
+    /// record a power loss makes meaningless.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn replace_as(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        persist: crate::durable::Persist,
+    ) -> io::Result<()>;
 
     /// A streaming writer for `path`, created or truncated: what is written is
     /// readable once the writer is flushed or dropped. Not atomic — for a spool
@@ -169,6 +185,16 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     ///
     /// A file in the way; any other error.
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    /// Make the one directory `path`, refused where anything already stands
+    /// there: of several callers at once exactly one makes it, which is what
+    /// lets a directory be a lock between processes.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` where the path is taken, `NotFound` where its parent
+    /// is missing; any other error.
+    fn create_dir(&self, path: &Path) -> io::Result<()>;
 
     /// The names directly under the directory `path`, sorted.
     ///
@@ -764,6 +790,25 @@ mod tests {
         )
     }
 
+    /// THE UNSYNCED REPLACE answers as the synced one does: the last contents
+    /// read back whole, and a missing directory refused, not created. The file
+    /// is removed after, so a later listing is the same as without it.
+    fn unsynced_replace_answers(files: &dyn Files, at: &Path, missing: &Path) -> String {
+        let atomic = crate::durable::Persist::Atomic;
+        let mut answers = Vec::new();
+        for contents in [b"longer".as_slice(), b"two"] {
+            let wrote = files.replace_as(at, contents, atomic).map_err(|e| e.kind());
+            let read = files.source_text(at).map_err(|error| error.kind());
+            answers.push(format!("{wrote:?} {read:?}"));
+        }
+        let refused = files.replace_as(missing, b"x", atomic);
+        let removed = files.remove_file(at).map_err(|error| error.kind());
+        format!(
+            "unsynced replace {answers:?} missing {:?} {removed:?}",
+            refused.map_err(|error| error.kind())
+        )
+    }
+
     /// THE UNSYNCED WHOLE-LINES APPEND answers as the synced one does: a torn
     /// tail dropped before the line lands, and a missing directory refused,
     /// not created.
@@ -893,6 +938,13 @@ mod tests {
             kind(files.replace(&at("missing/f"), b"x")),
             kind(files.append(&at("missing/log"), "x")),
             kind(files.create_dir_all(&at("a/b"))),
+            // One directory: made once, refused the second time and over one
+            // already standing, and never made under a missing parent.
+            kind(files.create_dir(&at("a/one"))),
+            kind(files.create_dir(&at("a/one"))),
+            kind(files.create_dir(&at("a/b"))),
+            kind(files.create_dir(&at("missing/one"))),
+            kind(files.remove_dir(&at("a/one"))),
             create_answers(files, root),
             lock_answers(files, &at("a/lock"), &at("missing/lock")),
             private_answers(files, root),
@@ -903,6 +955,7 @@ mod tests {
             under_a_file(files, &at("a/b/f/under")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
+            unsynced_replace_answers(files, &at("a/r"), &at("nowhere/r")),
             resumed_answers(files, &at("a/b/f"), &at("a/b"), &at("a/nowhere")),
             file_id_answers(files, root),
             time_answers(files, &at("a/b/f"), &at("a/nowhere")),

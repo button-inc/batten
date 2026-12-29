@@ -45,7 +45,8 @@
 //! already forbids `hook -> fetch`: a network round trip on the mediated path is
 //! what CLOUD-689's ceiling and CLOUD-747's no-runtime assertion both refuse.
 
-use std::collections::BTreeMap;
+use crate::fsio::files::FilesAt as _;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::Result;
@@ -3435,9 +3436,14 @@ impl Progress {
 /// registered is not evidence of a stall**, and killing one on that reading would
 /// be inventing the finding.
 #[must_use]
-pub fn progress_of(git_dir: &std::path::Path, pid: u32) -> Option<Progress> {
-    let text =
-        crate::fsio::stream::whole_text(git_dir.join("batten-tasks").join(pid.to_string())).ok()?;
+pub fn progress_of(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &std::path::Path,
+    pid: u32,
+) -> Option<Progress> {
+    let text = files
+        .source_text_at(git_dir.join("batten-tasks").join(pid.to_string()))
+        .ok()?;
     let field = |name: &str| -> i64 {
         text.lines()
             .find_map(|line| line.strip_prefix(&format!("{name}: ")))
@@ -3473,8 +3479,12 @@ pub fn progress_of(git_dir: &std::path::Path, pid: u32) -> Option<Progress> {
 /// the honest answer for a lap whose bookkeeping never registered rather than as
 /// evidence of a stall.
 #[must_use]
-pub fn own_progress(git_dir: &std::path::Path, pid: u32) -> Option<String> {
-    progress_of(git_dir, pid).map(Progress::token)
+pub fn own_progress(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &std::path::Path,
+    pid: u32,
+) -> Option<String> {
+    progress_of(files, git_dir, pid).map(Progress::token)
 }
 
 /// What the heartbeat should do about the land it serves.
@@ -3960,21 +3970,35 @@ fn fetch_negotiated(
 /// `attempt` again while it answers [`Moved`], up to [`MOVED_ATTEMPTS`]
 /// calls. BOUNDED BY A COUNT, never a clock: each attempt reads a new
 /// advertisement, so only a ref swapped again in every gap can exhaust it.
-/// Any other answer, success or error, is returned at once.
-fn retry_moved<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
-    let mut made = 0;
-    loop {
-        made += 1;
+/// Any other answer, success or error, is returned at once. `attempt` makes
+/// its own advertisement: a fetch over one read before the retry began would
+/// name the same lost head each time.
+///
+/// # Errors
+///
+/// `attempt`'s own error, or [`Moved`] once the attempts are spent.
+pub fn retry_moved<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut heads = BTreeSet::new();
+    for _ in 0..MOVED_ATTEMPTS {
         match attempt() {
-            Err(error) if error.is::<Moved>() && made < MOVED_ATTEMPTS => {}
+            Err(error) => heads.insert(error.downcast::<Moved>()?.0),
             done => return done,
-        }
+        };
     }
+    // HOW MANY HEADS WERE NAMED tells the two causes apart: as many as the
+    // attempts is a ref still being swapped; one is a remote advertising a
+    // head it will not serve.
+    let named = heads.len();
+    let last = Moved(heads.pop_last().unwrap_or_default());
+    Err(anyhow::Error::new(last).context(format!(
+        "lease: {MOVED_ATTEMPTS} advertisements named {named} heads the remote then refused"
+    )))
 }
 
 /// How many advertisements a fetch reads before a ref that keeps moving under
-/// it is an error.
-const MOVED_ATTEMPTS: usize = 4;
+/// it is an error. ABOVE THE WRITERS IT CONTENDS WITH: an attempt is lost only
+/// to another writer's swap, and conformance E4 runs ten at once.
+const MOVED_ATTEMPTS: usize = 32;
 
 /// A fetch's want named a head the remote no longer reaches: the ref moved
 /// between the advertisement and the request.
@@ -6100,7 +6124,7 @@ mod tests {
             "task: land\npid: 4242\nphase_since: 0\nsig_at: 0\ntick_at: 0\n",
         )
         .expect("entry");
-        assert_eq!(progress_of(&dir, 4242), None);
+        assert_eq!(progress_of(&batten_fsio::disk::Disk, &dir, 4242), None);
     }
 
     #[test]
@@ -6113,7 +6137,7 @@ mod tests {
         )
         .expect("entry");
         assert_eq!(
-            progress_of(&dir, 4243),
+            progress_of(&batten_fsio::disk::Disk, &dir, 4243),
             Some(Progress {
                 advance: 700,
                 tick_at: 900
@@ -6487,8 +6511,11 @@ mod tests {
             "phase_since: 5\ntick_at: 7\n",
         )
         .expect("entry");
-        assert_eq!(own_progress(&git_dir, 42).as_deref(), Some("5.7"));
-        assert_eq!(own_progress(&git_dir, 43), None);
+        assert_eq!(
+            own_progress(&batten_fsio::disk::Disk, &git_dir, 42).as_deref(),
+            Some("5.7")
+        );
+        assert_eq!(own_progress(&batten_fsio::disk::Disk, &git_dir, 43), None);
     }
 
     #[test]

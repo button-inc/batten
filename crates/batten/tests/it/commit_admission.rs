@@ -385,8 +385,12 @@ fn the_clause_needs_no_store_to_decide() {
         &dir,
         &format!("fix(config): change the guarded file\n\n{block}"),
     );
-    let store = batten::admission::store_dir(&batten_ambient::host::HostEnv::default(), &dir)
-        .expect("the store resolves");
+    let store = batten::admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+    )
+    .expect("the store resolves");
     std::fs::remove_dir_all(&store).expect("the store is removable");
     assert!(
         !store.exists(),

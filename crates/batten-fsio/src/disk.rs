@@ -75,8 +75,13 @@ impl Files for Disk {
         Ok(Box::new(io::BufReader::new(file)))
     }
 
-    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
-        crate::durable::replace(path, contents)
+    fn replace_as(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        persist: crate::durable::Persist,
+    ) -> io::Result<()> {
+        crate::durable::replace_as(path, contents, persist)
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
@@ -107,6 +112,10 @@ impl Files for Disk {
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         std::fs::create_dir_all(path)
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        std::fs::create_dir(path)
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Held>> {

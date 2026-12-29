@@ -7,8 +7,6 @@ steps = [
     "record_is_absent",
     "provided_by_pin",
     "minted",
-    "crate::taskset::cached",
-    "crate::taskset::record",
   ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
   { primitive = "respell-leading-argument", functions = [
     "minted",
@@ -50,7 +48,7 @@ fn minted(fact: Fact, root: &Path) -> Option<bool> {
 after = """
 fn record_is_absent(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
     let note = "record_is_absent(root)";
-    crate::taskset::cached(env, root).is_none()
+    crate::taskset::cached(root).is_none()
 }
 pub fn diagnose(cache: &ParseCache, dir: &Path) -> bool {
     let kept = other::record_is_absent(dir);
@@ -60,6 +58,6 @@ pub fn has_session_start_reader(fact: Fact) -> bool {
     minted(&batten_ambient::host::HostEnv::default(), fact, Path::new("/nonexistent")).is_some()
 }
 fn minted(env: &batten_ambient::host::HostEnv, fact: Fact, root: &Path) -> Option<bool> {
-    Some(crate::taskset::cached(env, root).is_some())
+    Some(crate::taskset::cached(root).is_some())
 }
 """

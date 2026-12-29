@@ -1,0 +1,98 @@
+requires = "^1.28"
+summary = "The admission store is found on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/admission.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/admission.rs",
+  "crates/batten/tests/it/commit_admission.rs",
+  "crates/batten/tests/it/enforce_half.rs",
+]
+bases = [
+  { under = "crates/batten/src/admission.rs", base = "" },
+  { under = "", base = "admission::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}record_path",
+    "batten::admission::record_path",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "admission::store_dir",
+    "batten::admission::store_dir",
+  ], from = [
+    "files",
+  ], to = "&batten_fsio::disk::Disk", within = [
+    "fixture",
+    "forget_store",
+    "records_in",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "canonicalize",
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_link",
+  ], to = "files.read_link", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}store_dir",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn record_path(root: &Path) -> bool {
+    let s = "record_path(root)";
+    record_path(root) && other::record_path(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""", after = """
+fn record_path(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let s = "record_path(root)";
+    record_path(files, root) && other::record_path(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""" },
+]

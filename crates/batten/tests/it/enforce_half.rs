@@ -599,8 +599,12 @@ fn an_admission_covers_a_tree_half_finding_and_its_removal_is_a_miss() {
     write(&dir, "a.rs", "fn main() {}\n");
     init_repo(&dir);
     crate::common::commit_all(&dir, "seed");
-    let store = batten::admission::store_dir(&batten_ambient::host::HostEnv::default(), &dir)
-        .expect("the store resolves");
+    let store = batten::admission::store_dir(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+    )
+    .expect("the store resolves");
     let _ = std::fs::remove_dir_all(&store);
     let step = |dir: &Path| {
         let out = batten(

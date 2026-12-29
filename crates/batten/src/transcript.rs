@@ -777,7 +777,7 @@ fn tally_under(
     shape: RecordShape,
     cache: Option<&Path>,
 ) -> Option<(Tally, ReadSessions)> {
-    use std::io::Read as _;
+    use std::io::{BufRead as _, Read as _};
     let canonical = files.canonicalize(path).ok()?;
     let label = canonical.to_string_lossy().into_owned();
     let len = usize::try_from(files.meta(&canonical).ok()?.len).ok()?;
@@ -814,48 +814,58 @@ fn tally_under(
         .and_then(|(at, key)| crate::cache::read(stores, at, key))
         .and_then(|body| batten_facts::json::from_slice::<Tallied>(&body).ok())
         .filter(|saved| saved.head == head && saved.offset <= len);
-    let (mut tally, mut read_sessions, offset) = saved.map_or_else(
-        || (Tally::default(), ReadSessions::new(), 0),
-        |saved| (saved.tally, saved.read_sessions, saved.offset),
-    );
-    let mut tail = Vec::new();
-    files
-        .open_from(&canonical, u64::try_from(offset).ok()?)
-        .ok()?
-        .read_to_end(&mut tail)
-        .ok()?;
-    // The partial line is what follows the last newline, measured as a piece
-    // rather than found as an index: the newline then stays with the complete
-    // half without a `+ 1` nothing could tell from `* 1`.
-    let unfinished = tail
-        .rsplit(|byte| *byte == b'\n')
-        .next()
-        .map_or(0, <[u8]>::len);
-    let whole = tail.len() - unfinished;
-    let (complete, partial) = tail.as_slice().split_at(whole);
-    let complete = std::str::from_utf8(complete).ok()?;
-    let parsed = parse(complete, &label, shape).ok()?;
-    parsed.fold_into(&mut tally);
-    parsed.fold_reads_into(&mut read_sessions);
-    // `complete` ends at a newline, so its lines are exactly the ones consumed.
-    tally.lines += complete.lines().count();
-    let advanced = Tallied {
-        offset: offset + whole,
+    let mut tallied = saved.unwrap_or_else(|| Tallied {
+        offset: 0,
         head,
-        tally,
-        read_sessions,
+        tally: Tally::default(),
+        read_sessions: ReadSessions::new(),
+        undecodable: false,
+    });
+    if tallied.undecodable {
+        return None;
+    }
+    let from = tallied.offset;
+    let mut tail = std::io::BufReader::new(
+        files
+            .open_from(&canonical, u64::try_from(from).ok()?)
+            .ok()?,
+    );
+    let fold = |line: &[u8], tally: &mut Tally, reads: &mut ReadSessions| {
+        let parsed = parse(std::str::from_utf8(line).ok()?, &label, shape).ok()?;
+        parsed.fold_into(tally);
+        parsed.fold_reads_into(reads);
+        Some(())
     };
-    if whole > 0
+    // ONE LINE HELD AT A TIME: a first read of an 893 MB session held all of it.
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = tail.read_until(b'\n', &mut line).ok()?;
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        // A COMPLETE LINE NEVER CHANGES, so one that will not decode is
+        // remembered as could-not-look: unsaved, every later call read the whole
+        // session again to reach it (2.7 s and 979 MB a tool call, 29 Dec).
+        if fold(&line, &mut tallied.tally, &mut tallied.read_sessions).is_none() {
+            tallied.undecodable = true;
+            break;
+        }
+        tallied.tally.lines += 1;
+        tallied.offset += read;
+    }
+    if (tallied.offset > from || tallied.undecodable)
         && let Some((at, key)) = &entry
-        && let Ok(body) = batten_facts::json::to_vec(&advanced)
+        && let Ok(body) = batten_facts::json::to_vec(&tallied)
     {
         crate::cache::write(stores, at, key, &body);
     }
-    let mut read_sessions = advanced.read_sessions;
-    if !partial.iter().all(u8::is_ascii_whitespace) {
-        let parsed = parse(std::str::from_utf8(partial).ok()?, &label, shape).ok()?;
-        parsed.fold_into(&mut tally);
-        parsed.fold_reads_into(&mut read_sessions);
+    if tallied.undecodable {
+        return None;
+    }
+    let (mut tally, mut read_sessions) = (tallied.tally, tallied.read_sessions);
+    if !line.iter().all(u8::is_ascii_whitespace) {
+        fold(&line, &mut tally, &mut read_sessions)?;
     }
     Some((tally, read_sessions))
 }
@@ -874,7 +884,7 @@ fn reads_a_session(name: &str) -> bool {
 const HEAD_PROBE: u64 = 64 * 1024;
 
 /// Bump on any change to [`Tally`] or [`Tallied`]; every older entry misses.
-const TALLY_FORMAT: &str = "batten-transcript-tally-5";
+const TALLY_FORMAT: &str = "batten-transcript-tally-6";
 
 /// What [`tally_appended`] persists between calls.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -887,6 +897,9 @@ struct Tallied {
     tally: Tally,
     /// The sessions read since the last authored operator turn (CLOUD-2967).
     read_sessions: ReadSessions,
+    /// The complete line at `offset` does not decode, so the session is
+    /// could-not-look for as long as it is this file.
+    undecodable: bool,
 }
 
 /// What an extraction reads off a session, whether parsed whole ([`Stream`]) or
@@ -3141,6 +3154,47 @@ mod tests {
                     .expect("parses")
                     .counts()
             ),
+        );
+    }
+
+    /// A line that will never decode is found once: the next call answers
+    /// could-not-look from its entry, whatever was appended since, and reads
+    /// none of the session again.
+    ///
+    /// Fails by: the refusal unsaved, so every hook call read the whole
+    /// session (893 MB, 29 Dec); the entry trusted for another file; or a
+    /// half-written last line remembered as undecodable.
+    #[test]
+    fn an_undecodable_line_is_reached_once() {
+        let files = crate::fsio::memory::Memory::new();
+        let dir = scratch_in(&files, "transcript-undecodable");
+        files.create_dir_all_at(&dir).expect("scratch");
+        let path = dir.join("session.jsonl");
+        let cache = dir.join("cache");
+        let stores = batten_facts::unit_store::InMemory::default();
+        let tally = |text: &str| {
+            files.write_at(&path, text).expect("transcript");
+            tally_under(&stores, &files, &path, RecordShape::Jsonl, Some(&cache))
+                .map(|(tally, _)| tally.counts())
+        };
+        let counts = |text: &str| {
+            Some(
+                parse(text, "t", RecordShape::Jsonl)
+                    .expect("parses")
+                    .counts(),
+            )
+        };
+        let good = format!("{}\n", POOL[0]);
+        assert_eq!(tally(&format!("{good}not js")), None, "half a line");
+        let grown = format!("{good}{}\n", POOL[1]);
+        assert_eq!(tally(&grown), counts(&grown), "the line landed whole");
+        assert_eq!(tally(&format!("{grown}not json\n")), None);
+        // DECODABLE NOW: only the entry still answers could-not-look.
+        assert_eq!(tally(&format!("{grown}{grown}")), None, "read again");
+        assert_eq!(
+            tally(&format!("{}\n", POOL[5])),
+            counts(POOL[5]),
+            "another session is not this one's entry"
         );
     }
 

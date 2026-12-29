@@ -3,7 +3,7 @@
 # modules-ratchet` tightens a better one. Never loosen a line by hand.
 crates/batten-ambient/src cycle=1 propagation=1243 impls=0 shims=0 reach=21
 crates/batten-base/src cycle=2 propagation=392 impls=0 shims=0 reach=94
-crates/batten-codemods/src cycle=1 propagation=5000 impls=0 shims=0 reach=2
+crates/batten-codemods/src cycle=1 propagation=4444 impls=0 shims=0 reach=4
 crates/batten-core/src cycle=3 propagation=1575 impls=0 shims=0 reach=63
 crates/batten-facts/src cycle=1 propagation=1157 impls=0 shims=0 reach=56
 crates/batten-fsio/src cycle=1 propagation=2969 impls=0 shims=0 reach=19

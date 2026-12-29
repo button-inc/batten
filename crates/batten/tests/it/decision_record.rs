@@ -233,6 +233,7 @@ fn records_round_trip_through_the_out_of_tree_store() {
     ];
     for record in &written {
         append(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             fixture.path(),
             fixture.path(),
@@ -241,7 +242,12 @@ fn records_round_trip_through_the_out_of_tree_store() {
         .unwrap();
     }
 
-    let read_back = load_all(&batten_ambient::host::HostEnv::default(), fixture.path()).unwrap();
+    let read_back = load_all(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        fixture.path(),
+    )
+    .unwrap();
     assert_eq!(read_back, written.to_vec());
 
     // Out of tree, always: the checkout stays clean.
@@ -264,6 +270,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
     .unwrap();
 
     append(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         fixture.path(),
         fixture.path(),
@@ -271,6 +278,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
     )
     .unwrap();
     append(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         fixture.path(),
         fixture.path(),
@@ -282,6 +290,7 @@ fn appending_holds_the_prefix_and_rewriting_an_existing_line_is_rejected() {
 
     // A genuine append preserves the prefix.
     append(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         fixture.path(),
         fixture.path(),

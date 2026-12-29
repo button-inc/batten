@@ -1244,7 +1244,8 @@ fn forge_poll_every_registers_and_ticks() {
         let said = batten::fsio::stream::source_text(&gate).expect("a round writes the gate");
         assert_eq!(said.trim(), "round", "the poller ran its source");
     }
-    let tick = batten::task::read_field(&git_dir, &pid, "tick").unwrap_or_default();
+    let tick = batten::task::read_field(&batten_fsio::disk::Disk, &git_dir, &pid, "tick")
+        .unwrap_or_default();
     let ticked = tick.parse::<u64>().is_ok_and(|tick| tick >= 2);
     assert!(ticked, "the poller never ticked twice");
     let output = alive(&repo, &[]);

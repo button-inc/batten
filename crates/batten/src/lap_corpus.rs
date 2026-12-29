@@ -608,6 +608,7 @@ impl Lap {
     /// are driven in process. Reads no lap history.
     #[must_use]
     pub fn from_vars(
+        files: &dyn crate::fsio::files::Files,
         env: &batten_ambient::host::HostEnv,
         root: &Path,
         lookup: &dyn Fn(&str) -> Option<String>,
@@ -618,7 +619,7 @@ impl Lap {
                 .zip(crate::git::found_store_git_dir(env, root))
                 .map_or_else(Default::default, |(pid, git_dir)| {
                     let entries = crate::record::keyed_group_entries(
-                        &crate::fsio::disk::Disk,
+                        files,
                         &git_dir,
                         batten_facts::lap_probe::FAMILY,
                         pid.trim(),
@@ -652,7 +653,9 @@ pub fn run(
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let lap = Lap::from_vars(&cache.env(), root, &|name| cache.env().var(name));
+    let lap = Lap::from_vars(cache.files(), &cache.env(), root, &|name| {
+        cache.env().var(name)
+    });
     run_from(cache, root, ask, &lap, out)
 }
 

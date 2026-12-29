@@ -408,13 +408,20 @@ fn read(path: &Path) -> String {
 fn a_check_under_a_supervising_task_names_its_step_as_the_phase() {
     let repo = Repo::new("announce");
     let git_dir = repo.path(".git");
-    batten::task::register(&git_dir, "verify", "4242", "boot", 1);
+    batten::task::register(
+        &batten_fsio::disk::Disk,
+        &git_dir,
+        "verify",
+        "4242",
+        "boot",
+        1,
+    );
     assert_eq!(
         repo.check_with(&["mystep"], &[("BATTEN_TASK_PID", "4242")]),
         "miss"
     );
     assert_eq!(
-        batten::task::read_field(&git_dir, "4242", "phase").as_deref(),
+        batten::task::read_field(&batten_fsio::disk::Disk, &git_dir, "4242", "phase").as_deref(),
         Some("mystep"),
         "the registered task's phase is the step being checked"
     );

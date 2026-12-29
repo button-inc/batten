@@ -1110,6 +1110,7 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &git_dir,
             "land",
@@ -1138,7 +1139,7 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
                 .is_some()
         },
     );
-    batten::task::singleton_release(&git_dir, "land");
+    batten::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, "land");
     let released = write_held(&lap, &into_lap, None);
     assert_eq!(
         answers,
@@ -1176,6 +1177,7 @@ fn the_hook_holds_a_write_into_a_live_laps_tree() {
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &git_dir,
             "land",
@@ -1192,7 +1194,7 @@ fn the_hook_holds_a_write_into_a_live_laps_tree() {
     })
     .to_string();
     let (code, _, err) = common::adjudicate_as(&lap, &["--harness", "exit-code"], &payload);
-    batten::task::singleton_release(&git_dir, "land");
+    batten::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, "land");
     assert_eq!(code, Some(2), "the write is refused: {err}");
     assert!(err.contains(HELD), "under `{HELD}`: {err}");
 }
@@ -2268,6 +2270,7 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
     assert!(
         matches!(
             batten::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 "land",
@@ -2282,6 +2285,7 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
     assert!(
         matches!(
             batten::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 "land",
@@ -2292,7 +2296,7 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
         ),
         "the next lap reclaims a dead holder's lock"
     );
-    batten::task::singleton_release(&git_dir, "land");
+    batten::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, "land");
     let now = 1_000;
     let held = |holder: &str| batten::lease::Observed::Held {
         sha: String::from("0"),

@@ -2297,9 +2297,10 @@ pub fn pull_at_start(
     // Through `open_units` the parent held it for the whole lap, and a step
     // that could not open the store died of it (F5: verify exited 3 after
     // 71 of 79 steps).
-    let units =
-        batten_facts::unit_store::open(&crate::record::units_path(&cache.env(), root).ok()?)
-            .ok()?;
+    let units = batten_facts::unit_store::open(
+        &crate::record::units_path(cache.files(), &cache.env(), root).ok()?,
+    )
+    .ok()?;
     pull_rows(cache, fixture, &remote, &repo, &units).ok()
 }
 
@@ -2399,41 +2400,17 @@ pub fn pull_rows(
         repo,
         "read receipts",
     );
-    let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
+    // THE LISTING AND ITS FETCH ARE ONE READ (conformance E4): a rival's swap
+    // between them orphans the tip that was listed, so a refused want lists
+    // the slots again. What an attempt fetched is kept, so the next asks only
+    // for the slots that moved since.
+    let Pulled {
+        moved,
+        mut listings,
+        blobs,
+    } = lease::retry_moved(|| fetch_moved(cache, fixture, remote, repo, units))?;
     let mut count = 0;
     let env = cache.env();
-    let moved = moved_slots(
-        &env,
-        &of_run(cache),
-        (remote, repo, &units.store_id()),
-        &advertised,
-    );
-    // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
-    // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
-    // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
-    // drew a 408 after 10 s, because the forge checks each wanted blob's
-    // reachability. A `want` per slot TIP is sixteen commits at most. Keys this
-    // store already holds cost bytes in that pack, never a round trip.
-    let listed = |slots: &[(String, String)], complete: bool| {
-        slot_listings(&env, fixture, remote, repo, &advertised, slots, complete)
-    };
-    let (mut listings, mut blobs) = listed(&moved, false)?;
-    // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
-    // leaves out blobs its `have` commits reach, so every slot with a row whose
-    // blob is in neither the answer nor the odb goes round once more, whole,
-    // all in one request. Measured before this: `store/09` imported 5 of 3,378.
-    let gapped: Vec<(String, String)> = moved
-        .iter()
-        .filter(|(name, _)| {
-            listings
-                .get(name)
-                .is_some_and(|listing| blob_gap(&cache.env(), listing, &blobs, repo, units))
-        })
-        .cloned()
-        .collect();
-    let (whole, more) = listed(&gapped, true)?;
-    listings.extend(whole);
-    blobs.extend(more);
     for (name, tip) in &moved {
         let Some(listing) = listings.remove(name) else {
             continue;
@@ -2515,6 +2492,66 @@ pub fn pull_rows(
         count += imported + settled;
     }
     Ok(count)
+}
+
+/// What one listing of the shared store found moved, and its fetch.
+struct Pulled {
+    /// Each moved slot and the tip it was listed at.
+    moved: Vec<(String, String)>,
+    /// Each moved slot's blob paths with their object ids.
+    listings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Every object the fetch answered with, keyed by id.
+    blobs: BTreeMap<String, Object>,
+}
+
+/// One listing of every slot and the fetch of those that moved: the attempt
+/// [`lease::retry_moved`] makes again while a listed tip is swapped away.
+fn fetch_moved(
+    cache: &crate::run_cache::ParseCache,
+    fixture: &crate::rest::RunForge,
+    remote: &str,
+    repo: &Path,
+    units: &batten_facts::unit_store::Units,
+) -> Result<Pulled> {
+    let advertised = lease::advertise(fixture, remote, Service::UploadPack)?;
+    let env = cache.env();
+    let moved = moved_slots(
+        &env,
+        &of_run(cache),
+        (remote, repo, &units.store_id()),
+        &advertised,
+    );
+    // THE WHOLE OF EVERY MOVED SLOT IN ONE FETCH, BLOBS INCLUDED (CLOUD-3050).
+    // Measured on the 16-slot store (37,207 blobs): a request per blob ran 2.2
+    // a second, hours for a fresh clone; 1,472 blob `want` lines in one request
+    // drew a 408 after 10 s, because the forge checks each wanted blob's
+    // reachability. A `want` per slot TIP is sixteen commits at most. Keys this
+    // store already holds cost bytes in that pack, never a round trip.
+    let listed = |slots: &[(String, String)], complete: bool| {
+        slot_listings(&env, fixture, remote, repo, &advertised, slots, complete)
+    };
+    let (mut listings, mut blobs) = listed(&moved, false)?;
+    // A CLONE THAT ONCE FETCHED `blob:none` (CLOUD-3050): the delta above
+    // leaves out blobs its `have` commits reach, so every slot with a row whose
+    // blob is in neither the answer nor the odb goes round once more, whole,
+    // all in one request. Measured before this: `store/09` imported 5 of 3,378.
+    let gapped: Vec<(String, String)> = moved
+        .iter()
+        .filter(|(name, _)| {
+            listings
+                .get(name)
+                .is_some_and(|listing| blob_gap(&env, listing, &blobs, repo, units))
+        })
+        .cloned()
+        .collect();
+    let (whole, more) = listed(&gapped, true)?;
+    listings.extend(whole);
+    blobs.extend(more);
+    Ok(Pulled {
+        moved,
+        listings,
+        blobs,
+    })
 }
 
 /// Whether a pulled step record CLOSES the owed one this store holds
@@ -3093,7 +3130,7 @@ fn since_additions(
         let Ok(step) = step.file_name().into_string() else {
             continue;
         };
-        for commit in crate::since::recorded(&crate::fsio::disk::Disk, mutate, &step) {
+        for commit in crate::since::recorded(files, mutate, &step) {
             let path = format!("{SINCE}/{step}.{commit}");
             if !theirs.contains_key(&path) {
                 let at = files
@@ -3107,7 +3144,11 @@ fn since_additions(
 }
 
 /// Write every `since` entry `theirs` holds into the mutate store `mutate`.
-fn since_pull(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> usize {
+fn since_pull(
+    files: &dyn crate::fsio::files::Files,
+    mutate: &Path,
+    theirs: &BTreeMap<String, Vec<u8>>,
+) -> usize {
     let mut count = 0;
     for (path, bytes) in theirs {
         let Some((step, commit)) = path.strip_prefix("since/").and_then(since_name) else {
@@ -3119,10 +3160,10 @@ fn since_pull(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> usize {
             .unwrap_or(0);
         // THE MUTATE CARRY STILL READS THE DISK DIRECTLY (its own slice);
         // the since store takes the disk here until that slice lands.
-        if !crate::since::recorded(&crate::fsio::disk::Disk, mutate, step)
+        if !crate::since::recorded(files, mutate, step)
             .iter()
             .any(|held| held == commit)
-            && crate::since::record(&crate::fsio::disk::Disk, mutate, step, commit, seconds).is_ok()
+            && crate::since::record(files, mutate, step, commit, seconds).is_ok()
         {
             count += 1;
         }
@@ -3950,7 +3991,7 @@ pub fn pull_mutate(
     }
     let verdicts = count;
     let reach = unpack_reach(cache.files(), &theirs.set, mutate)?;
-    let since = since_pull(mutate, &theirs.set);
+    let since = since_pull(cache.files(), mutate, &theirs.set);
     count += reach + since;
     // EACH PART COUNTED APART (8 Dec): one tip, `6a2d001`, reported 26,733
     // on every pull, before and after verdicts were judged per key, and the

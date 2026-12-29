@@ -1,0 +1,71 @@
+requires = "^1.28"
+summary = "A supervised child's group record is kept on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/land.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "GroupRecord::write",
+    "cancel_owned_group",
+    "clear_cancel",
+    "recorded_group",
+    "crate::exec::cancel_owned_group",
+    "crate::exec::clear_cancel",
+    "crate::exec::recorded_group",
+    "batten::exec::cancel_owned_group",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "GroupRecord::write",
+    "cancel_owned_group",
+    "clear_cancel",
+    "recorded_group",
+    "crate::exec::cancel_owned_group",
+    "crate::exec::clear_cancel",
+    "crate::exec::recorded_group",
+    "batten::exec::cancel_owned_group",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run_one",
+    "verify_raced",
+    "step_lock_ending",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "GroupRecord::write",
+    "cancel_owned_group",
+    "clear_cancel",
+    "recorded_group",
+    "crate::exec::cancel_owned_group",
+    "crate::exec::clear_cancel",
+    "crate::exec::recorded_group",
+    "batten::exec::cancel_owned_group",
+  ], from = [
+    "files",
+  ], to = "arms.files", within = [
+    "win",
+  ] },
+  { primitive = "add-struct-field", ty = "Arms", after = "env", field = "files", value = "&batten_fsio::disk::Disk" },
+]
+fixtures = [
+  { before = """
+fn clear_cancel(env: &Env) -> bool {
+    env.told()
+}
+fn verify_raced(cache: &Cache) {
+    let said = "clear_cancel(env)";
+    crate::exec::clear_cancel(&cache.env());
+}
+""", after = """
+fn clear_cancel(files: &dyn crate::fsio::files::Files, env: &Env) -> bool {
+    env.told()
+}
+fn verify_raced(cache: &Cache) {
+    let said = "clear_cancel(env)";
+    crate::exec::clear_cancel(cache.files(), &cache.env());
+}
+""" },
+]

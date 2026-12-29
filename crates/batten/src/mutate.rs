@@ -7791,7 +7791,14 @@ mod tests {
         std::fs::write(repo.join("a"), "a").unwrap();
         crate::gitwrite::commit_paths(&repo, &["a".to_owned()], "fixture").unwrap();
         let git_dir = crate::git::store_git_dir(&HostEnv::default(), &repo).unwrap();
-        crate::task::register(&git_dir, "probe", TASK, "mutant:changed", 1);
+        crate::task::register(
+            &batten_fsio::disk::Disk,
+            &git_dir,
+            "probe",
+            TASK,
+            "mutant:changed",
+            1,
+        );
         let say = |env: HostEnv, line: &str| {
             let cache = crate::run_cache::ParseCache::off()
                 .with_host_env(env)
@@ -7802,9 +7809,10 @@ mod tests {
             out
         };
         let unnamed = say(HostEnv::default().unset(TASK_PID), "unnamed");
-        let after_unnamed = crate::task::read_field(&git_dir, TASK, "sig");
+        let after_unnamed =
+            crate::task::read_field(&batten_fsio::disk::Disk, &git_dir, TASK, "sig");
         let named = say(HostEnv::default().set(TASK_PID, TASK), "named");
-        let after_named = crate::task::read_field(&git_dir, TASK, "sig");
+        let after_named = crate::task::read_field(&batten_fsio::disk::Disk, &git_dir, TASK, "sig");
         assert_eq!(unnamed, b"mutate sweep: unnamed\n");
         assert_eq!(named, b"mutate sweep: named\n");
         assert_eq!(

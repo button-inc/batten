@@ -67,6 +67,7 @@ fn hold_land(dir: &Path) {
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &git_dir,
             "land",

@@ -280,6 +280,7 @@ fn the_mediated_call_digests_the_manifest_and_never_parses_it() {
     );
     assert!(
         batten::taskset::record(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &dir,
             &[dir.join("manifest.toml")],

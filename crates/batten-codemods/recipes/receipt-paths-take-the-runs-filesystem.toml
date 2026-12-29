@@ -1,0 +1,139 @@
+requires = "^1.28"
+summary = "The receipt store's path and origin are read on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/claim.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/receipt_conformance.rs",
+  "crates/batten/tests/it/receipt_publish.rs",
+  "crates/batten/tests/it/receipt_verified.rs",
+]
+bases = [
+  { under = "crates/batten/src/record.rs", base = "" },
+  { under = "", base = "record::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}units_path",
+    "batten::record::units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+    "{base}origin",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}units_path",
+    "batten::record::units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+    "{base}origin",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "pull_at_start",
+    "record_at_start",
+    "record_close",
+    "base_answer",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::record::units_path",
+  ], from = [
+    "files",
+  ], to = "&batten_fsio::disk::Disk", within = [
+    "change_published_over",
+    "fresh_lap_over",
+    "in_process_lap",
+    "lap_stopped_by",
+    "node_step",
+    "published_unanswered",
+    "seed_store",
+    "stopped_by",
+    "store_answers",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "canonicalize",
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_link",
+  ], to = "files.read_link", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}units_path",
+    "{base}git_dir_at",
+    "{base}head_branch",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn git_dir_at(root: &Path) -> bool {
+    let s = "git_dir_at(root)";
+    git_dir_at(root) && other::git_dir_at(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""", after = """
+fn git_dir_at(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let s = "git_dir_at(root)";
+    git_dir_at(files, root) && other::git_dir_at(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""" },
+]

@@ -1,0 +1,103 @@
+requires = "^1.28"
+summary = "The pin's key and its toolchain channel are read on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/pinned.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/taskset.rs",
+]
+bases = [
+  { under = "crates/batten/src/pinned.rs", base = "" },
+  { under = "", base = "pinned::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}keyed_paths",
+    "{base}key",
+    "{base}stamped",
+    "{base}still_keyed",
+    "{base}stamped_key",
+    "{base}read",
+    "{base}write",
+    "{base}toolchain_channel",
+    "{base}toolchain_pin",
+    "{base}outside",
+    "{base}routed",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "method-to-call", methods = [
+    "canonicalize",
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_link",
+  ], to = "files.read_link", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}keyed_paths",
+    "{base}key",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn stamped(root: &Path) -> bool {
+    let s = "stamped(root)";
+    stamped(root) && other::stamped(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""", after = """
+fn stamped(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let s = "stamped(root)";
+    stamped(files, root) && other::stamped(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""" },
+]

@@ -1291,8 +1291,8 @@ fn derive_tree_inner(
         return unseen("syft could not scan the tree, so no inventory was produced");
     }
     let (Some(spdx_doc), Some(cdx_doc)) = (
-        read_json(&crate::fsio::disk::Disk, spdx),
-        read_json(&crate::fsio::disk::Disk, cdx),
+        read_json(cache.files(), spdx),
+        read_json(cache.files(), cdx),
     ) else {
         return unseen("syft wrote a document that does not parse, so no inventory was produced");
     };
@@ -1361,8 +1361,7 @@ fn derive_binary(
             "syft could not scan {binary}, so its contents are unverified"
         ));
     }
-    let Some(recovered) =
-        read_json(&crate::fsio::disk::Disk, &scan).map(|scan| recovered_crates(&scan))
+    let Some(recovered) = read_json(cache.files(), &scan).map(|scan| recovered_crates(&scan))
     else {
         let _ = files.remove_file_at(asset);
         return unseen("could not read the scan's artifact list, so the inventory is unverified");
@@ -1646,11 +1645,11 @@ fn record_inventory(
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
         let metadata = derive_tree(cache, cache.files(), declared, root, &spdx, &cdx)?;
         if run == "one" {
-            keep_for_conformance(&cache.env(), &crate::fsio::disk::Disk, root, &spdx);
+            keep_for_conformance(&cache.env(), cache.files(), root, &spdx);
         }
         let (Some(spdx), Some(cdx)) = (
-            read_json(&crate::fsio::disk::Disk, &spdx),
-            read_json(&crate::fsio::disk::Disk, &cdx),
+            read_json(cache.files(), &spdx),
+            read_json(cache.files(), &cdx),
         ) else {
             return unseen("the derived documents do not read back, so there is nothing to record");
         };
@@ -1731,7 +1730,7 @@ fn record_conformance(
             derived
         }
     };
-    let version = read_json(&crate::fsio::disk::Disk, &spdx)
+    let version = read_json(cache.files(), &spdx)
         .and_then(|document| {
             document
                 .get("spdxVersion")
@@ -1761,7 +1760,7 @@ fn record_conformance(
         let counts = if code == 0 {
             "-".to_owned()
         } else {
-            read_json(&crate::fsio::disk::Disk, &report)
+            read_json(cache.files(), &report)
                 .map_or_else(|| "-".to_owned(), |report| report_counts(&report))
         };
         let _ = writeln!(body, "standard\t{standard}\t{code}\t{counts}");

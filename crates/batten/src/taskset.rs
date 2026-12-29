@@ -47,6 +47,7 @@
 //! defect this module's own key-sharing exists to avoid. A consumer wanting both
 //! reads `input.facts["pinned-programs"]` beside `input.facts.tasks`.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -150,24 +151,33 @@ fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathB
 /// discriminates the two: it records over a manifest that is not valid TOML, so a
 /// read that parsed would answer could-not-look and a read that digests answers.
 #[must_use]
-pub fn cached(env: &batten_ambient::host::HostEnv, root: &Path) -> TaskFacts {
-    read(env, root).map_or(Look::CouldNotLook, |record| Look::Is(record.tasks))
+pub fn cached(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> TaskFacts {
+    read(files, env, root).map_or(Look::CouldNotLook, |record| Look::Is(record.tasks))
 }
 
 /// The recorded task bodies, or could-not-look — the same one-file read as
 /// [`cached`], under the same refusals.
 #[must_use]
-pub fn cached_bodies(env: &batten_ambient::host::HostEnv, root: &Path) -> TaskBodies {
-    read(env, root).map_or(Look::CouldNotLook, |record| answers(record).1)
+pub fn cached_bodies(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> TaskBodies {
+    read(files, env, root).map_or(Look::CouldNotLook, |record| answers(record).1)
 }
 
 /// [`cached`] and [`cached_bodies`] from one read of the record.
 #[must_use]
 pub fn cached_with_bodies(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
 ) -> (TaskFacts, TaskBodies) {
-    read(env, root).map_or((Look::CouldNotLook, Look::CouldNotLook), answers)
+    read(files, env, root).map_or((Look::CouldNotLook, Look::CouldNotLook), answers)
 }
 
 /// What a record that stands answers: its tasks, and its bodies where it
@@ -180,17 +190,21 @@ fn answers(record: Record) -> (TaskFacts, TaskBodies) {
 
 /// The record, when it is about the manifest as it stands; `None` for every
 /// refusal [`cached`] names.
-fn read(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Record> {
+fn read(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Option<Record> {
     let path = record_path(env, root)?;
     // THE CAP IS CHECKED BEFORE THE READ, which is the only order that bounds
     // anything: reading first and measuring after has already spent the bytes.
-    let Ok(meta) = std::fs::metadata(&path) else {
+    let Ok(meta) = files.meta(&path) else {
         return None;
     };
-    if meta.len() > RECORD_MAX {
+    if meta.len > RECORD_MAX {
         return None;
     }
-    let Ok(text) = crate::fsio::stream::source_text(&path) else {
+    let Ok(text) = files.source_text_at(&path) else {
         return None;
     };
     let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {
@@ -202,7 +216,7 @@ fn read(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Record> {
     // Recomputed from the RECORDED configs, which is what keeps this function
     // free of the parse its own doc says it may not make — and believed by their
     // stat identity where it is recorded and unchanged (CLOUD-2440).
-    if !crate::pinned::still_keyed(&record.configs, &record.key, &record.stamps) {
+    if !crate::pinned::still_keyed(files, &record.configs, &record.key, &record.stamps) {
         return None;
     }
     Some(record)
@@ -218,6 +232,7 @@ fn read(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Record> {
 /// could-not-look the reader already handles.
 #[must_use]
 pub fn refresh(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     declared: &[TaskQuery],
@@ -228,14 +243,14 @@ pub fn refresh(
         // defines no tasks.
         return Look::CouldNotLook;
     }
-    let (tasks, bodies, configs) = collect(env, root, declared);
+    let (tasks, bodies, configs) = collect(files, env, root, declared);
     if tasks.is_empty() {
         // The manifests were declared and none of them yielded a task. That is
         // could-not-look rather than an empty answer for the reason the header
         // gives: a guard comparing against no tasks permits every substitution.
         return Look::CouldNotLook;
     }
-    let _recorded = write(env, root, &configs, &tasks, &bodies);
+    let _recorded = write(files, env, root, &configs, &tasks, &bodies);
     Look::Is(tasks)
 }
 
@@ -244,11 +259,12 @@ pub fn refresh(
 /// reads (a test over the live checkout, CLOUD-2253).
 #[must_use]
 pub fn bodies(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     declared: &[TaskQuery],
 ) -> TaskBodies {
-    let (tasks, bodies, _) = collect(env, root, declared);
+    let (tasks, bodies, _) = collect(files, env, root, declared);
     if declared.is_empty() || tasks.is_empty() {
         return Look::CouldNotLook;
     }
@@ -263,7 +279,12 @@ type Collected = (
     Vec<PathBuf>,
 );
 
-fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQuery]) -> Collected {
+fn collect(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    declared: &[TaskQuery],
+) -> Collected {
     let mut tasks: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
     let mut bodies: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut configs: Vec<PathBuf> = Vec::new();
@@ -273,7 +294,7 @@ fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQue
         let Some(format) = crate::facts::Format::for_path(&row.manifest) else {
             continue;
         };
-        let Ok(text) = crate::fsio::stream::source_text(&path) else {
+        let Ok(text) = files.source_text_at(&path) else {
             continue;
         };
         // THROUGH `rules::parse_node`, the one `Format::read` call in the crate
@@ -303,7 +324,7 @@ fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQue
     // a reader of bodies alone would see `mise run verify` reach none of it. The
     // authority joins the keyed configs, so a row edit moves the record too.
     let authority = root.join(crate::config_model::CONFIG_FILE);
-    if let Some(groups) = graph_rows(&authority) {
+    if let Some(groups) = graph_rows(files, &authority) {
         configs.push(authority.clone());
         expand_graphs(&mut bodies, &groups);
     }
@@ -311,7 +332,7 @@ fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQue
     // body's `step run <id> -- <cmd>` into the row's `run`, which left the
     // derived stage set empty and `gate run twice` blind to clippy, deny and the
     // rest. Each keyed row is its own body line, spelled as the body once was.
-    let keyed = keyed_rows(&authority);
+    let keyed = keyed_rows(files, &authority);
     if !keyed.is_empty() && !configs.contains(&authority) {
         configs.push(authority);
     }
@@ -321,8 +342,11 @@ fn collect(env: &batten_ambient::host::HostEnv, root: &Path, declared: &[TaskQue
 
 /// Each graph group's rows' `run` argvs, as shell lines, from the authority at
 /// `path`; `None` where it does not read or declares no grouped row.
-fn graph_rows(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
-    let text = crate::fsio::stream::source_text(path).ok()?;
+fn graph_rows(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+) -> Option<BTreeMap<String, Vec<String>>> {
+    let text = files.source_text_at(path).ok()?;
     let node = crate::rules::parse_node(crate::facts::Format::Toml, &text).ok()?;
     let Look::Is(Node::List(rows)) = node.at("step") else {
         return None;
@@ -350,8 +374,8 @@ fn graph_rows(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
 /// Each keyed `[[step]]` row (both `inputs` and `tools` declared) as a body
 /// named `[step] <id>` whose one line is `batten step run <id> -- <run>`. Every
 /// keyed row, a shell script's included: what its script runs is receipted.
-fn keyed_rows(path: &Path) -> BTreeMap<String, Vec<String>> {
-    let Ok(text) = crate::fsio::stream::source_text(path) else {
+fn keyed_rows(files: &dyn crate::fsio::files::Files, path: &Path) -> BTreeMap<String, Vec<String>> {
+    let Ok(text) = files.source_text_at(path) else {
         return BTreeMap::new();
     };
     let Ok(node) = crate::rules::parse_node(crate::facts::Format::Toml, &text) else {
@@ -434,16 +458,18 @@ fn graph_groups(line: &str) -> Vec<&str> {
 /// "resolved", which a caller asserting the first should not have to infer.
 #[must_use]
 pub fn record(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     configs: &[PathBuf],
     tasks: &BTreeMap<String, Option<Vec<String>>>,
 ) -> bool {
-    write(env, root, configs, tasks, &BTreeMap::new())
+    write(files, env, root, configs, tasks, &BTreeMap::new())
 }
 
 /// [`record`], with the bodies [`cached_bodies`] reads back.
 fn write(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     configs: &[PathBuf],
@@ -454,7 +480,7 @@ fn write(
     // kernel stamped have settled, and the kernel stamps by the host's.
     let clock = batten_ambient::clock::Clock::host();
     let (Some((key, stamps)), Some(path)) = (
-        crate::pinned::stamped_key(configs, &clock),
+        crate::pinned::stamped_key(files, configs, &clock),
         record_path(env, root),
     ) else {
         return false;
@@ -477,11 +503,11 @@ fn write(
         return false;
     }
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && files.create_dir_all_at(parent).is_err()
     {
         return false;
     }
-    crate::durable::replace(path, body).is_ok()
+    files.replace_at(path, body).is_ok()
 }
 
 /// Every task the declared node names, with its argv where it has one.
@@ -723,7 +749,7 @@ run = ["batten", "check"]
 "#,
         )
         .unwrap();
-        let rows = keyed_rows(&authority);
+        let rows = keyed_rows(&batten_fsio::disk::Disk, &authority);
         assert_eq!(
             rows.get("[step] lint").map(Vec::as_slice),
             Some(["batten step run lint -- cargo clippy --all-targets".to_owned()].as_slice())
@@ -891,7 +917,7 @@ run = ["batten", "check"]
              [[step]]\nid = \"d\"\ninputs = [\".\"]\ntools = []\n",
         )
         .unwrap();
-        let groups = graph_rows(&authority).expect("two groups");
+        let groups = graph_rows(&batten_fsio::disk::Disk, &authority).expect("two groups");
         let mut bodies = BTreeMap::from([(
             "gated".to_owned(),
             vec![
@@ -947,6 +973,7 @@ run = ["batten", "check"]
         // every substitution it exists to refuse.
         assert!(matches!(
             refresh(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &crate::fixture_root::fixture_root(
                     "no_declaration_is_could_not_look_rather_than_an_empty_table"
@@ -964,7 +991,7 @@ run = ["batten", "check"]
             batten_facts::json::to_string(&Record {
                 schema: SCHEMA,
                 generator: format!("{}@{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
-                key: crate::pinned::key(configs).unwrap(),
+                key: crate::pinned::key(&batten_fsio::disk::Disk, configs).unwrap(),
                 configs: configs.to_vec(),
                 tasks: BTreeMap::from([(name, None)]),
                 bodies: Some(BTreeMap::new()),
@@ -1006,6 +1033,7 @@ run = ["batten", "check"]
         let configs = vec![manifest.clone()];
         assert!(
             crate::pinned::stamped(
+                &batten_fsio::disk::Disk,
                 &configs,
                 crate::cache::now(&batten_ambient::clock::Clock::host())
             )
@@ -1014,17 +1042,19 @@ run = ["batten", "check"]
         );
         let small = sized(&configs, 1024);
         assert!(record(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &dir,
             &configs,
             &small
         ));
         assert!(
-            matches!(cached(&batten_ambient::host::HostEnv::default(), &dir), Look::Is(read) if read == small)
+            matches!(cached(&batten_fsio::disk::Disk, &batten_ambient::host::HostEnv::default(), &dir), Look::Is(read) if read == small)
         );
         let at_cap = sized(&configs, CAP);
         assert!(
             record(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &dir,
                 &configs,
@@ -1033,11 +1063,12 @@ run = ["batten", "check"]
             "a record at the cap is written"
         );
         assert!(
-            matches!(cached(&batten_ambient::host::HostEnv::default(), &dir), Look::Is(read) if read == at_cap)
+            matches!(cached(&batten_fsio::disk::Disk, &batten_ambient::host::HostEnv::default(), &dir), Look::Is(read) if read == at_cap)
         );
         let over = sized(&configs, CAP + 1);
         assert!(
             !record(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &dir,
                 &configs,
@@ -1047,7 +1078,11 @@ run = ["batten", "check"]
         );
         std::fs::write(&manifest, "[tasks]\n").unwrap();
         assert!(matches!(
-            cached(&batten_ambient::host::HostEnv::default(), &dir),
+            cached(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &dir
+            ),
             Look::CouldNotLook
         ));
     }

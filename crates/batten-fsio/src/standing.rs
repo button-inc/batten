@@ -43,8 +43,9 @@ impl Files for Standing {
         self.files.open_from(&self.absolute(path), offset)
     }
 
-    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
-        self.files.replace(&self.absolute(path), contents)
+    fn replace_as(&self, path: &Path, contents: &[u8], persist: Persist) -> io::Result<()> {
+        self.files
+            .replace_as(&self.absolute(path), contents, persist)
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
@@ -72,6 +73,10 @@ impl Files for Standing {
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         self.files.create_dir_all(&self.absolute(path))
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.files.create_dir(&self.absolute(path))
     }
 
     fn list(&self, path: &Path) -> io::Result<Vec<String>> {
@@ -192,6 +197,9 @@ mod tests {
         held.sort();
         assert_eq!(held, ["a", "d", "e", "f", "g"]);
         assert_eq!(beneath.source_text(at("/repo/dir/g")).unwrap(), "b");
+        stood.create_dir(at("one")).unwrap();
+        assert!(beneath.is_dir(at("/repo/one")));
+        stood.remove_dir(at("one")).unwrap();
         stood.create_dir_all(at("empty")).unwrap();
         stood.remove_dir(at("empty")).unwrap();
         assert!(!beneath.exists(at("/repo/empty")));

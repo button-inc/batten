@@ -89,6 +89,7 @@
 //! one would refuse every program in the project.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -172,7 +173,11 @@ pub(crate) type Stamps = Vec<(PathBuf, Option<String>)>;
 /// the same timestamp tick to show in its stamp (git's racy rule,
 /// `crate::cache::Stamp::racily_clean`). A record with no stamps is believed
 /// by its key alone.
-pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
+pub(crate) fn stamped(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+    at: std::time::Duration,
+) -> Stamps {
     // UNIX ONLY. Elsewhere a stamp carries no ctime (`crate::cache::stamp`), so
     // an in-place edit that keeps the length and restores the mtime — a
     // `touch -r`, a `cp -p`, a sync tool — would read as unchanged where the
@@ -181,7 +186,7 @@ pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
     if !cfg!(unix) {
         return Stamps::new();
     }
-    let now: Vec<(PathBuf, Option<crate::cache::Stamp>)> = keyed_paths(configs)
+    let now: Vec<(PathBuf, Option<crate::cache::Stamp>)> = keyed_paths(files, configs)
         .into_iter()
         .map(|path| {
             let stamp = crate::cache::stamp(&path);
@@ -211,12 +216,13 @@ pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
 /// agree (code review of CLOUD-2440). Each pass is judged settled against
 /// `clock`.
 pub(crate) fn stamped_key(
+    files: &dyn crate::fsio::files::Files,
     configs: &[PathBuf],
     clock: &batten_ambient::clock::Clock,
 ) -> Option<(String, Stamps)> {
-    let before = stamped(configs, crate::cache::now(clock));
-    let key = key(configs)?;
-    let after = stamped(configs, crate::cache::now(clock));
+    let before = stamped(files, configs, crate::cache::now(clock));
+    let key = key(files, configs)?;
+    let after = stamped(files, configs, crate::cache::now(clock));
     Some((key, settled(before, &after)))
 }
 
@@ -237,10 +243,15 @@ fn settled(before: Stamps, after: &Stamps) -> Stamps {
 /// nothing had changed. Recorded stamps that equal the files' stamps now prove
 /// the same in a few `stat`s; anything else — no stamps, or any one moved — is
 /// today's answer, the key recomputed from the bytes.
-pub(crate) fn still_keyed(configs: &[PathBuf], key: &str, stamps: &Stamps) -> bool {
+pub(crate) fn still_keyed(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+    key: &str,
+    stamps: &Stamps,
+) -> bool {
     // A record with no stamps is believed by its key alone, so it pays no stats.
     if !stamps.is_empty() {
-        let current: Stamps = keyed_paths(configs)
+        let current: Stamps = keyed_paths(files, configs)
             .into_iter()
             .map(|path| {
                 let identity = crate::cache::stat_identity(&path);
@@ -254,7 +265,7 @@ pub(crate) fn still_keyed(configs: &[PathBuf], key: &str, stamps: &Stamps) -> bo
             return true;
         }
     }
-    self::key(configs).as_deref() == Some(key)
+    self::key(files, configs).as_deref() == Some(key)
 }
 
 /// A file that is there but yields no stamp (a pre-epoch mtime): its stamp
@@ -271,7 +282,10 @@ fn unstampable((path, identity): &(PathBuf, Option<String>)) -> bool {
 /// agrees up to the first `.` — the lockfile beside the manifest, and any local
 /// overlay beside both. Sorted and deduplicated, because a key that depended on
 /// directory order would miss on a tree nothing changed.
-pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
+pub(crate) fn keyed_paths(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+) -> BTreeSet<PathBuf> {
     let mut out: BTreeSet<PathBuf> = configs.iter().cloned().collect();
     for config in configs {
         let (Some(dir), Some(stem)) =
@@ -280,7 +294,7 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
             continue;
         };
         let prefix = stem.split('.').next().unwrap_or(stem);
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = files.read_dir_at(dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -288,7 +302,7 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if name.split('.').next() == Some(prefix) && entry.path().is_file() {
+            if name.split('.').next() == Some(prefix) && files.is_file(&entry.path()) {
                 out.insert(entry.path());
             }
         }
@@ -307,12 +321,12 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
 /// project with a manifest and no lockfile is a real project. Every member
 /// absent is a different answer, and is `None`: a key over nothing would file
 /// every project's set under one name.
-pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
+pub(crate) fn key(files: &dyn crate::fsio::files::Files, configs: &[PathBuf]) -> Option<String> {
     let mut owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
     let mut any = false;
-    for path in keyed_paths(configs) {
+    for path in keyed_paths(files, configs) {
         let path_bytes = path.to_string_lossy().into_owned().into_bytes();
-        match crate::fsio::stream::stored_bytes(&path) {
+        match files.source_bytes_at(&path) {
             Ok(bytes) => {
                 any = true;
                 owned.push((path_bytes, Some(bytes)));
@@ -320,7 +334,7 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
             // A DIRECTORY IS PRESENT BY ITS PATH (CLOUD-2904): an install's
             // version directory keys the record by being there, and one added
             // or removed moves the path set the key hashes.
-            Err(_) if path.is_dir() => {
+            Err(_) if files.is_dir(&path) => {
                 any = true;
                 owned.push((path_bytes, Some(Vec::new())));
             }
@@ -379,7 +393,7 @@ pub fn cached(
     // Recomputed from the RECORDED configs rather than by asking the pin again,
     // which is what keeps this function free of the `Effect` its own doc says it
     // may not pay.
-    if !still_keyed(&record.configs, &record.key, &record.stamps) {
+    if !still_keyed(files, &record.configs, &record.key, &record.stamps) {
         return Look::CouldNotLook;
     }
     // An EMPTY recorded set is could-not-look rather than "the pin provides
@@ -608,7 +622,7 @@ fn memoised(
     root: &Path,
     ask: impl FnOnce(&Path) -> PinnedFacts,
 ) -> PinnedFacts {
-    let at = (root.to_path_buf(), key(&configs(files, env, root)));
+    let at = (root.to_path_buf(), key(files, &configs(files, env, root)));
     if let Ok(seen) = memo.lock()
         && let Some(answer) = seen.get(&at)
     {
@@ -665,7 +679,8 @@ pub fn record(
     // THE HOST'S CLOCK, never the run's: it judges whether file times the
     // kernel stamped have settled, and the kernel stamps by the host's.
     let clock = batten_ambient::clock::Clock::host();
-    let (Some((key, stamps)), Some(path)) = (stamped_key(configs, &clock), record_path(env, root))
+    let (Some((key, stamps)), Some(path)) =
+        (stamped_key(files, configs, &clock), record_path(env, root))
     else {
         return false;
     };
@@ -752,9 +767,13 @@ fn directories_in(files: &dyn crate::fsio::files::Files, dir: &Path) -> Vec<Path
 /// own `RUSTUP_TOOLCHAIN` and a case may rewrite the pin. Both reads are a
 /// line of one file and one variable.
 #[must_use]
-pub fn outside(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+pub fn outside(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
     outside_of(
-        toolchain_pin(root).as_deref(),
+        toolchain_pin(files, root).as_deref(),
         env.var("RUSTUP_TOOLCHAIN").as_deref(),
     )
 }
@@ -766,8 +785,8 @@ fn outside_of(pinned: Option<&str>, here: Option<&str>) -> bool {
 }
 
 /// The channel the checkout at `root` pins, from its `rust-toolchain.toml`.
-fn toolchain_pin(root: &Path) -> Option<String> {
-    toolchain_channel(&root.join("rust-toolchain.toml"))
+fn toolchain_pin(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<String> {
+    toolchain_channel(files, &root.join("rust-toolchain.toml"))
 }
 
 /// A runner and the arguments that precede the program's own.
@@ -777,11 +796,11 @@ pub type Route = (&'static str, Vec<String>);
 /// rustup's own `run <channel>` (CLOUD-2904), never the pin's runner. `None`
 /// for a program the toolchain does not select, or where no channel is pinned.
 #[must_use]
-pub fn routed(root: &Path, program: &str) -> Option<Route> {
+pub fn routed(files: &dyn crate::fsio::files::Files, root: &Path, program: &str) -> Option<Route> {
     if !TOOLCHAIN_PROGRAMS.contains(&program) {
         return None;
     }
-    let channel = toolchain_pin(root)?;
+    let channel = toolchain_pin(files, root)?;
     Some((
         "rustup",
         vec!["run".to_owned(), channel, program.to_owned()],
@@ -939,9 +958,12 @@ pub(crate) const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
 /// The channel the `rust-toolchain.toml` at `pin` names: `[toolchain]
 /// channel`, read a line at a time and stopped at it, never the whole file
 /// (`rules/rust.md` "Governing principles").
-pub(crate) fn toolchain_channel(pin: &Path) -> Option<String> {
+pub(crate) fn toolchain_channel(
+    files: &dyn crate::fsio::files::Files,
+    pin: &Path,
+) -> Option<String> {
     use std::io::BufRead as _;
-    let file = std::io::BufReader::new(std::fs::File::open(pin).ok()?);
+    let file = std::io::BufReader::new(files.open(pin).ok()?);
     let mut in_toolchain = false;
     for line in file.lines() {
         let line = line.ok()?;
@@ -1022,9 +1044,9 @@ mod tests {
         let dir = crate::scratch::scratch("pinned-key");
         std::fs::write(dir.join("a.cfg"), "A").expect("a");
         let configs = vec![dir.join("a.cfg"), dir.join("b.cfg")];
-        let absent = key(&configs);
+        let absent = key(&batten_fsio::disk::Disk, &configs);
         std::fs::write(dir.join("b.cfg"), "-").expect("b");
-        let present = key(&configs);
+        let present = key(&batten_fsio::disk::Disk, &configs);
         assert!(
             absent.is_some() && present.is_some(),
             "one member present keys"
@@ -1053,13 +1075,13 @@ mod tests {
     #[test]
     fn a_record_whose_configs_are_unchanged_is_believed_without_reading() {
         let (dir, configs, later) = manifest("pinned-stamped-hit");
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         // `cfg!`, not `#[cfg]`: the off-unix arm is what the windows leg runs,
         // and it is the only thing that sees the unix-only guard removed.
         if cfg!(unix) {
             assert!(!stamps.is_empty(), "the premise: stamps were recorded");
             assert!(
-                still_keyed(&configs, "not-the-key", &stamps),
+                still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
                 "unchanged stamps are believed without recomputing the key"
             );
         } else {
@@ -1087,14 +1109,14 @@ mod tests {
             .expect("manifest")
             .set_modified(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(10))
             .expect("backdated mtime");
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         if cfg!(unix) {
             assert!(!stamps.is_empty(), "the premise: stamps were recorded");
         }
         // The same length, so only the times tell the edit apart.
         std::fs::write(&configs[0], "[tasks]\n").expect("edit");
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "an edited manifest falls through to the key, which refuses"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1111,9 +1133,9 @@ mod tests {
         let (dir, configs, _) = manifest("pinned-stamped-racy");
         // The file's own change time, not the clock, so a slow runner stays racy.
         let at = crate::cache::stamp(&configs[0]).expect("stamp").changed;
-        let stamps = stamped(&configs, at);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, at);
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "racy stamps are not recorded, so the key decides"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1139,7 +1161,7 @@ mod tests {
             "the premise: the file yields no stamp"
         );
         assert!(
-            stamped(&configs, later).is_empty(),
+            stamped(&batten_fsio::disk::Disk, &configs, later).is_empty(),
             "an unstampable present file withholds every stamp"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1167,12 +1189,12 @@ mod tests {
     fn a_record_over_only_absent_configs_is_a_miss() {
         let (dir, configs, later) = manifest("pinned-stamped-all-absent");
         std::fs::remove_file(&configs[0]).expect("remove");
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         if cfg!(unix) {
             assert_eq!(stamps, vec![(configs[0].clone(), None)], "the premise");
         }
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "nothing present is never a hit"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1191,7 +1213,7 @@ mod tests {
         // not the nothing-present rule that refuses.
         let overlay = dir.join("overlay.toml");
         configs.push(overlay.clone());
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         if cfg!(unix) {
             assert!(
                 stamps.contains(&(overlay.clone(), None)),
@@ -1210,7 +1232,7 @@ mod tests {
             "the premise: the overlay yields no stamp"
         );
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "a present file without a stamp is not the absent one recorded"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1241,7 +1263,7 @@ mod tests {
         }
         std::fs::create_dir_all(dir.join("tool.d")).expect("dir");
         assert_eq!(
-            keyed_paths(&[dir.join("tool.toml")]),
+            keyed_paths(&batten_fsio::disk::Disk, &[dir.join("tool.toml")]),
             BTreeSet::from([dir.join("tool.lock"), dir.join("tool.toml")])
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1454,12 +1476,17 @@ mod tests {
             paths.extend(installed_versions(&batten_fsio::disk::Disk, installs));
             paths
         };
-        let before = key(&paths(&installs)).expect("the pin and an install key");
+        let before =
+            key(&batten_fsio::disk::Disk, &paths(&installs)).expect("the pin and an install key");
         std::fs::create_dir_all(installs.join("jq").join("1.8")).expect("another install");
-        let after = key(&paths(&installs)).expect("still keyed");
+        let after = key(&batten_fsio::disk::Disk, &paths(&installs)).expect("still keyed");
         assert_ne!(before, after, "an install added moves the key");
         assert!(
-            key(&installed_versions(&batten_fsio::disk::Disk, &installs)).is_some(),
+            key(
+                &batten_fsio::disk::Disk,
+                &installed_versions(&batten_fsio::disk::Disk, &installs)
+            )
+            .is_some(),
             "installs alone, with no pin file, still key a record"
         );
         assert!(
@@ -1511,6 +1538,7 @@ mod tests {
         // THE TOOLCHAIN IS THE ONE THE ENVIRONMENT HANDED IN NAMES (AU30).
         let under = |toolchain: &str| {
             outside(
+                &batten_fsio::disk::Disk,
                 &HostEnv::default()
                     .sealed()
                     .set("RUSTUP_TOOLCHAIN", toolchain),
@@ -1569,14 +1597,20 @@ mod tests {
     fn a_toolchain_program_is_routed_by_rustup_to_the_pinned_channel() {
         let root = std::env::temp_dir().join(format!("pinned-routed-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("root");
-        assert_eq!(routed(&root, "cargo"), None, "no pin, no route");
+        assert_eq!(
+            routed(&batten_fsio::disk::Disk, &root, "cargo"),
+            None,
+            "no pin, no route"
+        );
         std::fs::write(
             root.join("rust-toolchain.toml"),
             "[toolchain]\nchannel = \"9.9.9\"\n",
         )
         .expect("pin");
-        let words =
-            |program: &str| routed(&root, program).map(|(runner, argv)| (runner.to_owned(), argv));
+        let words = |program: &str| {
+            routed(&batten_fsio::disk::Disk, &root, program)
+                .map(|(runner, argv)| (runner.to_owned(), argv))
+        };
         assert_eq!(
             [words("cargo"), words("rustc"), words("sh")],
             [

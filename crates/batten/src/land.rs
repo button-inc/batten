@@ -2888,10 +2888,10 @@ pub struct Ceiling {
 impl Ceiling {
     /// Hold `verified` to this ceiling, reading the counts under its pid.
     #[must_use]
-    pub fn hold(&self, verified: Verified) -> Verified {
+    pub fn hold(&self, files: &dyn crate::fsio::files::Files, verified: Verified) -> Verified {
         let counts = self
             .pid
-            .and_then(|pid| crate::lap_counts::read(&self.git_dir, pid));
+            .and_then(|pid| crate::lap_counts::read(files, &self.git_dir, pid));
         held_to_ceiling(verified, self.scenario, &self.limits, counts)
     }
 }
@@ -3155,7 +3155,7 @@ pub fn verify(
     // HELD TO ITS CEILING BEFORE THE APPEND (CLOUD-2982), so a breach is never
     // recorded clean: the clean line is written here and nowhere later.
     let verified = match ceiling {
-        Some(ceiling) => ceiling.hold(verified),
+        Some(ceiling) => ceiling.hold(cache.files(), verified),
         None => verified,
     };
     let mut lines = vec![verified.line()];
@@ -3599,6 +3599,7 @@ pub fn verify_raced(
             stop: &stop,
             bell: &bell,
             env: &cache.env(),
+            files: cache.files(),
         };
         let owner = owner.as_path();
         let stalling = async {
@@ -3666,7 +3667,7 @@ pub fn verify_raced(
     // that beat this gate's spawn, and that no gate then honoured, must not
     // reap the next gate this process runs. A crash ends the pid it is keyed
     // by, so only a race that returns can leave one, and this clears it.
-    crate::exec::clear_cancel(&cache.env(), &owner);
+    crate::exec::clear_cancel(cache.files(), &cache.env(), &owner);
     // A STOP RAISED IN THE GATE ENDS THE LAP HERE, as a kill there ended the
     // process: the gate answered the race only so this wait could end.
     cache.env().stops().reraise();
@@ -4126,6 +4127,8 @@ struct Arms<'a> {
     /// The run's environment (CLOUD-2904 AU30): the winning arm finds the
     /// gate's group record under it, never under the process slot.
     env: &'a batten_ambient::host::HostEnv,
+    /// The run's filesystem, which that record is read from.
+    files: &'a dyn crate::fsio::files::Files,
 }
 
 /// The race's stop, rung once: every arm's pause ends the moment it rings
@@ -4399,7 +4402,7 @@ fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
         return;
     }
     drop(arms.raced.send(raced));
-    let reclaimed = crate::exec::cancel_owned_group(arms.env, root);
+    let reclaimed = crate::exec::cancel_owned_group(arms.files, arms.env, root);
     let _ = arms.cancelled.send(reclaimed);
 }
 
@@ -6725,6 +6728,7 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
             env: &batten_ambient::host::HostEnv::default(),
+            files: &batten_fsio::disk::Disk,
         };
         batten_ambient::runtime::shared()
             .expect("a runtime")
@@ -6784,6 +6788,7 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
             env: &batten_ambient::host::HostEnv::default(),
+            files: &batten_fsio::disk::Disk,
         };
         let pair = (&trunk, String::from(BASE));
         batten_ambient::runtime::shared()
@@ -6838,6 +6843,7 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
             env: &batten_ambient::host::HostEnv::default(),
+            files: &batten_fsio::disk::Disk,
         };
         batten_ambient::runtime::shared()
             .expect("a runtime")

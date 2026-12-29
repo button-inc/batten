@@ -1,0 +1,111 @@
+requires = "^1.28"
+summary = "A lap's counts and pulled history are kept on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_counts.rs",
+  "crates/batten/src/lap_corpus.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/lap_corpus.rs",
+]
+bases = [
+  { under = "crates/batten/src/lap_counts.rs", base = "" },
+  { under = "", base = "lap_counts::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}read_probes",
+    "{base}read_ledger",
+    "{base}write",
+    "{base}read",
+    "{base}clear",
+    "lap_counts::read_probes",
+    "lap_counts::read_ledger",
+    "lap_counts::write",
+    "lap_counts::read",
+    "lap_counts::clear",
+    "crate::lap_counts::read_probes",
+    "crate::lap_counts::read_ledger",
+    "crate::lap_counts::write",
+    "crate::lap_counts::read",
+    "crate::lap_counts::clear",
+    "batten::lap_counts::read_probes",
+    "batten::lap_counts::read_ledger",
+    "batten::lap_counts::write",
+    "batten::lap_counts::read",
+    "batten::lap_counts::clear",
+    "since_pull",
+    "Lap::from_vars",
+    "corpus::Lap::from_vars",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::keyed_group_entries",
+    "crate::record::keyed_group_write",
+    "crate::record::keyed_group_remove",
+    "crate::since::recorded",
+    "crate::since::record",
+  ], from = [
+    "&crate::fsio::disk::Disk",
+  ], to = "files", within = [
+    "read_probes",
+    "read_ledger",
+    "write",
+    "read",
+    "clear",
+    "since_pull",
+    "from_vars",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}read_probes",
+    "{base}read_ledger",
+    "{base}write",
+    "{base}read",
+    "{base}clear",
+    "lap_counts::read_probes",
+    "lap_counts::read_ledger",
+    "lap_counts::write",
+    "lap_counts::read",
+    "lap_counts::clear",
+    "crate::lap_counts::read_probes",
+    "crate::lap_counts::read_ledger",
+    "crate::lap_counts::write",
+    "crate::lap_counts::read",
+    "crate::lap_counts::clear",
+    "batten::lap_counts::read_probes",
+    "batten::lap_counts::read_ledger",
+    "batten::lap_counts::write",
+    "batten::lap_counts::read",
+    "batten::lap_counts::clear",
+    "since_pull",
+    "Lap::from_vars",
+    "corpus::Lap::from_vars",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "to_supervisor",
+    "run_land_verify_seen",
+    "run_land_verify_gate",
+    "pull_mutate",
+    "run",
+  ] },
+]
+fixtures = [
+  { before = """
+fn since_pull(root: &Path) -> usize {
+    let said = "since_pull(root)";
+    crate::since::recorded(&crate::fsio::disk::Disk, root).len()
+}
+fn to_supervisor(cache: &Cache, root: &Path) {
+    since_pull(root);
+}
+""", after = """
+fn since_pull(files: &dyn crate::fsio::files::Files, root: &Path) -> usize {
+    let said = "since_pull(root)";
+    crate::since::recorded(files, root).len()
+}
+fn to_supervisor(cache: &Cache, root: &Path) {
+    since_pull(cache.files(), root);
+}
+""" },
+]

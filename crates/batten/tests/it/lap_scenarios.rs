@@ -591,18 +591,19 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
         let pid = pid.trim().to_owned();
         let raw: i32 = pid.parse().expect("a pid");
         let escaped = Escaped::open(raw);
+        let held = common::in_a_lap_cgroup(&pid);
         child.kill().expect("SIGKILL the lap");
         child.wait().expect("reap the lap");
         let again = lap(&dir);
         green(&again);
         let said = stderr(&again);
-        if said.contains("land: boundary cgroup") {
+        if held {
             escaped.await_gone();
             assert!(!alive(&pid), "{stage}: the killed lap's child still runs");
         } else {
             // THE GROUP ARM'S KNOWN GAP: only a cgroup is sure to reach the
             // escaped child, so the case ends any that is left.
-            assert!(said.contains("land: boundary group"), "{stage}: {said}");
+            assert!(said.contains("land: boundary "), "{stage}: {said}");
             if alive(&pid) {
                 escaped.end();
             }
@@ -814,8 +815,7 @@ fn stop_a_land(stop: Stop) {
             tree.keys().collect::<Vec<_>>()
         )
     });
-    let in_lap = batten::fsio::stream::source_text(format!("/proc/{escaped_pid}/cgroup"))
-        .is_ok_and(|groups| groups.contains("batten-lap-"));
+    let in_lap = common::in_a_lap_cgroup(escaped_pid);
     let catchable = match stop {
         Stop::Land(signal) => {
             send(land, signal);
@@ -851,13 +851,10 @@ fn stop_a_land(stop: Stop) {
     green(&again);
     let said = stderr(&again);
     for (role, (_, pid)) in &tree {
-        if said.contains("land: boundary cgroup") {
+        if in_lap {
             pid.await_gone();
         } else {
-            assert!(
-                said.contains("land: boundary group"),
-                "{label} {role}: {said}"
-            );
+            assert!(said.contains("land: boundary "), "{label} {role}: {said}");
             pid.end();
         }
     }
@@ -1018,12 +1015,13 @@ fn killed_in_or_after_each_step() {
                 rustix::process::PidfdFlags::empty(),
             )
             .expect("a pidfd on the held process");
+            let held = common::in_a_lap_cgroup(&pid);
             child.kill().expect("SIGKILL the lap");
             child.wait().expect("reap the lap");
             let again = lap(&dir);
             green(&again);
             let said = stderr(&again);
-            if said.contains("land: boundary cgroup") {
+            if held {
                 common::await_gone_fd(&pidfd);
                 assert!(
                     !alive(&pid),

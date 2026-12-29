@@ -223,7 +223,7 @@ fn a_land_publishes_its_own_progress_token() {
     )
     .expect("registry entry");
 
-    let published = batten::lease::own_progress(&git_dir, pid);
+    let published = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid);
     assert_eq!(
         published.as_deref(),
         Some("1700000000.1700000030"),
@@ -243,7 +243,7 @@ fn a_land_with_no_registry_entry_publishes_nothing() {
     let dir = repo("lease-health-no-registry");
     let git_dir = dir.join(".git");
     assert_eq!(
-        batten::lease::own_progress(&git_dir, std::process::id()),
+        batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, std::process::id()),
         None,
         "no entry is no token, never a placeholder"
     );
@@ -333,23 +333,26 @@ fn a_wait_whose_checks_move_keeps_advancing() {
     .expect("registry entry");
 
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "7",
         1_700_001_000,
     );
-    let first =
-        batten::lease::own_progress(&git_dir, pid).expect("a token after the first reading");
+    let first = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after the first reading");
 
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "9",
         1_700_002_000,
     );
-    let moved = batten::lease::own_progress(&git_dir, pid).expect("a token after the world moved");
+    let moved = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after the world moved");
 
     assert_ne!(
         first, moved,
@@ -379,24 +382,27 @@ fn a_wait_where_nothing_moves_republishes_the_same_token() {
     .expect("registry entry");
 
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "7",
         1_700_001_000,
     );
-    let first =
-        batten::lease::own_progress(&git_dir, pid).expect("a token after the first reading");
+    let first = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after the first reading");
 
     // The same reading, an hour later: the poll went round and learned nothing.
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "7",
         1_700_005_000,
     );
-    let still = batten::lease::own_progress(&git_dir, pid).expect("a token after a quiet hour");
+    let still = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after a quiet hour");
 
     assert_eq!(
         first, still,

@@ -1652,7 +1652,7 @@ fn dependency_keys(
         return deps;
     };
     for (path, (head_text, modified)) in splices {
-        let Some((module, binary)) = case_of(root, path) else {
+        let Some((module, binary)) = case_of(cache.files(), root, path) else {
             continue;
         };
         for test in modified {
@@ -1700,11 +1700,16 @@ fn crate_sources(env: &batten_ambient::host::HostEnv, root: &Path, path: &str) -
 /// library's modules, or an integration-test target and its modules. `None`
 /// where it cannot (a binary's or example's file), which keys on the tree; a
 /// `#[path]`ed module names a case no record holds, which does too.
-fn case_of(root: &Path, path: &str) -> Option<(String, String)> {
+fn case_of(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    path: &str,
+) -> Option<(String, String)> {
     let parts: Vec<&str> = path.split('/').collect();
     let (at, package) = (0..parts.len()).rev().find_map(|depth| {
         let manifest = root.join(parts[..depth].join("/")).join("Cargo.toml");
-        let table = crate::fsio::stream::source_text(manifest)
+        let table = files
+            .source_text(&manifest)
             .ok()?
             .parse::<toml::Table>()
             .ok()?;
@@ -3733,13 +3738,16 @@ mod tests {
     /// read against the outer package.
     #[test]
     fn a_tests_case_is_its_targets_module_path() {
-        let root = crate::scratch::scratch("replay-case-of");
+        use crate::fsio::files::Files as _;
+        let (files, root) = (batten_fsio::memory::Memory::new(), Path::new("/repo"));
         for (manifest, name) in [("Cargo.toml", "pkg"), ("crates/c/Cargo.toml", "c")] {
             let at = root.join(manifest);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, format!("[package]\nname = \"{name}\"\n")).unwrap();
+            files.create_dir_all(at.parent().unwrap()).unwrap();
+            files
+                .replace(&at, format!("[package]\nname = \"{name}\"\n").as_bytes())
+                .unwrap();
         }
-        let case = |path: &str| case_of(&root, path);
+        let case = |path: &str| case_of(&files, root, path);
         let some = |module: &str, binary: &str| Some((module.to_owned(), binary.to_owned()));
         assert_eq!(case("src/lib.rs"), some("", "pkg"));
         assert_eq!(case("src/a/b.rs"), some("a::b", "pkg"));

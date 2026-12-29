@@ -656,7 +656,11 @@ pub(crate) fn escalate_group(pgid: &str) -> bool {
 /// Returns whether anything was still there to signal, which is a pointer-only
 /// answer (non-negotiable rule 4): a boolean, never what was running.
 #[must_use]
-pub fn cancel_owned_group(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> bool {
+pub fn cancel_owned_group(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+) -> bool {
     let Ok(dir) = crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))
     else {
         return false;
@@ -673,16 +677,16 @@ pub fn cancel_owned_group(env: &batten_ambient::host::HostEnv, repo_root: &Path)
     // and the gate, spawned a moment later, ran to its own end — measured, a
     // twelve-second wedge under a loaded suite. The tombstone is read by the
     // registration ([`GroupRecord::write`]), which reaps its own group at once.
-    let Ok(body) = crate::fsio::stream::source_text(&path) else {
+    let Ok(body) = files.source_text(&path) else {
         // The `exec` directory exists only once some group was recorded here.
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = files.create_dir_all(parent);
         }
         // ATOMIC, NOT SYNCED, as the record it stands beside: a power loss
         // ends every process the tombstone could reach.
-        let _ = crate::durable::replace_as(
-            cancelled_marker(&path),
-            "",
+        let _ = files.replace_as(
+            &cancelled_marker(&path),
+            b"",
             crate::durable::Persist::Atomic,
         );
         return false;
@@ -704,14 +708,18 @@ fn cancelled_marker(record: &Path) -> std::path::PathBuf {
 /// Clear this process's cancel tombstone for `repo_root` (CLOUD-2904): a race
 /// over before its gate spawned must not cancel the next gate this process
 /// runs. [`cancel_owned_group`] leaves it; a race's start and end clear it.
-pub(crate) fn clear_cancel(env: &batten_ambient::host::HostEnv, repo_root: &Path) {
+pub(crate) fn clear_cancel(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+) {
     if let Ok(dir) =
         crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))
     {
         let record = dir
             .join("exec")
             .join(format!("group.{}", std::process::id()));
-        let _ = std::fs::remove_file(cancelled_marker(&record));
+        let _ = files.remove_file(&cancelled_marker(&record));
     }
 }
 
@@ -1402,6 +1410,7 @@ impl GroupRecord {
     /// caller that asked Batten to own the tree has been told the leak is
     /// recoverable, and an unwritable record makes that untrue without saying so.
     fn write(
+        files: &dyn crate::fsio::files::Files,
         env: &batten_ambient::host::HostEnv,
         repo_root: &Path,
         decision: GroupDecision,
@@ -1413,7 +1422,9 @@ impl GroupRecord {
         let dir =
             crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))?
                 .join("exec");
-        std::fs::create_dir_all(&dir).context("create the exec group-record directory")?;
+        files
+            .create_dir_all(&dir)
+            .context("create the exec group-record directory")?;
         // Keyed by Batten's OWN pid, not the group's: the reader's question is
         // "which supervisor died", and a second `exec` in the same checkout must
         // not overwrite the first one's note.
@@ -1422,11 +1433,16 @@ impl GroupRecord {
         // whose supervisor died, and a power loss leaves no group to reclaim —
         // every process in it died too. Synced, it was a file and a directory
         // fsync before every owned child could start.
-        crate::durable::replace_as(&path, format!("{pgid}\n"), crate::durable::Persist::Atomic)
+        files
+            .replace_as(
+                &path,
+                format!("{pgid}\n").as_bytes(),
+                crate::durable::Persist::Atomic,
+            )
             .context("record the owned process group")?;
         // CANCELLED BEFORE IT WAS REGISTERED: reap the group now, as the cancel
         // would have ([`cancel_owned_group`]).
-        if std::fs::remove_file(cancelled_marker(&path)).is_ok() {
+        if files.remove_file(&cancelled_marker(&path)).is_ok() {
             let pgid = pgid.to_string();
             let _ = terminate_group(&pgid);
             let _ = escalate_group(&pgid);
@@ -1435,12 +1451,12 @@ impl GroupRecord {
     }
 
     /// Remove the note, because the child was reaped and the group is gone.
-    fn clear(self) {
+    fn clear(self, files: &dyn crate::fsio::files::Files) {
         if let Some(path) = self.path {
             // A record that cannot be removed is stale rather than harmful — it
             // names a pgid that no longer exists, and a reader must tolerate that
             // anyway, since a pid can be reused between the write and the read.
-            drop(std::fs::remove_file(path));
+            drop(files.remove_file(&path));
         }
     }
 }
@@ -2502,6 +2518,7 @@ pub(crate) async fn run_owned_on(
 /// (`GroupRecord`), with the record's path: a record still present names a
 /// Batten that died holding that group, or one still running.
 pub(crate) fn recorded_group(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     repo_root: &Path,
     supervisor: u32,
@@ -2510,11 +2527,7 @@ pub(crate) fn recorded_group(
         .ok()?
         .join("exec")
         .join(format!("group.{supervisor}"));
-    let pgid = crate::fsio::stream::whole_text(&path)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    let pgid = files.source_text(&path).ok()?.trim().parse().ok()?;
     Some((path, pgid))
 }
 
@@ -2691,7 +2704,7 @@ fn sweep_dead_v1_twins() {
 /// [`Boundary`]: Boundary
 /// [`Boundary::Group`]: Boundary::Group
 #[must_use]
-pub fn enter_lap_cgroup(root: &Path) -> Boundary {
+pub fn enter_lap_cgroup(cache: &crate::run_cache::ParseCache, root: &Path) -> Boundary {
     #[cfg(target_os = "linux")]
     {
         let Some(mount) = cgroup2_mount() else {
@@ -2733,6 +2746,12 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
                 let _ = std::fs::remove_dir(Path::new("/sys/fs/cgroup/memory").join(&name));
             }
         }
+        // ENTERED ONLY BY A LAP THAT IS ITS WHOLE PROCESS: a leaf holds every
+        // process started while this one is in it, another run's included. Any
+        // lap may end a dead one's leaf, above.
+        if !cache.owns_process() {
+            return Boundary::Group;
+        }
         let leaf = mount.join(format!("{prefix}{}", std::process::id()));
         // ARMED ONLY ONCE THIS PROCESS IS A MEMBER: a leaf it made but could
         // not join holds nothing, so that is still the group kill alone.
@@ -2756,7 +2775,7 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = root;
+        let _ = (cache, root);
         Boundary::Group
     }
 }
@@ -3004,6 +3023,9 @@ pub(crate) mod lifeline {
 /// the behaviour it had, and the next start's group kill ([`kill_group`]) stays
 /// the only recovery.
 pub(crate) fn end_with_starter(cache: &crate::run_cache::ParseCache) {
+    if !cache.owns_process() {
+        return;
+    }
     #[cfg(target_os = "linux")]
     {
         let me = rustix::process::getpid();
@@ -3228,12 +3250,13 @@ pub struct Lock {
 /// [`task::singleton_queue`], so it costs one ask rather than the whole queue.
 #[derive(Debug)]
 pub struct HeldLock {
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     lock: PathBuf,
 }
 
 impl Drop for HeldLock {
     fn drop(&mut self) {
-        task::singleton_release_at(&self.lock);
+        task::singleton_release_at(self.files.as_ref(), &self.lock);
     }
 }
 
@@ -3318,16 +3341,33 @@ pub fn hold(
                 return Ok(LockOutcome::Refused(ExitCode::Internal));
             };
             let lock = git_dir.join(task::SINGLETON_DIR).join(key);
-            let claim = task::singleton_acquire_at(clock, &lock, &pid, LOCK_POLL, want.attempts);
+            let claim = task::singleton_acquire_at(
+                cache.files(),
+                clock,
+                &lock,
+                &pid,
+                LOCK_POLL,
+                want.attempts,
+            );
             (lock, claim)
         }
         LockPlace::Path(path) => {
-            let claim = task::singleton_acquire_at(clock, path, &pid, LOCK_POLL, want.attempts);
+            let claim = task::singleton_acquire_at(
+                cache.files(),
+                clock,
+                path,
+                &pid,
+                LOCK_POLL,
+                want.attempts,
+            );
             (path.clone(), claim)
         }
     };
     match claim {
-        task::Claim::Taken | task::Claim::Reclaimed(_) => Ok(LockOutcome::Held(HeldLock { lock })),
+        task::Claim::Taken | task::Claim::Reclaimed(_) => Ok(LockOutcome::Held(HeldLock {
+            files: cache.shared_files(),
+            lock,
+        })),
         // Stdout belongs to the child even on the path where there is no child:
         // a caller parsing this command's stdout must not find a lock's
         // narration in it, so the success channel is a sink here.
@@ -4574,7 +4614,7 @@ async fn run_one(
         capture::Spool::open(cache, repo_root, capture::LiveStream::STDERR, &key)?,
     );
 
-    let group = GroupRecord::write(&cache.env(), repo_root, decision, child.id())?;
+    let group = GroupRecord::write(cache.files(), &cache.env(), repo_root, decision, child.id())?;
 
     let status = child.wait().await.context("wait for the wrapped command")?;
     reaper.reaped();
@@ -4602,7 +4642,7 @@ async fn run_one(
         reaper.end_group();
     }
     let (received, escalated) = forwarding.finish_reporting();
-    group.clear();
+    group.clear(cache.files());
 
     // Deadline-bounded (see the module docs). A grandchild that inherited the
     // write end keeps the pipe open past the child's own death, and a bare
@@ -5206,6 +5246,20 @@ mod tests {
         assert!(!GroupDecision::decide(false, false, false).groups());
     }
 
+    /// Fails by: a lap sharing its process with other runs moving that process
+    /// into its own cgroup, so the lap's end killed the others' children
+    /// (conformance X3, 1 run in 120).
+    #[test]
+    fn a_lap_sharing_its_process_enters_no_cgroup() {
+        let shared = crate::run_cache::ParseCache::off();
+        assert_eq!(
+            super::enter_lap_cgroup(&shared, Path::new("/nowhere")),
+            super::Boundary::Group
+        );
+        assert!(!shared.for_one_run().owns_process());
+        assert!(shared.owning_process().owns_process());
+    }
+
     /// Fails by: an ancestor's mise marker declining the gate's group inside a
     /// lap cgroup, which left the race's cancel nothing to stop (8 Dec), or the
     /// marker ignored outside one.
@@ -5323,69 +5377,62 @@ mod tests {
         );
     }
 
-    /// THE CANCEL READS A RECORD, AND EVERY WAY IT CAN FAIL TO NAME A GROUP IS A
-    /// REFUSAL (CLOUD-1586).
-    ///
-    /// `cancel_owned_group` exists so a watcher thread can stop a gate whose pid
-    /// it never saw, and it gets there through a file. Three of the four arms
-    /// below are could-not-look — no state dir, no record, an unreadable one —
-    /// and all three must answer `false`: the caller records that answer as
-    /// *"the base moved and the gate was NOT reclaimed"*, which is the honest
-    /// reading and the one that says this mechanism did nothing.
-    ///
-    /// **The `0` arm is the one that matters**, and it is here rather than left
-    /// to `resolve_group`'s own cases because this function reaches `kill`
-    /// through a *different* route than [`terminate_group`]'s callers do. A
-    /// record carrying `0` names the CALLER's own group, so a cancel that
-    /// resolved it would signal the lap doing the cancelling — and on this path
-    /// that is the test runner. Pinned at this entry point, not only at the leaf.
-    ///
-    /// **NO `#[cfg(unix)]`** — `cfg-gated-test` found this case carrying one, and
-    /// [`cancel_owned_group`] is compiled on every target: it reaches `kill` only
-    /// through [`terminate_group`] and [`escalate_group`], whose
-    /// `#[cfg(not(unix))]` twins return `false`. So all four refusals hold off
-    /// unix as well, where they are the only thing pinning that path at all.
     #[test]
     fn a_cancel_that_cannot_resolve_its_record_signals_nothing() {
-        let root = crate::scratch::scratch("exec-cancel-record");
-        // The records below are seeded under this case's own state root, never
-        // the developer's (CLOUD-2059).
-        crate::testing::contain_state(&root.join("state"));
+        use batten_fsio::files::Files as _;
+        // The record is on this case's own filesystem, under its own state
+        // root, never the developer's (CLOUD-2059).
+        let (files, repo) = (batten_fsio::memory::Memory::new(), Path::new("/repo"));
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/state");
+        let cancelled = || cancel_owned_group(&files, &run, repo);
+        let path = crate::state::repo_state_dir_in(&run, &crate::git::state_checkout(&run, repo))
+            .expect("the stated state root resolves")
+            .join("exec")
+            .join(format!("group.{}", std::process::id()));
 
         // No record at all: the common case, and not a failure. A gate run
         // without the grouping opt-in writes none.
         assert!(
-            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
+            !cancelled(),
             "an absent record is could-not-look, never a reclaimed group"
         );
-
-        let dir = crate::state::repo_state_dir(&root).expect("the contained state root resolves");
-        let exec_dir = dir.join("exec");
-        std::fs::create_dir_all(&exec_dir).expect("seed the record directory");
-        let path = exec_dir.join(format!("group.{}", std::process::id()));
-
-        // THE ARM THAT WOULD KILL THIS PROCESS. `kill(0, …)` addresses the
-        // caller's own group, so this is the one case where a missing guard is
-        // not a false report but a suicide.
-        std::fs::write(&path, "0\n").expect("seed a self-addressing record");
         assert!(
-            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
-            "0 names this process's own group and must never be signalled"
+            files.exists(&cancelled_marker(&path)),
+            "the cancel that found nothing leaves its tombstone for the registration"
+        );
+        clear_cancel(&files, &run, repo);
+        assert!(
+            !files.exists(&cancelled_marker(&path)),
+            "and the race's end clears it"
         );
 
-        std::fs::write(&path, "not-a-number\n").expect("seed an unparseable record");
-        assert!(
-            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
-            "a record that will not parse names no group"
-        );
-
-        // Above every assignable pid on Linux, so the group is provably empty
-        // rather than merely unlikely.
-        std::fs::write(&path, "4194305\n").expect("seed an empty group");
-        assert!(
-            !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
-            "an empty group is nothing to cancel and must not be counted as one"
-        );
+        let seeded = [
+            // THE ARM THAT WOULD KILL THIS PROCESS. `kill(0, …)` addresses the
+            // caller's own group, so this is the one case where a missing guard
+            // is not a false report but a suicide.
+            (
+                "0\n",
+                "0 names this process's own group and must never be signalled",
+            ),
+            (
+                "not-a-number\n",
+                "a record that will not parse names no group",
+            ),
+            // Above every assignable pid on Linux, so the group is provably
+            // empty rather than merely unlikely.
+            (
+                "4194305\n",
+                "an empty group is nothing to cancel and must not be counted as one",
+            ),
+        ];
+        for (body, why) in seeded {
+            files
+                .replace(&path, body.as_bytes())
+                .expect("seed the record");
+            assert!(!cancelled(), "{why}");
+        }
     }
 
     /// THE REAPER SIGNALS NOTHING IT CANNOT RESOLVE, and every arm here is a
@@ -5535,6 +5582,7 @@ mod tests {
         // much as resolve the state directory, and this case fails loudly if it
         // starts to.
         let record = GroupRecord::write(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             Path::new("/batten-no-such-repo"),
             decision,
@@ -5560,9 +5608,14 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", data.to_str().unwrap());
-        let record =
-            GroupRecord::write(&run, &repo, GroupDecision::decide(true, false, false), 4242)
-                .expect("the run's state root takes the record");
+        let record = GroupRecord::write(
+            &batten_fsio::disk::Disk,
+            &run,
+            &repo,
+            GroupDecision::decide(true, false, false),
+            4242,
+        )
+        .expect("the run's state root takes the record");
         let written = record
             .path
             .clone()
@@ -5573,11 +5626,11 @@ mod tests {
             written.display()
         );
         assert_eq!(
-            recorded_group(&run, &repo, std::process::id()),
+            recorded_group(&batten_fsio::disk::Disk, &run, &repo, std::process::id()),
             Some((written, 4242)),
             "found under the run's state root"
         );
-        record.clear();
+        record.clear(&batten_fsio::disk::Disk);
     }
 
     /// A spool under this process's own scratch directory.
@@ -6408,7 +6461,11 @@ mod tests {
         if !cfg!(unix) {
             std::fs::write(&record, "1\n").expect("seed the record");
             assert!(
-                !cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
+                !cancel_owned_group(
+                    &batten_fsio::disk::Disk,
+                    &batten_ambient::host::HostEnv::default(),
+                    &root
+                ),
                 "no process groups to cancel"
             );
             return;
@@ -6416,7 +6473,11 @@ mod tests {
         let mut pid = detached_group(&root, "trap '' TERM;");
         std::fs::write(&record, format!("{}\n", &*pid)).expect("seed the record");
         assert!(
-            cancel_owned_group(&batten_ambient::host::HostEnv::default(), &root),
+            cancel_owned_group(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
             "a live owned group was cancelled"
         );
         reap(&mut pid);

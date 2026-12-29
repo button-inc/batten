@@ -69,6 +69,8 @@
 //! CLOUD-134: it needs an embedding source and a leakage review of what the
 //! vector encodes. v1 records a pointer and a byte count.
 
+use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -464,17 +466,20 @@ fn decisions_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Resul
 /// be created, written or synced. Never a silent skip — a decision record that
 /// quietly did not happen is indistinguishable from a decision nobody took.
 pub fn append(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     repo_root: &Path,
     worktree: &Path,
     record: &DecisionRecord,
 ) -> Result<()> {
     let dir = decisions_dir(env, repo_root)?;
-    std::fs::create_dir_all(&dir)
+    files
+        .create_dir_all_at(&dir)
         .with_context(|| format!("create the decision log {}", dir.display()))?;
     let path = dir.join(format!("{}.jsonl", journal::shard_id(worktree)));
     // Persist before emit: a record a consumer has been shown is already on disk.
-    crate::durable::append(&path, &record.to_line()?)
+    files
+        .append(&path, &record.to_line()?)
         .with_context(|| format!("append to the decision shard {}", path.display()))
 }
 
@@ -527,6 +532,7 @@ pub struct Attribution {
 /// Returns an error when the state root cannot be resolved or a shard cannot be
 /// read — never for an absent log, which is an empty one.
 pub fn attribution_for(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     repo_root: &Path,
     commit: &str,
@@ -540,7 +546,7 @@ pub fn attribution_for(
     // distinction this row exists to keep.
     let mut counted: std::collections::BTreeMap<(String, String, String, bool), (Caller, usize)> =
         std::collections::BTreeMap::new();
-    for record in load_all(env, repo_root)? {
+    for record in load_all(files, env, repo_root)? {
         if record.anchor.commit != commit {
             continue;
         }
@@ -576,11 +582,12 @@ pub fn attribution_for(
 /// Returns an error when the state root cannot be resolved or a shard cannot be
 /// read. An absent log is an empty one, which is the ordinary first-read case.
 pub fn load_all(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     repo_root: &Path,
 ) -> Result<Vec<DecisionRecord>> {
     let dir = decisions_dir(env, repo_root)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let Ok(entries) = files.read_dir_at(&dir) else {
         return Ok(Vec::new());
     };
     let mut paths: Vec<PathBuf> = entries
@@ -595,7 +602,7 @@ pub fn load_all(
     let mut all = Vec::new();
     for path in paths {
         let read = || format!("read the decision shard {}", path.display());
-        for line in crate::fsio::stream::lines(&path).with_context(read)? {
+        for line in files.lines_at(&path).with_context(read)? {
             let line = line.with_context(read)?;
             all.extend(batten_facts::json::from_str::<DecisionRecord>(&line).ok());
         }
@@ -868,6 +875,7 @@ mod tests {
         elsewhere.anchor.commit = "2".repeat(40);
         for one in [record(), record(), elsewhere] {
             append(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &repo,
                 &repo,
@@ -880,12 +888,17 @@ mod tests {
         let stray = shard.with_extension("txt");
         std::fs::write(&stray, format!("{}\n", record().to_line().unwrap())).unwrap();
         assert_eq!(
-            load_all(&batten_ambient::host::HostEnv::default(), &repo)
-                .unwrap()
-                .len(),
+            load_all(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &repo
+            )
+            .unwrap()
+            .len(),
             3
         );
         let rows = attribution_for(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &repo,
             &"1".repeat(40),

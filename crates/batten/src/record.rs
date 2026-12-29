@@ -55,6 +55,7 @@
 //! is here rather than at the report: a validator's output is the likeliest place
 //! in this family for a secret to appear.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -1254,13 +1255,17 @@ pub fn family_path(
 /// # Errors
 ///
 /// `root` is not inside a git repository.
-pub fn units_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<PathBuf> {
+pub fn units_path(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<PathBuf> {
     // READ OFF GIT'S OWN FILES FIRST (CLOUD-2697), as `claim_text` already
     // does: a repository open loads git config, ~1.6 M Ir of a mint, to answer
     // what `.git` and `commondir` state directly. A root they cannot place (a
     // subdirectory, a bare repository) falls back to the discovery below.
-    if let Some(git_dir) = git_dir_at(root) {
-        let common = match crate::fsio::stream::whole_text(git_dir.join("commondir")) {
+    if let Some(git_dir) = git_dir_at(files, root) {
+        let common = match files.source_text_at(git_dir.join("commondir")) {
             Ok(text) => git_dir.join(text.trim_end()),
             Err(_) => git_dir,
         };
@@ -1316,8 +1321,8 @@ fn open_unarmed(
     Option<std::sync::Arc<batten_facts::unit_store::Units>>,
     batten_facts::unit_store::OpenError,
 > {
-    let env = &stores.run_env();
-    let Ok(path) = units_path(env, root) else {
+    let (env, files) = (&stores.run_env(), stores.files());
+    let Ok(path) = units_path(files, env, root) else {
         return Ok(None);
     };
     // ONE OPEN PER PROCESS: redb refuses a second open of the same file, and
@@ -1329,13 +1334,13 @@ fn open_unarmed(
         Err(batten_facts::unit_store::OpenError::Torn) => {
             let mut aside = path.as_os_str().to_owned();
             aside.push(".torn");
-            let _ = std::fs::rename(&path, std::path::PathBuf::from(aside));
-            let _ = std::fs::remove_file(batten_facts::unit_store::length_sidecar(&path));
+            let _ = files.rename(&path, &std::path::PathBuf::from(aside));
+            let _ = files.remove_file(&batten_facts::unit_store::length_sidecar(&path));
             stores.open(&path)?
         }
         opened => opened?,
     };
-    let (step, branch) = origin(env, root);
+    let (step, branch) = origin(files, env, root);
     units.set_origin(&step, &branch);
     // EVERY RECEIPT NAMES WHO MINTED IT (CLOUD-1544 V1): the engine build,
     // its stamp where it carries one and its version where not, and the
@@ -1421,12 +1426,16 @@ pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
 /// [`batten_facts::unit_store::STEP_ENV`], the branch from [`LAP_BRANCH`] or
 /// the checkout's own; [`batten_facts::unit_store::NO_ORIGIN`] for either
 /// that is not there.
-pub(crate) fn origin(env: &batten_ambient::host::HostEnv, root: &Path) -> (String, String) {
+pub(crate) fn origin(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> (String, String) {
     let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
     let named = |name: &str| env.var(name).filter(|value| !value.is_empty());
     let step = named(batten_facts::unit_store::STEP_ENV).unwrap_or_else(none);
     let branch = named(LAP_BRANCH)
-        .or_else(|| match head_branch(root) {
+        .or_else(|| match head_branch(files, root) {
             Ok(read) => read,
             Err(()) => git::current_branch(env, root).ok().flatten(),
         })
@@ -1437,12 +1446,12 @@ pub(crate) fn origin(env: &batten_ambient::host::HostEnv, root: &Path) -> (Strin
 /// The git dir of the checkout whose top is `root`, read off the filesystem:
 /// `<root>/.git` when it is a directory, or the `gitdir:` a linked worktree's
 /// `.git` file names. `None` where neither says, for the caller's discovery.
-fn git_dir_at(root: &Path) -> Option<PathBuf> {
+fn git_dir_at(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<PathBuf> {
     let dot = root.join(".git");
-    if dot.is_dir() {
+    if files.is_dir(&dot) {
         return Some(dot);
     }
-    let text = crate::fsio::stream::whole_text(&dot).ok()?;
+    let text = files.source_text_at(&dot).ok()?;
     let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
     Some(if named.is_absolute() {
         named
@@ -1454,9 +1463,12 @@ fn git_dir_at(root: &Path) -> Option<PathBuf> {
 /// The branch `HEAD` names at `root`, off the file (CLOUD-2697): `Ok(Some)`
 /// for `ref: refs/heads/<name>`, `Ok(None)` for a detached object id, and
 /// `Err` where the file does not settle it, for the repository read.
-fn head_branch(root: &Path) -> std::result::Result<Option<String>, ()> {
-    let head = git_dir_at(root)
-        .and_then(|git_dir| crate::fsio::stream::whole_text(git_dir.join("HEAD")).ok())
+fn head_branch(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> std::result::Result<Option<String>, ()> {
+    let head = git_dir_at(files, root)
+        .and_then(|git_dir| files.source_text_at(git_dir.join("HEAD")).ok())
         .ok_or(())?;
     let head = head.trim_end();
     if let Some(name) = head.strip_prefix("ref: refs/heads/") {
@@ -3177,7 +3189,12 @@ mod tests {
     #[test]
     fn the_unit_store_lives_in_the_common_git_dir() {
         let repo = enter_repo("units-path", &[("a", "a")]);
-        let path = units_path(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
+        let path = units_path(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+        )
+        .unwrap();
         assert!(
             path.ends_with(".git/batten-records/units.redb"),
             "{}",

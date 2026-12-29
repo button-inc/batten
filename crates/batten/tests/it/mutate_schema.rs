@@ -408,7 +408,13 @@ fn a_sweep_under_a_supervising_task_moves_its_signal() {
         .rfind(|line| line.starts_with("mutate schema: ") || line.starts_with("mutate sweep: "));
     assert!(last.is_some(), "the sweep printed progress: {said}");
     assert_eq!(
-        batten::task::read_field(&repo.join(".git"), "515151", "sig").as_deref(),
+        batten::task::read_field(
+            &batten_fsio::disk::Disk,
+            &repo.join(".git"),
+            "515151",
+            "sig"
+        )
+        .as_deref(),
         last,
         "the last progress line is the task's signal: {said}"
     );

@@ -459,8 +459,13 @@ struct Link {
 impl Link {
     /// Whether this link's name belongs to another tool: only ever true in a
     /// shared directory, where [`claimable`] decides it.
-    fn foreign(&self, entry: &Provision, cache_root: &Path) -> bool {
-        self.shared && !claimable(&self.dir, entry, cache_root)
+    fn foreign(
+        &self,
+        files: &dyn crate::fsio::files::Files,
+        entry: &Provision,
+        cache_root: &Path,
+    ) -> bool {
+        self.shared && !claimable(files, &self.dir, entry, cache_root)
     }
 
     /// The refusal for a [`Link::foreign`] name, naming the file and the two
@@ -510,11 +515,16 @@ fn link_of(entry: &Provision, host: Host<'_>) -> Result<Option<Link>> {
 /// FREE MEANS NOTHING AT THE NAME, not even a dangling symlink: `exists`
 /// follows the link, and a package manager's symlink into a keg it is midway
 /// through upgrading is still that package manager's name.
-fn claimable(dir: &Path, entry: &Provision, cache_root: &Path) -> bool {
+fn claimable(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    entry: &Provision,
+    cache_root: &Path,
+) -> bool {
     let linked = dir.join(entry.cached_name());
-    fs::symlink_metadata(&linked).is_err()
-        || is_launcher(&linked)
-        || vouched_stamp(&linked, entry, cache_root).is_some()
+    files.symlink_meta(&linked).is_err()
+        || is_launcher(files, &linked)
+        || vouched_stamp(files, &linked, entry, cache_root).is_some()
 }
 
 /// The stamp batten may keep for `linked`, when the link record names it and
@@ -537,8 +547,13 @@ fn claimable(dir: &Path, entry: &Provision, cache_root: &Path) -> bool {
 ///
 /// The path is compared as the record wrote it, lossily, so a link path that is
 /// not UTF-8 still matches its own record.
-fn vouched_stamp(linked: &Path, entry: &Provision, cache_root: &Path) -> Option<String> {
-    let record = crate::fsio::stream::whole_text(link_record(cache_root, entry)).ok()?;
+fn vouched_stamp(
+    files: &dyn crate::fsio::files::Files,
+    linked: &Path,
+    entry: &Provision,
+    cache_root: &Path,
+) -> Option<String> {
+    let record = files.source_text_at(link_record(cache_root, entry)).ok()?;
     let mut lines = record.lines();
     if lines.next() != Some(&*linked.to_string_lossy()) {
         return None;
@@ -552,8 +567,11 @@ fn vouched_stamp(linked: &Path, entry: &Provision, cache_root: &Path) -> Option<
     let cached = entry_dir(cache_root, entry)
         .join(BIN_DIR)
         .join(entry.cached_name());
-    (lines.next() == Some(INTENT) && crate::fsio::stream::same_bytes(linked, &cached))
-        .then(|| present.unwrap_or_default())
+    // The cached copy opens, since two files that cannot be read compare alike.
+    (lines.next() == Some(INTENT)
+        && files.open(&cached).is_ok()
+        && files.same_contents_at(linked, &cached))
+    .then(|| present.unwrap_or_default())
 }
 
 /// The link record's third line while a write is under way.
@@ -578,7 +596,7 @@ fn record_intent(
     entry: &Provision,
     linked: &Path,
 ) -> Result<()> {
-    let kept = vouched_stamp(linked, entry, cache_root).unwrap_or_default();
+    let kept = vouched_stamp(files, linked, entry, cache_root).unwrap_or_default();
     write_link_record(
         files,
         cache_root,
@@ -633,9 +651,9 @@ fn written_stamp(path: &Path) -> Option<String> {
 /// Drop `entry`'s link record once its name has read foreign: whatever it
 /// recorded no longer vouches for the file there, and an intent left standing
 /// would cost every later status two whole-binary reads to answer `false` again.
-fn forget_link(cache_root: &Path, entry: &Provision) {
+fn forget_link(files: &dyn crate::fsio::files::Files, cache_root: &Path, entry: &Provision) {
     // Best effort: a record that cannot be removed only keeps that cost.
-    let _ = fs::remove_file(link_record(cache_root, entry));
+    let _ = files.remove_file(&link_record(cache_root, entry));
 }
 
 /// How much of a file is read to find a launcher's `#!` line, which is short;
@@ -643,10 +661,11 @@ fn forget_link(cache_root: &Path, entry: &Provision) {
 const LAUNCHER_HEAD: u64 = 4096;
 
 /// Whether the file at `path` is a batten launcher ([`launcher`]'s shape).
-fn is_launcher(path: &Path) -> bool {
+fn is_launcher(files: &dyn crate::fsio::files::Files, path: &Path) -> bool {
     use std::io::Read as _;
     let mut head = Vec::new();
-    fs::File::open(path)
+    files
+        .open(path)
         .and_then(|file| file.take(LAUNCHER_HEAD).read_to_end(&mut head))
         .is_ok()
         && launcher_interpreter(&head).is_some()
@@ -713,7 +732,7 @@ fn freshness_of(
     // `missing` over it. Another tool's `mise` would otherwise also answer the
     // link's `is_file` below and read fresh over a binary the pin does not name.
     if let Some(link) = link
-        && link.foreign(entry, cache_root)
+        && link.foreign(files, entry, cache_root)
     {
         return Ok(Freshness::Foreign);
     }
@@ -891,7 +910,7 @@ fn apply_with(
         (Freshness::Foreign, Some(link)) => {
             // A preview reports the refusal and changes nothing.
             if !dry_run {
-                forget_link(cache_root, entry);
+                forget_link(files, cache_root, entry);
             }
             return Err(link.refusal(entry));
         }
@@ -2499,7 +2518,7 @@ fn extract_tree_tar(
             | tar::EntryType::XGlobalHeader
             | tar::EntryType::GNULongName
             | tar::EntryType::GNULongLink => continue,
-            other if other.is_file() => Kind::File {
+            tar::EntryType::Regular => Kind::File {
                 executable: entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0),
             },
             other => {
@@ -2790,31 +2809,31 @@ mod tests {
         let entry = entry("tool", &digest(&body));
         let linked = shared.join("tool");
 
-        assert!(claimable(&shared, &entry, &cache), "a free name");
+        assert!(claimable(disk, &shared, &entry, &cache), "a free name");
 
         fs::write(&linked, b"another tool's binary").unwrap();
-        assert!(!claimable(&shared, &entry, &cache), "a foreign binary");
+        let foreign = !claimable(disk, &shared, &entry, &cache);
+        assert!(foreign, "a foreign binary");
 
         fs::write(&linked, format!("#!/opt/batten {LAUNCHER_VERB}\n{{}}\n")).unwrap();
-        assert!(claimable(&shared, &entry, &cache), "batten's own launcher");
+        let own = claimable(disk, &shared, &entry, &cache);
+        assert!(own, "batten's own launcher");
 
         fs::write(&linked, &body).unwrap();
-        assert!(
-            !claimable(&shared, &entry, &cache),
-            "a plain copy nobody recorded"
-        );
+        let unrecorded = !claimable(disk, &shared, &entry, &cache);
+        assert!(unrecorded, "a plain copy nobody recorded");
         // AN INTENT ALONE, the crash between the two record writes: it admits
         // the file only where it holds this entry's own cached bytes.
         record_intent(disk, &cache, &entry, &linked).unwrap();
         assert!(
-            !claimable(&shared, &entry, &cache),
+            !claimable(disk, &shared, &entry, &cache),
             "an intent does not vouch for bytes batten never cached"
         );
         let cached = entry_dir(&cache, &entry).join(BIN_DIR).join("tool");
         fs::create_dir_all(cached.parent().unwrap()).unwrap();
         fs::write(&cached, &body).unwrap();
         assert!(
-            claimable(&shared, &entry, &cache),
+            claimable(disk, &shared, &entry, &cache),
             "an intent over this entry's own cached bytes is batten's half-finished link"
         );
         // SAME LENGTH IS NOT SAME BYTES: every byte is compared.
@@ -2822,14 +2841,14 @@ mod tests {
         lookalike[0] ^= 1;
         fs::write(&linked, &lookalike).unwrap();
         assert!(
-            !claimable(&shared, &entry, &cache),
+            !claimable(disk, &shared, &entry, &cache),
             "an intent over same-length foreign bytes"
         );
         fs::write(&linked, &body).unwrap();
 
         record_written(disk, &cache, &entry, &linked).unwrap();
         assert!(
-            claimable(&shared, &entry, &cache),
+            claimable(disk, &shared, &entry, &cache),
             "the link batten recorded writing"
         );
         // THE COMPLETED RECORD STANDS ON ITS STAMP, not on the cache: after a
@@ -2837,14 +2856,14 @@ mod tests {
         // own copy must still be batten's.
         fs::remove_file(&cached).unwrap();
         assert!(
-            claimable(&shared, &entry, &cache),
+            claimable(disk, &shared, &entry, &cache),
             "the link batten recorded writing, whatever version wrote it"
         );
         // A RELINK THAT NEVER LANDS: the next version's intent, then a failure
         // before its rename. The earlier copy keeps the stamp the intent kept.
         record_intent(disk, &cache, &entry, &linked).unwrap();
         assert!(
-            claimable(&shared, &entry, &cache),
+            claimable(disk, &shared, &entry, &cache),
             "batten's earlier copy, under a relink that failed"
         );
 
@@ -2865,7 +2884,7 @@ mod tests {
         // record, the identity does not, and the name is not batten's again.
         fs::write(&linked, b"a different tool's longer binary").unwrap();
         assert!(
-            !claimable(&shared, &entry, &cache),
+            !claimable(disk, &shared, &entry, &cache),
             "a file another tool put at the recorded path"
         );
 

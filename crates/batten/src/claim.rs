@@ -1538,8 +1538,12 @@ pub(crate) mod tests {
             ),
             None
         );
-        let store =
-            crate::record::units_path(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
+        let store = crate::record::units_path(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+        )
+        .unwrap();
         assert!(!store.exists(), "a read created {}", store.display());
     }
 

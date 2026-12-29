@@ -257,7 +257,12 @@ impl Files for Memory {
         Ok(Box::new(file))
     }
 
-    fn replace(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
+    fn replace_as(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        _: crate::durable::Persist,
+    ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
         // ATOMIC BY CONSTRUCTION: the bytes are in place before the
@@ -381,6 +386,18 @@ impl Files for Memory {
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         self.at(path)?.create_dir_all().map_err(io_error)
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        // The overlay asks only its writable layer, so a directory the
+        // recording holds is refused here; between callers vfs's own map
+        // entry decides which one made it.
+        if at.exists().map_err(io_error)? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        at.create_dir().map_err(io_error)
     }
 
     fn list(&self, path: &Path) -> io::Result<Vec<String>> {

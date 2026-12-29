@@ -12,9 +12,7 @@ bases = [
 steps = [
   { primitive = "add-leading-argument", functions = [
     "super::stable::clear",
-    "super::stable::judge",
     "{base}clear",
-    "{base}judge",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
   { primitive = "method-to-call", methods = [
     "exists",

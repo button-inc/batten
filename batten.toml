@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "981bf97821bb706506c932cabdd71c871659233ef495af79c0ab5bc63b9f33b8" }
+engine = { source = "28dcccefdcf9eb82bd22ed5486505bbb281c0822183498c474ea7d8aa8c3a295" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24182,6 +24182,62 @@ file = "crates/batten-codemods/recipes/sweep-bodies-through-the-runs-filesystem.
 [[codemod]]
 name = "small-disk-readers-take-the-runs-filesystem"
 file = "crates/batten-codemods/recipes/small-disk-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "lap-counts-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/lap-counts-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "a-function-holding-the-run-names-its-filesystem"
+file = "crates/batten-codemods/recipes/a-function-holding-the-run-names-its-filesystem.toml"
+
+[[codemod]]
+name = "mutation-formats-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/mutation-formats-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "group-records-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/group-records-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "lap-progress-reads-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/lap-progress-reads-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "task-records-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/task-records-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "admission-paths-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/admission-paths-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "decision-records-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/decision-records-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "hook-path-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/hook-path-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "pin-key-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/pin-key-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "provision-links-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/provision-links-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "receipt-paths-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/receipt-paths-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "taskset-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/taskset-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "mutation-records-use-their-stores-filesystem"
+file = "crates/batten-codemods/recipes/mutation-records-use-their-stores-filesystem.toml"
 
 [[codemod]]
 name = "the-build-lease-reads-the-runs-filesystem"

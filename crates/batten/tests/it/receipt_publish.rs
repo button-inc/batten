@@ -123,6 +123,7 @@ fn receipts_dir(state: &Path, repo: &Path) -> PathBuf {
 /// This clone's carried stores under `state`.
 fn stores(state: &Path, repo: &Path) -> receipts::Stores {
     batten::receipt_stores(
+        &batten_fsio::disk::Disk,
         &crate::common::case_env(),
         &batten::state::repo_state_dir_under(state, repo).unwrap(),
         &repo.join(".git"),
@@ -264,7 +265,12 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
     );
     {
         let writer = batten_facts::unit_store::open(
-            &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &one).unwrap(),
+            &batten::record::units_path(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &one,
+            )
+            .unwrap(),
         )
         .expect("the first clone's store");
         receipts::publish_rows(
@@ -279,7 +285,12 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
     }
     {
         let reader = batten_facts::unit_store::open(
-            &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &two).unwrap(),
+            &batten::record::units_path(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &two,
+            )
+            .unwrap(),
         )
         .expect("the second clone's store");
         receipts::pull_rows(
@@ -2151,7 +2162,12 @@ fn a_claim_crosses_as_its_record_alone() {
     .unwrap();
     let key = batten::claim::receipt_name("work");
     let writer = batten_facts::unit_store::open(
-        &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &one).unwrap(),
+        &batten::record::units_path(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &one,
+        )
+        .unwrap(),
     )
     .expect("A's store");
     assert!(
@@ -2172,7 +2188,12 @@ fn a_claim_crosses_as_its_record_alone() {
     .expect("publish");
     drop(writer);
     let reader = batten_facts::unit_store::open(
-        &batten::record::units_path(&batten_ambient::host::HostEnv::default(), &two).unwrap(),
+        &batten::record::units_path(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &two,
+        )
+        .unwrap(),
     )
     .expect("B's store");
     receipts::pull_rows(
@@ -2241,8 +2262,10 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     .unwrap();
     let units_of = |dir: &Path| {
         let env = batten_ambient::host::HostEnv::default();
-        batten_facts::unit_store::open(&batten::record::units_path(&env, dir).unwrap())
-            .expect("the clone's store")
+        batten_facts::unit_store::open(
+            &batten::record::units_path(&batten_fsio::disk::Disk, &env, dir).unwrap(),
+        )
+        .expect("the clone's store")
     };
     let carry = |from: &Path, to: &Path| {
         let writer = units_of(from);
@@ -2459,7 +2482,9 @@ pub(crate) fn store_answers(
     let two = second_clone(case, &one);
     let open = |dir: &Path| {
         seed_local(dir);
-        let path = batten::record::units_path(&crate::common::case_env(), dir).unwrap();
+        let path =
+            batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), dir)
+                .unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         batten_facts::unit_store::open(&path).unwrap()
     };
@@ -2547,7 +2572,9 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
         }),
     ));
     let one = first_clone(case);
-    let path = batten::record::units_path(&crate::common::case_env(), &one).unwrap();
+    let path =
+        batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), &one)
+            .unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
     let step = batten_facts::unit_store::STEP;
@@ -2626,7 +2653,9 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         }),
     ));
     let open = |dir: &Path| {
-        let path = batten::record::units_path(&crate::common::case_env(), dir).unwrap();
+        let path =
+            batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), dir)
+                .unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         batten_facts::unit_store::open(&path).unwrap()
     };
@@ -2705,7 +2734,9 @@ pub(crate) fn published_unanswered(case: &str, dir: &Path) {
         }
         Ok(answered)
     }));
-    let path = batten::record::units_path(&crate::common::case_env(), dir).unwrap();
+    let path =
+        batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), dir)
+            .unwrap();
     let units = batten_facts::unit_store::open(&path).unwrap();
     let _ = receipts::publish_rows(
         &batten::run_cache::ParseCache::off(),

@@ -48,11 +48,14 @@ enum Stream {
 
 /// A diagnostic's code, parsed once where the stream is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Code {
+pub(crate) enum Code {
     /// `unused_imports`: code that compiled, reported at error level only
     /// because the workspace denies warnings.
     UnusedImports,
-    /// Any clippy lint: likewise a finding over code that compiled.
+    /// `clippy::wildcard_enum_match_arm`, whose suggestion [`crate::arms`]
+    /// judges by whose enum it is.
+    WildcardArm,
+    /// Any other clippy lint: likewise a finding over code that compiled.
     Clippy,
     /// Another code, or none: at error level, the code did not compile.
     Compiler,
@@ -62,6 +65,7 @@ impl Code {
     fn parse(code: Option<&str>) -> Self {
         match code {
             Some("unused_imports") => Self::UnusedImports,
+            Some("clippy::wildcard_enum_match_arm") => Self::WildcardArm,
             Some(code) if code.starts_with("clippy::") => Self::Clippy,
             Some(_) | None => Self::Compiler,
         }
@@ -69,16 +73,16 @@ impl Code {
 }
 
 /// One diagnostic out of cargo's `--message-format json` stream.
-struct Diagnostic {
+pub(crate) struct Diagnostic {
     /// The rustc diagnostic object, re-serialised for `rustfix`.
-    json: String,
+    pub(crate) json: String,
     /// What kind of diagnostic its code names.
-    code: Code,
+    pub(crate) code: Code,
     /// Whether it is an error.
     error: bool,
 }
 
-fn diagnostics(stream: &str) -> Vec<Diagnostic> {
+pub(crate) fn diagnostics(stream: &str) -> Vec<Diagnostic> {
     stream
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -104,7 +108,7 @@ fn suggestions(diagnostic: &Diagnostic) -> Vec<Suggestion> {
 }
 
 /// Where a suggestion edits, as one comparable key across the two builds.
-fn site(suggestion: &Suggestion) -> Option<(String, Range<usize>)> {
+pub(crate) fn site(suggestion: &Suggestion) -> Option<(String, Range<usize>)> {
     let replacement = suggestion.solutions.first()?.replacements.first()?;
     Some((
         replacement.snippet.file_name.clone(),

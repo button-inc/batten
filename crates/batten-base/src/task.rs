@@ -43,6 +43,7 @@
 //! `cmdline`, recorded at register, so no consumer directory is consulted and a
 //! task whose program was retired into a verb is still recognised.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -330,16 +331,16 @@ pub fn stamp_for(new: &str, old: &str, old_stamp: &str, now: u64) -> String {
 /// a `land` must not die because its bookkeeping is unwritable, and the reader
 /// reports could-not-look rather than "nothing runs" — those two are different
 /// answers and conflating them is the defect this exists to fix.
-fn write_entry(git_dir: &Path, entry: &Entry) {
+fn write_entry(files: &dyn crate::fsio::files::Files, git_dir: &Path, entry: &Entry) {
     let dir = state_dir(git_dir);
-    if std::fs::create_dir_all(&dir).is_err() {
+    if files.create_dir_all_at(&dir).is_err() {
         return;
     }
     // `durable::replace` IS the temp plus rename, with a temp unique per writer:
     // the gate's steps announce under one pid from many processes at once, and
     // a shared temp of this module's own was one writer renaming another's
     // half-written record into place.
-    let _ = crate::durable::replace(entry_path(git_dir, &entry.pid), entry.render());
+    let _ = files.replace_at(entry_path(git_dir, &entry.pid), entry.render());
 }
 
 /// Whether a registry path is a record rather than a write in flight.
@@ -348,8 +349,8 @@ fn write_entry(git_dir: &Path, entry: &Entry) {
 /// its rename is complete enough to parse. Nothing deletes it now that `alive`
 /// reads without deleting (CLOUD-2372), so a reader that took it for a record
 /// would report its crash forever.
-fn is_record(path: &Path) -> bool {
-    path.is_file()
+fn is_record(files: &dyn crate::fsio::files::Files, path: &Path) -> bool {
+    files.is_file(path)
         && path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
@@ -391,10 +392,18 @@ pub fn process_group(pid: &str) -> String {
 ///
 /// The digest is of the pid it is GIVEN, never `/proc/self`: `batten task
 /// register <task> <pid>` runs on the registrant's behalf (CLOUD-1560).
-pub fn register(git_dir: &Path, task: &str, pid: &str, phase: &str, now: u64) {
-    supersede(git_dir, task, pid);
+pub fn register(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    task: &str,
+    pid: &str,
+    phase: &str,
+    now: u64,
+) {
+    supersede(files, git_dir, task, pid);
     let started = now.to_string();
     write_entry(
+        files,
         git_dir,
         &Entry {
             task: task.to_owned(),
@@ -420,12 +429,12 @@ pub fn register(git_dir: &Path, task: &str, pid: &str, phase: &str, now: u64) {
 /// exactly what `land`'s reap exists to find, and forgetting its record would
 /// hide those processes from it. Off unix no group reads as gone, so nothing
 /// is superseded there.
-fn supersede(git_dir: &Path, task: &str, pid: &str) {
-    for entry in records(git_dir) {
+fn supersede(files: &dyn crate::fsio::files::Files, git_dir: &Path, task: &str, pid: &str) {
+    for entry in records(files, git_dir) {
         let sibling = entry.task == task && entry.pid != pid;
         let dead = !task_alive(&entry);
         if sibling && dead && !group_exists(&entry.pgid) {
-            unregister(git_dir, &entry.pid);
+            unregister(files, git_dir, &entry.pid);
         }
     }
 }
@@ -472,8 +481,15 @@ pub enum Signal {
 /// A push for a pid that never registered is a NO-OP rather than a fabricated
 /// entry: the registry records what registered, and inventing a record here
 /// would let a half-wired task look fully wired.
-pub fn push(git_dir: &Path, pid: &str, signal: Signal, value: &str, now: u64) {
-    let Ok(body) = crate::fsio::stream::whole_text(entry_path(git_dir, pid)) else {
+pub fn push(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    pid: &str,
+    signal: Signal,
+    value: &str,
+    now: u64,
+) {
+    let Ok(body) = files.source_text_at(entry_path(git_dir, pid)) else {
         return;
     };
     let mut entry = Entry::parse(&body);
@@ -491,13 +507,19 @@ pub fn push(git_dir: &Path, pid: &str, signal: Signal, value: &str, now: u64) {
             value.clone_into(&mut entry.sig);
         }
     }
-    write_entry(git_dir, &entry);
+    write_entry(files, git_dir, &entry);
 }
 
 /// One field of one record, or `None` where nothing registered under that pid.
 #[must_use]
-pub fn read_field(git_dir: &Path, pid: &str, name: &str) -> Option<String> {
-    crate::fsio::stream::whole_text(entry_path(git_dir, pid))
+pub fn read_field(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    pid: &str,
+    name: &str,
+) -> Option<String> {
+    files
+        .source_text_at(entry_path(git_dir, pid))
         .ok()
         .map(|body| Entry::field(&body, name))
 }
@@ -507,8 +529,8 @@ pub fn read_field(git_dir: &Path, pid: &str, name: &str) -> Option<String> {
 /// Called from the task's exit path, which does not run for a task that was
 /// `SIGKILL`ed — that is exactly the case [`alive`] reports as crashed rather
 /// than as absent. Removing what is not there is a no-op, never a failure.
-pub fn unregister(git_dir: &Path, pid: &str) {
-    let _ = std::fs::remove_file(entry_path(git_dir, pid));
+pub fn unregister(files: &dyn crate::fsio::files::Files, git_dir: &Path, pid: &str) {
+    let _ = files.remove_file_at(entry_path(git_dir, pid));
 }
 
 /// What [`alive`] found.
@@ -791,16 +813,15 @@ fn second(stamp: &str) -> Option<u64> {
 /// CLOUD-901's other half still holds, and now for every entry: a corroboration
 /// miss costs a wrong word here, never the evidence.
 #[must_use]
-pub fn alive(git_dir: &Path, options: Alive) -> Reading {
-    alive_reading(git_dir, options, |file| {
-        crate::fsio::stream::source_text(file)
-    })
+pub fn alive(files: &dyn crate::fsio::files::Files, git_dir: &Path, options: Alive) -> Reading {
+    alive_reading(files, git_dir, options, |file| files.source_text_at(file))
 }
 
 /// [`alive`] over an injected record reader: the step between listing an entry
 /// and reading it is where a deregistering task races this one, and only a
 /// reader that loses that race on demand can show the race is answered.
 fn alive_reading(
+    files: &dyn crate::fsio::files::Files,
     git_dir: &Path,
     options: Alive,
     read: impl Fn(&Path) -> std::io::Result<String>,
@@ -808,15 +829,15 @@ fn alive_reading(
     let dir = state_dir(git_dir);
     // Genuine ABSENCE is a real answer — "nothing is running" — and only genuine
     // absence may take this branch. Present-but-unreadable is the other one.
-    if !dir.exists() {
+    if !files.exists(&dir) {
         return Reading::Nothing;
     }
-    let Ok(listing) = std::fs::read_dir(&dir) else {
+    let Ok(listing) = files.read_dir_at(&dir) else {
         return Reading::Unreadable(dir);
     };
     let mut files: Vec<PathBuf> = listing
         .filter_map(|found| found.ok().map(|found| found.path()))
-        .filter(|path| is_record(path))
+        .filter(|path| is_record(files, path))
         .collect();
     // Sorted, so the output is byte-stable across runs for one registry state
     // (non-negotiable rule 5) rather than dependent on readdir order.
@@ -891,35 +912,37 @@ fn alive_reading(
 /// its registrant or its leader is still in — a corroboration miss here is not a
 /// kill while the registrant stays in its recorded group.
 #[must_use]
-pub fn abandoned(git_dir: &Path) -> Vec<Entry> {
-    partition(git_dir).1
+pub fn abandoned(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Vec<Entry> {
+    partition(files, git_dir).1
 }
 
 /// The registry split in one read: `(running, abandoned)`, each record probed
 /// once, so a registrant exiting mid-read lands in exactly one half. The Stop
 /// watchdog reads the first half as a relaunch already under way (CLOUD-2370).
 #[must_use]
-pub fn partition(git_dir: &Path) -> (Vec<Entry>, Vec<Entry>) {
-    records(git_dir).into_iter().partition(task_alive)
+pub fn partition(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> (Vec<Entry>, Vec<Entry>) {
+    records(files, git_dir).into_iter().partition(task_alive)
 }
 
 /// Every complete record in the registry, in path order.
-fn records(git_dir: &Path) -> Vec<Entry> {
+fn records(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Vec<Entry> {
     let dir = state_dir(git_dir);
-    let Ok(listing) = std::fs::read_dir(&dir) else {
+    let Ok(listing) = files.read_dir_at(&dir) else {
         // Could-not-look reaps nothing, which is the safe direction: a registry
         // that cannot be read must never license signalling a group it guessed at.
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = listing
+    let mut held: Vec<PathBuf> = listing
         .filter_map(|found| found.ok().map(|found| found.path()))
-        .filter(|path| is_record(path))
+        .filter(|path| is_record(files, path))
         .collect();
     // Sorted for the byte-stability obligation every reader here carries.
-    files.sort();
-    files
-        .iter()
-        .filter_map(|file| crate::fsio::stream::source_text(file).ok())
+    held.sort();
+    held.iter()
+        .filter_map(|file| files.source_text_at(file).ok())
         .map(|body| Entry::parse(&body))
         .filter(Entry::is_complete)
         .collect()
@@ -1015,8 +1038,8 @@ fn singleton_lock(git_dir: &Path, task: &str) -> PathBuf {
 /// Idempotent because it runs from an exit trap that also fires on paths where
 /// the acquire never happened, and a trap that can fail masks the real exit
 /// code.
-pub fn singleton_release(git_dir: &Path, task: &str) {
-    let _ = std::fs::remove_dir_all(singleton_lock(git_dir, task));
+pub fn singleton_release(files: &dyn crate::fsio::files::Files, git_dir: &Path, task: &str) {
+    let _ = files.remove_dir_all_at(singleton_lock(git_dir, task));
 }
 
 /// Who holds the singleton lock for `task`, WITHOUT taking or reclaiming it
@@ -1047,20 +1070,24 @@ pub fn singleton_release(git_dir: &Path, task: &str) {
 /// nothing to be careful about, and a pause on the hot path would be the timer
 /// standing in for an exit condition that CLOUD-1177 refuses.
 #[must_use]
-pub fn singleton_holder(git_dir: &Path, task: &str) -> Option<String> {
+pub fn singleton_holder(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    task: &str,
+) -> Option<String> {
     let lock = singleton_lock(git_dir, task);
-    if !lock.exists() {
+    if !files.exists(&lock) {
         return None;
     }
     // A lock that names no pid is the acquiring path's to judge over two sightings
     // (CLOUD-1895), exactly as a dead pid is: refusing here on one sighting made
     // the reclaim unreachable through `mise run`, since the task never started.
-    let holder = holder_of(&lock)?;
+    let holder = holder_of(files, &lock)?;
     // A RECYCLED PID HOLDS NOTHING HERE EITHER (CLOUD-3054): the acquiring path
     // read the stamped start tick (CLOUD-2840) and this read half did not, so a
     // dead `land`'s pid, handed to another process, refused the next start as
     // "a live process".
-    (pid_exists(&holder) && !recycled(&lock, &holder)).then_some(holder)
+    (pid_exists(&holder) && !recycled(files, &lock, &holder)).then_some(holder)
 }
 
 /// Take a task's lock for `pid`, or report who holds it.
@@ -1070,6 +1097,7 @@ pub fn singleton_holder(git_dir: &Path, task: &str) -> Option<String> {
 /// wide margin instead of racing the default; nothing in production sets it.
 #[must_use]
 pub fn singleton_acquire(
+    files: &dyn crate::fsio::files::Files,
     clock: &batten_ambient::clock::Clock,
     git_dir: &Path,
     task: &str,
@@ -1077,7 +1105,7 @@ pub fn singleton_acquire(
     recheck: std::time::Duration,
 ) -> Claim {
     let lock = singleton_lock(git_dir, task);
-    match singleton_acquire_at(clock, &lock, pid, recheck, 1) {
+    match singleton_acquire_at(files, clock, &lock, pid, recheck, 1) {
         // The registry's word about what the holder is DOING, and it is added
         // here rather than in the path-taking core because only a clone-scoped
         // lock has a registry to ask. A lock guarding a machine-global resource
@@ -1087,7 +1115,8 @@ pub fn singleton_acquire(
             holder,
             phase: None,
         } => {
-            let phase = read_field(git_dir, &holder, "phase").filter(|phase| !phase.is_empty());
+            let phase =
+                read_field(files, git_dir, &holder, "phase").filter(|phase| !phase.is_empty());
             Claim::Held { holder, phase }
         }
         answered => answered,
@@ -1110,6 +1139,7 @@ pub fn singleton_acquire(
 /// lives differs.
 #[must_use]
 pub fn singleton_acquire_at(
+    files: &dyn crate::fsio::files::Files,
     clock: &batten_ambient::clock::Clock,
     lock: &Path,
     pid: &str,
@@ -1128,13 +1158,14 @@ pub fn singleton_acquire_at(
     // runtime where one can be built.
     let runtime = batten_ambient::runtime::shared().ok();
     let pause = |duration| clock.hold(duration, runtime.as_ref());
-    acquire_pausing(lock, pid, recheck, attempts, pause)
+    acquire_pausing(files, lock, pid, recheck, attempts, pause)
 }
 
 /// [`singleton_acquire_at`] over an injected pause, so a case can move the lock
 /// BETWEEN the two sightings, which is the interleaving every reclaim decision
 /// is about and one no real pause can be made to produce on demand.
 fn acquire_pausing(
+    files: &dyn crate::fsio::files::Files,
     lock: &Path,
     pid: &str,
     recheck: std::time::Duration,
@@ -1145,14 +1176,14 @@ fn acquire_pausing(
     let Some(parent) = lock.parent() else {
         return Claim::CouldNotLook(lock.to_path_buf());
     };
-    if std::fs::create_dir_all(parent).is_err() {
+    if files.create_dir_all_at(parent).is_err() {
         return Claim::CouldNotLook(parent.to_path_buf());
     }
 
     // One ask: the claim it settles, or `None` for a lock someone else still
     // holds.
     let mut ask = || {
-        if take(lock, pid) {
+        if take(files, lock, pid) {
             return Some(Claim::Taken);
         }
 
@@ -1163,7 +1194,7 @@ fn acquire_pausing(
         // two-sighting path a dead pid does: a holder mid-write has written long
         // before the recheck ends, and `take` no longer leaves a live holder's
         // lock unstamped.
-        let holder = holder_of(lock);
+        let holder = holder_of(files, lock);
 
         // There is deliberately NO early live-holder fast path. It read as a safety
         // property and was not one: with it deleted a live holder still falls
@@ -1182,9 +1213,13 @@ fn acquire_pausing(
         // declares, and the interval IS the safety margin rather than a guess at how
         // long something takes.
         pause(recheck);
-        if may_reclaim_at(lock, holder.as_deref(), holder_of(lock).as_deref())
-            && std::fs::remove_dir_all(lock).is_ok()
-            && take(lock, pid)
+        if may_reclaim_at(
+            files,
+            lock,
+            holder.as_deref(),
+            holder_of(files, lock).as_deref(),
+        ) && files.remove_dir_all_at(lock).is_ok()
+            && take(files, lock, pid)
         {
             return Some(Claim::Reclaimed(
                 holder.unwrap_or_else(|| UNSTAMPED.to_owned()),
@@ -1205,14 +1240,14 @@ fn acquire_pausing(
     // The lock changed under us, or a live holder took it: whoever holds it now
     // is real. Re-read rather than reporting the corpse seen a moment ago.
     ask().unwrap_or_else(|| Claim::Held {
-        holder: holder_of(lock).unwrap_or_else(|| "unknown".to_owned()),
+        holder: holder_of(files, lock).unwrap_or_else(|| "unknown".to_owned()),
         phase: None,
     })
 }
 
 /// Drop a lock at an explicit path, whether or not it was ever taken.
-pub fn singleton_release_at(lock: &Path) {
-    let _ = std::fs::remove_dir_all(lock);
+pub fn singleton_release_at(files: &dyn crate::fsio::files::Files, lock: &Path) {
+    let _ = files.remove_dir_all_at(lock);
 }
 
 /// May the lock be taken from the pid seen at the FIRST sighting?
@@ -1251,16 +1286,23 @@ fn may_reclaim(first: Option<&str>, second: Option<&str>) -> bool {
 /// else kept the lock forever: a second `batten startup --session` became a
 /// silent no-op and the install gate stayed shut. The registry keys a record
 /// on pid plus start tick for the same reason; the lock now does too.
-fn may_reclaim_at(lock: &Path, first: Option<&str>, second: Option<&str>) -> bool {
+fn may_reclaim_at(
+    files: &dyn crate::fsio::files::Files,
+    lock: &Path,
+    first: Option<&str>,
+    second: Option<&str>,
+) -> bool {
     may_reclaim(first, second)
-        || (first.is_some() && first == second && first.is_some_and(|pid| recycled(lock, pid)))
+        || (first.is_some()
+            && first == second
+            && first.is_some_and(|pid| recycled(files, lock, pid)))
 }
 
 /// Whether `pid`, which the lock at `lock` names, is now a different process
 /// from the one that stamped it. A lock with no stamp (written before this
 /// field, or off Linux) is never read as recycled.
-fn recycled(lock: &Path, pid: &str) -> bool {
-    let Ok(stamped) = crate::fsio::stream::whole_text(lock.join("start")) else {
+fn recycled(files: &dyn crate::fsio::files::Files, lock: &Path, pid: &str) -> bool {
+    let Ok(stamped) = files.source_text_at(lock.join("start")) else {
         return false;
     };
     let stamped = stamped.trim();
@@ -1276,25 +1318,28 @@ const UNSTAMPED: &str = "(none: the lock carried no readable pid)";
 /// empty pid file and report a win, which was safe only while an empty file read
 /// as held forever; now that one is reclaimable, a live holder must never be the
 /// thing that leaves it (CLOUD-1895).
-fn take(lock: &Path, pid: &str) -> bool {
-    if std::fs::create_dir(lock).is_err() {
+fn take(files: &dyn crate::fsio::files::Files, lock: &Path, pid: &str) -> bool {
+    if files.create_dir(lock).is_err() {
         return false;
     }
-    if crate::durable::replace(lock.join("pid"), format!("{pid}\n")).is_err() {
-        let _ = std::fs::remove_dir_all(lock);
+    if files
+        .replace_at(lock.join("pid"), format!("{pid}\n"))
+        .is_err()
+    {
+        let _ = files.remove_dir_all_at(lock);
         return false;
     }
     // THE HOLDER'S START TICK, so a recycled pid reads as a dead holder
     // ([`recycled`]). Best effort: a lock without it is judged by pid alone.
     if let Some(start) = process_start(pid) {
-        let _ = crate::durable::replace(lock.join("start"), format!("{start}\n"));
+        let _ = files.replace_at(lock.join("start"), format!("{start}\n"));
     }
     true
 }
 
 /// Who the lock says holds it, or `None` where it says nothing readable.
-fn holder_of(lock: &Path) -> Option<String> {
-    let raw = crate::fsio::stream::whole_text(lock.join("pid")).ok()?;
+fn holder_of(files: &dyn crate::fsio::files::Files, lock: &Path) -> Option<String> {
+    let raw = files.source_text_at(lock.join("pid")).ok()?;
     let holder = raw.trim().to_owned();
     (!holder.is_empty()).then_some(holder)
 }
@@ -1381,9 +1426,9 @@ mod tests {
         let temp = dir.join(".4242.99.1.0.tmp");
         assert!(crate::durable::replace(&record, "pid: 4242\n").is_ok());
         assert!(crate::durable::replace(&temp, "pid: 4242\n").is_ok());
-        assert!(is_record(&record));
+        assert!(is_record(&batten_fsio::disk::Disk, &record));
         assert!(
-            !is_record(&temp),
+            !is_record(&batten_fsio::disk::Disk, &temp),
             "a dot-prefixed temp is a write in flight"
         );
     }
@@ -1452,8 +1497,15 @@ mod tests {
     #[test]
     fn a_dead_registrant_is_abandoned_and_carries_its_group() {
         let dir = registry("abandoned-reports-the-dead");
-        register(&dir, "land", NO_SUCH_PID, "lap", 100);
-        let found = abandoned(&dir);
+        register(
+            &batten_fsio::disk::Disk,
+            &dir,
+            "land",
+            NO_SUCH_PID,
+            "lap",
+            100,
+        );
+        let found = abandoned(&batten_fsio::disk::Disk, &dir);
         if cfg!(unix) {
             assert_eq!(found.len(), 1, "the dead registrant is reported: {found:?}");
             assert_eq!(found[0].pid, NO_SUCH_PID);
@@ -1480,7 +1532,7 @@ mod tests {
     #[test]
     fn an_unreadable_registry_reaps_nothing() {
         let dir = registry("abandoned-could-not-look").join("absent");
-        assert!(abandoned(&dir).is_empty());
+        assert!(abandoned(&batten_fsio::disk::Disk, &dir).is_empty());
     }
 
     /// EPERM IS LIFE, AND READING IT AS DEATH IS A FALSE ALLOW.
@@ -1571,18 +1623,40 @@ mod tests {
         }
         let lock = registry("task-lock-recycled").join("lock");
         let own = std::process::id().to_string();
-        assert!(take(&lock, &own), "premise: the lock is free");
-        assert!(!recycled(&lock, &own), "stamped by this process: live");
-        assert!(!may_reclaim_at(&lock, Some(&own), Some(&own)));
-        std::fs::write(lock.join("start"), "1\n").unwrap_or_default();
-        assert!(recycled(&lock, &own), "the stamp names another process");
-        assert!(may_reclaim_at(&lock, Some(&own), Some(&own)));
         assert!(
-            !may_reclaim_at(&lock, Some(&own), Some("31337")),
+            take(&batten_fsio::disk::Disk, &lock, &own),
+            "premise: the lock is free"
+        );
+        assert!(
+            !recycled(&batten_fsio::disk::Disk, &lock, &own),
+            "stamped by this process: live"
+        );
+        assert!(!may_reclaim_at(
+            &batten_fsio::disk::Disk,
+            &lock,
+            Some(&own),
+            Some(&own)
+        ));
+        std::fs::write(lock.join("start"), "1\n").unwrap_or_default();
+        assert!(
+            recycled(&batten_fsio::disk::Disk, &lock, &own),
+            "the stamp names another process"
+        );
+        assert!(may_reclaim_at(
+            &batten_fsio::disk::Disk,
+            &lock,
+            Some(&own),
+            Some(&own)
+        ));
+        assert!(
+            !may_reclaim_at(&batten_fsio::disk::Disk, &lock, Some(&own), Some("31337")),
             "it changed hands"
         );
         std::fs::remove_file(lock.join("start")).unwrap_or_default();
-        assert!(!recycled(&lock, &own), "no stamp: judged by pid alone");
+        assert!(
+            !recycled(&batten_fsio::disk::Disk, &lock, &own),
+            "no stamp: judged by pid alone"
+        );
     }
 
     /// The read half answers a recycled pid as the acquiring half does
@@ -1597,10 +1671,19 @@ mod tests {
         let own = std::process::id().to_string();
         let lock = singleton_lock(&git_dir, "land");
         std::fs::create_dir_all(lock.parent().unwrap_or(&git_dir)).unwrap_or_default();
-        assert!(take(&lock, &own), "premise: the lock is free");
-        assert_eq!(singleton_holder(&git_dir, "land"), Some(own));
+        assert!(
+            take(&batten_fsio::disk::Disk, &lock, &own),
+            "premise: the lock is free"
+        );
+        assert_eq!(
+            singleton_holder(&batten_fsio::disk::Disk, &git_dir, "land"),
+            Some(own)
+        );
         std::fs::write(lock.join("start"), "1\n").unwrap_or_default();
-        assert_eq!(singleton_holder(&git_dir, "land"), None);
+        assert_eq!(
+            singleton_holder(&batten_fsio::disk::Disk, &git_dir, "land"),
+            None
+        );
     }
 
     #[test]
@@ -1681,8 +1764,11 @@ mod tests {
         assert!(tick.parse::<u64>().is_ok(), "{tick}");
         assert_eq!(process_start(NO_SUCH_PID), None);
         let dir = registry("start-tick");
-        register(&dir, "t", &own, "run", 100);
-        assert_eq!(read_field(&dir, &own, "proc_start"), Some(tick.clone()));
+        register(&batten_fsio::disk::Disk, &dir, "t", &own, "run", 100);
+        assert_eq!(
+            read_field(&batten_fsio::disk::Disk, &dir, &own, "proc_start"),
+            Some(tick.clone())
+        );
         let keyed = Entry::parse(&format!("task: t\npid: {own}\nproc_start: {tick}\n"));
         assert_eq!(state(&keyed), State::Running);
         let unkeyed = Entry::parse(&format!("task: t\npid: {own}\n"));
@@ -1745,26 +1831,58 @@ mod tests {
     fn a_record_is_registered_pushed_and_dropped() {
         let dir = registry("lifecycle");
         let pid = "4242";
-        register(&dir, "land", pid, "start", 100);
-        let field = |name: &str| read_field(&dir, pid, name);
+        register(&batten_fsio::disk::Disk, &dir, "land", pid, "start", 100);
+        let field = |name: &str| read_field(&batten_fsio::disk::Disk, &dir, pid, name);
         assert_eq!(field("task").as_deref(), Some("land"));
         assert_eq!(field("phase").as_deref(), Some("start"));
         assert_eq!(field("phase_since").as_deref(), Some("100"));
         assert_eq!(field("started_at").as_deref(), Some("100"));
         assert_eq!(field("pgid"), Some(process_group(pid)));
-        push(&dir, pid, Signal::Phase, "start", 200);
+        push(
+            &batten_fsio::disk::Disk,
+            &dir,
+            pid,
+            Signal::Phase,
+            "start",
+            200,
+        );
         assert_eq!(field("phase_since").as_deref(), Some("100"), "not a change");
-        push(&dir, pid, Signal::Phase, "next", 300);
+        push(
+            &batten_fsio::disk::Disk,
+            &dir,
+            pid,
+            Signal::Phase,
+            "next",
+            300,
+        );
         assert_eq!(field("phase").as_deref(), Some("next"));
         assert_eq!(field("phase_since").as_deref(), Some("300"));
-        push(&dir, pid, Signal::Tick, "1", 400);
+        push(&batten_fsio::disk::Disk, &dir, pid, Signal::Tick, "1", 400);
         assert_eq!(field("tick_at").as_deref(), Some("400"));
-        push(&dir, pid, Signal::Sig, "moved", 500);
+        push(
+            &batten_fsio::disk::Disk,
+            &dir,
+            pid,
+            Signal::Sig,
+            "moved",
+            500,
+        );
         assert_eq!(field("sig").as_deref(), Some("moved"));
         assert_eq!(field("sig_at").as_deref(), Some("500"));
-        push(&dir, "777", Signal::Tick, "1", 600);
-        assert_eq!(read_field(&dir, "777", "tick"), None, "nothing fabricated");
-        unregister(&dir, pid);
+        push(
+            &batten_fsio::disk::Disk,
+            &dir,
+            "777",
+            Signal::Tick,
+            "1",
+            600,
+        );
+        assert_eq!(
+            read_field(&batten_fsio::disk::Disk, &dir, "777", "tick"),
+            None,
+            "nothing fabricated"
+        );
+        unregister(&batten_fsio::disk::Disk, &dir, pid);
         assert_eq!(field("task"), None);
     }
 
@@ -1777,8 +1895,9 @@ mod tests {
     fn a_live_registrant_is_recorded_with_its_command_line_digest() {
         let dir = registry("cmdline-digest");
         let pid = std::process::id().to_string();
-        register(&dir, "land", &pid, "start", 100);
-        let recorded = read_field(&dir, &pid, "cmdline_sha256").unwrap_or_default();
+        register(&batten_fsio::disk::Disk, &dir, "land", &pid, "start", 100);
+        let recorded =
+            read_field(&batten_fsio::disk::Disk, &dir, &pid, "cmdline_sha256").unwrap_or_default();
         assert_eq!(recorded, cmdline_digest(&pid).unwrap_or_default());
         if cfg!(target_os = "linux") {
             assert_eq!(recorded.len(), 64, "a live pid's command line reads");
@@ -1826,11 +1945,18 @@ mod tests {
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
         let own = std::process::id().to_string();
-        register(&dir, &task, &own, "running", 100);
-        register(&dir, "gone", NO_SUCH_PID, "stuck", 100);
+        register(&batten_fsio::disk::Disk, &dir, &task, &own, "running", 100);
+        register(
+            &batten_fsio::disk::Disk,
+            &dir,
+            "gone",
+            NO_SUCH_PID,
+            "stuck",
+            100,
+        );
         assert!(crate::durable::replace(state_dir(&dir).join("half"), "task: x\n").is_ok());
         let options = Alive { now: 160 };
-        let Reading::Lines(lines) = alive(&dir, options) else {
+        let Reading::Lines(lines) = alive(&batten_fsio::disk::Disk, &dir, options) else {
             panic!("two whole records");
         };
         assert_eq!(lines.len(), 2, "{lines:?}");
@@ -1845,7 +1971,10 @@ mod tests {
         };
         assert!(lines.iter().any(|line| line.starts_with(gone)), "{lines:?}");
         assert!(crate::durable::replace(state_dir(&dir).join("garbled"), [0xff, 0xfe]).is_ok());
-        assert!(matches!(alive(&dir, options), Reading::Unreadable(_)));
+        assert!(matches!(
+            alive(&batten_fsio::disk::Disk, &dir, options),
+            Reading::Unreadable(_)
+        ));
     }
 
     /// Fails by: a free lock not taken, a live holder's lock taken or reported
@@ -1863,12 +1992,20 @@ mod tests {
         let own = std::process::id().to_string();
         let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
         assert!(matches!(
-            singleton_acquire(&clock, &dir, "land", &own, std::time::Duration::ZERO),
+            singleton_acquire(
+                &batten_fsio::disk::Disk,
+                &clock,
+                &dir,
+                "land",
+                &own,
+                std::time::Duration::ZERO
+            ),
             Claim::Taken
         ));
         let held = clock.held();
         let lock = singleton_lock(&dir, "land");
         let asked = singleton_acquire_at(
+            &batten_fsio::disk::Disk,
             &clock,
             &lock,
             "999",
@@ -1889,6 +2026,7 @@ mod tests {
         let own = std::process::id().to_string();
         assert!(matches!(
             singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &dir,
                 "land",
@@ -1898,11 +2036,12 @@ mod tests {
             Claim::Taken
         ));
         assert_eq!(
-            singleton_holder(&dir, "land").as_deref(),
+            singleton_holder(&batten_fsio::disk::Disk, &dir, "land").as_deref(),
             Some(own.as_str())
         );
-        register(&dir, "land", &own, "lapping", 100);
+        register(&batten_fsio::disk::Disk, &dir, "land", &own, "lapping", 100);
         let held = singleton_acquire(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &dir,
             "land",
@@ -1913,8 +2052,11 @@ mod tests {
             matches!(&held, Claim::Held { holder, phase } if *holder == own && phase.as_deref() == Some("lapping")),
             "{held:?}"
         );
-        singleton_release(&dir, "land");
-        assert_eq!(singleton_holder(&dir, "land"), None);
+        singleton_release(&batten_fsio::disk::Disk, &dir, "land");
+        assert_eq!(
+            singleton_holder(&batten_fsio::disk::Disk, &dir, "land"),
+            None
+        );
         assert!(!singleton_lock(&dir, "land").exists());
 
         let lock = singleton_lock(&dir, "dead");
@@ -1922,11 +2064,12 @@ mod tests {
         assert!(crate::durable::replace(lock.join("pid"), format!("{NO_SUCH_PID}\n")).is_ok());
         // Off unix no probe calls the pid gone, so the corpse still holds.
         assert_eq!(
-            singleton_holder(&dir, "dead"),
+            singleton_holder(&batten_fsio::disk::Disk, &dir, "dead"),
             cfg!(not(unix)).then(|| NO_SUCH_PID.to_owned()),
             "a corpse holds nothing"
         );
         let reclaimed = singleton_acquire(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &dir,
             "dead",
@@ -1947,6 +2090,7 @@ mod tests {
         let unstamped = singleton_lock(&dir, "unstamped");
         assert!(std::fs::create_dir_all(&unstamped).is_ok());
         let reclaimed = singleton_acquire(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &dir,
             "unstamped",
@@ -1957,7 +2101,7 @@ mod tests {
             matches!(&reclaimed, Claim::Reclaimed(from) if from == UNSTAMPED),
             "{reclaimed:?}"
         );
-        singleton_release_at(&unstamped);
+        singleton_release_at(&batten_fsio::disk::Disk, &unstamped);
         assert!(!unstamped.exists());
     }
 
@@ -1970,6 +2114,7 @@ mod tests {
         let own = std::process::id().to_string();
         assert!(matches!(
             singleton_acquire_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &lock,
                 &own,
@@ -1979,6 +2124,7 @@ mod tests {
             Claim::Taken
         ));
         let queued = singleton_acquire_at(
+            &batten_fsio::disk::Disk,
             &batten_ambient::clock::Clock::default(),
             &lock,
             "999",
@@ -1997,10 +2143,24 @@ mod tests {
     #[test]
     fn an_entry_gone_before_its_read_is_skipped() {
         let dir = registry("alive-race");
-        register(&dir, "gone", NO_SUCH_PID, "stuck", 100);
-        register(&dir, "kept", &std::process::id().to_string(), "stuck", 100);
+        register(
+            &batten_fsio::disk::Disk,
+            &dir,
+            "gone",
+            NO_SUCH_PID,
+            "stuck",
+            100,
+        );
+        register(
+            &batten_fsio::disk::Disk,
+            &dir,
+            "kept",
+            &std::process::id().to_string(),
+            "stuck",
+            100,
+        );
         let options = Alive { now: 160 };
-        let raced = alive_reading(&dir, options, |file| {
+        let raced = alive_reading(&batten_fsio::disk::Disk, &dir, options, |file| {
             let body = crate::fsio::stream::source_text(file)?;
             if body.contains("gone") {
                 Err(std::io::Error::from(std::io::ErrorKind::NotFound))
@@ -2025,6 +2185,7 @@ mod tests {
         let own = std::process::id().to_string();
         assert!(matches!(
             singleton_acquire_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &lock,
                 &own,
@@ -2035,10 +2196,17 @@ mod tests {
         ));
         let recheck = std::time::Duration::from_millis(7);
         let mut paused = Vec::new();
-        let claim = acquire_pausing(&lock, "999", recheck, 2, |interval| {
-            paused.push(interval);
-            singleton_release_at(&lock);
-        });
+        let claim = acquire_pausing(
+            &batten_fsio::disk::Disk,
+            &lock,
+            "999",
+            recheck,
+            2,
+            |interval| {
+                paused.push(interval);
+                singleton_release_at(&batten_fsio::disk::Disk, &lock);
+            },
+        );
         assert!(matches!(claim, Claim::Taken), "{claim:?}");
         assert_eq!(paused, [recheck], "one pause, of the recheck");
     }

@@ -548,12 +548,12 @@ fn a_laps_probe_store_is_found_under_the_runs_ceiling() {
         .set("GIT_CEILING_DIRECTORIES", root.join("a").to_string_lossy());
     let pid = |name: &str| (name == "BATTEN_TASK_PID").then(|| String::from("77"));
     assert_eq!(
-        corpus::Lap::from_vars(&open, &nested, &pid).probes["t"]["seen"],
+        corpus::Lap::from_vars(&batten_fsio::disk::Disk, &open, &nested, &pid).probes["t"]["seen"],
         5,
         "the premise: unfenced, the walk finds the store"
     );
     assert!(
-        corpus::Lap::from_vars(&fenced, &nested, &pid)
+        corpus::Lap::from_vars(&batten_fsio::disk::Disk, &fenced, &nested, &pid)
             .probes
             .is_empty(),
         "under the run's ceiling the walk stops short of the store"
@@ -594,6 +594,7 @@ fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
         }
     };
     let lap = corpus::Lap::from_vars(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         &root,
         &vars("77"),
@@ -603,6 +604,7 @@ fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
     assert_eq!(lap.change, Some((3, 100)));
     assert_eq!(lap.scenario, "c");
     let other = corpus::Lap::from_vars(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         &root,
         &vars("88"),
@@ -611,7 +613,12 @@ fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
         other.probes["t"]["seen"], 9,
         "another pid reads its own lap"
     );
-    let none = corpus::Lap::from_vars(&batten_ambient::host::HostEnv::default(), &root, &|_| None);
+    let none = corpus::Lap::from_vars(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &root,
+        &|_| None,
+    );
     assert!(none.probes.is_empty() && none.change.is_none() && none.scenario.is_empty());
 }
 

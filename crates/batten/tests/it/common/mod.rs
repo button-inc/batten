@@ -5341,6 +5341,13 @@ pub(crate) fn wake_on_exit(pid: u32, fifo: &Path) {
     assert!(armed, "a reactor runs to watch {pid}");
 }
 
+/// Whether `pid` runs in a lap's cgroup, so a lap's end or the next start
+/// reaches it whatever session it moved to. Read while it lives.
+pub(crate) fn in_a_lap_cgroup(pid: &str) -> bool {
+    batten::fsio::stream::source_text(format!("/proc/{}/cgroup", pid.trim()))
+        .is_ok_and(|groups| groups.contains("batten-lap-"))
+}
+
 /// Block until the process `pidfd` names has exited (CLOUD-2991): the pidfd
 /// reads ready then, a zombie included. Held from before the wait, so a reused
 /// pid is never mistaken for it.

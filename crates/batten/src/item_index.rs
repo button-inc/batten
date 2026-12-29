@@ -193,6 +193,14 @@ impl Index {
         index
     }
 
+    /// Whether any indexed module declares an item named `name`.
+    #[must_use]
+    pub fn declares(&self, name: &str) -> bool {
+        self.modules
+            .values()
+            .any(|module| module.declared.contains_key(name))
+    }
+
     fn add(&mut self, krate: &str, module: &[String], items: &[ast::Item]) {
         let mut inline = Vec::new();
         {

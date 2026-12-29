@@ -157,6 +157,17 @@ fn run_fix(out: &mut impl std::io::Write, verb: &str, scope: &[String]) -> std::
             "fix needs at least one package: `fix <package>…`",
         ));
     }
+    let texts = |keep: &dyn Fn(&std::path::Path) -> bool| {
+        walk_matching(std::path::Path::new("crates"), keep)
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .filter_map(|path| read(&path).map(|text| (path, text)))
+            .collect()
+    };
+    let ours = batten::item_index::Index::new(
+        &texts(&|path| path.extension().is_some_and(|ext| ext == "rs")),
+        &texts(&|path| path.ends_with("Cargo.toml")),
+    );
     for pass in 1..=FIX_PASSES {
         // PER PACKAGE, EACH STREAM FILTERED TO THAT PACKAGE'S OWN MESSAGES.
         // `check --profile test` does not set `cfg(test)`; `test --no-run
@@ -199,7 +210,16 @@ fn run_fix(out: &mut impl std::io::Write, verb: &str, scope: &[String]) -> std::
             unused(&unit_test),
             unused(&other)
         )?;
-        let plan = recipe::fix::plan(streams, &read);
+        let mut plan = recipe::fix::plan(streams, &read);
+        // A `_` arm over an enum of ours takes the variants clippy names; one
+        // over another crate's is a person's decision, so it is pointed at.
+        let arms = recipe::arms::arms(streams, &|name| ours.declares(name));
+        for (path, suggestions) in arms.edits {
+            plan.edits.entry(path).or_default().extend(suggestions);
+        }
+        for at in &arms.foreign {
+            writeln!(out, "wildcard over a foreign enum: {at}")?;
+        }
         // A build that does not compile is not one to edit (`recipe::fix::may_apply`).
         if !recipe::fix::may_apply(&plan) {
             writeln!(

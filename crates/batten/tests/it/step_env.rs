@@ -86,32 +86,29 @@ fn ci_stated_on_the_run_alone_switches_its_step_cache_off() {
 /// record, and a run naming no task writes none. Fails by: the supervisor
 /// read from the process's environment, which names no such task.
 ///
-/// The record sits in the git directory the process's working directory
-/// resolves to (task 58 moves it onto the run's root), so the task id is one
-/// no lap takes and the record is cleared before and after.
+/// The record is on the case's own filesystem, never in this checkout's git
+/// directory, which only names where it goes.
 #[test]
 fn a_count_reaches_the_supervisor_the_run_names() {
-    use batten::lap_counts::{Field, clear, read, to_supervisor};
+    use batten::lap_counts::{Field, read, to_supervisor};
     use batten_ambient::host::HostEnv;
     use batten_facts::lap_probe::TASK_PID;
     const TASK: u32 = 4_000_002_904;
-    let git_dir = batten::git::store_git_dir(
-        &batten_ambient::host::HostEnv::default(),
-        std::path::Path::new("."),
-    )
-    .expect("a checkout");
-    clear(&git_dir, TASK);
+    let git_dir = batten::git::store_git_dir(&HostEnv::default(), std::path::Path::new("."))
+        .expect("a checkout");
+    let files = std::sync::Arc::new(batten_fsio::memory::Memory::new());
     let report = |env: HostEnv| {
-        let cache = batten::run_cache::ParseCache::off().with_host_env(env);
+        let cache = batten::run_cache::ParseCache::off()
+            .with_files(files.clone())
+            .with_host_env(env);
         to_supervisor(&cache, Some("probe"), Field::Ran, 1);
     };
     report(HostEnv::default().unset(TASK_PID));
     assert!(
-        read(&git_dir, TASK).is_none(),
+        read(files.as_ref(), &git_dir, TASK).is_none(),
         "a run naming no task wrote one"
     );
     report(HostEnv::default().set(TASK_PID, TASK.to_string()));
-    let counts = read(&git_dir, TASK);
-    clear(&git_dir, TASK);
+    let counts = read(files.as_ref(), &git_dir, TASK);
     assert_eq!(counts.map(|counts| counts.steps), Some(1));
 }

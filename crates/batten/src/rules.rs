@@ -9131,10 +9131,10 @@ struct Toolchain<
     re_resolved: &'memo dyn Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
     /// Whether this process stands outside the pinned toolchain
     /// ([`crate::pinned::outside`]).
-    outside: fn(&batten_ambient::host::HostEnv, &Path) -> bool,
+    outside: fn(&dyn crate::fsio::files::Files, &batten_ambient::host::HostEnv, &Path) -> bool,
     /// The argv that runs a program under the pinned toolchain from outside
     /// it ([`crate::pinned::routed`]).
-    routed: fn(&Path, &str) -> Option<crate::pinned::Route>,
+    routed: fn(&dyn crate::fsio::files::Files, &Path, &str) -> Option<crate::pinned::Route>,
 }
 
 /// The refusal of a pinned `program` no `PATH` entry holds (CLOUD-2904): a
@@ -9238,8 +9238,8 @@ fn spawn_resolving_pinned<T>(
     // Through rustup's own `run`, never the pin's runner: batten work is never
     // routed through it.
     if let Some(root) = root
-        && (toolchain.outside)(&cache.env(), root)
-        && let Some((runner, prefix)) = (toolchain.routed)(root, program)
+        && (toolchain.outside)(cache.files(), &cache.env(), root)
+        && let Some((runner, prefix)) = (toolchain.routed)(cache.files(), root, program)
     {
         let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
         if let Ok(ok) = spawn(runner, &prefix) {
@@ -15645,12 +15645,20 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     }
 
     /// This process carries the pin's environment.
-    fn inside(_: &batten_ambient::host::HostEnv, _: &Path) -> bool {
+    fn inside(
+        _: &dyn crate::fsio::files::Files,
+        _: &batten_ambient::host::HostEnv,
+        _: &Path,
+    ) -> bool {
         false
     }
 
     /// This process lacks a variable the pin composes.
-    fn outside(_: &batten_ambient::host::HostEnv, _: &Path) -> bool {
+    fn outside(
+        _: &dyn crate::fsio::files::Files,
+        _: &batten_ambient::host::HostEnv,
+        _: &Path,
+    ) -> bool {
         true
     }
 
@@ -15659,7 +15667,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         clippy::unnecessary_wraps,
         reason = "stands in for `Toolchain::routed`, whose fn-pointer type is an Option"
     )]
-    fn routes_by_rustup(_: &Path, program: &str) -> Option<crate::pinned::Route> {
+    fn routes_by_rustup(
+        _: &dyn crate::fsio::files::Files,
+        _: &Path,
+        program: &str,
+    ) -> Option<crate::pinned::Route> {
         Some((
             "rustup",
             vec!["run".to_owned(), "9.9.9".to_owned(), program.to_owned()],
@@ -15667,7 +15679,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     }
 
     /// No pinned toolchain selects the program.
-    fn routes_none(_: &Path, _: &str) -> Option<crate::pinned::Route> {
+    fn routes_none(
+        _: &dyn crate::fsio::files::Files,
+        _: &Path,
+        _: &str,
+    ) -> Option<crate::pinned::Route> {
         None
     }
 

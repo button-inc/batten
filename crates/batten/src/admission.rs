@@ -685,15 +685,19 @@ fn assemble(claimed: &str, fields: &BTreeMap<String, String>) -> Option<Articula
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn store_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
+pub fn store_dir(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+) -> Result<PathBuf> {
     // CANONICALIZE FIRST, for the reason `secrets::resolve_scanner` records: the
     // anchor is a RELATIVE path (`.`) whenever the config sits in the cwd, and
     // the state directory is keyed by the repository's own directory name, which
     // `state::derive_repo_name` cannot read off `.`. Measured as a hard failure
     // — "cannot derive a repository name from ." — the first time
     // `override request` ran, because that verb anchors at `.` like every other.
-    let anchored = repo_root
-        .canonicalize()
+    let anchored = files
+        .canonicalize(repo_root)
         .with_context(|| format!("resolve the repository root at {}", repo_root.display()))?;
     Ok(
         crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, &anchored))?
@@ -708,11 +712,12 @@ pub fn store_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Resul
 ///
 /// Returns an error when the store directory cannot be resolved.
 pub fn record_path(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     repo_root: &Path,
     admission: &str,
 ) -> Result<PathBuf> {
-    Ok(store_dir(env, repo_root)?.join(format!("{admission}.json")))
+    Ok(store_dir(files, env, repo_root)?.join(format!("{admission}.json")))
 }
 
 /// The lock file guarding the store's state transitions.
@@ -785,7 +790,7 @@ pub fn load(
     repo_root: &Path,
     admission: &str,
 ) -> Option<Record> {
-    let path = record_path(env, repo_root, admission).ok()?;
+    let path = record_path(files, env, repo_root, admission).ok()?;
     // THE FILE, ELSE THE SPENT ROW (CLOUD-1544): a record spent in another
     // container arrives as a unit-store row, and reads spent here.
     let bytes = files
@@ -818,7 +823,7 @@ pub fn issued_at(
     repo_root: &Path,
     admission: &str,
 ) -> Option<u64> {
-    let path = record_path(env, repo_root, admission).ok()?;
+    let path = record_path(files, env, repo_root, admission).ok()?;
     // The seam's change identity carries the modification time.
     files.identity(&path).map(|(_, since)| since.as_secs())
 }
@@ -840,7 +845,7 @@ fn store(
     repo_root: &Path,
     record: &Record,
 ) -> Result<()> {
-    let path = record_path(env, repo_root, &record.admission)?;
+    let path = record_path(files, env, repo_root, &record.admission)?;
     let dir = path
         .parent()
         .context("the override record path has a parent")?;
@@ -871,7 +876,7 @@ pub fn issue(
     repo_root: &Path,
     binding: Binding,
 ) -> Result<String> {
-    let dir = store_dir(env, repo_root)?;
+    let dir = store_dir(files, env, repo_root)?;
     let _guard = lock(files, &dir)?;
     let record = Record::issue(binding);
     if load(env, stores, files, repo_root, &record.admission).is_some() {
@@ -908,7 +913,7 @@ pub fn consume(
     admission: &str,
     expected: &Situation<'_>,
 ) -> Result<Result<Record, Refused>> {
-    let dir = store_dir(env, repo_root)?;
+    let dir = store_dir(files, env, repo_root)?;
     let _guard = lock(files, &dir)?;
     let Some(record) = load(env, stores, files, repo_root, admission) else {
         return Ok(Err(Refused::Unknown));
@@ -1067,7 +1072,7 @@ fn stored(
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
 ) -> Result<Vec<Record>> {
-    let dir = store_dir(env, repo_root)?;
+    let dir = store_dir(files, env, repo_root)?;
     let Ok(names) = files.list(&dir) else {
         return Ok(Vec::new());
     };
@@ -1127,7 +1132,7 @@ pub fn holds_any(
     files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
 ) -> bool {
-    let Ok(dir) = store_dir(env, repo_root) else {
+    let Ok(dir) = store_dir(files, env, repo_root) else {
         return false;
     };
     files.list(&dir).is_ok_and(|names| {
@@ -1445,11 +1450,10 @@ mod tests {
     fn a_path_admission_binds_every_term() {
         let scratch = crate::scratch::scratch("admission-admitted-path");
         crate::testing::contain_state(&scratch.join("data"));
-        let root = scratch.join("repo");
         // The repository directory anchors the store's address (`store_dir`
-        // canonicalizes it); the store itself is the case's own, in memory (AU31).
-        std::fs::create_dir_all(&root).unwrap();
+        // canonicalizes it); both are the case's own, in memory (AU31).
         let files = crate::fsio::memory::Memory::new();
+        let root = files.scratch("repo");
         let spent = |binding: Binding| Record {
             state: State::Spent,
             ..Record::issue(binding)
@@ -1490,13 +1494,11 @@ mod tests {
             ask(rule, verdict, "a.rs", &anchor, epoch).is_some(),
             "the premise"
         );
+        let another = crate::fsio::memory::Memory::new();
         assert_eq!(
             admitted_path(
-                (
-                    &batten_ambient::host::HostEnv::default(),
-                    &crate::fsio::disk::Disk
-                ),
-                &root,
+                (&batten_ambient::host::HostEnv::default(), &another),
+                &another.scratch("repo"),
                 rule,
                 verdict,
                 "a.rs",
@@ -1505,7 +1507,7 @@ mod tests {
             )
             .unwrap(),
             None,
-            "the record went to the run's filesystem, not the disk"
+            "the record went to the run's own filesystem"
         );
         assert_eq!(
             ask(rule, verdict, "b.rs", &anchor, epoch),
@@ -1543,7 +1545,8 @@ mod tests {
         let run = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("XDG_DATA_HOME", "/run/data");
-        let store_under = |env: &batten_ambient::host::HostEnv| store_dir(env, &repo);
+        let store_under =
+            |env: &batten_ambient::host::HostEnv| store_dir(&batten_fsio::disk::Disk, env, &repo);
         let store = store_under(&run).unwrap();
         assert!(
             store.starts_with("/run/data"),
@@ -1559,16 +1562,18 @@ mod tests {
         use crate::fsio::files::Files as _;
         let dir = crate::scratch::scratch("admission-holds-any");
         crate::testing::contain_state(&dir.join("state"));
-        let repo = dir.join("repo");
         // The repository directory anchors the store's address (`store_dir`
-        // canonicalizes it); the store itself is the case's own, in memory (AU31).
+        // canonicalizes it), so the run's filesystem and the disk both hold it;
+        // the store itself is the case's own, in memory (AU31).
+        let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let files = crate::fsio::memory::Memory::new();
+        files.create_dir_all(&repo).unwrap();
         assert!(
             !holds_any(&batten_ambient::host::HostEnv::default(), &files, &repo),
             "no store directory"
         );
-        let store = store_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap();
+        let store = store_dir(&files, &batten_ambient::host::HostEnv::default(), &repo).unwrap();
         files.create_dir_all(&store).unwrap();
         files.replace(&store.join(".lock"), b"").unwrap();
         assert!(
@@ -1661,7 +1666,12 @@ mod tests {
             })
         };
         std::fs::create_dir_all(
-            store_dir(&batten_ambient::host::HostEnv::default(), &repo).unwrap(),
+            store_dir(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert!(

@@ -761,61 +761,101 @@ fn a_killed_verify_leaves_no_child_running_after_the_next_start() {
         return;
     }
     let repo = repo("land-killed-verify");
-    let leak = scratch("land-killed-verify-fifo").join("leak");
-    let _ = std::fs::remove_file(&leak);
-    common::fifo(&leak);
-    let wedged = script(
-        &repo,
-        "wedged.sh",
-        &format!(
-            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\nexec sleep 600\n",
-            leak.display()
-        ),
-    );
-    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
-    let mut first = spawned_batten();
-    first
-        .args(["land", "verify"])
-        .env_remove("MISE_TASK_PGID_MANAGED")
-        .env("LAND_VERIFY", &wedged)
-        .current_dir(&repo)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut child = first.spawn().expect("spawn batten land verify");
-    // THE START IS AN EVENT: the escaped child's write, or the verify's exit.
-    let pid = fifo_or_exit(&leak, &child);
-    let pid = pid.trim().to_owned();
-    let raw: i32 = pid.parse().expect("a pid");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(raw).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("open a pidfd on the escaped child");
-    child.kill().expect("SIGKILL the verify");
-    child.wait().expect("reap the verify");
+    let (mut lap, escaped) = wedged_lap("land-killed-verify", &repo, &["land", "verify"], "", &[]);
+    lap.kill().expect("SIGKILL the verify");
+    lap.wait().expect("reap the verify");
     assert!(
-        alive(&pid),
+        alive(&escaped.pid),
         "THE PREMISE: the escaped child outlives the kill"
     );
     let (code, _, said) = land_verify(&repo, &gate(&repo, "ok.sh", 0));
     assert_eq!(code, 0, "{said}");
-    if said.contains("land: boundary cgroup") {
-        common::await_gone_fd(&pidfd);
-        assert!(!alive(&pid), "the killed verify's child still runs: {pid}");
-    } else {
-        assert!(
-            said.contains("land: boundary group"),
-            "the start names no boundary: {said}"
-        );
-        assert!(
-            alive(&pid),
-            "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches the escaped child"
-        );
-        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL)
-            .expect("end the escaped child");
-        common::await_gone_fd(&pidfd);
+    assert!(
+        said.contains("land: boundary "),
+        "the start names no boundary: {said}"
+    );
+    escaped.ended_if_held("the next start left the killed verify's child running");
+}
+
+/// A child a lap's gate started in a session of its own, which no signal to
+/// the lap's process group reaches.
+struct Escaped {
+    pid: String,
+    /// Held from before the lap ends, so a reused pid is never mistaken for it.
+    fd: std::os::fd::OwnedFd,
+    /// Whether the lap held it in a cgroup, read while the lap ran.
+    held: bool,
+}
+
+impl Escaped {
+    /// On a lap's cgroup the child is gone already. Without one (no writable
+    /// cgroup2, as on non-root CI) it still runs, the group arm's known gap:
+    /// asserted, then ended.
+    fn ended_if_held(self, else_say: &str) {
+        if self.held {
+            common::await_gone_fd(&self.fd);
+            assert!(!alive(&self.pid), "{else_say}: {}", self.pid);
+        } else {
+            assert!(
+                alive(&self.pid),
+                "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches the escaped child"
+            );
+            rustix::process::pidfd_send_signal(&self.fd, rustix::process::Signal::KILL)
+                .expect("end the escaped child");
+            common::await_gone_fd(&self.fd);
+        }
     }
+}
+
+/// A lap of the real binary at `args`, its gate wedged with a child escaped
+/// from its group. The gate runs `then` once that child stands and is watched,
+/// then sleeps until it is ended. Every wait is an event, never a clock.
+fn wedged_lap(
+    name: &str,
+    repo: &Path,
+    args: &[&str],
+    then: &str,
+    envs: &[(&str, &str)],
+) -> (std::process::Child, Escaped) {
+    let fifos = scratch(&format!("{name}-fifo"));
+    let (leak, go) = (fifos.join("leak"), fifos.join("go"));
+    for fifo in [&leak, &go] {
+        let _ = std::fs::remove_file(fifo);
+        common::fifo(fifo);
+    }
+    let wedged = script(
+        repo,
+        "wedged.sh",
+        &format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
+             read _ < {}\n{then}\nexec sleep 600\n",
+            leak.display(),
+            go.display()
+        ),
+    );
+    // PROCESS-BOUNDARY: the lap's own process is the subject: it is killed, or its cgroup watched
+    let mut first = spawned_batten();
+    first
+        .args(args)
+        .env_remove("MISE_TASK_PGID_MANAGED")
+        .env_remove("LAND_ENTRY_GATES")
+        .env("LAND_VERIFY", &wedged)
+        .envs(envs.iter().copied())
+        .current_dir(repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let lap = first.spawn().expect("spawn the lap");
+    let pid = fifo_or_exit(&leak, &lap).trim().to_owned();
+    let raw: i32 = pid.parse().expect("a pid");
+    let fd = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(raw).expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("open a pidfd on the escaped child");
+    let held = common::in_a_lap_cgroup(&pid);
+    std::fs::write(&go, "go\n").expect("let the gate go on");
+    (lap, Escaped { pid, fd, held })
 }
 
 /// What a gate writes to `fifo`, or a panic once `child` has exited without
@@ -868,71 +908,30 @@ fn a_killed_land_lap_leaves_no_process_once_the_next_lap_starts() {
         return;
     }
     let clone = feature_clone_asserted("land-killed-lap", false);
-    let leak = scratch("land-killed-lap-fifo").join("leak");
-    let _ = std::fs::remove_file(&leak);
-    common::fifo(&leak);
-    let wedged = script(
+    let (mut lap, escaped) = wedged_lap(
+        "land-killed-lap",
         &clone,
-        "wedged.sh",
-        &format!(
-            "setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\nexec sleep 600\n",
-            leak.display()
-        ),
+        &["land", "lap", "refs/heads/main"],
+        "",
+        &[("LAND_WORKFLOW", "fast-forward.yml")],
     );
-    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs
-    let mut first = spawned_batten();
-    first
-        .args(["land", "lap", "refs/heads/main"])
-        .env_remove("MISE_TASK_PGID_MANAGED")
-        .env_remove("LAND_ENTRY_GATES")
-        .env("LAND_VERIFY", &wedged)
-        .env("LAND_WORKFLOW", "fast-forward.yml")
-        .current_dir(&clone)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut child = first.spawn().expect("spawn batten land lap");
-    let pid = fifo_or_exit(&leak, &child);
-    let pid = pid.trim().to_owned();
-    let raw: i32 = pid.parse().expect("a pid");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(raw).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("open a pidfd on the escaped child");
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
+    lap.kill().expect("SIGKILL the lap");
+    lap.wait().expect("reap the lap");
     assert!(
-        alive(&pid),
+        alive(&escaped.pid),
         "THE PREMISE: the escaped child outlives the kill"
     );
     let (_, out, err) = land_lap(&clone, "/bin/false");
     let said = format!("{out}{err}");
-    if said.contains("land: boundary cgroup") {
-        common::await_gone_fd(&pidfd);
-        assert!(!alive(&pid), "the killed lap's child still runs: {pid}");
-    } else {
-        assert!(
-            said.contains("land: boundary group"),
-            "the start names no boundary: {said}"
-        );
-        assert!(
-            alive(&pid),
-            "THE GROUP ARM'S KNOWN GAP: only a cgroup reaches it"
-        );
-        rustix::process::pidfd_send_signal(&pidfd, rustix::process::Signal::KILL)
-            .expect("end the escaped child");
-        common::await_gone_fd(&pidfd);
-    }
+    assert!(
+        said.contains("land: boundary "),
+        "the start names no boundary: {said}"
+    );
+    escaped.ended_if_held("the next start left the killed lap's child running");
 }
 
 /// `batten land verify` under a registered task, with the self-stall bound
-/// and a five-millisecond beat (CLOUD-2369, CLOUD-2904).
-fn land_verify_supervised(repo: &Path, gate: &str, task: &str, beats: &str) -> (i32, String) {
-    land_verify_beating(repo, gate, task, beats, "5")
-}
-
-/// [`land_verify_supervised`] with the stall arm's beat set to `beat_ms`
+/// (CLOUD-2369) and the stall arm's beat set to `beat_ms`
 /// milliseconds and its red slot read every millisecond: the intervals as
 /// data, never waited out in real seconds (CLOUD-2904).
 fn land_verify_beating(
@@ -982,7 +981,7 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
     let env = batten_ambient::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV);
     let cache = batten::run_cache::ParseCache::off().with_host_env(env.clone());
     assert!(
-        !batten::exec::cancel_owned_group(&env, &repo),
+        !batten::exec::cancel_owned_group(&batten_fsio::disk::Disk, &env, &repo),
         "the premise: no gate is registered yet, so nothing is there to signal"
     );
     let gate = vec![
@@ -1139,59 +1138,26 @@ fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
         return;
     }
     let repo = repo("land-verify-cancel-reaps");
-    let escaped = repo.join("escaped.pid");
-    // THE ESCAPED CHILD STANDS BEFORE THE STALL'S CLOCK STARTS: at a
-    // millisecond beat the cancel follows the phase push within milliseconds,
-    // so the gate waits on this FIFO until the child has written its pid.
-    let standing = repo.join("escaped.standing");
-    common::fifo(&standing);
-    let gate = script(
+    let registered = common::run_in_output(&repo, ["task", "register", "land", "424242", "verify"])
+        .expect("register the supervising task");
+    assert!(registered.status.success(), "{}", stderr(&registered));
+    // THE STALL'S CLOCK STARTS AT THE PHASE, pushed once the escaped child
+    // stands and is watched.
+    let (mut lap, escaped) = wedged_lap(
+        "land-verify-cancel-reaps",
         &repo,
-        "wedged.sh",
-        &format!(
-            "setsid sh -c 'echo $$ > {escaped}; echo x > {standing}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
-             read _ < {standing}\n\
-             \"$BATTEN_BIN\" task phase 424242 wedged\n\
-             exec sleep 12\n",
-            escaped = escaped.display(),
-            standing = standing.display()
-        ),
+        &["land", "verify"],
+        "\"$BATTEN_BIN\" task phase 424242 wedged",
+        &[
+            ("BATTEN_TASK_PID", "424242"),
+            ("LAND_SELF_STALL_BEATS", "2"),
+            ("LAND_STALL_BEAT_MS", "5"),
+            ("LAND_STALL_RED_MS", "1"),
+        ],
     );
-    let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
-    assert_eq!(code, 3, "the stall cancelled the gate: {out}");
-    let pid = batten::fsio::stream::source_text(&escaped)
-        .expect("the escaped child started")
-        .trim()
-        .to_owned();
-    let groups =
-        batten::fsio::stream::source_text(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-    let in_lap = groups.contains("batten-lap-");
-    let alive = batten::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rfind(')')
-            .and_then(|end| stat[end + 1..].split_whitespace().next())
-            .is_some_and(|state| state != "Z")
-    });
-    if in_lap {
-        assert!(
-            !alive,
-            "land returned and left the cancelled gate's escaped child in its cgroup: {groups}"
-        );
-    } else {
-        // NO LAP CGROUP ON THIS HOST: the group kill is the only boundary, and
-        // a child in a session of its own is outside it, the known gap the
-        // next start's cgroup closes. Asserted, then ended.
-        assert!(
-            alive,
-            "outside a lap cgroup the escaped child outlives the group kill: {groups}"
-        );
-        // rustix is a unix-only dependency: the one statement the compiler
-        // refuses off unix is the one gated.
-        #[cfg(unix)]
-        let _ = rustix::process::kill_process(
-            rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
-            rustix::process::Signal::KILL,
-        );
-    }
+    let ended = lap.wait().expect("the lap ends itself");
+    assert_eq!(ended.code(), Some(3), "the stall cancelled the gate");
+    escaped.ended_if_held("land returned and left the cancelled gate's escaped child running");
 }
 
 /// THE MIRROR: a gate that keeps advancing its task's phase every second runs to

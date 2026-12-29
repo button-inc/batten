@@ -3532,7 +3532,7 @@ fn with_bytecode(
             env,
             &crate::git::state_checkout(env, &crate::git::canonical(root)),
         ) {
-            let _ = std::fs::remove_dir_all(dir.join("policy"));
+            let _ = stores.files().remove_dir_all(&dir.join("policy"));
         }
     }
     compiled.into_bundle(bundle, keep_ast)

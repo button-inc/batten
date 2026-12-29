@@ -1906,6 +1906,18 @@ fn intake_one(
     Ok(Intake::Dispatched(dispatched.rendered))
 }
 
+/// Drop the task record of `pid` when this process is told to stop.
+fn unregister_on_terminate(
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
+    git_dir: PathBuf,
+    pid: String,
+) {
+    exec::on_terminate(move || {
+        let files = files.as_ref();
+        task::unregister(files, &git_dir, &pid);
+    });
+}
+
 /// `batten forge poll [--every <seconds>]` (CLOUD-2693): one round from the
 /// first available `[[forge.source]]`, each event through [`intake_one`], then
 /// the source's cursor saved. One round exits 0/1/2/3 on `--event`'s contract;
@@ -1945,9 +1957,8 @@ fn run_forge_poll(
     let git_dir = crate::git::store_git_dir(&cache.env(), &root)?;
     let pid = std::process::id().to_string();
     let now = cache.clock().unix_seconds();
-    task::register(&git_dir, "forge-poll", &pid, "polling", now);
-    let (unregister_dir, unregister_pid) = (git_dir.clone(), pid.clone());
-    exec::on_terminate(move || task::unregister(&unregister_dir, &unregister_pid));
+    task::register(cache.files(), &git_dir, "forge-poll", &pid, "polling", now);
+    unregister_on_terminate(cache.shared_files(), git_dir.clone(), pid.clone());
     let stop = std::sync::atomic::AtomicBool::new(false);
     let mut round: u64 = 0;
     loop {
@@ -1958,6 +1969,7 @@ fn run_forge_poll(
         }
         round += 1;
         task::push(
+            cache.files(),
             &git_dir,
             &pid,
             task::Signal::Tick,
@@ -9071,6 +9083,7 @@ enum Carried {
 /// 5268 -> 5277 at 9bc54081c (CLOUD-2789). The root already reaches it.
 #[must_use]
 pub fn receipt_stores(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     state: &Path,
     git_dir: &Path,
@@ -9078,7 +9091,7 @@ pub fn receipt_stores(
     land::receipts::Stores {
         receipts: state.join("receipts"),
         compat: git_dir.join("batten-receipts"),
-        steps: record::units_path(env, git_dir)
+        steps: record::units_path(files, env, git_dir)
             .unwrap_or_else(|_| git_dir.join("batten-records").join("units.redb")),
         mutate: state.join("mutate").join("schema"),
     }
@@ -9116,6 +9129,7 @@ fn carry(
     let name = land::receipts::reference(&branch)?;
     let mutate_name = land::receipts::MUTATE_SHARED;
     let stores = receipt_stores(
+        cache.files(),
         &cache.env(),
         &crate::state::repo_state_dir_in(
             &cache.env(),
@@ -9555,6 +9569,7 @@ fn run_task(
     match command {
         TaskCommand::Register { task, pid, phase } => {
             task::register(
+                files,
                 &git_dir,
                 &task,
                 &pid,
@@ -9565,6 +9580,7 @@ fn run_task(
         }
         TaskCommand::Phase { pid, value } => {
             task::push(
+                files,
                 &git_dir,
                 &pid,
                 task::Signal::Phase,
@@ -9575,6 +9591,7 @@ fn run_task(
         }
         TaskCommand::Tick { pid, value } => {
             task::push(
+                files,
                 &git_dir,
                 &pid,
                 task::Signal::Tick,
@@ -9585,6 +9602,7 @@ fn run_task(
         }
         TaskCommand::Sig { pid, value } => {
             task::push(
+                files,
                 &git_dir,
                 &pid,
                 task::Signal::Sig,
@@ -9594,7 +9612,7 @@ fn run_task(
             Ok(ExitCode::Success)
         }
         TaskCommand::Unregister { pid } => {
-            task::unregister(&git_dir, &pid);
+            task::unregister(files, &git_dir, &pid);
             Ok(ExitCode::Success)
         }
         // A pid that never registered is a READING — invisible, exactly as
@@ -9613,7 +9631,7 @@ fn run_task(
                     task::FIELDS.join(", ")
                 )));
             }
-            match task::read_field(&git_dir, &pid, &field) {
+            match task::read_field(files, &git_dir, &pid, &field) {
                 Some(value) => {
                     writeln!(out, "{value}")?;
                     Ok(ExitCode::Success)
@@ -9628,6 +9646,7 @@ fn run_task(
         TaskCommand::Wake => task_wake(cache, files),
         TaskCommand::Alive { instant, .. } => {
             let reading = task::alive(
+                files,
                 &git_dir,
                 task::Alive {
                     now: supplied_epoch(&cache.clock(), instant.as_deref())?,
@@ -9691,7 +9710,7 @@ fn run_singleton(
     };
     match command {
         SingletonCommand::Release { task } => {
-            task::singleton_release(&git_dir, &task);
+            task::singleton_release(cache.files(), &git_dir, &task);
             Ok(ExitCode::Success)
         }
         SingletonCommand::Acquire {
@@ -9708,7 +9727,14 @@ fn run_singleton(
                 })?,
                 None => 100,
             });
-            let claim = task::singleton_acquire(&cache.clock(), &git_dir, &task, &pid, recheck);
+            let claim = task::singleton_acquire(
+                cache.files(),
+                &cache.clock(),
+                &git_dir,
+                &task,
+                &pid,
+                recheck,
+            );
             task::report_claim(&claim, &task, out, err)
         }
     }
@@ -15477,7 +15503,7 @@ fn run_land_verify_verb(
     // root: never the dispatch's `.`.
     let resolved =
         anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
-    let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
+    let boundary = exec::enter_lap_cgroup(cache, &git::canonical(&resolved));
     clear_leftovers(cache, &resolved, err)?;
     // ONE LISTING OF THE SHARED STORE, BEFORE ANY STEP (CLOUD-3044, A2):
     // a fresh container answers from what other containers published.
@@ -16188,8 +16214,16 @@ impl LandSingleton<'_> {
     /// only the phase would leave `tick_at` frozen through six steps of one lap.
     fn phase(&self, phase: &str, lap: u32) {
         let now = self.cache.clock().unix_seconds();
-        task::push(&self.git_dir, &self.pid, task::Signal::Phase, phase, now);
         task::push(
+            self.cache.files(),
+            &self.git_dir,
+            &self.pid,
+            task::Signal::Phase,
+            phase,
+            now,
+        );
+        task::push(
+            self.cache.files(),
             &self.git_dir,
             &self.pid,
             task::Signal::Tick,
@@ -16201,8 +16235,8 @@ impl LandSingleton<'_> {
 
 impl Drop for LandSingleton<'_> {
     fn drop(&mut self) {
-        task::unregister(&self.git_dir, &self.pid);
-        task::singleton_release(&self.git_dir, LAND_TASK);
+        task::unregister(self.cache.files(), &self.git_dir, &self.pid);
+        task::singleton_release(self.cache.files(), &self.git_dir, LAND_TASK);
         // A REACH SEED OWED DURING THE LAP STARTS NOW (CLOUD-2842), once no
         // lap holds the lock it waited on.
         if let Ok(root) = git::repo_root(self.cache.cwd()) {
@@ -16263,7 +16297,7 @@ struct Reaped {
 /// not a leaf mid-exit. A GROUP TERM IS A REQUEST, NOT A FACT (CLOUD-434): the
 /// second pass is the observation that tells the two apart.
 fn reap_abandoned(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Reaped {
-    let abandoned = task::abandoned(git_dir);
+    let abandoned = task::abandoned(files, git_dir);
     let own_group = task::process_group(&std::process::id().to_string());
     let mut reaped = Reaped::default();
     for entry in &abandoned {
@@ -16278,7 +16312,7 @@ fn reap_abandoned(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Reap
         // Forgotten only now, so both passes read its group. ONE LOOK: waiting
         // for the group to empty never ends for a group just KILLed (zombies
         // count) or a reused pgid.
-        task::unregister(git_dir, &entry.pid);
+        task::unregister(files, git_dir, &entry.pid);
         reaped.unregistered += 1;
     }
     reaped
@@ -16346,7 +16380,14 @@ fn run_land_singleton<'run>(
         root,
         "singleton",
     );
-    match task::singleton_acquire(&cache.clock(), &git_dir, LAND_TASK, &pid, SINGLETON_RECHECK) {
+    match task::singleton_acquire(
+        cache.files(),
+        &cache.clock(),
+        &git_dir,
+        LAND_TASK,
+        &pid,
+        SINGLETON_RECHECK,
+    ) {
         task::Claim::Taken => {
             forget_dispatch(cache, cache.files(), root, &git_dir);
             // THE LAP COMES FIRST (CLOUD-2842): a reach seed running now is
@@ -16385,6 +16426,7 @@ fn run_land_singleton<'run>(
     // a registration by a process that then loses the race is an entry naming a
     // lap that never ran.
     task::register(
+        cache.files(),
         &git_dir,
         LAND_TASK,
         &pid,
@@ -16741,7 +16783,7 @@ fn run_land_lap(
     // inside the leaf; on the resolved root, never the dispatch's `.`.
     let resolved =
         anyhow::Context::context(git::repo_root(root), "land: resolve this clone's root")?;
-    let boundary = exec::enter_lap_cgroup(&git::canonical(&resolved));
+    let boundary = exec::enter_lap_cgroup(cache, &git::canonical(&resolved));
     clear_leftovers(cache, &resolved, err)?;
     // THE LAP RUNS THE PINNED ENGINE, NEVER A BUILD OR A FOLLOW (8 Dec, owner):
     // a pin is frozen; only a hand `batten engine install` builds, and moving
@@ -20339,9 +20381,9 @@ fn verify_stall(
         beat,
         red_every,
         beats,
-        progress: stall_progress,
-        // The red slot a lap's own steps file on the disk (`step::red_under`'s
-        // writer runs in those steps' processes), so the gate reads it there.
+        // The phase and the red slot a lap's own steps file on the disk (their
+        // writers run in those steps' processes), so the gate reads them there.
+        progress: |git_dir, pid| stall_progress(&crate::fsio::disk::Disk, git_dir, pid),
         red: |git_dir, pid| step::red_under(&crate::fsio::disk::Disk, git_dir, pid),
         disk: Some(land::DiskFloor {
             floor_mb: lap_disk_floor(cache, root),
@@ -20377,9 +20419,13 @@ fn volume_free_mb(host_env: &batten_ambient::host::HostEnv, path: &Path) -> Opti
 /// stamp and the phase it names. The name is what moves when a step starts
 /// within the second the lap entered verify, which the whole-second stamp
 /// cannot show.
-fn stall_progress(git_dir: &Path, pid: u32) -> Option<String> {
-    let advance = lease::progress_of(git_dir, pid)?.advance;
-    let phase = task::read_field(git_dir, &pid.to_string(), "phase").unwrap_or_default();
+fn stall_progress(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    pid: u32,
+) -> Option<String> {
+    let advance = lease::progress_of(files, git_dir, pid)?.advance;
+    let phase = task::read_field(files, git_dir, &pid.to_string(), "phase").unwrap_or_default();
     Some(format!("{advance} {phase}"))
 }
 
@@ -20421,7 +20467,7 @@ fn run_land_verify_seen(
     let VerifyGate { root, branch, .. } = *gate;
     // THE TWO FACTS, read before this lap records its own verdict.
     let last = land::last_verified(&cache.env(), cache.files(), root, branch);
-    let receipt = land_verify_receipt(cache, root);
+    let receipt = land_verify_receipt(cache, root)?;
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(cache, &receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
     let wall = cache.clock().mark();
@@ -20436,13 +20482,13 @@ fn run_land_verify_seen(
     );
     let counts = counted
         .as_ref()
-        .and_then(|(git_dir, pid)| lap_counts::read(git_dir, *pid));
+        .and_then(|(git_dir, pid)| lap_counts::read(cache.files(), git_dir, *pid));
     lap_counts::say(counts, out);
     // THE LEDGER, IN THE LAP RECORD (plan G1): one row per stage, written by
     // the lap itself, so every lap's reuse and seconds are read from the
     // record, never reconstructed from a log.
     if let Some((git_dir, pid)) = &counted {
-        let ledger = lap_counts::read_ledger(git_dir, *pid);
+        let ledger = lap_counts::read_ledger(cache.files(), git_dir, *pid);
         // TARGETS FROM EVERY EARLIER ROW (plan G1), read before this lap's
         // rows are appended: 15 % under the fastest reuse and run ever seen.
         let prior = land::branch_lap_lines(&cache.env(), cache.files(), root, branch);
@@ -20558,28 +20604,36 @@ struct VerifyGate<'a> {
 /// then `batten receipt record <receipt>` only if the graph passed
 /// ([`land_groups_command`], CLOUD-3129), or its `verify` argv (CLOUD-3044),
 /// else empty.
-fn land_verify_command(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<String> {
+///
+/// # Errors
+///
+/// The committed authority does not load: could-not-look, never "nothing is
+/// declared".
+fn land_verify_command(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<Vec<String>> {
     let declared = cache.lap_var(lap_env::VERIFY).unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if !command.is_empty() {
-        return command;
+        return Ok(command);
     }
-    let land = land_table(cache, root).unwrap_or_default();
-    if land.groups.is_empty() {
+    let land = land_table(cache, root)?;
+    Ok(if land.groups.is_empty() {
         land.verify
     } else {
         land_groups_command(&land.groups, land.receipt.as_deref())
-    }
+    })
 }
 
-/// The committed `[land]` table, when the authority loads and declares one.
+/// The committed `[land]` table, empty where the authority declares none.
+///
+/// # Errors
+///
+/// The committed authority does not load.
 fn land_table(
     cache: &crate::run_cache::ParseCache,
     root: &Path,
-) -> Option<crate::config_model::Land> {
-    resolve::committed(cache, root, &resolve::Overrides::default())
-        .ok()
-        .and_then(|config| config.land().clone())
+) -> Result<crate::config_model::Land> {
+    let config = resolve::committed(cache, root, &resolve::Overrides::default())?;
+    Ok(config.land().clone().unwrap_or_default())
 }
 
 /// THE LAP AS DATA (CLOUD-3129, CLOUD-2974 Part 5): `[land] groups` run as one
@@ -20613,11 +20667,15 @@ pub fn land_groups_command(groups: &[String], receipt: Option<&str>) -> Vec<Stri
 
 /// The receipt a verify gate records under: `[land] receipt`, else
 /// `$LAND_VERIFY_RECEIPT` (CLOUD-3129), else none.
-fn land_verify_receipt(cache: &crate::run_cache::ParseCache, root: &Path) -> String {
-    land_table(cache, root)
-        .and_then(|land| land.receipt)
+///
+/// # Errors
+///
+/// As [`land_table`].
+fn land_verify_receipt(cache: &crate::run_cache::ParseCache, root: &Path) -> Result<String> {
+    Ok(land_table(cache, root)?
+        .receipt
         .or_else(|| cache.lap_var(lap_env::VERIFY_RECEIPT))
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 fn run_land_verify_gate(
@@ -20637,7 +20695,7 @@ fn run_land_verify_gate(
         registered,
         boundary,
     } = *gate;
-    let command = land_verify_command(cache, root);
+    let command = land_verify_command(cache, root)?;
     if command.is_empty() {
         writeln!(
             err,
@@ -20704,7 +20762,7 @@ fn run_land_verify_gate(
     published.push((step::TASK_PID.to_owned(), pid.to_string()));
     let git_dir = crate::git::found_store_git_dir(&cache.env(), root);
     if let Some(git_dir) = &git_dir {
-        lap_counts::clear(git_dir, pid);
+        lap_counts::clear(cache.files(), git_dir, pid);
         *counted = Some((git_dir.clone(), pid));
     }
     let head = land::clone_head(cache, root)?;
@@ -22403,7 +22461,7 @@ impl<'clone> Heartbeat<'clone> {
     /// read — which [`lease::progress_of`] documents as the honest answer for a
     /// lap whose bookkeeping never registered, not as evidence of a stall.
     fn progress(&self) -> Option<String> {
-        lease::own_progress(self.git_dir.as_ref()?, self.pid)
+        lease::own_progress(self.files, self.git_dir.as_ref()?, self.pid)
     }
 
     /// Renew if a beat has elapsed, recording what the caller last observed.
@@ -22450,6 +22508,7 @@ impl<'clone> Heartbeat<'clone> {
         self.last.store(now, std::sync::atomic::Ordering::Relaxed);
         if let Some(git_dir) = self.git_dir.as_ref() {
             task::push(
+                self.files,
                 git_dir,
                 &self.pid.to_string(),
                 task::Signal::Sig,
@@ -23482,10 +23541,8 @@ fn run_lease_hold(
         // the lease ceasing to be this clone's — or `misses` reaching three, which
         // is the point past which the remaining TTL runs out anyway. Not a timer:
         // there is nothing here a wall clock is standing in for.
-        cache.clock().hold(
-            std::time::Duration::from_secs(u64::try_from(terms.beat).unwrap_or(30)),
-            None,
-        );
+        let beat = std::time::Duration::from_secs(u64::try_from(terms.beat).unwrap_or(30));
+        cache.clock().hold(beat, None);
         let now = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         // BEFORE ANYTHING ELSE EACH BEAT: a heartbeat whose land is gone must not
         // renew a lease for nobody. A kill, an OOM, and an un-reaped task stop all
@@ -23507,7 +23564,9 @@ fn run_lease_hold(
         // alive, its trap would fire perfectly well, and it has stopped landing.
         // Read the stamps and PUBLISH them, so this beat's mint carries what a
         // rival needs to reach the same conclusion independently.
-        let progress = env.served.and_then(|pid| lease::progress_of(&git_dir, pid));
+        let progress = env
+            .served
+            .and_then(|pid| lease::progress_of(files, &git_dir, pid));
         if let lease::Bail::Stop(why) =
             lease::bail(progress, terms, env.stall_beats, env.hang_beats, now)
         {
@@ -24289,14 +24348,19 @@ fn run_rewritten_builds(
 /// The reach seed's hold on its singleton and registry entry, both dropped
 /// however the seed ends.
 struct SeedHold {
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     git_dir: PathBuf,
     pid: String,
 }
 
 impl Drop for SeedHold {
     fn drop(&mut self) {
-        task::unregister(&self.git_dir, &self.pid);
-        task::singleton_release(&self.git_dir, mutate::resume::SEED_TASK);
+        task::unregister(self.files.as_ref(), &self.git_dir, &self.pid);
+        task::singleton_release(
+            self.files.as_ref(),
+            &self.git_dir,
+            mutate::resume::SEED_TASK,
+        );
     }
 }
 
@@ -24317,6 +24381,7 @@ fn run_reach_seed(
     let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let pid = std::process::id().to_string();
     match task::singleton_acquire(
+        cache.files(),
         &cache.clock(),
         &git_dir,
         mutate::resume::SEED_TASK,
@@ -24327,6 +24392,7 @@ fn run_reach_seed(
         task::Claim::Held { .. } | task::Claim::CouldNotLook(_) => return Ok(ExitCode::Success),
     }
     let _hold = SeedHold {
+        files: cache.shared_files(),
         git_dir: git_dir.clone(),
         pid: pid.clone(),
     };
@@ -24339,6 +24405,7 @@ fn run_reach_seed(
         return Ok(ExitCode::Success);
     }
     task::register(
+        cache.files(),
         &git_dir,
         mutate::resume::SEED_TASK,
         &pid,
@@ -25241,7 +25308,9 @@ fn foreign_singleton(
         .list(&git_dir.join(task::SINGLETON_DIR))
         .ok()?
         .into_iter()
-        .find(|task| task::singleton_holder(&git_dir, task).is_some_and(|holder| holder != own))
+        .find(|task| {
+            task::singleton_holder(files, &git_dir, task).is_some_and(|holder| holder != own)
+        })
 }
 
 /// The declared runner over the narrowed (and possibly sharded) gates.
@@ -27028,7 +27097,10 @@ fn land_live_in(
             .ancestors()
             .find(|ancestor| cache.files().is_dir(ancestor))?;
         let git_dir = crate::git::store_git_dir(&cache.env(), dir).ok()?;
-        live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours)?;
+        live_lap_outside_its_gate(
+            task::singleton_holder(cache.files(), &git_dir, LAND_TASK),
+            ours,
+        )?;
         // A LAP IN ITS OWN WORKTREE HOLDS THAT TREE ONLY (CLOUD-2971): the
         // checkout that started it shares the lock and keeps writing.
         git::worktree_root(dir)
@@ -27685,7 +27757,7 @@ fn destructive_call_facts(
         .find_map(|task| {
             crate::git::store_git_dir(&cache.env(), batten_core::roots::judging(cache))
                 .ok()
-                .and_then(|git_dir| task::singleton_holder(&git_dir, &task))
+                .and_then(|git_dir| task::singleton_holder(files, &git_dir, &task))
                 .map(|holder| (task, holder))
         });
     (discards, singleton)
@@ -32824,19 +32896,20 @@ fn task_facts(
         // Returned rather than discarded: the session that mints it may as well
         // have it, and a caller that ignores it is not paying for the read twice.
         let tasks = taskset::refresh(
+            cache.files(),
             env,
             batten_core::roots::judging(cache),
             &policy.declared_tasks(),
         );
         return (
             tasks,
-            taskset::cached_bodies(env, batten_core::roots::judging(cache)),
+            taskset::cached_bodies(cache.files(), env, batten_core::roots::judging(cache)),
         );
     }
     if !policy.reads_tasks(envelope) {
         return (facts::Look::CouldNotLook, facts::Look::CouldNotLook);
     }
-    taskset::cached_with_bodies(env, batten_core::roots::judging(cache))
+    taskset::cached_with_bodies(cache.files(), env, batten_core::roots::judging(cache))
 }
 
 fn manifest_for(
@@ -35523,7 +35596,7 @@ fn note_land_dispatch(
         // locked before this hook ran would otherwise leave a receipt the lock
         // already cleared, which the Stop watchdog reads as a relaunch under way
         // over that land's own later crash (CLOUD-2370).
-        if task::singleton_holder(&git_dir, LAND_TASK).is_some() {
+        if task::singleton_holder(files, &git_dir, LAND_TASK).is_some() {
             return;
         }
         let path = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
@@ -35775,7 +35848,7 @@ fn unlanded_stop_block(
         let _ = files.remove_file(&dispatched);
         return None;
     };
-    if task::singleton_holder(&git_dir, LAND_TASK).is_some() {
+    if task::singleton_holder(cache.files(), &git_dir, LAND_TASK).is_some() {
         let _ = files.remove_file(&dispatched);
         return None;
     }
@@ -35858,7 +35931,7 @@ fn land_under_way(
         })
         .map(|at| at.as_secs());
     LandMotion {
-        held: task::singleton_holder(&git_dir, LAND_TASK).is_some(),
+        held: task::singleton_holder(files, &git_dir, LAND_TASK).is_some(),
         dispatched_at,
     }
 }
@@ -35903,7 +35976,7 @@ fn watchdog_stop(
         return (None, None);
     };
     let receipt = git_dir.join(RECEIPT_DIR).join(WATCHDOG_SPOKEN);
-    let (running, abandoned) = task::partition(&git_dir);
+    let (running, abandoned) = task::partition(cache.files(), &git_dir);
     let mut unspoken: Vec<task::Entry> = abandoned
         .into_iter()
         .filter(|entry| table.relaunch.contains(&entry.task))
@@ -37033,7 +37106,7 @@ fn settle_envelope(
     overrides: &Overrides,
     envelope: &mut hook::Envelope,
 ) {
-    envelope.relativise_writes(batten_core::roots::judging(cache));
+    envelope.relativise_writes(cache.files(), batten_core::roots::judging(cache));
     resolve_backgrounded(cache, loads, fixture, overrides, envelope);
 }
 
@@ -45305,6 +45378,7 @@ mod tests {
         let task_name = super::mutate::resume::SEED_TASK;
         assert!(matches!(
             super::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 task_name,
@@ -45313,23 +45387,37 @@ mod tests {
             ),
             super::task::Claim::Taken
         ));
-        super::task::register(&git_dir, task_name, &pid, "reach", 1);
+        super::task::register(
+            &batten_fsio::disk::Disk,
+            &git_dir,
+            task_name,
+            &pid,
+            "reach",
+            1,
+        );
         let hold = super::SeedHold {
+            files: std::sync::Arc::new(batten_fsio::disk::Disk),
             git_dir: git_dir.clone(),
             pid: pid.clone(),
         };
         // ITS OWN PREMISE: held and registered before the drop.
         assert_eq!(
-            super::task::singleton_holder(&git_dir, task_name).as_deref(),
+            super::task::singleton_holder(&batten_fsio::disk::Disk, &git_dir, task_name).as_deref(),
             Some(pid.as_str())
         );
         assert_eq!(
-            super::task::read_field(&git_dir, &pid, "phase").as_deref(),
+            super::task::read_field(&batten_fsio::disk::Disk, &git_dir, &pid, "phase").as_deref(),
             Some("reach")
         );
         drop(hold);
-        assert_eq!(super::task::singleton_holder(&git_dir, task_name), None);
-        assert_eq!(super::task::read_field(&git_dir, &pid, "phase"), None);
+        assert_eq!(
+            super::task::singleton_holder(&batten_fsio::disk::Disk, &git_dir, task_name),
+            None
+        );
+        assert_eq!(
+            super::task::read_field(&batten_fsio::disk::Disk, &git_dir, &pid, "phase"),
+            None
+        );
     }
 
     /// Fails by: a Stop gate's marker read off the disk instead of the run's
@@ -45788,6 +45876,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 super::LAND_TASK,
@@ -45797,7 +45886,11 @@ mod tests {
             batten_base::task::Claim::Taken
         );
         assert_eq!(
-            batten_base::task::singleton_holder(&git_dir, super::LAND_TASK),
+            batten_base::task::singleton_holder(
+                &batten_fsio::disk::Disk,
+                &git_dir,
+                super::LAND_TASK
+            ),
             Some(pid),
             "premise: a lap holds the checkout the call writes in"
         );
@@ -45818,7 +45911,7 @@ mod tests {
             super::land_live_for(&crate::run_cache::ParseCache::off(), &policy, &envelope),
             None
         );
-        batten_base::task::singleton_release(&git_dir, super::LAND_TASK);
+        batten_base::task::singleton_release(&batten_fsio::disk::Disk, &git_dir, super::LAND_TASK);
     }
 
     /// The paths whose working-tree bytes are `HEAD`'s: a committed file left
@@ -46087,6 +46180,7 @@ mod tests {
         let pid = std::process::id().to_string();
         assert_eq!(
             batten_base::task::singleton_acquire(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::clock::Clock::default(),
                 &git_dir,
                 super::LAND_TASK,
@@ -46102,13 +46196,21 @@ mod tests {
             pid: pid.clone(),
         };
         assert_eq!(
-            batten_base::task::singleton_holder(&git_dir, super::LAND_TASK),
+            batten_base::task::singleton_holder(
+                &batten_fsio::disk::Disk,
+                &git_dir,
+                super::LAND_TASK
+            ),
             Some(pid),
             "the premise: this process holds the land lock"
         );
         drop(guard);
         assert_eq!(
-            batten_base::task::singleton_holder(&git_dir, super::LAND_TASK),
+            batten_base::task::singleton_holder(
+                &batten_fsio::disk::Disk,
+                &git_dir,
+                super::LAND_TASK
+            ),
             None
         );
     }
@@ -46171,20 +46273,30 @@ mod tests {
         // plain one stands in for a repository's: no init to pay for.
         let git_dir = crate::scratch::scratch("lib-stall-progress");
         crate::testing::contain_state(&git_dir.join("state"));
-        batten_base::task::register(&git_dir, "land", "424242", "verify", 100);
-        let before = super::stall_progress(&git_dir, 424_242).expect("a registered task reads");
+        batten_base::task::register(
+            &batten_fsio::disk::Disk,
+            &git_dir,
+            "land",
+            "424242",
+            "verify",
+            100,
+        );
+        let before = super::stall_progress(&batten_fsio::disk::Disk, &git_dir, 424_242)
+            .expect("a registered task reads");
         batten_base::task::push(
+            &batten_fsio::disk::Disk,
             &git_dir,
             "424242",
             batten_base::task::Signal::Phase,
             "wedged",
             100,
         );
-        let after = super::stall_progress(&git_dir, 424_242).expect("still registered");
+        let after = super::stall_progress(&batten_fsio::disk::Disk, &git_dir, 424_242)
+            .expect("still registered");
         assert_ne!(before, after, "a new phase in the same second is a move");
         assert!(after.ends_with(" wedged"), "the phase is read: {after}");
         assert_eq!(
-            super::stall_progress(&git_dir, 1),
+            super::stall_progress(&batten_fsio::disk::Disk, &git_dir, 1),
             None,
             "an unregistered task has no progress to read"
         );
@@ -47295,9 +47407,16 @@ mod tests {
             std::env::temp_dir().join(format!("batten-reap-abandoned-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&git_dir);
         std::fs::create_dir_all(&git_dir).unwrap();
-        task::register(&git_dir, "land", "4194305", "verify", 100);
+        task::register(
+            &batten_fsio::disk::Disk,
+            &git_dir,
+            "land",
+            "4194305",
+            "verify",
+            100,
+        );
         let reaped = reap_abandoned(&batten_fsio::disk::Disk, &git_dir);
-        let left = task::abandoned(&git_dir).len();
+        let left = task::abandoned(&batten_fsio::disk::Disk, &git_dir).len();
         let _ = std::fs::remove_dir_all(&git_dir);
         let found_dead = usize::from(cfg!(unix));
         assert_eq!(

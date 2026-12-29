@@ -74,6 +74,8 @@ pub struct ParseCache {
     cwd: Option<PathBuf>,
     /// The anchor of where the run stands: [`ParseCache::anchored`].
     anchored: Arc<OnceLock<PathBuf>>,
+    /// Whether this run is its process's only one: [`ParseCache::owning_process`].
+    owns_process: bool,
     /// What this run counts and remembers, shared by every clone of it.
     state: Arc<State>,
 }
@@ -125,8 +127,27 @@ impl ParseCache {
             runner: None,
             cwd: None,
             anchored: Arc::default(),
+            owns_process: false,
             state: Arc::default(),
         }
+    }
+
+    /// This run as the one its process exists for: the binary's own. Only such
+    /// a run moves its process into a cgroup or ends it with its starter. Runs
+    /// sharing a process never do: one lap's end would kill the children of
+    /// every other run in it.
+    #[must_use]
+    pub fn owning_process(self) -> Self {
+        Self {
+            owns_process: true,
+            ..self
+        }
+    }
+
+    /// Whether this run may act on its whole process.
+    #[must_use]
+    pub const fn owns_process(&self) -> bool {
+        self.owns_process
     }
 
     /// The binary's default: one per process.
@@ -522,6 +543,10 @@ impl Stores for ParseCache {
 
     fn run_env(&self) -> HostEnv {
         self.env().into_owned()
+    }
+
+    fn files(&self) -> &dyn batten_fsio::files::Files {
+        Self::files(self)
     }
 }
 
