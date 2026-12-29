@@ -13,6 +13,7 @@ use crate::commit::CommitExt as _;
 use crate::config_check::mint::DeclaredExt as _;
 use crate::engine::PinExt as _;
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use crate::hook::EventExt as _;
 use crate::hook::FieldExt as _;
 use crate::hook::HarnessExt as _;
@@ -2522,7 +2523,7 @@ fn engine_update(
     if synced != text {
         // THE PRINTED PATH IS THE WRITE, AND IT STANDS whatever the install
         // below answers; the refusal floor admits `engine install` to finish it.
-        durable::replace(&path, &synced)?;
+        files.replace_at(&path, &synced)?;
         writeln!(out, "{}", path.display())?;
         // AN `engine-fresh` READING JUDGED THE PIN THIS JUST MOVED, so it stops
         // standing for it with the write, whatever the install answers: absent
@@ -2937,7 +2938,7 @@ fn notice_once(
     if let Some(parent) = stamp.parent() {
         files.create_dir_all_at(parent)?;
     }
-    durable::replace(&stamp, format!("{now}\t{tag}\t{outcome}\n"))?;
+    files.replace_at(&stamp, format!("{now}\t{tag}\t{outcome}\n"))?;
     let Some(found) = found else {
         return Ok(());
     };
@@ -3271,6 +3272,7 @@ fn pinned_by(pin: Option<crate::config_model::Pin>) -> Result<Option<Want>> {
 /// release and `engine install` wrote the tree build over itself, exiting 0 with
 /// the pin unserved. Only `engine stamp` writes a stamp, and only over a build.
 fn release_bytes(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     tag: &str,
     exe: &Path,
@@ -3285,7 +3287,7 @@ fn release_bytes(
     if crate::version::Tag::parse(tag).is_some_and(|tag| running.as_ref() == Some(&tag))
         && (exact || engine::stamp_of(exe).is_none())
     {
-        return Ok(crate::fsio::stream::source_bytes(exe)?);
+        return Ok(files.source_bytes_at(exe)?);
     }
     match engine::fetch_published(answering, repository, tag)? {
         engine::Release::Published(bytes) => Ok(bytes),
@@ -3340,7 +3342,7 @@ fn engine_install(
         .or_else(|| config_from.map(str::to_owned))
         .map(|reference| engine::ref_release(answering, &repository, &reference))
         .transpose()?;
-    let pin = engine::worktree_pin(root.as_deref());
+    let pin = engine::worktree_pin(cache.files(), root.as_deref());
     let want = install_want(named_env(cache, "BATTEN_VERSION").as_deref(), by_ref, pin)?;
     // ONLY THE RUNNING ENGINE IS ITS OWN TO PIN: the row it writes names its own
     // release, so where `BATTEN_VERSION` or a ref placed another, writing it would
@@ -3403,17 +3405,17 @@ fn install_wanted(
             None => Ok(ExitCode::Success),
         },
         Want::Release(tag) => {
-            let bytes = release_bytes(answering, &tag, &exe, repository)?;
+            let bytes = release_bytes(cache.files(), answering, &tag, &exe, repository)?;
             let fence = root.unwrap_or_else(|| exe.with_file_name(""));
             for target in engine::install_targets(cache.files(), &exe, path.as_deref(), &fence) {
-                if crate::fsio::stream::holds(&target, &bytes) {
+                if cache.files().holds_at(&target, &bytes) {
                     continue;
                 }
-                durable::replace(&target, &bytes)?;
+                cache.files().replace_at(&target, &bytes)?;
                 engine::make_executable(&target)?;
                 // The build's stamp goes with the build: left beside the release,
                 // it would name that release a tree build on the next read.
-                match std::fs::remove_file(engine::stamp_path(&target)) {
+                match cache.files().remove_file_at(engine::stamp_path(&target)) {
                     Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
                         return Err(why.into());
                     }
@@ -3458,15 +3460,13 @@ fn place_download(
         writable_dir,
     );
     let (tag, bytes) = match want {
-        Want::Running | Want::Source(_) => {
-            (engine::release(), crate::fsio::stream::source_bytes(exe)?)
-        }
+        Want::Running | Want::Source(_) => (engine::release(), cache.files().source_bytes_at(exe)?),
         Want::Release(tag) => {
-            let bytes = release_bytes(answering, &tag, exe, repository)?;
+            let bytes = release_bytes(cache.files(), answering, &tag, exe, repository)?;
             (tag, bytes)
         }
     };
-    std::fs::create_dir_all(&dest).map_err(|why| {
+    cache.files().create_dir_all_at(&dest).map_err(|why| {
         UsageError::raise(format!(
             "engine install: cannot create {} ({why}); set BATTEN_INSTALL_DIR to a writable directory",
             dest.display()
@@ -3481,7 +3481,7 @@ fn place_download(
         |candidate| runs_here(cache, &dest, candidate),
     );
     let binary = dest.join(dist::binary_file(env!("CARGO_PKG_NAME"), &target));
-    durable::replace(&binary, &bytes)?;
+    cache.files().replace_at(&binary, &bytes)?;
     engine::make_executable(&binary)?;
     writeln!(out, "installed={}", binary.display())?;
     writeln!(out, "version={tag}")?;
@@ -3517,11 +3517,11 @@ fn place_download(
 /// beside where they would be installed, run with no shell, then removed.
 fn runs_here(cache: &crate::run_cache::ParseCache, dir: &Path, binary: &[u8]) -> bool {
     let probe = dir.join(format!(".batten-probe-{}", std::process::id()));
-    let ran = durable::replace(&probe, binary).is_ok()
+    let ran = cache.files().replace_at(&probe, binary).is_ok()
         && engine::make_executable(&probe).is_ok()
         && exec::piped(cache, dir, &probe, &[String::from("--version")], "")
             .is_some_and(|(code, _)| code == 0);
-    let _ = std::fs::remove_file(&probe);
+    let _ = cache.files().remove_file_at(&probe);
     ran
 }
 
@@ -3578,7 +3578,7 @@ fn install_source(
             ))
         })?;
         // The digest is read first, so a tree naming no source installs nothing.
-        let digest = engine::digest(&cache.env(), root)?;
+        let digest = engine::digest(cache.files(), &cache.env(), root)?;
         // ONE PLACE NAMES THE ARTIFACT (CLOUD-2376). This read and
         // `engine::own_build`'s lookup are the two ends of the same file, and
         // they disagreed about `CARGO_TARGET_DIR`: the build landed where
@@ -3590,9 +3590,9 @@ fn install_source(
     // EACH COPY STREAMS FROM THE BUILD (CLOUD-3134): the binary is never held whole.
     for target in behind {
         durable::replace_with(&target, |file| {
-            crate::stream::pump(crate::fsio::stream::open(&source)?, &mut [file])
+            crate::stream::pump(cache.files().open_at(&source)?, &mut [file])
         })?;
-        engine::stamp(&target, &digest)?;
+        engine::stamp(cache.files(), &target, &digest)?;
         writeln!(out, "{}", target.display())?;
     }
     Ok(ExitCode::Success)
@@ -3707,16 +3707,19 @@ fn run_engine(
     // engine source, so computing it eagerly refused `engine pin <tag>` there —
     // the one writer of a consumer's row — before the verb could run.
     match command {
-        cli::EngineCommand::Digest => writeln!(out, "{}", engine::digest(&cache.env(), &root)?)?,
+        cli::EngineCommand::Digest => {
+            let digest = engine::digest(cache.files(), &cache.env(), &root)?;
+            writeln!(out, "{digest}")?;
+        }
         cli::EngineCommand::Stamp => {
-            let digest = engine::digest(&cache.env(), &root)?;
+            let digest = engine::digest(cache.files(), &cache.env(), &root)?;
             // THE BINARY ATTESTS ITS OWN SOURCE (CLOUD-2903): the stamp is
             // written only when the digest the build embedded is this tree's.
             if let Some(why) = engine::stamp_refusal(config::VERSION, &digest) {
                 return Err(UsageError::raise(format!("engine stamp: {why}")));
             }
             let binary = std::env::current_exe()?;
-            engine::stamp(&binary, &digest)?;
+            engine::stamp(cache.files(), &binary, &digest)?;
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
         cli::EngineCommand::Update => {
@@ -3733,7 +3736,7 @@ fn run_engine(
         cli::EngineCommand::Pin {
             require_source: true,
             ..
-        } => return engine_pin_source_only(&root, out),
+        } => return engine_pin_source_only(cache.files(), &root, out),
         cli::EngineCommand::Pin { value, check, .. } => {
             return engine_pin(cache, &root, value.as_deref(), check, out);
         }
@@ -3881,7 +3884,7 @@ fn engine_pin(
     let source = || -> Result<crate::config_model::Pin> {
         Ok(crate::config_model::Pin {
             release: None,
-            source: Some(engine::digest(&cache.env(), root)?),
+            source: Some(engine::digest(cache.files(), &cache.env(), root)?),
         })
     };
     let release = |tag: String| crate::config_model::Pin {
@@ -3975,9 +3978,13 @@ fn engine_pin(
 /// pin rather than a shell's reading of the text, and a release pin stops it
 /// with `2` before cargo is reached. A source pin, or none, is a tree build's
 /// own case and passes. A malformed pin is refused as every pin verb refuses it.
-fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_pin_source_only(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let pin = engine::declared_file(&path)?;
+    let pin = engine::declared_file(files, &path)?;
     match pin.map(crate::config_model::Pin::kind) {
         None | Some(engine::PinKind::Source(_)) => Ok(ExitCode::Success),
         Some(engine::PinKind::Release(tag)) => {
@@ -4339,12 +4346,13 @@ fn run_artifacts_write(
 ///
 /// Propagates a write failure on either channel.
 fn bench_drift(
+    files: &dyn crate::fsio::files::Files,
     committed: &Path,
     rendered: &str,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let existing = crate::fsio::stream::source_text(committed).unwrap_or_default();
+    let existing = files.source_text_at(committed).unwrap_or_default();
 
     // THE HONESTY HALF RUNS FIRST, and over the COMMITTED bytes rather than
     // the fresh render. A generator bug that dropped a method line would
@@ -4419,7 +4427,7 @@ fn run_bench(
         "target/debug/batten{}",
         std::env::consts::EXE_SUFFIX
     ));
-    if !binary.is_file() {
+    if !cache.files().is_file(&binary) {
         writeln!(
             err,
             "::error:: bench tokens: no binary at {} — build it first; this measures a binary \
@@ -4454,21 +4462,23 @@ fn run_bench(
         })?;
 
     let measured = tokens::measure(cache, root, &binary, scratch.path())?;
-    let rendered = tokens::render(root, &measured)?;
+    let rendered = tokens::render(cache.files(), root, &measured)?;
     let committed = root.join(tokens::RESULTS);
 
     if check {
-        return bench_drift(&committed, &rendered, out, err);
+        return bench_drift(cache.files(), &committed, &rendered, out, err);
     }
 
     if let Some(parent) = committed.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| {
+        cache.files().create_dir_all_at(parent).map_err(|_| {
             UsageError::raise(String::from(
                 "bench tokens: could not create the report directory",
             ))
         })?;
     }
-    crate::durable::replace(&committed, &rendered)
+    cache
+        .files()
+        .replace_at(&committed, &rendered)
         .map_err(|_| UsageError::raise(String::from("bench tokens: could not write the report")))?;
     writeln!(out, "bench tokens: wrote {}", tokens::RESULTS)?;
     Ok(ExitCode::Success)
@@ -4981,7 +4991,12 @@ fn run_provision_status(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let site = provision_site(cache, cache.cwd(), overrides)?;
-    let report = provision::status_on(&site.config.provisions, &site.cache, site.judge_host())?;
+    let report = provision::status_on(
+        cache.files(),
+        &site.config.provisions,
+        &site.cache,
+        site.judge_host(),
+    )?;
 
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
@@ -5098,8 +5113,14 @@ fn run_provision_apply(
         // A checksum mismatch propagates as a `Denial` (exit 2) from here, so
         // the loop stops at the first bad artifact rather than going on to
         // install the rest under a verdict that already failed.
-        let applied =
-            provision::apply_on(answering, entry, &site.cache, dry_run, site.write_host())?;
+        let applied = provision::apply_on(
+            cache.files(),
+            answering,
+            entry,
+            &site.cache,
+            dry_run,
+            site.write_host(),
+        )?;
         let verb = match applied {
             provision::Applied::Installed => "installed",
             provision::Applied::AlreadyFresh => continue,
@@ -6544,7 +6565,15 @@ fn provisioned_binary(
         .provisions
         .iter()
         .find(|entry| entry.binary == binary)?;
-    provision::apply_on(answering, entry, &site.cache, false, site.write_host()).ok()?;
+    provision::apply_on(
+        cache.files(),
+        answering,
+        entry,
+        &site.cache,
+        false,
+        site.write_host(),
+    )
+    .ok()?;
     provision::binary_path(cache, &site.repo, entry).ok()
 }
 
@@ -6821,7 +6850,7 @@ fn run_session(
     // THE INVENTORY IS WRITTEN HERE WHATEVER THE CACHE DID: the cache makes its
     // own directory only when it keeps a page, so a watch that kept none found
     // no `session-watch/` to write into and exited 3 (CLOUD-2826, measured live).
-    std::fs::create_dir_all(&dir)?;
+    parse_cache.files().create_dir_all_at(&dir)?;
     let cache = session_watch::Cache::new(dir.join("cache")).with_files(parse_cache.shared_files());
     let mut source = session_watch::Mcp::new(fixture.answering().clone(), wiring);
     let mut watch = session_watch::Watch::new(sessions.clone());
@@ -6842,7 +6871,7 @@ fn run_session(
     };
     output::lines(out, &reports)?;
     let inventory = dir.join("inventory.json");
-    durable::replace(
+    parse_cache.files().replace_at(
         &inventory,
         batten_facts::json::to_vec_pretty(&session_watch::inventory_document(&reports))?,
     )?;
@@ -9079,7 +9108,7 @@ fn carry(
     };
     let repo_root = git::repo_root(here)?;
     let git_dir = crate::git::store_git_dir(&cache.env(), here)?;
-    let Some(branch) = lap_tree::keyed_branch(&cache.env(), here)? else {
+    let Some(branch) = lap_tree::keyed_branch(cache.files(), &cache.env(), here)? else {
         return Err(UsageError::raise(
             "receipt: HEAD is detached, so there is no branch to key the receipt set on",
         ));
@@ -15661,8 +15690,8 @@ fn land_branch(
     // owner's, named in its admin directory, and never attached here.
     match git::current_branch(&cache.env(), root) {
         Ok(Some(branch)) => Some(branch),
-        Ok(None) if lap_tree::lap_branch(&cache.env(), root).is_some() => {
-            lap_tree::lap_branch(&cache.env(), root)
+        Ok(None) if lap_tree::lap_branch(cache.files(), &cache.env(), root).is_some() => {
+            lap_tree::lap_branch(cache.files(), &cache.env(), root)
         }
         Ok(None) => crate::gitwrite::attach_detached(&cache.env(), root)
             .ok()
@@ -16390,12 +16419,12 @@ fn lap_engine_at_start(
             .var("CARGO_MANIFEST_DIR")
             .map(std::ffi::OsString::from)?,
     );
-    if !built_under(&manifest, root) {
+    if !built_under(cache.files(), &manifest, root) {
         return None;
     }
     Some((
         std::env::current_exe().ok()?,
-        engine::digest(&cache.env(), root).ok()?,
+        engine::digest(cache.files(), &cache.env(), root).ok()?,
     ))
 }
 
@@ -16405,8 +16434,8 @@ fn lap_engine_at_start(
 /// `.`, and an absolute `CARGO_MANIFEST_DIR` never starts with `.`, so the lap's
 /// engine never reached its gate and every gate step paid `cargo run` again.
 /// A side that will not canonicalise is not under the other.
-fn built_under(manifest: &Path, root: &Path) -> bool {
-    match (std::fs::canonicalize(manifest), std::fs::canonicalize(root)) {
+fn built_under(files: &dyn crate::fsio::files::Files, manifest: &Path, root: &Path) -> bool {
+    match (files.canonicalize(manifest), files.canonicalize(root)) {
         (Ok(manifest), Ok(root)) => manifest.starts_with(root),
         _ => false,
     }
@@ -16531,7 +16560,7 @@ fn lap_engine(
     root: &Path,
 ) -> Option<(Option<String>, EngineUse)> {
     let mut cell = cache.memo::<crate::land::LapMemo>().engine().lock().ok()?;
-    let now = engine::digest(&cache.env(), root).ok()?;
+    let now = engine::digest(cache.files(), &cache.env(), root).ok()?;
     // A LAP NOTHING SEEDED RUNS THE PIN, NEVER A BUILD (8 Dec, owner: "the
     // pin decides the engine"; "You only need a new release build if you need
     // the changed/committed code to run"). `7ceef41b1` built the tree's engine
@@ -16563,7 +16592,7 @@ fn lap_engine(
         .then(|| {
             gate_copy(cache, root, &exe, &now).or_else(|| {
                 attests(cache, root, &exe, &now).then(|| {
-                    let _ = engine::stamp(&exe, &now);
+                    let _ = engine::stamp(cache.files(), &exe, &now);
                     exe.clone()
                 })
             })
@@ -16601,17 +16630,18 @@ fn gate_copy_attested(
         .ok()?
         .join(engine::LAP_ENGINE_DIR);
     let copy = dir.join(format!("batten-{digest}"));
-    if engine::stamp_of(&copy).as_deref() == Some(digest) && copy.is_file() && attested(&copy) {
+    if engine::stamp_of(&copy).as_deref() == Some(digest)
+        && cache.files().is_file(&copy)
+        && attested(&copy)
+    {
         return Some(copy);
     }
     if !attested(exe) {
         return None;
     }
-    std::fs::create_dir_all(&dir).ok()?;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    cache.files().create_dir_all_at(&dir).ok()?;
+    for name in cache.files().list(&dir).unwrap_or_default() {
+        let _ = cache.files().remove_file(&dir.join(name));
     }
     // A HARD LINK FIRST: cargo replaces its output by linking a new inode in,
     // so the inode linked here keeps the bytes the lap built. A copy where the
@@ -16619,7 +16649,7 @@ fn gate_copy_attested(
     if std::fs::hard_link(exe, &copy).is_err() {
         std::fs::copy(exe, &copy).ok()?;
     }
-    engine::stamp(&copy, digest).ok()?;
+    engine::stamp(cache.files(), &copy, digest).ok()?;
     Some(copy)
 }
 
@@ -16669,7 +16699,9 @@ fn gate_engine(cache: &crate::run_cache::ParseCache, root: &Path) -> Vec<(String
     // checkout into its `./target` (observed: `land` running `cargo build -p
     // batten` there, holding the checkout's lock).
     if release_pinned(
-        crate::fsio::stream::source_text(root.join(config_model::CONFIG_FILE))
+        cache
+            .files()
+            .source_text_at(root.join(config_model::CONFIG_FILE))
             .ok()
             .as_deref(),
     ) {
@@ -17124,15 +17156,19 @@ fn publish_at_landing_entry(
         // provision here only removed and relinked it — a whole checkout, and
         // the sequence CLOUD-3126's lost tree came from. Anywhere else, provision.
         EntryPush::Push => match land::publish_at_entry(
-            cache.files(),
             cache,
             fixture,
             &match early {
                 Some((at, dir)) if local.as_deref() == Some(at) => dir.to_path_buf(),
                 _ => {
-                    lap_tree::provision(&cache.env(), root, local.as_deref().unwrap_or("HEAD"))?
-                        .0
-                        .dir
+                    lap_tree::provision(
+                        cache.files(),
+                        &cache.env(),
+                        root,
+                        local.as_deref().unwrap_or("HEAD"),
+                    )?
+                    .0
+                    .dir
                 }
             },
             url,
@@ -17704,7 +17740,7 @@ fn provision_the_lap(
         "worktree",
     );
     batten_ambient::stop::at(&cache.env(), "WT1");
-    let (tree, _) = lap_tree::provision(&cache.env(), owner, &from)?;
+    let (tree, _) = lap_tree::provision(cache.files(), &cache.env(), owner, &from)?;
     writeln!(
         out,
         "land: lap tree {} at {}",
@@ -19843,7 +19879,7 @@ pub fn rustc_wrapped(
             .and_then(|pid| u32::try_from(pid.as_raw_nonzero().get()).ok())
             .unwrap_or(0);
         let side = build_lease::Side::current(&cache.env());
-        let refused = match build_lease::attempt(&target, side, cargo) {
+        let refused = match build_lease::attempt(cache.files(), &target, side, cargo) {
             Ok(build_lease::Attempt::Busy(holder)) => Some(format!(
                 "batten: process {holder} is building into the shared target for the other side (the lap or the checkout), and its cargo waits for this one's lock; run the build again when it has finished"
             )),
@@ -20004,17 +20040,17 @@ fn leased<T>(cache: &crate::run_cache::ParseCache, run: impl FnOnce() -> T) -> T
         .standing()
         .ok()
         .map(|here| crate::lap_tree::cache_root(&cache.env(), &here))
-        .filter(|target| target.join("CACHEDIR.TAG").is_file());
+        .filter(|target| cache.files().is_file(&target.join("CACHEDIR.TAG")));
     let side = build_lease::Side::current(&cache.env());
     let held = target.as_ref().filter(|target| {
         !matches!(
-            build_lease::take(target, side, std::process::id()),
+            build_lease::take(cache.files(), target, side, std::process::id()),
             Ok(build_lease::Taken::Joined)
         )
     });
     let ran = run();
     if let Some(target) = held {
-        let _ = build_lease::release(target, side);
+        let _ = build_lease::release(cache.files(), target, side);
     }
     ran
 }
@@ -20643,7 +20679,8 @@ fn run_land_verify_gate(
     // pin the cell is empty and the gate inherits the pinned binary (8 Dec,
     // owner: a pin is frozen, nothing auto-builds).
     if let Some((engine, used)) = lap_engine(cache, root) {
-        let digest = engine::digest(&cache.env(), root).unwrap_or_else(|_| String::from("-"));
+        let digest =
+            engine::digest(cache.files(), &cache.env(), root).unwrap_or_else(|_| String::from("-"));
         land::record_line(
             &cache.env(),
             (cache.stores(), cache.files()),
@@ -20676,7 +20713,6 @@ fn run_land_verify_gate(
     // THE LAP PUBLISHES WHAT ITS STEPS MAY NOT RECOMPUTE (CLOUD-3123): the
     // scenario it classified, and the rates and change share computed once
     // here, so `land corpus` reads no lap history.
-    let files = cache.files();
     published.extend(lap_published(cache, root, branch, last, &head, scenario));
     // ONE LINE, so a conformance case's typed scenario is checked against
     // the one its lap is (CLOUD-3123).
@@ -20723,7 +20759,7 @@ fn run_land_verify_gate(
         })
         .collect();
     if let Some(pointer) =
-        gate_streams.and_then(|held| capture::streams_pointer(cache, files, root, &held))
+        gate_streams.and_then(|held| capture::streams_pointer(cache, cache.files(), root, &held))
     {
         writeln!(out, "land: gate log {pointer}")?;
     }
@@ -24171,7 +24207,10 @@ fn run_mutate(
     // the tree being mutated. Measured on the first live sweep, which could not
     // run `./tests/bats/bin/bats` at all.
     let anchor = batten_core::roots::judging(cache);
-    let resolved = anchor.canonicalize().unwrap_or_else(|_| anchor.to_owned());
+    let resolved = cache
+        .files()
+        .canonicalize(anchor)
+        .unwrap_or_else(|_| anchor.to_owned());
     let root: &Path = &resolved;
     if command == cli::MutateCommand::Cargo {
         return run_rewritten_builds(cache, fixture, run_suite, root, out, err);
@@ -24312,7 +24351,7 @@ fn run_reach_seed(
     else {
         return Ok(ExitCode::Internal);
     };
-    let listed_over = mutate::cover::source_digest(&cache.env(), root)?;
+    let listed_over = mutate::cover::source_digest(cache.files(), &cache.env(), root)?;
     let listed = mutate::list_mutants(run_suite, root, &runner, None)?;
     writeln!(
         out,
@@ -24579,7 +24618,7 @@ fn run_mutate_cargo(
         .join("change.diff");
     // THE TREE THE LISTING READS, fixed before the change is written: the
     // schema's snapshot and the classic stage are each held to it.
-    let listed_over = mutate::cover::source_digest(&cache.env(), root)?;
+    let listed_over = mutate::cover::source_digest(cache.files(), &cache.env(), root)?;
     // THE INCREMENTAL RANGE (CLOUD-2973): head against this step's last
     // passing whole-range run, where one is recorded in `base..head`; the
     // lap's baseline otherwise, always under CI, a shard or the whole tree.
@@ -24711,7 +24750,7 @@ fn run_test_replay(
     let judged = store
         .parent()
         .and_then(Path::parent)
-        .is_some_and(|state| state.join("replay").exists());
+        .is_some_and(|state| cache.files().exists(&state.join("replay")));
     if matches!(code, ExitCode::Success) && judged {
         let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
         since::record(cache.files(), &store, step, &head, seconds)?;
@@ -25260,7 +25299,7 @@ fn run_declared_sweep(
     // longer names and re-copies only what differs, so a persisted tree
     // still carries exactly the tracked bytes.
     let work = mutate::work_dir(root);
-    std::fs::create_dir_all(&work)?;
+    cache.files().create_dir_all_at(&work)?;
     let sweep =
         match mutate::sweep_shard((run_suite, cache), root, &names, work, registry, shard, err) {
             Ok(sweep) => sweep,
@@ -26882,7 +26921,7 @@ fn pinned_for(
     envelope: &hook::Envelope,
 ) -> facts::Look<std::collections::BTreeSet<String>> {
     if policy.reads_pinned(envelope) {
-        pinned::provided(env, batten_core::roots::judging(cache))
+        pinned::provided(cache.files(), env, batten_core::roots::judging(cache))
     } else {
         facts::Look::CouldNotLook
     }
@@ -26974,7 +27013,7 @@ fn land_live_in(
     let start = envelope
         .cwd
         .clone()
-        .filter(|dir| dir.is_dir())
+        .filter(|dir| cache.files().is_dir(dir))
         .or_else(|| cache.standing().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     // PLACED WRITES ARE JUDGED BY THE TREE THE LAP READS; an unplaced call (a
@@ -26985,7 +27024,9 @@ fn land_live_in(
     let dirs = placed.unwrap_or_else(|| vec![judging.to_path_buf()]);
     dirs.iter().find_map(|dir| {
         // A target not yet written: the nearest directory that exists.
-        let dir = dir.ancestors().find(|ancestor| ancestor.is_dir())?;
+        let dir = dir
+            .ancestors()
+            .find(|ancestor| cache.files().is_dir(ancestor))?;
         let git_dir = crate::git::store_git_dir(&cache.env(), dir).ok()?;
         live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours)?;
         // A LAP IN ITS OWN WORKTREE HOLDS THAT TREE ONLY (CLOUD-2971): the
@@ -27013,7 +27054,7 @@ fn lap_held_for(
     let start = envelope
         .cwd
         .clone()
-        .filter(|dir| dir.is_dir())
+        .filter(|dir| cache.files().is_dir(dir))
         .or_else(|| cache.standing().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let root = Path::new(root);
@@ -27022,7 +27063,7 @@ fn lap_held_for(
         .filter(|(_, at)| {
             // A target not yet written: the nearest directory that exists.
             at.ancestors()
-                .find(|ancestor| ancestor.is_dir())
+                .find(|ancestor| cache.files().is_dir(ancestor))
                 .and_then(|dir| git::worktree_root(dir).ok())
                 .is_some_and(|checkout| checkout == root)
         })
@@ -27312,11 +27353,11 @@ fn install_roots(cache: &crate::run_cache::ParseCache) -> Vec<PathBuf> {
 fn resolve_on_path(cache: &crate::run_cache::ParseCache, program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         let path = PathBuf::from(program);
-        return path.is_file().then_some(path);
+        return cache.files().is_file(&path).then_some(path);
     }
     std::env::split_paths(&cache.env().var("PATH").map(std::ffi::OsString::from)?)
         .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| cache.files().is_file(candidate))
 }
 
 /// The per-call facts [`run_hook`] resolves beyond the policy's own: the
@@ -27475,7 +27516,7 @@ fn pathspec_status_for(
     };
     let mut entries = Vec::new();
     for call in &calls {
-        let Some(placed) = placed_pathspecs(&cache.env(), call) else {
+        let Some(placed) = placed_pathspecs(cache.files(), &cache.env(), call) else {
             return facts::Look::CouldNotLook;
         };
         entries.extend(placed);
@@ -27486,6 +27527,7 @@ fn pathspec_status_for(
 /// One call's pathspecs, repo-relative with their status, or `None` where one
 /// leaves the repository or the repository cannot be read.
 fn placed_pathspecs(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     call: &hook::PathspecCall,
 ) -> Option<Vec<batten_facts::json::Value>> {
@@ -27511,7 +27553,7 @@ fn placed_pathspecs(
         let literal = path != "."
             && !spec.starts_with(':')
             && !spec.contains(['*', '?', '['])
-            && !root.join(&path).is_dir();
+            && !files.is_dir(&root.join(&path));
         entries.push(batten_facts::json::json!({
             "path": path,
             "literal": literal,
@@ -28435,7 +28477,13 @@ fn answer_decision(
             .capabilities()
             .preapprove_reachable(&envelope.raw_event);
     let (decision, through_pin) = if rewritable {
-        rewrite_through_pin(decision, (policy, facts), envelope, &mut advice)
+        rewrite_through_pin(
+            cache.files(),
+            decision,
+            (policy, facts),
+            envelope,
+            &mut advice,
+        )
     } else {
         (decision, None)
     };
@@ -28544,6 +28592,7 @@ const PIN_REACH: &str = "pin reach loose";
 /// it. It is judged again without that row, and any other refusal is what
 /// the caller gets — a bare `gh pr merge` meets its own row, not a rewrite.
 fn rewrite_through_pin(
+    files: &dyn crate::fsio::files::Files,
     decision: hook::Decision,
     (policy, facts): (&hook::Policy, &hook::Facts<'_>),
     envelope: &hook::Envelope,
@@ -28568,7 +28617,7 @@ fn rewrite_through_pin(
     // first, then a module's pre-approval where it allows. The pin's deny had
     // stopped `compose` before that second question, so a read the read-only
     // preset grants lost its grant, and its own input rewrite with it.
-    let rest = match hook::adjudicate(&unpinned, envelope, facts) {
+    let rest = match hook::adjudicate(files, &unpinned, envelope, facts) {
         hook::Decision::Allow => hook::policy_preapproval(&unpinned, envelope, facts)
             .map_or(hook::Decision::Allow, hook::Decision::Preapproved),
         decided => decided,
@@ -28580,7 +28629,7 @@ fn rewrite_through_pin(
     // stopped at the pin row's deny, so a warn row after it (`forge read
     // first` on a bare `gh` read) was never asked, and the call went out
     // carrying the pin's note alone. `push_finding` drops a repeat.
-    for (severity, finding) in hook::nonblocking_findings(&unpinned, envelope, facts) {
+    for (severity, finding) in hook::nonblocking_findings(files, &unpinned, envelope, facts) {
         if severity == severity::RuleSeverity::Advise {
             push_finding(
                 advice,
@@ -29362,7 +29411,7 @@ fn config_write_breaks(
                 })
             })
         });
-    let _removed = std::fs::remove_dir_all(&scratch);
+    let _removed = cache.files().remove_dir_all(&scratch);
     let refused = loaded?.err()?;
     // The cause, never the source excerpt (rule 4): the same filter the
     // unloadable refusal applies to the same kind of error.
@@ -29628,7 +29677,8 @@ fn hand_to_checkout_build(
         return Ok(None);
     }
     let root = batten_core::roots::judging(cache);
-    let Ok(pin) = engine::declared_file(root.join(crate::config_model::CONFIG_FILE)) else {
+    let Ok(pin) = engine::declared_file(cache.files(), root.join(crate::config_model::CONFIG_FILE))
+    else {
         return Ok(None);
     };
     let Some(digest) = pin.and_then(|pin| pin.source) else {
@@ -30054,7 +30104,7 @@ fn admitted(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<hook::Decision> {
-    let decision = compose(handled, policy, envelope, facts);
+    let decision = compose(cache.files(), handled, policy, envelope, facts);
     let decision = pull_ripcord(
         cache,
         envelope,
@@ -30528,7 +30578,7 @@ fn fill_turn_advice(
     // refusing it; `record` is a TRIAL, never spoken, so a row still being
     // measured cannot teach the model that Batten's words are optional. A finding
     // that cannot be written is said on the operator's stream — never swallowed.
-    *found = hook::nonblocking_findings(policy, envelope, facts);
+    *found = hook::nonblocking_findings(cache.files(), policy, envelope, facts);
     // At Stop the ladder above already spoke (`stop_advice`), so these are only
     // recorded there.
     let speaks = envelope.event != crate::config_model::Event::Stop;
@@ -30786,6 +30836,7 @@ fn legend_for(
 /// the engine's decision to decide whether to keep the grant, and a reader has to
 /// be able to see that it is not consulted twice.
 fn compose(
+    files: &dyn crate::fsio::files::Files,
     handled: Option<hook::Decision>,
     policy: &hook::Policy,
     envelope: &hook::Envelope,
@@ -30793,7 +30844,7 @@ fn compose(
 ) -> hook::Decision {
     match handled {
         Some(hook::Decision::Preapproved(reason)) => {
-            match hook::adjudicate(policy, envelope, facts) {
+            match hook::adjudicate(files, policy, envelope, facts) {
                 hook::Decision::Allow => hook::Decision::Preapproved(reason),
                 // The engine decided something, so the grant is dropped — silently.
                 // It carries no finding, and reporting "a handler wanted to allow
@@ -30806,7 +30857,7 @@ fn compose(
         // DENY FIRST, THEN THE MODULE PRE-APPROVAL (CLOUD-1949). The engine's
         // answer — every typed row and every module's deny — is taken whole, and
         // a module's `preapprove` is asked only when that answer is `Allow`.
-        None => match hook::adjudicate(policy, envelope, facts) {
+        None => match hook::adjudicate(files, policy, envelope, facts) {
             hook::Decision::Allow => hook::policy_preapproval(policy, envelope, facts)
                 .map_or(hook::Decision::Allow, hook::Decision::Preapproved),
             decided => decided,
@@ -30994,7 +31045,7 @@ fn adopt_engine_key(
     let path = root.join(crate::config_model::CONFIG_FILE);
     // A PINNED CONFIG ANSWERS FROM ITS HEAD: the pin streams and stops, and
     // only an unpinned one is read whole, for what adopting a pin needs.
-    if engine::declared_file(&path)?.is_some() {
+    if engine::declared_file(cache.files(), &path)?.is_some() {
         return Ok(None);
     }
     let text = cache.files().source_text_at(&path)?;
@@ -31896,7 +31947,7 @@ impl session_setup::Steps for SessionSteps<'_> {
 
     fn repair(&mut self, rows: &[crate::config_model::Startup]) {
         let cache = self.cache;
-        let _ = crate::pinned::refresh(&cache.env(), self.root);
+        let _ = crate::pinned::refresh(cache.files(), &cache.env(), self.root);
         // The built-in harness registration first, as `startup --repair` runs
         // it (CLOUD-2953): this is the path rows run on since CLOUD-2840.
         let _ = startup::registration(cache, cache.files(), self.root, true);
@@ -33784,7 +33835,7 @@ fn record_post_tool(
         // which is the two-outcomes-into-one collapse the empty case is careful
         // about at the other end. Only on `PostTool`, so the pre-tool path — which
         // is nearly every call — still does no work here.
-        record_absent_response(cache.files(), cache, loads, envelope, harness, advice);
+        record_absent_response(cache, loads, envelope, harness, advice);
     } else {
         capture_response(cache, loads, envelope, harness, advice);
     }
@@ -34335,7 +34386,7 @@ fn refresh_transcript_link(
     let Some(source) = envelope.transcript.as_deref() else {
         return;
     };
-    if !Path::new(source).is_file() {
+    if !cache.files().is_file(Path::new(source)) {
         return;
     }
     let Ok(config) = resolve::resolve(cache, root, &Overrides::default()) else {
@@ -38126,7 +38177,6 @@ fn record_stored(
 /// **No repo root, no row**, for `capture_response`'s reason: resolving to the
 /// cwd would mint a state root wherever the agent happens to be standing.
 fn record_absent_response(
-    files: &dyn crate::fsio::files::Files,
     cache: &crate::run_cache::ParseCache,
     loads: &HookLoads,
     envelope: &hook::Envelope,
@@ -38138,7 +38188,7 @@ fn record_absent_response(
     };
     record_absence(
         cache,
-        files,
+        cache.files(),
         &root,
         envelope,
         harness,
@@ -38149,7 +38199,13 @@ fn record_absent_response(
     // one does: a host that sends no response appends a row per post-tool call
     // and mints no blob, so nothing else would ever bring the log inside its
     // record bound — and `next_order` scans that log on every later call.
-    if capture::evict_to_budget(cache, files, &root, capture_budget(cache, loads).as_ref()).is_err()
+    if capture::evict_to_budget(
+        cache,
+        cache.files(),
+        &root,
+        capture_budget(cache, loads).as_ref(),
+    )
+    .is_err()
     {
         push_capture_notice(advice, capture::STORE_UNWRITABLE);
     }
@@ -38396,7 +38452,7 @@ fn place_call(
     );
     let placed =
         hook::call_targets(envelope, &start).and_then(|targets| placed_roots(cache, &targets));
-    let judging = target_root(placed.as_deref());
+    let judging = target_root(cache.files(), placed.as_deref());
     let root = judging.or_else(|| home.clone()).map(|root| {
         // The anchor's own spelling where it names the same directory, so a
         // session standing at its root keeps the relative `.` every pointer is
@@ -38415,7 +38471,11 @@ fn place_call(
 /// The root a directory places in, where that root carries the authority.
 fn authority_placed(cache: &crate::run_cache::ParseCache, dir: &Path) -> Option<PathBuf> {
     match git::placement(&cache.env(), dir, crate::config_model::CONFIG_FILE) {
-        git::Placement::Root(root) if root.join(crate::config_model::CONFIG_FILE).is_file() => {
+        git::Placement::Root(root)
+            if cache
+                .files()
+                .is_file(&root.join(crate::config_model::CONFIG_FILE)) =>
+        {
             Some(root)
         }
         _ => None,
@@ -38473,10 +38533,13 @@ fn placed_roots(cache: &crate::run_cache::ParseCache, targets: &[PathBuf]) -> Op
 }
 
 /// The first placed root that carries an authority.
-fn target_root(placed: Option<&[PathBuf]>) -> Option<PathBuf> {
+fn target_root(
+    files: &dyn crate::fsio::files::Files,
+    placed: Option<&[PathBuf]>,
+) -> Option<PathBuf> {
     placed?
         .iter()
-        .find(|root| root.join(crate::config_model::CONFIG_FILE).is_file())
+        .find(|root| files.is_file(&root.join(crate::config_model::CONFIG_FILE)))
         .cloned()
 }
 
@@ -38985,7 +39048,7 @@ fn exec_tracked_command(
     // the same reason.
     let root = git::worktree_root(root)?;
     let here = cache.standing()?;
-    if here.canonicalize()? != root.canonicalize()? {
+    if cache.files().canonicalize(&here)? != cache.files().canonicalize(&root)? {
         return Err(UsageError::raise(
             "exec: --tracked appends root-relative paths, so it runs from the repository root",
         ));
@@ -43155,11 +43218,11 @@ fn claimed_fork_point(
     // THE AUTHORITY'S ROOT, not the shared repository's (CLOUD-2532): from a
     // linked worktree carrying its own `batten.toml`, `repo_root` is the MAIN
     // checkout, so this never matched and a claimed worktree branch ran unarmed.
-    let root = batten_core::roots::authority_root(here)
-        .ok()?
-        .canonicalize()
+    let root = cache
+        .files()
+        .canonicalize(&batten_core::roots::authority_root(here).ok()?)
         .ok()?;
-    if here.canonicalize().ok()? != root {
+    if cache.files().canonicalize(here).ok()? != root {
         return None;
     }
     let receipts = crate::git::store_git_dir(&cache.env(), here)
@@ -43421,11 +43484,11 @@ fn run_codemod(
             // never belongs in the authority. A name that is no registered
             // recipe but is a recipe file runs as that file.
             let from_file = (!available.iter().any(|recipe| &recipe.name == name)
-                && root.join(name).is_file())
+                && cache.files().is_file(&root.join(name)))
             .then(|| codemod_recipe::Available {
                 name: name.clone(),
                 file: name.clone(),
-                text: crate::fsio::stream::source_text(root.join(name)).ok(),
+                text: cache.files().source_text_at(root.join(name)).ok(),
             });
             let Some(recipe) = from_file
                 .as_ref()
@@ -44693,7 +44756,7 @@ pub fn land_ready_owes(
         receipts: &receipts,
         ..hook::Facts::none(&stop)
     };
-    match hook::adjudicate(policy, &envelope, &facts) {
+    match hook::adjudicate(cache.files(), policy, &envelope, &facts) {
         // AN ASK IS A DENY HERE: a lap runs unattended, so nobody is there to be
         // asked, and readying on it would answer on that person's behalf.
         hook::Decision::Deny(refused) | hook::Decision::Ask(refused) => Ok(Some(refused)),
@@ -46149,8 +46212,12 @@ mod tests {
         // carries one.
         std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &["Cargo.toml".to_owned()], "fixture").unwrap();
-        let now = crate::engine::digest(&batten_ambient::host::HostEnv::default(), &repo)
-            .expect("the manifest is an engine input");
+        let now = crate::engine::digest(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+        )
+        .expect("the manifest is an engine input");
         let exe = repo.join("engine");
         let cache = crate::run_cache::ParseCache::off();
         *cache
@@ -46470,9 +46537,18 @@ mod tests {
     fn a_relative_root_is_resolved_before_the_manifest_is_compared() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         // A unit test runs from its crate's directory, which is the manifest's.
-        assert!(super::built_under(manifest, Path::new(".")));
-        assert!(!super::built_under(manifest, &manifest.join("src")));
+        assert!(super::built_under(
+            &batten_fsio::disk::Disk,
+            manifest,
+            Path::new(".")
+        ));
         assert!(!super::built_under(
+            &batten_fsio::disk::Disk,
+            manifest,
+            &manifest.join("src")
+        ));
+        assert!(!super::built_under(
+            &batten_fsio::disk::Disk,
             manifest,
             std::path::Path::new("/nonexistent-batten-root")
         ));
@@ -46494,8 +46570,12 @@ mod tests {
         assert_eq!(exe, std::env::current_exe().expect("this process's path"));
         assert_eq!(
             digest,
-            super::engine::digest(&batten_ambient::host::HostEnv::default(), root)
-                .expect("this tree's digest")
+            super::engine::digest(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                root
+            )
+            .expect("this tree's digest")
         );
         assert!(!digest.is_empty());
         assert_eq!(
@@ -46533,8 +46613,12 @@ mod tests {
         std::fs::write(root.join("lib.rs"), "").unwrap();
         crate::gitwrite::commit_paths(root, &["Cargo.toml".to_owned()], "fixture").unwrap();
         let exe = std::env::current_exe().expect("this process's path");
-        let digest = super::engine::digest(&batten_ambient::host::HostEnv::default(), root)
-            .expect("this tree's digest");
+        let digest = super::engine::digest(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            root,
+        )
+        .expect("this tree's digest");
         // THE GATE GETS THE STAMPED COPY CARGO NEVER RELINKS (CLOUD-2329),
         // keyed by this digest under the git dir, not cargo's output path.
         let handed = crate::git::git_dir(&batten_ambient::host::HostEnv::default(), root)
@@ -47098,23 +47182,35 @@ mod tests {
         assert_eq!(left, 0, "the probe is removed whatever it answered");
     }
 
+    /// A run standing in a directory of its own that carries an authority, in
+    /// memory: which tree the suite was built from never decides what it loads.
+    fn run_with_an_authority() -> crate::run_cache::ParseCache {
+        let files = crate::fsio::memory::Memory::new();
+        let root = files.scratch("authority");
+        files
+            .replace_at(root.join(crate::config_model::CONFIG_FILE), "version = 1\n")
+            .unwrap();
+        crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(files))
+            .with_cwd(&root)
+            .unwrap()
+    }
+
     /// Fails by: a reader of the declared tables building the whole policy a
     /// second time because the call loaded it for another harness.
     #[test]
     fn a_tables_reader_takes_the_load_the_call_already_made() {
+        let run = run_with_an_authority();
         let loads = HookLoads::open(None);
         let overrides = Overrides::default();
-        // THE REPOSITORY CARRIES ITS AUTHORITY, so a load that fails is a
-        // failure, never a skip (CLOUD-2991).
         load_hook_config(
-            &crate::run_cache::ParseCache::off(),
+            &run,
             &loads,
             &overrides,
             crate::config_model::Harness::ClaudeCode,
         )
-        .expect("the repository's authority loads");
-        let tables = load_policy_tables(&crate::run_cache::ParseCache::off(), &loads, &overrides)
-            .expect("the tables load");
+        .expect("the authority loads");
+        let tables = load_policy_tables(&run, &loads, &overrides).expect("the tables load");
         assert_eq!(
             tables.harness(),
             crate::config_model::Harness::ClaudeCode,
@@ -47127,15 +47223,15 @@ mod tests {
     /// second policy for its own harness.
     #[test]
     fn a_tables_reader_first_in_a_call_loads_for_the_calls_harness() {
+        let run = run_with_an_authority();
         let loads = HookLoads::scope_for(crate::config_model::Harness::ClaudeCode);
         let overrides = Overrides::default();
-        let tables = load_policy_tables(&crate::run_cache::ParseCache::off(), &loads, &overrides)
-            .expect("the repository's authority loads");
+        let tables = load_policy_tables(&run, &loads, &overrides).expect("the authority loads");
         assert_eq!(tables.harness(), crate::config_model::Harness::ClaudeCode);
         assert!(
             loads
                 .recall(
-                    batten_core::roots::judging(&crate::run_cache::ParseCache::off()),
+                    batten_core::roots::judging(&run),
                     &overrides,
                     crate::config_model::Harness::ClaudeCode
                 )
@@ -48237,6 +48333,7 @@ mod tests {
             .unwrap();
         let specs = ["a.txt", ":(top)a.txt", "*.txt", "d", "."];
         let placed = placed_pathspecs(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &hook::PathspecCall {
                 dir: repo.clone(),

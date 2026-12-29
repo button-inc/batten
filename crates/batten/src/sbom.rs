@@ -1725,7 +1725,7 @@ fn record_conformance(
     // `--record`'s document for this clean tree, when it kept one: the same
     // derivation, so conformance reads it rather than deriving a third time.
     let spdx = match kept_document(&cache.env(), root, &derived) {
-        Some(kept) if kept.is_file() => kept,
+        Some(kept) if files.is_file(&kept) => kept,
         _ => {
             derive_tree(cache, files, declared, root, &derived, Path::new(&cdx))?;
             derived

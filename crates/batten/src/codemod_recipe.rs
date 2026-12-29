@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 27, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 28, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -1332,88 +1332,43 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
     }
 }
 
-/// Constructor rules with `{base}` in each target spelled as `base`.
-fn based_rules(rules: &[ConstructorRule], base: &str) -> Vec<ConstructorRule> {
-    rules
-        .iter()
-        .map(|rule| ConstructorRule {
-            arg: rule.arg.clone(),
-            to: rule.to.replace("{base}", base),
-        })
-        .collect()
-}
-
-/// A `collapse-chain` step with only its replacement spelled for the base.
-fn based_collapse(mut step: Step, spell: &dyn Fn(&String) -> String) -> Step {
-    if let Step::CollapseChain { to, .. } = &mut step {
-        *to = spell(to);
-    }
-    step
-}
-
-/// One step of [`based`]'s recipe, `{base}` spelled as `base`.
 fn based_step(step: &Step, base: &str) -> Step {
-    let spell = |text: &String| text.replace("{base}", base);
-    match step {
-        Step::RewriteTokenPaths { from, to, within } => Step::RewriteTokenPaths {
-            from: spell(from),
-            to: spell(to),
-            within: within.clone(),
-        },
-        Step::RewriteIdentTokens { from, to } => Step::RewriteIdentTokens {
-            from: spell(from),
-            to: spell(to),
-        },
-        Step::RedirectSpawns {
-            program,
-            method,
-            to,
-        } => Step::RedirectSpawns {
-            program: program.clone(),
-            method: method.clone(),
-            to: spell(to),
-        },
-        Step::RespellConstructors { rules } => Step::RespellConstructors {
-            rules: based_rules(rules, base),
-        },
-        Step::RedirectCalls { from, to, within } => Step::RedirectCalls {
-            from: from.iter().map(spell).collect(),
-            to: spell(to),
-            within: within.clone(),
-        },
-        Step::KeepLeadingArguments { from, keep } => Step::KeepLeadingArguments {
-            from: from.iter().map(spell).collect(),
-            keep: *keep,
-        },
-        Step::RewritePaths { from, to } => Step::RewritePaths {
-            from: spell(from),
-            to: spell(to),
-        },
-        Step::ImportForCalls { item, method } => Step::ImportForCalls {
-            item: spell(item),
-            method: method.clone(),
-        },
-        Step::ChainFlags { method, flags, to } => Step::ChainFlags {
-            method: method.clone(),
-            flags: flags.clone(),
-            to: spell(to),
-        },
-        Step::CollapseChain { .. } => based_collapse(step.clone(), &spell),
-        Step::RedirectChainRoot {
-            root,
-            methods,
-            terminals,
-            to,
-        } => Step::RedirectChainRoot {
-            root: root.clone(),
-            methods: methods.clone(),
-            terminals: terminals.clone(),
-            to: spell(to),
-        },
-        other @ (Step::DropExpects { .. }
+    let mut step = step.clone();
+    let spell = |text: &mut String| *text = text.replace("{base}", base);
+    match &mut step {
+        Step::RewriteTokenPaths { from, to, .. }
+        | Step::RewriteIdentTokens { from, to }
+        | Step::RewritePaths { from, to } => {
+            spell(from);
+            spell(to);
+        }
+        Step::RedirectSpawns { to, .. }
+        | Step::ChainFlags { to, .. }
+        | Step::CollapseChain { to, .. }
+        | Step::RedirectChainRoot { to, .. }
+        | Step::RespellMacro { to, .. } => spell(to),
+        Step::RespellConstructors { rules } => {
+            for rule in rules {
+                spell(&mut rule.to);
+            }
+        }
+        Step::RedirectCalls { from, to, within } => {
+            from.iter_mut().chain(within).for_each(spell);
+            spell(to);
+        }
+        // THE FUNCTIONS A STEP NAMES ARE SPELLED TOO (schema 1.28): a name two
+        // files define is bare in its own (`base = ""`) and qualified in every
+        // other, so a step reaches one definition and never its namesake.
+        Step::AddLeadingArgument { functions, .. } => functions.iter_mut().for_each(spell),
+        Step::RespellLeadingArgument {
+            functions, within, ..
+        } => functions.iter_mut().chain(within).for_each(spell),
+        Step::MethodToCall { within, .. } => within.iter_mut().for_each(spell),
+        Step::KeepLeadingArguments { from, .. } => from.iter_mut().for_each(spell),
+        Step::ImportForCalls { item, .. } => spell(item),
+        Step::DropExpects { .. }
         | Step::DropExpectsWithout { .. }
         | Step::SplitDispatch { .. }
-        | Step::AddLeadingArgument { .. }
         | Step::DropLintWaivers { .. }
         | Step::FoldStdinPipe { .. }
         | Step::FoldHeldWait { .. }
@@ -1425,10 +1380,8 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::InlineScopeCalls { .. }
         | Step::DropScopeCalls { .. }
         | Step::DropLeadingArgument { .. }
-        | Step::RespellLeadingArgument { .. }
         | Step::BorrowArgument { .. }
         | Step::RenameMethodCalls { .. }
-        | Step::MethodToCall { .. }
         | Step::AddMethodArgument { .. }
         | Step::ReplaceLetInitializer { .. }
         | Step::RespellExpression { .. }
@@ -1443,12 +1396,9 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RemoveStructField { .. }
         | Step::AddPatternAlternative { .. }
         | Step::PairArguments { .. }
-        | Step::JoinTupleArgument { .. }) => other.clone(),
-        Step::RespellMacro { from, to } => Step::RespellMacro {
-            from: from.clone(),
-            to: spell(to),
-        },
+        | Step::JoinTupleArgument { .. } => {}
     }
+    step
 }
 
 /// The recipe for the file at `relative`: `{base}` spelled by the first
@@ -1710,6 +1660,51 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         assert_eq!(
             read("k/tests/b.rs"),
             "fn f() { let t = batten::fsio::read_to_string(p); }\n"
+        );
+    }
+
+    /// Fails by: a function two files define threaded in both, or its
+    /// qualified call in another file left without the argument.
+    #[test]
+    fn a_step_names_one_files_function_and_never_its_namesake() {
+        let root = crate::scratch::scratch("codemod-run-namesake");
+        crate::gitwrite::init_on_main(&root).expect("make the repository");
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).expect("write");
+        write(
+            "home.rs",
+            "fn take(p: &Path) { fs::go(p); p.exists(); }\nfn go(files: &F) { take(q); }\n",
+        );
+        write(
+            "other.rs",
+            "fn take(p: &Path) { fs::go(p); p.exists(); }\nfn go() { take(q); home::take(q); }\n",
+        );
+        let recipe = parse(
+            "r.toml",
+            r#"
+requires = "^1.28"
+summary = "take takes the files"
+edition = "2024"
+bases = [{ under = "home.rs", base = "" }, { under = "", base = "home::" }]
+steps = [
+  { primitive = "add-leading-argument", functions = ["{base}take"], param = "files: &F", arg = "files", test_arg = "&Disk" },
+  { primitive = "respell-leading-argument", functions = ["{base}take"], from = ["files"], to = "held", within = ["{base}go"] },
+  { primitive = "redirect-calls", from = ["fs::go"], to = "files.go", within = ["{base}take"] },
+  { primitive = "method-to-call", methods = ["exists"], to = "files.", within = ["{base}take"] },
+]
+"#,
+        )
+        .expect("the recipe");
+        let host = batten_ambient::host::HostEnv::default();
+        let ran = run(&host, &crate::fsio::disk::Disk, &recipe, &root, true).expect("a run");
+        assert_eq!(ran.rewritten, 2);
+        let read = |path: &str| crate::fsio::stream::source_text(root.join(path)).expect("read");
+        assert_eq!(
+            read("home.rs"),
+            "fn take(files: &F, p: &Path) { files.go(p); files.exists(&p); }\nfn go(files: &F) { take(held, q); }\n"
+        );
+        assert_eq!(
+            read("other.rs"),
+            "fn take(p: &Path) { fs::go(p); p.exists(); }\nfn go() { take(q); home::take(files, q); }\n"
         );
     }
 

@@ -32,6 +32,7 @@
 //! repo tooling; this is the product verb.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use crate::handler::HandlerExt as _;
 use crate::hook::HarnessExt as _;
 use crate::hook::HarnessWiringExt as _;
@@ -666,11 +667,16 @@ impl RustupTarget {
 /// perfectly installed target as `Stale` on any toolchain that leaves its files
 /// where it put them, which is all of them.
 #[must_use]
-pub fn rustup_target(rustlib: &Path, target: &str, installed: bool) -> RustupTarget {
+pub fn rustup_target(
+    files: &dyn crate::fsio::files::Files,
+    rustlib: &Path,
+    target: &str,
+    installed: bool,
+) -> RustupTarget {
     if installed {
         return RustupTarget::Installed;
     }
-    if residue(rustlib, target) {
+    if residue(files, rustlib, target) {
         RustupTarget::Stale
     } else {
         RustupTarget::Missing
@@ -684,15 +690,16 @@ pub fn rustup_target(rustlib: &Path, target: &str, installed: bool) -> RustupTar
 /// rather than a substring: `rust-std-x86_64-unknown-linux-gnu` contains
 /// `rust-std-x86_64-unknown-linux-gn`, so a substring test would report residue
 /// for a target that merely prefixes an installed one.
-fn residue(rustlib: &Path, target: &str) -> bool {
-    if rustlib.join(target).is_dir() {
+fn residue(files: &dyn crate::fsio::files::Files, rustlib: &Path, target: &str) -> bool {
+    if files.is_dir(&rustlib.join(target)) {
         return true;
     }
-    if rustlib.join(format!("manifest-rust-std-{target}")).exists() {
+    if files.exists(&rustlib.join(format!("manifest-rust-std-{target}"))) {
         return true;
     }
     let component = format!("rust-std-{target}");
-    crate::fsio::stream::lines(rustlib.join("components"))
+    files
+        .lines_at(rustlib.join("components"))
         .is_ok_and(|mut lines| lines.any(|line| line.is_ok_and(|line| line == component)))
 }
 
@@ -1027,7 +1034,7 @@ fn install_target(
         )?;
         return Ok(ExitCode::Internal);
     };
-    match rustup_target(rustlib, target, installed) {
+    match rustup_target(cache.files(), rustlib, target, installed) {
         RustupTarget::Installed => {
             writeln!(out, "doctor target: {target} already installed")?;
             return Ok(ExitCode::Success);
@@ -1375,7 +1382,7 @@ pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Me
     // Asking the manifest rather than looking for the artifact keeps "a consumer
     // checkout" and "batten's own checkout before its first build" distinct: the
     // second is a could-not-look and the first is not a question at all.
-    if !dir.join("crates/batten/Cargo.toml").is_file() {
+    if !cache.files().is_file(&dir.join("crates/batten/Cargo.toml")) {
         return Mediator::NotApplicable;
     }
     // AND IT IS NOT ASKED UNDER A RELEASE PIN (CLOUD-3120). A tree pinning a
@@ -1384,7 +1391,7 @@ pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Me
     // the repair this verdict names — the local build — would be a cold
     // `cargo build --release` on every session start for nothing. A source pin,
     // or no pin, still makes the checkout's build the engine to compare against.
-    let release_pinned = crate::engine::worktree_pin(Some(dir)).is_some_and(|pin| {
+    let release_pinned = crate::engine::worktree_pin(cache.files(), Some(dir)).is_some_and(|pin| {
         matches!(
             crate::engine::PinExt::kind(pin),
             crate::engine::PinKind::Release(_)
@@ -1425,7 +1432,7 @@ pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Me
     // (CLOUD-1630). Asked only here, on the arm where the two copies agree,
     // because that is the only arm where this question is still open: where they
     // differ, `Stale` already names a repair that subsumes a rebuild.
-    if build_is_behind_source(dir, &built) {
+    if build_is_behind_source(cache.files(), dir, &built) {
         return Mediator::BuildBehindSource;
     }
     Mediator::Current
@@ -1445,8 +1452,8 @@ pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Me
 ///
 /// A read, with no spawn: `metadata` only, so it stays inside `Effect::Read` for
 /// [`diagnose_mediator`]'s own stated reason.
-fn build_is_behind_source(dir: &Path, built: &Path) -> bool {
-    let Ok(artifact) = built.metadata().and_then(|meta| meta.modified()) else {
+fn build_is_behind_source(files: &dyn crate::fsio::files::Files, dir: &Path, built: &Path) -> bool {
+    let Some(artifact) = files.modified(built) else {
         return false;
     };
     // The manifests are sources too: a dependency bump or a version change
@@ -1458,12 +1465,12 @@ fn build_is_behind_source(dir: &Path, built: &Path) -> bool {
     ];
     if manifests
         .iter()
-        .filter_map(|at| at.metadata().and_then(|meta| meta.modified()).ok())
+        .filter_map(|at| files.modified(at))
         .any(|stamp| stamp > artifact)
     {
         return true;
     }
-    newest_source_under(&dir.join("crates")).is_some_and(|newest| newest > artifact)
+    newest_source_under(files, &dir.join("crates")).is_some_and(|newest| newest > artifact)
 }
 
 /// The newest mtime under any `src` directory below `root`, or `None`.
@@ -1472,27 +1479,35 @@ fn build_is_behind_source(dir: &Path, built: &Path) -> bool {
 /// a second member is covered without an edit here. Anything outside a `src`
 /// directory is skipped, which is the `tests/` exclusion the caller's doc
 /// explains.
-fn newest_source_under(root: &Path) -> Option<std::time::SystemTime> {
-    fn walk(at: &Path, in_src: bool, newest: &mut Option<std::time::SystemTime>) {
-        let Ok(entries) = std::fs::read_dir(at) else {
+fn newest_source_under(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> Option<std::time::SystemTime> {
+    fn walk(
+        files: &dyn crate::fsio::files::Files,
+        at: &Path,
+        in_src: bool,
+        newest: &mut Option<std::time::SystemTime>,
+    ) {
+        let Ok(names) = files.list(at) else {
             return;
         };
-        for path in entries.flatten().map(|entry| entry.path()) {
-            if path.is_dir() {
+        for path in names.iter().map(|name| at.join(name)) {
+            if files.is_dir(&path) {
                 // `target/` holds build output, not source, and walking it would
                 // compare the artifact against itself.
                 let name = path.file_name().and_then(|name| name.to_str());
                 if name == Some("target") {
                     continue;
                 }
-                walk(&path, in_src || name == Some("src"), newest);
-            } else if in_src && let Ok(stamp) = path.metadata().and_then(|meta| meta.modified()) {
-                *newest = (*newest).max(Some(stamp));
+                walk(files, &path, in_src || name == Some("src"), newest);
+            } else if in_src {
+                *newest = (*newest).max(files.modified(&path));
             }
         }
     }
     let mut newest = None;
-    walk(root, false, &mut newest);
+    walk(files, root, false, &mut newest);
     newest
 }
 
@@ -1511,7 +1526,7 @@ fn newest_source_under(root: &Path) -> Option<std::time::SystemTime> {
 /// predicting, or it diagnoses a run that would have worked.
 pub(crate) fn on_path(cache: &crate::run_cache::ParseCache, program: &str) -> bool {
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
-        return Path::new(program).is_file();
+        return cache.files().is_file(Path::new(program));
     }
     crate::rules::on_path_verbatim(cache, program).is_some()
 }
@@ -1797,8 +1812,12 @@ fn transcript_reason(cache: &crate::run_cache::ParseCache, root: &Path) -> Optio
 /// change what every one of its callers decides, including the repair whose
 /// narrowness is what bounds its cost. Asked here as its own question, over the
 /// same file, with no spawn: `doctor` is a `read` verb and may not ask the pin.
-fn record_is_absent(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
-    !crate::pinned::record_exists(env, root)
+fn record_is_absent(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    !crate::pinned::record_exists(files, env, root)
 }
 
 /// Whether the project's pin provides this program (CLOUD-1324).
@@ -1815,9 +1834,14 @@ fn record_is_absent(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// A record that cannot answer leaves the program to the `PATH` probe alone,
 /// which is the conservative direction: it reports a program the spawn might
 /// still recover, rather than hiding one that is genuinely gone.
-fn provided_by_pin(env: &batten_ambient::host::HostEnv, dir: &Path, program: &str) -> bool {
+fn provided_by_pin(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    program: &str,
+) -> bool {
     matches!(
-        crate::pinned::cached(env, dir),
+        crate::pinned::cached(files, env, dir),
         crate::facts::Look::Is(ref programs) if programs.contains(program)
     )
 }
@@ -1840,7 +1864,7 @@ fn command_program_resolves(
 ) -> bool {
     crate::rules::is_own_image(program)
         || on_path(cache, program)
-        || provided_by_pin(&cache.env(), dir, program)
+        || provided_by_pin(cache.files(), &cache.env(), dir, program)
 }
 
 /// Whether a handler's declared program is something that could be spawned.
@@ -1876,7 +1900,7 @@ fn handler_program_resolves(
         return true;
     }
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
-        return dir.join(program).is_file();
+        return cache.files().is_file(&dir.join(program));
     }
     on_path(cache, program)
 }
@@ -1957,13 +1981,17 @@ pub fn diagnose(cache: &crate::run_cache::ParseCache, dir: &Path) -> Report {
     // that stopped validating is repaired by re-resolving it, and one that never
     // existed in a session that needs it means the session-start resolution did
     // not happen or was undone. Same channel, different first move.
-    checks.push(if crate::pinned::record_is_stale(&cache.env(), dir) {
-        Check::failed(PIN_RECORD, "pin-record-stale")
-    } else if record_is_absent(&cache.env(), dir) && !unreachable_names.is_empty() {
-        Check::failed_naming(PIN_RECORD, "pin-record-absent", unreachable_names)
-    } else {
-        Check::passed(PIN_RECORD)
-    });
+    checks.push(
+        if crate::pinned::record_is_stale(cache.files(), &cache.env(), dir) {
+            Check::failed(PIN_RECORD, "pin-record-stale")
+        } else if record_is_absent(cache.files(), &cache.env(), dir)
+            && !unreachable_names.is_empty()
+        {
+            Check::failed_naming(PIN_RECORD, "pin-record-absent", unreachable_names)
+        } else {
+            Check::passed(PIN_RECORD)
+        },
+    );
 
     // THE DECLARED EVIDENCE CAPABILITY, REPORTED WHERE SOMEBODY IS ALREADY
     // LOOKING (CLOUD-1035).
@@ -3200,6 +3228,7 @@ pub struct Unminted {
 /// to speak. `every_session_start_fact_has_a_reader` is the gate that keeps the
 /// arm unreachable.
 fn minted(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     fact: crate::facts::Fact,
     root: &Path,
@@ -3208,7 +3237,7 @@ fn minted(
 
     match fact {
         Fact::Pinned => Some(!matches!(
-            crate::pinned::cached(env, root),
+            crate::pinned::cached(files, env, root),
             Look::CouldNotLook
         )),
         Fact::Tasks => Some(!matches!(
@@ -3230,8 +3259,12 @@ fn minted(
 /// Probed against a path that cannot exist, so what this measures is the READER's
 /// presence and never any record's.
 #[must_use]
-pub fn has_session_start_reader(fact: crate::facts::Fact) -> bool {
+pub fn has_session_start_reader(
+    files: &dyn crate::fsio::files::Files,
+    fact: crate::facts::Fact,
+) -> bool {
     minted(
+        files,
         &batten_ambient::host::HostEnv::default(),
         fact,
         Path::new("/nonexistent/batten-session-start-reader-probe"),
@@ -3301,7 +3334,7 @@ fn unminted_facts(
     for bundle in &bundles {
         for token in bundle.session_start_facts() {
             let reads = crate::facts::Fact::from_token(token);
-            if reads.and_then(|fact| minted(env, fact, dir)) != Some(true) {
+            if reads.and_then(|fact| minted(files, env, fact, dir)) != Some(true) {
                 found.push(Unminted {
                     rule: bundle.id().to_owned(),
                     fact: token,
@@ -3711,7 +3744,7 @@ mod tests {
         // every properly installed target stale.
         let dir = rustlib("installed-with-residue", &["dir", "manifest", "components"]);
         assert_eq!(
-            rustup_target(&dir, TRIPLE, true),
+            rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, true),
             RustupTarget::Installed,
             "residue with rustup's agreement is an installed target"
         );
@@ -3720,8 +3753,11 @@ mod tests {
     #[test]
     fn no_residue_and_no_rustup_is_missing_rather_than_stale() {
         let dir = rustlib("missing", &[]);
-        assert_eq!(rustup_target(&dir, TRIPLE, false), RustupTarget::Missing);
-        assert!(!rustup_target(&dir, TRIPLE, false).needs_purge());
+        assert_eq!(
+            rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false),
+            RustupTarget::Missing
+        );
+        assert!(!rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false).needs_purge());
     }
 
     #[test]
@@ -3732,11 +3768,11 @@ mod tests {
         for trace in ["dir", "manifest", "components"] {
             let dir = rustlib(&format!("stale-{trace}"), &[trace]);
             assert_eq!(
-                rustup_target(&dir, TRIPLE, false),
+                rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false),
                 RustupTarget::Stale,
                 "a {trace} trace alone is residue"
             );
-            assert!(rustup_target(&dir, TRIPLE, false).needs_purge());
+            assert!(rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false).needs_purge());
         }
     }
 
@@ -3747,7 +3783,10 @@ mod tests {
         // for a target that merely prefixes an installed one — and the verb would
         // then purge a target nothing is wrong with.
         let dir = rustlib("prefix", &["components-other"]);
-        assert_eq!(rustup_target(&dir, TRIPLE, false), RustupTarget::Missing);
+        assert_eq!(
+            rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false),
+            RustupTarget::Missing
+        );
     }
 
     #[test]
@@ -5424,7 +5463,7 @@ mod probe_tests {
             stamped(&built, 100);
             stamped(&dir.join("Cargo.toml"), manifest);
             stamped(&dir.join("crates/batten/src/lib.rs"), source);
-            build_is_behind_source(&dir, &built)
+            build_is_behind_source(&batten_fsio::disk::Disk, &dir, &built)
         };
         assert!(!behind("doctor-behind-none", 50, 50));
         assert!(behind("doctor-behind-manifest", 200, 50));
@@ -5434,6 +5473,7 @@ mod probe_tests {
         let unbuilt = crate::scratch::scratch("doctor-behind-unbuilt");
         stamped(&unbuilt.join("Cargo.toml"), 200);
         assert!(!build_is_behind_source(
+            &batten_fsio::disk::Disk,
             &unbuilt,
             &unbuilt.join("target/release/batten")
         ));
@@ -5455,7 +5495,7 @@ mod probe_tests {
             stamped(&root.join(at), seconds);
         }
         assert_eq!(
-            newest_source_under(&root),
+            newest_source_under(&batten_fsio::disk::Disk, &root),
             Some(SystemTime::UNIX_EPOCH + Duration::from_mins(16_670))
         );
     }
@@ -5550,16 +5590,19 @@ mod probe_tests {
     fn the_pin_record_answers_presence_and_the_programs_it_provides() {
         let root = repository("doctor-pin-record", None);
         assert!(record_is_absent(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root
         ));
         assert!(!provided_by_pin(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             "tool"
         ));
         assert_eq!(
             minted(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 crate::facts::Fact::Pinned,
                 &root
@@ -5570,27 +5613,32 @@ mod probe_tests {
         std::fs::write(&manifest, "[tools]\n").expect("the manifest");
         let programs = std::collections::BTreeSet::from(["tool".to_owned()]);
         assert!(crate::pinned::record(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             &[manifest],
             &programs
         ));
         assert!(!record_is_absent(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root
         ));
         assert!(provided_by_pin(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             "tool"
         ));
         assert!(!provided_by_pin(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             "other"
         ));
         assert_eq!(
             minted(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 crate::facts::Fact::Pinned,
                 &root
@@ -5604,6 +5652,7 @@ mod probe_tests {
         let root = repository("doctor-task-record", None);
         assert_eq!(
             minted(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 crate::facts::Fact::Tasks,
                 &root
@@ -5621,15 +5670,25 @@ mod probe_tests {
         ));
         assert_eq!(
             minted(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 crate::facts::Fact::Tasks,
                 &root
             ),
             Some(true)
         );
-        assert!(has_session_start_reader(crate::facts::Fact::Pinned));
-        assert!(has_session_start_reader(crate::facts::Fact::Tasks));
-        assert!(!has_session_start_reader(crate::facts::Fact::Keys));
+        assert!(has_session_start_reader(
+            &batten_fsio::disk::Disk,
+            crate::facts::Fact::Pinned
+        ));
+        assert!(has_session_start_reader(
+            &batten_fsio::disk::Disk,
+            crate::facts::Fact::Tasks
+        ));
+        assert!(!has_session_start_reader(
+            &batten_fsio::disk::Disk,
+            crate::facts::Fact::Keys
+        ));
     }
 
     #[test]

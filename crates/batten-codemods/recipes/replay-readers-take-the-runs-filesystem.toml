@@ -1,0 +1,68 @@
+requires = "^1.28"
+summary = "The disk readers of replay.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/replay.rs",
+]
+bases = [
+  { under = "crates/batten/src/replay.rs", base = "" },
+  { under = "", base = "replay::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}published",
+    "{base}restore",
+    "{base}sync_tree",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}published",
+    "{base}restore",
+    "{base}sync_tree",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "replay",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}sync_tree",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}sync_tree",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}restore",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::copy",
+    "std::fs::copy",
+  ], to = "files.copy", within = [
+    "{base}sync_tree",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn published(root: &Path) {
+    let s = "published(root)";
+    published(root);
+    other::published(root);
+}
+""", after = """
+fn published(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "published(root)";
+    published(files, root);
+    other::published(root);
+}
+""" },
+]

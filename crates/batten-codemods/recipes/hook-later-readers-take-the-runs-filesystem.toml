@@ -1,0 +1,72 @@
+requires = "^1.28"
+summary = "The disk readers of hook.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/common/mod.rs",
+]
+bases = [
+  { under = "crates/batten/src/hook.rs", base = "" },
+  { under = "", base = "hook::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::hook::adjudicate",
+    "batten::hook::nonblocking_findings",
+    "hook::adjudicate",
+    "hook::nonblocking_findings",
+    "super::adjudicate",
+    "{base}adjudicate",
+    "{base}adjudicated",
+    "{base}adjudicated_call_gates",
+    "{base}adjudicated_gates",
+    "{base}command_line_gates",
+    "{base}gate_nonblocking",
+    "{base}interpreter_decision",
+    "{base}nonblocking_findings",
+    "{base}pipeline_rules",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::hook::adjudicate",
+    "batten::hook::nonblocking_findings",
+    "hook::adjudicate",
+    "hook::nonblocking_findings",
+    "super::adjudicate",
+    "{base}adjudicate",
+    "{base}adjudicated",
+    "{base}adjudicated_call_gates",
+    "{base}adjudicated_gates",
+    "{base}command_line_gates",
+    "{base}gate_nonblocking",
+    "{base}interpreter_decision",
+    "{base}nonblocking_findings",
+    "{base}pipeline_rules",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "land_ready_owes",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}interpreter_decision",
+  ] },
+]
+fixtures = [
+  { before = """
+fn adjudicate(root: &Path) {
+    let s = "adjudicate(root)";
+    adjudicate(root);
+    other::adjudicate(root);
+}
+""", after = """
+fn adjudicate(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "adjudicate(root)";
+    adjudicate(files, root);
+    other::adjudicate(root);
+}
+""" },
+]

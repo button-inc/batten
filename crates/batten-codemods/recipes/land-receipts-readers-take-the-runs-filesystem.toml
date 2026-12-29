@@ -1,0 +1,80 @@
+requires = "^1.28"
+summary = "The disk readers of land/receipts.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/land/receipts.rs",
+]
+bases = [
+  { under = "crates/batten/src/land/receipts.rs", base = "" },
+  { under = "", base = "receipts::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "super::partial_archive",
+    "{base}in_flight_additions",
+    "{base}merge_reach",
+    "{base}partial_archive",
+    "{base}since_additions",
+    "{base}tarred",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "super::partial_archive",
+    "{base}in_flight_additions",
+    "{base}merge_reach",
+    "{base}partial_archive",
+    "{base}since_additions",
+    "{base}tarred",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "publish_reach_in_flight",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}merge_reach",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}merge_reach",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "{base}merge_reach",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::rename",
+    "std::fs::rename",
+  ], to = "files.rename", within = [
+    "{base}merge_reach",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}merge_reach",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+]
+fixtures = [
+  { before = """
+fn in_flight_additions(root: &Path) {
+    let s = "in_flight_additions(root)";
+    in_flight_additions(root);
+    other::in_flight_additions(root);
+}
+""", after = """
+fn in_flight_additions(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "in_flight_additions(root)";
+    in_flight_additions(files, root);
+    other::in_flight_additions(root);
+}
+""" },
+]

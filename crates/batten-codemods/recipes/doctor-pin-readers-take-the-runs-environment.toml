@@ -7,17 +7,11 @@ steps = [
     "record_is_absent",
     "provided_by_pin",
     "minted",
-    "crate::pinned::record_exists",
-    "crate::pinned::record_is_stale",
-    "crate::pinned::cached",
-    "crate::pinned::record",
     "crate::taskset::cached",
     "crate::taskset::record",
   ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
   { primitive = "respell-leading-argument", functions = [
     "minted",
-    "crate::pinned::record_exists",
-    "crate::pinned::cached",
     "crate::taskset::cached",
   ], from = [
     "&cache.env()",
@@ -40,7 +34,7 @@ steps = [
 before = """
 fn record_is_absent(root: &Path) -> bool {
     let note = "record_is_absent(root)";
-    !crate::pinned::record_exists(root)
+    crate::taskset::cached(root).is_none()
 }
 pub fn diagnose(cache: &ParseCache, dir: &Path) -> bool {
     let kept = other::record_is_absent(dir);
@@ -56,7 +50,7 @@ fn minted(fact: Fact, root: &Path) -> Option<bool> {
 after = """
 fn record_is_absent(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
     let note = "record_is_absent(root)";
-    !crate::pinned::record_exists(env, root)
+    crate::taskset::cached(env, root).is_none()
 }
 pub fn diagnose(cache: &ParseCache, dir: &Path) -> bool {
     let kept = other::record_is_absent(dir);

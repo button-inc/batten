@@ -4,6 +4,7 @@
 use crate::common;
 use batten::lap_corpus::{self as corpus, Base, Class, Metric, Rates, Side, Verdict};
 use batten::lap_counts;
+use batten_fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -648,14 +649,18 @@ fn the_runner_spawns_the_declared_command() {
 /// refused runner's file read as what it said.
 #[test]
 fn a_runner_that_failed_says_nothing() {
-    let file = common::scratch("corpus-said").join("cases");
-    std::fs::write(&file, "case A steps=1\n").expect("the runner's lines");
+    let files = batten_fsio::memory::Memory::new();
+    let file = files.scratch("corpus-said").join("cases");
+    files
+        .replace_at(&file, "case A steps=1\n")
+        .expect("the runner's lines");
+    let said = |ran| corpus::said(&files, &ran, &file);
     assert_eq!(
-        corpus::said(&Ok(batten::ExitCode::Success), &file).as_deref(),
+        said(Ok(batten::ExitCode::Success)).as_deref(),
         Some("case A steps=1\n")
     );
-    assert_eq!(corpus::said(&Ok(batten::ExitCode::Violation), &file), None);
-    assert_eq!(corpus::said(&Err(anyhow::anyhow!("not run")), &file), None);
+    assert_eq!(said(Ok(batten::ExitCode::Violation)), None);
+    assert_eq!(said(Err(anyhow::anyhow!("not run"))), None);
 }
 
 /// A STAGE PRICED BY ONE RATE ALONE (CLOUD-3123): a lap that only ran cases

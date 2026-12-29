@@ -12,7 +12,6 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "crate::recorder::record_lap_line",
     "crate::recorder::record_wait_entry",
-    "land::publish_at_entry",
     "land::push",
     "land::push_verified",
     "land::record_disk",

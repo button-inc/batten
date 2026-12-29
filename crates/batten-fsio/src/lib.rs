@@ -30,6 +30,7 @@ pub mod durable;
 pub mod files;
 #[cfg(feature = "test-util")]
 pub mod memory;
+pub mod reads;
 pub mod standing;
 pub mod stream;
 

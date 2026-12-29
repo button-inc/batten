@@ -1,0 +1,47 @@
+requires = "^1.28"
+summary = "The disk readers of rules.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/rules.rs",
+]
+bases = [
+  { under = "crates/batten/src/rules.rs", base = "" },
+  { under = "", base = "rules::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}ejected_behind",
+    "{base}evaluate_rules",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}ejected_behind",
+    "{base}evaluate_rules",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "ratcheted_for",
+    "run",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}ejected_behind",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn ejected_behind(root: &Path) {
+    let s = "ejected_behind(root)";
+    ejected_behind(root);
+    other::ejected_behind(root);
+}
+""", after = """
+fn ejected_behind(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "ejected_behind(root)";
+    ejected_behind(files, root);
+    other::ejected_behind(root);
+}
+""" },
+]

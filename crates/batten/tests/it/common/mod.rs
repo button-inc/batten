@@ -5471,7 +5471,12 @@ pub(crate) fn said_at(raw: &str, root: &Path) -> Option<String> {
         }
         Decision::Allow | Decision::Repaired(_) => String::new(),
     };
-    for (_, refusal) in batten::hook::nonblocking_findings(committed_policy(), &envelope, &facts) {
+    for (_, refusal) in batten::hook::nonblocking_findings(
+        &batten_fsio::disk::Disk,
+        committed_policy(),
+        &envelope,
+        &facts,
+    ) {
         said.push('\n');
         said.push_str(&refusal.render_finding(batten::refusal::Arm::Full));
     }
@@ -5495,7 +5500,7 @@ pub(crate) fn composed(
     envelope: &batten::hook::Envelope,
     facts: &batten::hook::Facts<'_>,
 ) -> batten::hook::Decision {
-    match batten::hook::adjudicate(policy, envelope, facts) {
+    match batten::hook::adjudicate(&batten_fsio::disk::Disk, policy, envelope, facts) {
         batten::hook::Decision::Allow => batten::hook::policy_preapproval(policy, envelope, facts)
             .map_or(
                 batten::hook::Decision::Allow,

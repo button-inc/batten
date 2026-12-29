@@ -70,6 +70,7 @@
 
 use crate::capture::Streamed as _;
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use crate::hook::HarnessExt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -408,8 +409,9 @@ pub fn pair(
     // hyperfine answered "Failed to run command './target/release/batten
     // --help': No such file or directory", which the gate correctly reported as
     // a could-not-look rather than as a verdict.
-    let repo = &repo
-        .canonicalize()
+    let repo = &cache
+        .files()
+        .canonicalize(repo)
         .with_context(|| format!("perf-pair: could not resolve {}", repo.display()))?;
 
     let head_sha = crate::git::head_commit(&cache.env(), repo)?;
@@ -530,7 +532,7 @@ fn which(cache: &crate::run_cache::ParseCache, program: &str) -> Option<PathBuf>
     let path = cache.env().var("PATH").map(std::ffi::OsString::from)?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| cache.files().is_file(candidate))
 }
 
 /// The programs this module runs, CLOSED (CLOUD-1924): `run` took a free string,
@@ -657,19 +659,25 @@ pub fn arms_target_dir(perf_dir: &Path) -> PathBuf {
 
 /// Copy the binary the last build into `shared` left to `dest`, before the next
 /// build overwrites it. A build that exits 0 without one is could-not-look.
-fn take_arm(shared: &Path, dest: &Path, what: &str) -> Result<()> {
+fn take_arm(
+    files: &dyn crate::fsio::files::Files,
+    shared: &Path,
+    dest: &Path,
+    what: &str,
+) -> Result<()> {
     let built = shared.join(PAIR_PROFILE_DIR).join("batten");
-    if !built.is_file() {
+    if !files.is_file(&built) {
         bail!(
             "perf-pair: the {what} build left no binary at {} — nothing to measure. No measurement.",
             built.display()
         );
     }
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
+        files
+            .create_dir_all_at(parent)
             .with_context(|| format!("perf-pair: could not create {}", parent.display()))?;
     }
-    std::fs::copy(&built, dest).with_context(|| {
+    files.copy(&built, dest).with_context(|| {
         format!(
             "perf-pair: could not keep the {what} arm at {}",
             dest.display()
@@ -938,7 +946,7 @@ pub fn base_arm_is_built(
     // refused `main`'s own config. The marker is written only by a build for this
     // key, so a seeded directory — or one left by a build before this check
     // existed — is rebuilt rather than trusted.
-    files.is_file(&base_binary(perf_dir, key)) && marked_for(perf_dir, key)
+    files.is_file(&base_binary(perf_dir, key)) && marked_for(files, perf_dir, key)
 }
 
 /// File a head arm's binary as the base arm for `key`, the head's own tree key
@@ -962,32 +970,41 @@ pub fn base_arm_is_built(
 /// # Errors
 ///
 /// A directory that cannot be created, or a copy or marker write that fails.
-pub fn keep_as_base(perf_dir: &Path, key: &str, head_bin: &Path, keep: &str) -> Result<()> {
-    if let Ok(entries) = std::fs::read_dir(perf_dir) {
+pub fn keep_as_base(
+    files: &dyn crate::fsio::files::Files,
+    perf_dir: &Path,
+    key: &str,
+    head_bin: &Path,
+    keep: &str,
+) -> Result<()> {
+    if let Ok(entries) = files.read_dir_at(perf_dir) {
         for entry in entries.filter_map(std::result::Result::ok) {
             let name = entry.file_name().to_string_lossy().into_owned();
             let stale = name.starts_with("base-")
                 && name != format!("base-{key}")
                 && name != format!("base-{keep}");
             if stale {
-                let _ = std::fs::remove_dir_all(entry.path());
+                let _ = files.remove_dir_all_at(entry.path());
             }
         }
     }
     let dest = base_binary(perf_dir, key);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
+        files
+            .create_dir_all_at(parent)
             .with_context(|| format!("perf-pair: could not create {}", parent.display()))?;
     }
-    std::fs::copy(head_bin, &dest)
+    files
+        .copy(head_bin, &dest)
         .with_context(|| format!("perf-pair: could not keep the head as {}", dest.display()))?;
-    crate::durable::replace(built_for(perf_dir, key), key)
+    files
+        .replace_at(built_for(perf_dir, key), key)
         .context("perf-pair: could not record which tree the kept head was built from")
 }
 
 /// Whether the `built-for` marker names `key`.
-fn marked_for(perf_dir: &Path, key: &str) -> bool {
-    crate::fsio::stream::holds(built_for(perf_dir, key), key.as_bytes())
+fn marked_for(files: &dyn crate::fsio::files::Files, perf_dir: &Path, key: &str) -> bool {
+    files.holds_at(built_for(perf_dir, key), key.as_bytes())
 }
 
 /// The marker a base build writes beside its binary, naming the key it was
@@ -1023,24 +1040,25 @@ pub fn built_for(perf_dir: &Path, key: &str) -> PathBuf {
 /// # Errors
 ///
 /// A failed rename. An unreadable `perf_dir` is treated as having no siblings.
-pub fn seed_base_target_dir(perf_dir: &Path, key: &str) -> Result<()> {
+pub fn seed_base_target_dir(
+    files: &dyn crate::fsio::files::Files,
+    perf_dir: &Path,
+    key: &str,
+) -> Result<()> {
     let target = base_target_dir(perf_dir, key);
-    if target.exists() {
+    if files.exists(&target) {
         return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(perf_dir) else {
+    let Ok(entries) = files.read_dir_at(perf_dir) else {
         return Ok(());
     };
     let newest = entries
         .filter_map(std::result::Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("base-"))
-        .filter_map(|entry| {
-            let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
-            Some((modified, entry.path()))
-        })
+        .filter_map(|entry| Some((files.modified(&entry.path())?, entry.path())))
         .max_by_key(|(modified, _)| *modified);
     if let Some((_, previous)) = newest {
-        std::fs::rename(&previous, &target).with_context(|| {
+        files.rename(&previous, &target).with_context(|| {
             format!(
                 "perf-pair: could not warm-start {} from {}",
                 target.display(),
@@ -1102,17 +1120,19 @@ fn build_args(profile: &str, dir: &Path) -> Vec<String> {
 /// can never be read as this one's.
 fn out_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<PathBuf> {
     let dir = perf_dir(cache, repo).join("pair");
-    if dir.exists() {
+    if cache.files().exists(&dir) {
         cache
             .files()
-            .remove_dir_all(&dir)
+            .remove_dir_all_at(&dir)
             .with_context(|| format!("perf-pair: could not clear {}", dir.display()))?;
     }
     cache
         .files()
         .create_dir_all_at(&dir)
         .with_context(|| format!("perf-pair: could not create {}", dir.display()))?;
-    dir.canonicalize()
+    cache
+        .files()
+        .canonicalize(&dir)
         .with_context(|| format!("perf-pair: could not resolve {}", dir.display()))
 }
 
@@ -1575,7 +1595,7 @@ fn count(
     let mut status = None;
     for target in [&warm, &file] {
         if let Some(store) = store {
-            match cache.files().remove_dir_all(store) {
+            match cache.files().remove_dir_all_at(store) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                     return Err(err).with_context(|| {
                         format!("perf-pair: could not empty {}", store.display())
@@ -1650,6 +1670,7 @@ pub fn keep_head_as_base(
         return Ok(false);
     }
     keep_as_base(
+        cache.files(),
         &perf,
         &head_key,
         head_bin,
@@ -1741,14 +1762,14 @@ fn measure(
         let base_bin = base_binary(&perf, &key);
         // Unguarded: a built arm has its target directory, and the seed does
         // nothing where that directory exists.
-        seed_base_target_dir(&perf, &key)?;
+        seed_base_target_dir(cache.files(), &perf, &key)?;
         if !base_arm_is_built(cache.files(), &perf, &key) {
             base_built_now = true;
             build(cache, &base_tree, Some(&shared), "base", PAIR_PROFILE)?;
             // A cargo that exits 0 without leaving the binary is could-not-look,
             // never a measurement: hyperfine would report the missing path as a
             // failed command and `perf-compare` would read the gap as a verdict.
-            take_arm(&shared, &base_bin, "base")?;
+            take_arm(cache.files(), &shared, &base_bin, "base")?;
             cache
                 .files()
                 .replace_at(built_for(&perf, &key), &key)
@@ -1766,7 +1787,7 @@ fn measure(
     // overwrites it.
     let head_bin = out.join("batten-head");
     let head_cleaned = build(cache, repo, Some(&shared), "head", PAIR_PROFILE)?;
-    take_arm(&shared, &head_bin, "head")?;
+    take_arm(cache.files(), &shared, &head_bin, "head")?;
     // THE HEAD IS THE NEXT LAP'S BASE once it lands (CLOUD-2097), so a clean
     // checkout files this binary under its own tree key. Best-effort: a failure
     // here costs a later lap one base build, never this lap's verdict. A dirty
@@ -1797,8 +1818,8 @@ fn measure(
     let identical = !options.null
         && !suspect
         && match (
-            crate::artifact::artifact_digest(&base_bin),
-            crate::artifact::artifact_digest(&head_bin),
+            crate::artifact::artifact_digest(cache.files(), &base_bin),
+            crate::artifact::artifact_digest(cache.files(), &head_bin),
         ) {
             (Ok(base), Ok(head)) => identical_arms(&base, &head),
             _ => false,
@@ -2156,7 +2177,7 @@ fn release_head(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Pat
     // was not told to write, which is the pairing that issue closed between
     // the engine's own install and lookup.
     let head_bin = crate::engine::release_build(cache, repo);
-    if !head_bin.is_file() {
+    if !cache.files().is_file(&head_bin) {
         bail!(
             "perf: {} is missing after a successful build — refusing to measure something else.",
             head_bin.display()
@@ -2201,14 +2222,14 @@ fn release_head(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Pat
 /// computed from a broken run is a misleading measurement rather than a missing
 /// one.
 pub fn invocation(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Vec<Record>> {
-    let repo = &repo
-        .canonicalize()
+    let files = cache.files();
+    let repo = &files
+        .canonicalize(repo)
         .with_context(|| format!("perf: could not resolve {}", repo.display()))?;
     let head_bin = release_head(cache, repo)?;
 
     let out = perf_dir(cache, repo);
-    let files = cache.files();
-    let _ = files.remove_dir_all(&out);
+    let _ = files.remove_dir_all_at(&out);
     let made = files.create_dir_all_at(&out);
     made.context("perf: could not create the output directory")?;
     let (check_repo, hooks) = stage(files, repo, &out)?;
@@ -2515,9 +2536,9 @@ fn arms(
     // ONE PATH IS ONE UNIT (CLOUD-2784): a path whose two binaries and id
     // match a stored pair is not measured again, and a gate killed after some
     // paths keeps theirs, so the next run measures the rest.
-    let binaries = crate::artifact::artifact_digest(base_bin)
+    let binaries = crate::artifact::artifact_digest(cache.files(), base_bin)
         .ok()
-        .zip(crate::artifact::artifact_digest(head_bin).ok());
+        .zip(crate::artifact::artifact_digest(cache.files(), head_bin).ok());
     let mut records = Vec::new();
     for (id, input, base_cmd, head_cmd) in plan {
         records.extend(measured(stores, repo, binaries.as_ref(), id, || {
@@ -3507,8 +3528,9 @@ pub fn acquire(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Swee
     // hyperfine with the FIXTURE tree as its working directory, so a relative
     // binary path resolves against the fixture and hyperfine dies before it times
     // anything.
-    let repo = &repo
-        .canonicalize()
+    let repo = &cache
+        .files()
+        .canonicalize(repo)
         .with_context(|| format!("perf-acquire: could not resolve {}", repo.display()))?;
 
     let binary = release_binary(cache, repo)?;
@@ -3780,17 +3802,19 @@ fn acquire_out_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<
     let dir = repo
         .join(env_or(cache, OUT_DIR_VAR, DEFAULT_OUT_DIR))
         .join("acquire");
-    if dir.exists() {
+    if cache.files().exists(&dir) {
         cache
             .files()
-            .remove_dir_all(&dir)
+            .remove_dir_all_at(&dir)
             .with_context(|| format!("perf-acquire: could not clear {}", dir.display()))?;
     }
     cache
         .files()
         .create_dir_all_at(&dir)
         .with_context(|| format!("perf-acquire: could not create {}", dir.display()))?;
-    dir.canonicalize()
+    cache
+        .files()
+        .canonicalize(&dir)
         .with_context(|| format!("perf-acquire: could not resolve {}", dir.display()))
 }
 
@@ -3848,7 +3872,7 @@ fn release_binary_in(
 /// [`release_binary`] over the path it resolved, so a case can name its own
 /// scratch path rather than whatever `BENCH_BIN` points at.
 fn release_binary_at(cache: &crate::run_cache::ParseCache, binary: PathBuf) -> Result<PathBuf> {
-    if !binary.is_file() {
+    if !cache.files().is_file(&binary) {
         bail!(
             "perf-acquire: {} is missing — run `mise run build:release`. Nothing measured.",
             binary.display()
@@ -3881,7 +3905,7 @@ fn release_binary_at(cache: &crate::run_cache::ParseCache, binary: PathBuf) -> R
 pub fn sweep_fixture(files: &dyn crate::fsio::files::Files, root: &Path, n: usize) -> Result<()> {
     if files.exists(root) {
         files
-            .remove_dir_all(root)
+            .remove_dir_all_at(root)
             .with_context(|| format!("perf-acquire: could not clear {}", root.display()))?;
     }
     let bundle = root.join("policy-acquisition");
@@ -4745,7 +4769,7 @@ mod tests {
         std::fs::write(&old, b"the previous base")?;
         std::fs::write(built_for(&perf, "old"), "old")?;
         assert!(base_arm_is_built(&batten_fsio::disk::Disk, &perf, "old"));
-        seed_base_target_dir(&perf, "new")?;
+        seed_base_target_dir(&batten_fsio::disk::Disk, &perf, "new")?;
         assert!(
             base_target_dir(&perf, "new").is_dir(),
             "the seed carries the directory over"
@@ -4769,7 +4793,13 @@ mod tests {
         std::fs::write(&head, b"the head this lap built")?;
         let stale = base_target_dir(&perf, "older");
         std::fs::create_dir_all(&stale)?;
-        keep_as_base(&perf, "headkey", &head, "livebase")?;
+        keep_as_base(
+            &batten_fsio::disk::Disk,
+            &perf,
+            "headkey",
+            &head,
+            "livebase",
+        )?;
         assert!(
             base_arm_is_built(&batten_fsio::disk::Disk, &perf, "headkey"),
             "the kept head answers as the next pair's base"
@@ -5044,13 +5074,13 @@ mod tests {
         let base = base_binary(perf, "k");
         assert!(!base.starts_with(&shared));
         std::fs::write(&built, b"base")?;
-        take_arm(&shared, &base, "base")?;
+        take_arm(&batten_fsio::disk::Disk, &shared, &base, "base")?;
         std::fs::write(&built, b"head")?;
         let head = perf.join("pair").join("batten-head");
-        take_arm(&shared, &head, "head")?;
+        take_arm(&batten_fsio::disk::Disk, &shared, &head, "head")?;
         assert_eq!(crate::fsio::stream::source_bytes(&base)?, b"base");
         assert_eq!(crate::fsio::stream::source_bytes(&head)?, b"head");
-        assert!(take_arm(&perf.join("empty"), &head, "head").is_err());
+        assert!(take_arm(&batten_fsio::disk::Disk, &perf.join("empty"), &head, "head").is_err());
         let _ = std::fs::remove_dir_all(&scratch);
         Ok(())
     }
@@ -5385,7 +5415,7 @@ mod tests {
         let perf = perf_scratch("seed-newest");
         sibling(&perf, "a", 600);
         sibling(&perf, "b", 60);
-        seed_base_target_dir(&perf, "c").expect("seed");
+        seed_base_target_dir(&batten_fsio::disk::Disk, &perf, "c").expect("seed");
         let seeded = base_target_dir(&perf, "c").join("marker");
         assert_eq!(
             crate::fsio::stream::source_text(seeded).expect("seeded"),
@@ -5410,7 +5440,7 @@ mod tests {
     )]
     fn with_no_previous_build_nothing_is_created() {
         let perf = perf_scratch("seed-none");
-        seed_base_target_dir(&perf, "c").expect("seed");
+        seed_base_target_dir(&batten_fsio::disk::Disk, &perf, "c").expect("seed");
         assert!(!base_target_dir(&perf, "c").exists());
     }
 
@@ -5424,7 +5454,7 @@ mod tests {
         let perf = perf_scratch("seed-present");
         sibling(&perf, "c", 600);
         sibling(&perf, "d", 60);
-        seed_base_target_dir(&perf, "c").expect("seed");
+        seed_base_target_dir(&batten_fsio::disk::Disk, &perf, "c").expect("seed");
         let kept = base_target_dir(&perf, "c").join("marker");
         assert_eq!(crate::fsio::stream::source_text(kept).expect("kept"), "c");
         assert!(base_target_dir(&perf, "d").exists());
@@ -5742,7 +5772,13 @@ mod tests {
         std::fs::write(&head, b"head")?;
         std::fs::create_dir_all(base_target_dir(&perf, "livebase"))?;
         std::fs::create_dir_all(base_target_dir(&perf, "stale"))?;
-        keep_as_base(&perf, "headkey", &head, "livebase")?;
+        keep_as_base(
+            &batten_fsio::disk::Disk,
+            &perf,
+            "headkey",
+            &head,
+            "livebase",
+        )?;
         assert!(head.is_file(), "a directory that is no base build stays");
         assert!(base_target_dir(&perf, "livebase").is_dir());
         assert!(!base_target_dir(&perf, "stale").exists());

@@ -38,6 +38,7 @@
 //! say what it was built from has not said it.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -147,8 +148,11 @@ pub fn own_build_for_release(in_tree: bool, stamped: impl FnOnce() -> bool) -> b
 /// The `engine` pin of the worktree at `root`, when there is one. Here, not at
 /// the crate root, so `doctor` reading it reaches no root item (#1276).
 #[must_use]
-pub fn worktree_pin(root: Option<&Path>) -> Option<crate::config_model::Pin> {
-    declared_file(root?.join(crate::config_model::CONFIG_FILE)).ok()?
+pub fn worktree_pin(
+    files: &dyn crate::fsio::files::Files,
+    root: Option<&Path>,
+) -> Option<crate::config_model::Pin> {
+    declared_file(files, root?.join(crate::config_model::CONFIG_FILE)).ok()?
 }
 
 /// Whether a release pin `tag` is met by a binary whose identity is `running`
@@ -282,7 +286,11 @@ fn is_input(path: &str) -> bool {
 /// SHA-256's empty value, `e3b0c442…`, which names no source; measured on #1132,
 /// a debug binary carried exactly that stamp and every `cargo run -p batten`
 /// task refused under a source pin.
-pub fn digest(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
+pub fn digest(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<String> {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     let mut inputs = 0_usize;
@@ -292,7 +300,7 @@ pub fn digest(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String
     {
         hasher.update(path.as_bytes());
         hasher.update([0]);
-        crate::fsio::stream::each_chunk(root.join(path), |chunk| hasher.update(chunk))?;
+        files.each_chunk_at(root.join(path), |chunk| hasher.update(chunk))?;
         hasher.update([0]);
         inputs += 1;
     }
@@ -433,8 +441,8 @@ pub fn release_version(tag: &str) -> Result<semver::Version> {
 /// # Errors
 ///
 /// The stamp will not write.
-pub fn stamp(binary: &Path, digest: &str) -> Result<()> {
-    crate::durable::replace(stamp_path(binary), format!("{digest}\n"))?;
+pub fn stamp(files: &dyn crate::fsio::files::Files, binary: &Path, digest: &str) -> Result<()> {
+    files.replace_at(stamp_path(binary), format!("{digest}\n"))?;
     Ok(())
 }
 
@@ -593,8 +601,12 @@ pub fn top_level(text: &str, key: &str) -> Option<toml::Value> {
 /// # Errors
 ///
 /// The file will not open. A read that fails part way ends the scan there.
-pub fn top_level_file(path: impl AsRef<Path>, key: &str) -> std::io::Result<Option<toml::Value>> {
-    Ok(top_level_in(crate::fsio::stream::open(path)?, key))
+pub fn top_level_file(
+    files: &dyn crate::fsio::files::Files,
+    path: impl AsRef<Path>,
+    key: &str,
+) -> std::io::Result<Option<toml::Value>> {
+    Ok(top_level_in(files.open_at(path)?, key))
 }
 
 /// [`top_level`] over any byte source, read line by line only as far as the
@@ -611,8 +623,11 @@ pub fn top_level_in(source: impl std::io::Read, key: &str) -> Option<toml::Value
 /// # Errors
 ///
 /// The file will not open.
-pub fn declared_file(path: impl AsRef<Path>) -> std::io::Result<Option<Pin>> {
-    Ok(declared_in(crate::fsio::stream::open(path)?))
+pub fn declared_file(
+    files: &dyn crate::fsio::files::Files,
+    path: impl AsRef<Path>,
+) -> std::io::Result<Option<Pin>> {
+    Ok(declared_in(files.open_at(path)?))
 }
 
 /// [`declared`] over any byte source, read only as far as the pin.
@@ -728,8 +743,12 @@ pub(crate) fn shell_word(word: &str) -> String {
 
 /// Whether the running binary lives inside the tree holding `source`, the
 /// config it was refused over — that tree's own build, not an installed engine.
-fn built_in(env: &batten_ambient::host::HostEnv, source: &str) -> bool {
-    crate::own_image::named_image().is_ok_and(|exe| built_in_at(env, &exe, source))
+fn built_in(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    source: &str,
+) -> bool {
+    crate::own_image::named_image().is_ok_and(|exe| built_in_at(files, env, &exe, source))
 }
 
 /// [`built_in`] for the running binary's path as the OS reports it, `exe`.
@@ -738,11 +757,17 @@ fn built_in(env: &batten_ambient::host::HostEnv, source: &str) -> bool {
 /// Linux reports it as `<path> (deleted)`, which does not canonicalize, so the
 /// suffix is dropped and the path's directory is canonicalized instead. A tree
 /// build relinked by a sibling gate's `cargo run` is still that tree's build.
-fn built_in_at(env: &batten_ambient::host::HostEnv, exe: &Path, source: &str) -> bool {
-    let Some(exe) = canonical_exe(exe) else {
+fn built_in_at(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    exe: &Path,
+    source: &str,
+) -> bool {
+    let Some(exe) = canonical_exe(files, exe) else {
         return false;
     };
-    let Some(root) = std::fs::canonicalize(source)
+    let Some(root) = files
+        .canonicalize(Path::new(source))
         .ok()
         .and_then(|source| source.parent().map(Path::to_path_buf))
     else {
@@ -757,7 +782,7 @@ fn built_in_at(env: &batten_ambient::host::HostEnv, exe: &Path, source: &str) ->
     // that directory is admitted, and only for the store `root` resolves to.
     let lap_engine = crate::git::store_git_dir(env, &root)
         .ok()
-        .and_then(|git_dir| std::fs::canonicalize(git_dir.join(LAP_ENGINE_DIR)).ok())
+        .and_then(|git_dir| files.canonicalize(&git_dir.join(LAP_ENGINE_DIR)).ok())
         .is_some_and(|engines| exe.starts_with(engines));
     // A LAP TREE'S BUILD LIVES IN ITS OWNER'S `target/` (CLOUD-2904), so the
     // test binaries a lap builds there are that tree's own build too. Before
@@ -777,7 +802,7 @@ fn built_in_at(env: &batten_ambient::host::HostEnv, exe: &Path, source: &str) ->
                     .and_then(|data| crate::state::repo_state_dir_under(&data, &marker.owner).ok());
                 std::iter::once(contained)
                     .chain(real.map(|state| state.join("lap-target")))
-                    .filter_map(|target| std::fs::canonicalize(target).ok())
+                    .filter_map(|target| files.canonicalize(&target).ok())
                     .any(|target| exe.starts_with(target))
             })
 }
@@ -788,12 +813,12 @@ pub const LAP_ENGINE_DIR: &str = "batten-lap-engine";
 
 /// `exe` canonicalized, or, for a binary replaced on disk while it runs
 /// (`<path> (deleted)`), its directory canonicalized and its name kept.
-fn canonical_exe(exe: &Path) -> Option<PathBuf> {
-    if let Ok(found) = std::fs::canonicalize(exe) {
+fn canonical_exe(files: &dyn crate::fsio::files::Files, exe: &Path) -> Option<PathBuf> {
+    if let Ok(found) = files.canonicalize(exe) {
         return Some(found);
     }
     let name = exe.file_name()?.to_str()?.strip_suffix(" (deleted)")?;
-    Some(std::fs::canonicalize(exe.parent()?).ok()?.join(name))
+    Some(files.canonicalize(exe.parent()?).ok()?.join(name))
 }
 
 /// The checkout's own release build: the engine a source pin is followed to
@@ -925,6 +950,7 @@ pub fn release_build_in(root: &Path, target: Option<&std::ffi::OsStr>) -> PathBu
 /// another release or another source, names both or neither, or names a source
 /// this binary carries no stamp for.
 pub fn check(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     text: &str,
     source: &str,
@@ -946,7 +972,7 @@ pub fn check(
                 &tag,
                 &running,
                 &declared_release(),
-                own_build_for_release(built_in(env, source), || running_stamp().is_some()),
+                own_build_for_release(built_in(files, env, source), || running_stamp().is_some()),
             );
             if !satisfied {
                 // A RELEASE PIN IS REPAIRED BY THE RELEASE, NEVER BY A BUILD.
@@ -957,7 +983,7 @@ pub fn check(
                 // (then spelled `engine update`, CLOUD-2287) replaced
                 // `target/release` at 0.0.215 with the published 0.0.216. In-tree, the pinned spelling, so
                 // it runs as the binary `_.path` resolves.
-                let repair = if built_in(env, source) {
+                let repair = if built_in(files, env, source) {
                     REPAIR_PINNED
                 } else {
                     REPAIR
@@ -2358,8 +2384,8 @@ mod tests {
             std::fs::write(&path, name).unwrap();
             path
         });
-        stamp(&other, "cd").unwrap();
-        stamp(&pinned, "ab").unwrap();
+        stamp(&batten_fsio::disk::Disk, &other, "cd").unwrap();
+        stamp(&batten_fsio::disk::Disk, &pinned, "ab").unwrap();
         let candidates = || {
             vec![
                 dir.join("absent"),
@@ -2893,6 +2919,7 @@ check = "regal lint"
         let exe = tree.join("target/debug/batten (deleted)");
         assert!(
             built_in_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &exe,
                 source.to_str().unwrap()
@@ -2903,6 +2930,7 @@ check = "regal lint"
         let outside = dir.join("elsewhere/batten (deleted)");
         assert!(
             !built_in_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &outside,
                 source.to_str().unwrap()
@@ -2938,11 +2966,11 @@ check = "regal lint"
             root.join("a").display().to_string(),
         );
         assert!(
-            digest(&open, &nested).is_ok(),
+            digest(&batten_fsio::disk::Disk, &open, &nested).is_ok(),
             "the premise: an unfenced run digests"
         );
         assert!(
-            digest(&fenced, &nested).is_err(),
+            digest(&batten_fsio::disk::Disk, &fenced, &nested).is_err(),
             "the run's own ceiling fences the tree"
         );
     }
@@ -2971,7 +2999,9 @@ check = "regal lint"
             "GIT_CEILING_DIRECTORIES",
             top.join("a").display().to_string(),
         );
-        let built_under = |env: &batten_ambient::host::HostEnv| built_in_at(env, &exe, &source);
+        let built_under = |env: &batten_ambient::host::HostEnv| {
+            built_in_at(&batten_fsio::disk::Disk, env, &exe, &source)
+        };
         assert!(
             built_under(&open),
             "the premise: an unfenced run admits the store's lap engine"
@@ -3022,6 +3052,7 @@ check = "regal lint"
         std::fs::write(&engine, "").unwrap();
         let source = lap.join("batten.toml");
         assert!(built_in_at(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &engine,
             source.to_str().unwrap()
@@ -3031,6 +3062,7 @@ check = "regal lint"
         std::fs::write(&stranger, "").unwrap();
         assert!(
             !built_in_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &stranger,
                 source.to_str().unwrap()

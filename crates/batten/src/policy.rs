@@ -9227,7 +9227,7 @@ pub(crate) fn policy_rule_verdict(
         // reads as `overlay-unread`: still fail-closed.
         let copy = mutated
             .and_then(|(source, copy)| (source == relative).then_some(copy))
-            .filter(|copy| copy.is_file());
+            .filter(|copy| cache.files().is_file(copy));
         let text = cache.files().source_text_at(copy.unwrap_or(path))?;
         if let Some(copy) = copy {
             let mut receipt = copy.as_os_str().to_owned();

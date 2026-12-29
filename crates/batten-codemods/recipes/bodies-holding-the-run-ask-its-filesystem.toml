@@ -1,0 +1,214 @@
+requires = "^1.17"
+summary = "The bodies that hold the run ask its filesystem, not the disk (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/cover.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/policy.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/secrets.rs",
+  "crates/batten/src/semver.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+    "fs::canonicalize",
+  ], to = "cache.files().canonicalize", within = [
+    "watched_by_an_outer_step",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "canonicalize",
+  ], to = "cache.files().", within = [
+    "acquire",
+    "acquire_out_dir",
+    "baseline_rustdoc",
+    "claimed_fork_point",
+    "current_rustdoc",
+    "exec_tracked_command",
+    "invocation",
+    "out_dir",
+    "pair",
+    "resolve_scanner",
+    "run_mutate",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+    "fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "built_in_at",
+    "built_under",
+    "canonical_exe",
+    "published",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+    "fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "gate_copy_attested",
+    "place_download",
+    "run_bench",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+    "fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "apply",
+    "build_if_owed",
+    "install",
+    "install_tree",
+    "link_into",
+    "place",
+    "write_change",
+    "write_link_record",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+  ], to = "cache.files().", within = [
+    "acquire_out_dir",
+    "out_dir",
+    "replay",
+    "run_test_replay",
+    "stage",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "is_dir",
+  ], to = "cache.files().", within = [
+    "derive_reading",
+    "land_live_in",
+    "lap_held_for",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "is_file",
+  ], to = "cache.files().", within = [
+    "admit",
+    "authority_placed",
+    "baseline_rustdoc",
+    "current_rustdoc",
+    "diagnose_mediator",
+    "gate_copy_attested",
+    "handler_program_resolves",
+    "leased",
+    "on_path",
+    "piped",
+    "policy_rule_verdict",
+    "refresh_transcript_link",
+    "release_binary_at",
+    "release_head",
+    "resolve_on_path",
+    "resolve_scanner",
+    "resolves",
+    "run_bench",
+    "run_cargo_dist",
+    "run_codemod",
+    "sources_for",
+    "stage",
+    "which",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "is_file",
+  ], to = "files.", within = [
+    "handback_inputs",
+    "record_conformance",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+    "fs::remove_dir_all",
+  ], to = "cache.files().remove_dir_all", within = [
+    "config_write_breaks",
+    "judge_row",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+    "fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "build_if_owed",
+    "install_tree",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+    "fs::remove_file",
+  ], to = "cache.files().remove_file_at", within = [
+    "gate_copy_attested",
+    "install_wanted",
+    "lint_traces",
+    "run_row_suite",
+    "runs_here",
+    "step_lock_ending",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+    "fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "install",
+    "link_into",
+    "place",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::rename",
+    "fs::rename",
+  ], to = "files.rename", within = [
+    "install",
+    "install_tree",
+    "link_into",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "cache.files().replace_at", within = [
+    "install_wanted",
+    "place_download",
+    "report_flaky",
+    "run_bench",
+    "runs_here",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "engine_update",
+    "notice_once",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "gate_engine",
+    "row_key",
+    "run_codemod",
+    "run_sharded",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn runs_here(cache: &C, probe: &Path) {
+    let s = "std::fs::remove_file(probe)";
+    std::fs::remove_file(probe);
+}
+fn elsewhere(probe: &Path) {
+    std::fs::remove_file(probe);
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+fn runs_here(cache: &C, probe: &Path) {
+    let s = "std::fs::remove_file(probe)";
+    cache.files().remove_file_at(probe);
+}
+fn elsewhere(probe: &Path) {
+    std::fs::remove_file(probe);
+}
+""" },
+]

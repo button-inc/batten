@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "f2a596f776eabdbc4bcdb6acbde1bfa063b6382836df4ce1ba641feaa42d29ea" }
+engine = { source = "981bf97821bb706506c932cabdd71c871659233ef495af79c0ab5bc63b9f33b8" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24182,3 +24182,143 @@ file = "crates/batten-codemods/recipes/sweep-bodies-through-the-runs-filesystem.
 [[codemod]]
 name = "small-disk-readers-take-the-runs-filesystem"
 file = "crates/batten-codemods/recipes/small-disk-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "the-build-lease-reads-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/the-build-lease-reads-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "a-long-case-names-the-disk-once"
+file = "crates/batten-codemods/recipes/a-long-case-names-the-disk-once.toml"
+
+[[codemod]]
+name = "a-holder-of-the-run-asks-it-for-its-filesystem"
+file = "crates/batten-codemods/recipes/a-holder-of-the-run-asks-it-for-its-filesystem.toml"
+
+[[codemod]]
+name = "directory-removals-take-any-path"
+file = "crates/batten-codemods/recipes/directory-removals-take-any-path.toml"
+
+[[codemod]]
+name = "test-helpers-hand-the-real-disk"
+file = "crates/batten-codemods/recipes/test-helpers-hand-the-real-disk.toml"
+
+[[codemod]]
+name = "hook-later-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/hook-later-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "library-root-later-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/library-root-later-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "pinned-later-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/pinned-later-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "replay-later-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/replay-later-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "bodies-holding-the-run-ask-its-filesystem"
+file = "crates/batten-codemods/recipes/bodies-holding-the-run-ask-its-filesystem.toml"
+
+[[codemod]]
+name = "listings-and-streams-through-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/listings-and-streams-through-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "admission-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/admission-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "artifact-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/artifact-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "attestation-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/attestation-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "ci-step-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/ci-step-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "config-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/config-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "doctor-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/doctor-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "engine-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/engine-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "land-receipts-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/land-receipts-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "lap-corpus-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/lap-corpus-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "lap-tree-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/lap-tree-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "library-root-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/library-root-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "mutate-cover-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/mutate-cover-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "mutate-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/mutate-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "mutate-resume-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/mutate-resume-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "mutate-schema-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/mutate-schema-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "mutate-stable-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/mutate-stable-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "perf-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/perf-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "pinned-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/pinned-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "provision-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/provision-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "replay-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/replay-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "rules-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/rules-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "step-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/step-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "tokens-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/tokens-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "wiring-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/wiring-readers-take-the-runs-filesystem.toml"

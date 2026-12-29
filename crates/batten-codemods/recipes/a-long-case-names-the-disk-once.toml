@@ -1,0 +1,54 @@
+requires = "^1.24"
+summary = "A case handing the real disk to many calls binds it once, its environment too (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_tree.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/provision.rs",
+]
+steps = [
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "disk", within = [
+    "a_lap_worktree_names_the_branch_it_laps_for",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "an_artifact_installs_verified_and_reinstalls_from_the_cache",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_lap_worktree_names_the_branch_it_laps_for",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "an_artifact_installs_verified_and_reinstalls_from_the_cache",
+  ], statement = "let disk = &crate::fsio::disk::Disk;" },
+  { primitive = "respell-expression", from = "&batten_ambient::host::HostEnv::default().sealed()", to = "&host", within = [
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+  ], statement = "let host = batten_ambient::host::HostEnv::default().sealed();" },
+]
+fixtures = [
+  { before = """
+fn a_lap_worktree_names_the_branch_it_laps_for() {
+    let s = "&batten_fsio::disk::Disk";
+    assert!(read(&batten_fsio::disk::Disk, s));
+}
+fn other() {
+    read(&batten_fsio::disk::Disk, "s");
+}
+""", after = """
+fn a_lap_worktree_names_the_branch_it_laps_for() {
+    let disk = &crate::fsio::disk::Disk;
+    let s = "&batten_fsio::disk::Disk";
+    assert!(read(disk, s));
+}
+fn other() {
+    read(&batten_fsio::disk::Disk, "s");
+}
+""" },
+]

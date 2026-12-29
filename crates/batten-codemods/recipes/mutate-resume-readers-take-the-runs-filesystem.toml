@@ -1,0 +1,202 @@
+requires = "^1.28"
+summary = "The disk readers of mutate/resume.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/receipt_conformance_traced.rs",
+]
+bases = [
+  { under = "crates/batten/src/mutate/resume.rs", base = "" },
+  { under = "", base = "resume::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::mutate::resume::run_case",
+    "crate::mutate::resume::clear_tallies",
+    "crate::mutate::resume::progress_in",
+    "crate::mutate::resume::tallies",
+    "super::archived_digest",
+    "super::built_digest",
+    "super::dep_red",
+    "super::receipted",
+    "{base}append_dump",
+    "{base}archived_digest",
+    "{base}build_digest_with",
+    "{base}built_digest",
+    "{base}case",
+    "{base}case_with",
+    "{base}clear_tallies",
+    "{base}closing",
+    "{base}counts",
+    "{base}dep_red",
+    "{base}dependency_key",
+    "{base}note_ran",
+    "{base}note_replayed",
+    "{base}owed",
+    "{base}package_manifest_digest",
+    "{base}pinned_wrapper",
+    "{base}progress",
+    "{base}progress_in",
+    "{base}promote_pending",
+    "{base}promote_written",
+    "{base}prune_others",
+    "{base}ran_times",
+    "{base}receipted",
+    "{base}replayed_times",
+    "{base}retire_legacy",
+    "{base}run_case",
+    "{base}step_states",
+    "{base}stood_digest",
+    "{base}tallies",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::mutate::resume::run_case",
+    "crate::mutate::resume::clear_tallies",
+    "crate::mutate::resume::progress_in",
+    "crate::mutate::resume::tallies",
+    "mutate::resume::held_census_over",
+    "super::archived_digest",
+    "super::built_digest",
+    "super::dep_red",
+    "super::receipted",
+    "super::select",
+    "{base}append_dump",
+    "{base}archived_digest",
+    "{base}build_digest_with",
+    "{base}built_digest",
+    "{base}case",
+    "{base}case_with",
+    "{base}clear_tallies",
+    "{base}closing",
+    "{base}counts",
+    "{base}dep_red",
+    "{base}dependency_key",
+    "{base}held_census_over",
+    "{base}note_ran",
+    "{base}note_replayed",
+    "{base}owed",
+    "{base}package_manifest_digest",
+    "{base}pinned_wrapper",
+    "{base}progress",
+    "{base}progress_in",
+    "{base}promote_pending",
+    "{base}promote_written",
+    "{base}prune_others",
+    "{base}ran_times",
+    "{base}receipted",
+    "{base}replayed_times",
+    "{base}retire_legacy",
+    "{base}run_case",
+    "{base}select",
+    "{base}step_states",
+    "{base}stood_digest",
+    "{base}tallies",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "after_the_sweep_in",
+    "bare_to_supervisor",
+    "build_digest",
+    "held_census",
+    "held_census_in",
+    "journaled",
+    "promote",
+    "promote_passed",
+    "restore_times",
+    "run_union",
+    "seed_passes",
+    "seed_with",
+    "settle",
+    "wrap",
+    "wrapped",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}built_digest",
+    "{base}case_with",
+    "{base}note_ran",
+    "{base}note_replayed",
+    "{base}receipted",
+    "{base}select",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}pinned_wrapper",
+    "{base}select",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "{base}clear_tallies",
+    "{base}promote_pending",
+    "{base}prune_others",
+    "{base}retire_legacy",
+    "{base}select",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}built_digest",
+    "{base}case_with",
+    "{base}dep_red",
+    "{base}dependency_key",
+    "{base}note_ran",
+    "{base}promote_written",
+    "{base}replayed_times",
+    "{base}select",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}built_digest",
+    "{base}case_with",
+    "{base}note_ran",
+    "{base}note_replayed",
+    "{base}receipted",
+    "{base}select",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::copy",
+    "std::fs::copy",
+  ], to = "files.copy", within = [
+    "{base}pinned_wrapper",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}promote_pending",
+    "{base}prune_others",
+    "{base}retire_legacy",
+    "{base}step_states",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn append_dump(root: &Path) {
+    let s = "append_dump(root)";
+    append_dump(root);
+    other::append_dump(root);
+}
+""", after = """
+fn append_dump(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "append_dump(root)";
+    append_dump(files, root);
+    other::append_dump(root);
+}
+""" },
+]

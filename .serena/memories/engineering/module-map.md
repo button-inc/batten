@@ -189,6 +189,7 @@ row here, so a new module lands with its line.
 - `signer_posture.rs` (crate `batten-core`) — whether a git signing configuration names a key anyone can verify (CLOUD-669, CLOUD-1717).
 - `stream.rs` (crate `batten-fsio`) — lazy reads (CLOUD-3134): open, bound or fold a file; never load it whole.
 - `files.rs` (crate `batten-fsio`) — `Files`, the filesystem seam a run carries; names neither implementation (CLOUD-2904).
+- `reads.rs` (crate `batten-fsio`) — `ReadsAt`, `stream.rs`'s lazy reads asked of a run's `Files` (CLOUD-2904).
 - `disk.rs` (crate `batten-fsio`) — `Disk`, the seam's production side over `stream.rs` and `durable.rs`.
 - `standing.rs` (crate `batten-fsio`) — `Standing`, any `Files` read from a run's own directory: a relative path resolves there, never against the process.
 - `memory.rs` (crate `batten-fsio`, feature `memory`) — `Memory`, the seam's in-memory double over `vfs`'s `MemoryFS`, held to the disk's answers by a contract case.

@@ -1,0 +1,99 @@
+requires = "^1.28"
+summary = "The disk readers of pinned.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/pinned.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/tests/it/doctor_session.rs",
+  "crates/batten/tests/it/pinned_programs.rs",
+]
+bases = [
+  { under = "crates/batten/src/pinned.rs", base = "" },
+  { under = "", base = "pinned::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::pinned::record",
+    "crate::pinned::installed_program",
+    "crate::pinned::record",
+    "crate::pinned::refresh",
+    "pinned::record",
+    "{base}configs",
+    "{base}install_dirs",
+    "{base}installed_program",
+    "{base}installed_programs",
+    "{base}installed_versions",
+    "{base}programs_in",
+    "{base}record",
+    "{base}refresh",
+    "{base}resolve",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::pinned::record",
+    "crate::pinned::installed_program",
+    "crate::pinned::record",
+    "crate::pinned::refresh",
+    "pinned::record",
+    "{base}configs",
+    "{base}install_dirs",
+    "{base}installed_program",
+    "{base}installed_programs",
+    "{base}installed_versions",
+    "{base}programs_in",
+    "{base}record",
+    "{base}refresh",
+    "{base}resolve",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "repair",
+    "symbols_launcher",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}record",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}refresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}record",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}configs",
+    "{base}install_dirs",
+    "{base}installed_versions",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn configs(root: &Path) {
+    let s = "configs(root)";
+    configs(root);
+    other::configs(root);
+}
+""", after = """
+fn configs(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "configs(root)";
+    configs(files, root);
+    other::configs(root);
+}
+""" },
+]

@@ -52,6 +52,7 @@
 //! it. `receipt` gains only the validity arm and never an edge to `lease`.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -3079,9 +3080,13 @@ fn since_name(name: &str) -> Option<(&str, &str)> {
 }
 
 /// The `since` entries the mutate store `mutate` holds that `theirs` lacks.
-fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+fn since_additions(
+    files: &dyn crate::fsio::files::Files,
+    mutate: &Path,
+    theirs: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, Vec<u8>> {
     let mut added = BTreeMap::new();
-    let Ok(steps) = std::fs::read_dir(mutate.join(crate::since::DIR)) else {
+    let Ok(steps) = files.read_dir_at(mutate.join(crate::since::DIR)) else {
         return added;
     };
     for step in steps.filter_map(std::result::Result::ok) {
@@ -3091,10 +3096,9 @@ fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMa
         for commit in crate::since::recorded(&crate::fsio::disk::Disk, mutate, &step) {
             let path = format!("{SINCE}/{step}.{commit}");
             if !theirs.contains_key(&path) {
-                let at = crate::fsio::stream::source_bytes(
-                    mutate.join(crate::since::DIR).join(&step).join(&commit),
-                )
-                .unwrap_or_default();
+                let at = files
+                    .source_bytes_at(mutate.join(crate::since::DIR).join(&step).join(&commit))
+                    .unwrap_or_default();
                 added.insert(path, at);
             }
         }
@@ -3304,7 +3308,7 @@ fn sealed_archive(
     if !is_hex(&sealed, 64) {
         return Ok(None);
     }
-    let archive = tarred(stores, &dir, std::slice::from_ref(&dir))?;
+    let archive = tarred(files, stores, &dir, std::slice::from_ref(&dir))?;
     // MOVED WHILE READ: a sweep that re-sealed under this read made a mixed
     // archive. Left for the next step end, which reads it whole.
     let after = files.source_text_at(dir.join(SEALED)).unwrap_or_default();
@@ -3318,6 +3322,7 @@ fn sealed_archive(
 ///
 /// A file that cannot be read, or a root outside `dir`.
 fn tarred(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     dir: &Path,
     roots: &[std::path::PathBuf],
@@ -3327,14 +3332,14 @@ fn tarred(
     let mut pending = roots.to_vec();
     while let Some(next) = pending.pop() {
         // A ROOT MAY BE ONE FILE, a format a partial archive carries.
-        if next.is_file() && next != store {
+        if files.is_file(&next) && next != store {
             entries.insert(
                 next.strip_prefix(dir)?.to_path_buf(),
-                crate::fsio::stream::source_bytes(&next)?,
+                files.source_bytes_at(&next)?,
             );
             continue;
         }
-        let Ok(listing) = std::fs::read_dir(&next) else {
+        let Ok(listing) = files.read_dir_at(&next) else {
             continue;
         };
         for entry in listing.filter_map(std::result::Result::ok) {
@@ -3345,7 +3350,7 @@ fn tarred(
                 let path = entry.path();
                 entries.insert(
                     path.strip_prefix(dir)?.to_path_buf(),
-                    crate::fsio::stream::source_bytes(&path)?,
+                    files.source_bytes_at(&path)?,
                 );
             }
         }
@@ -3363,7 +3368,7 @@ fn tarred(
                 continue;
             };
             let record = dir.join(name);
-            if !roots.iter().any(|root| root == dir || *root == record) || record.is_dir() {
+            if !roots.iter().any(|root| root == dir || *root == record) || files.is_dir(&record) {
                 continue;
             }
             for (file, bytes) in
@@ -3395,6 +3400,7 @@ fn tarred(
 ///
 /// A record that will not archive.
 fn partial_archive(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     reach: &Path,
     records: &[std::path::PathBuf],
@@ -3404,7 +3410,7 @@ fn partial_archive(
     // `format-<key>.json` drops it as unreadable. Measured on a pulling
     // container: 16,769 sealed records, every one naming a format it lacked.
     let mut roots = records.to_vec();
-    if let Ok(listing) = std::fs::read_dir(reach) {
+    if let Ok(listing) = files.read_dir_at(reach) {
         roots.extend(
             listing
                 .filter_map(std::result::Result::ok)
@@ -3421,7 +3427,7 @@ fn partial_archive(
                 }),
         );
     }
-    tarred(stores, reach, &roots)
+    tarred(files, stores, reach, &roots)
 }
 
 /// Write one archive's parts and `.at` stamp into `added`.
@@ -3453,6 +3459,7 @@ fn add_archive(
 ///
 /// No accountable producer, or a record that will not archive.
 fn in_flight_additions(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     reach: &Path,
     theirs: &BTreeMap<String, Vec<u8>>,
@@ -3467,7 +3474,7 @@ fn in_flight_additions(
             .is_some_and(|(held, _, _, partial)| held == tree && partial.is_none())
     });
     if is_hex(tree, 64) && !whole && !records.is_empty() {
-        let archive = partial_archive(stores, reach, records)?;
+        let archive = partial_archive(files, stores, reach, records)?;
         add_archive(&mut added, (tree, Some(k)), &archive, seconds);
     }
     produced_by(&added, producer)
@@ -3504,7 +3511,15 @@ pub fn publish_reach_in_flight(
         || held_mutate(cache, fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
-                in_flight_additions(stores, reach, theirs, (tree, k, records), producer, seconds)
+                in_flight_additions(
+                    cache.files(),
+                    stores,
+                    reach,
+                    theirs,
+                    (tree, k, records),
+                    producer,
+                    seconds,
+                )
             },
             |union: &mut BTreeMap<String, Vec<u8>>| mutate_prune(union, producer),
         ),
@@ -3527,7 +3542,7 @@ pub fn mutate_additions(
     producer: &str,
     seconds: i64,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut added = since_additions(mutate, theirs);
+    let mut added = since_additions(files, mutate, theirs);
     let journal = journal_rows(stores, mutate);
     let held = held_lines(theirs);
     let mut seen = std::collections::BTreeSet::new();
@@ -3715,21 +3730,26 @@ fn held_mutate(
 /// # Errors
 ///
 /// A directory cannot be read, or a record cannot be moved into place.
-fn merge_reach(local: &Path, pulled: &Path) -> Result<usize> {
-    std::fs::create_dir_all(local)?;
+fn merge_reach(
+    files: &dyn crate::fsio::files::Files,
+    local: &Path,
+    pulled: &Path,
+) -> Result<usize> {
+    files.create_dir_all_at(local)?;
     let proven = |dir: &Path| {
-        crate::fsio::stream::lines(dir.join("depends"))
+        files
+            .lines_at(dir.join("depends"))
             .is_ok_and(|mut lines| lines.any(|line| line.is_ok_and(|line| line.starts_with('P'))))
     };
     let mut merged = 0;
-    for entry in std::fs::read_dir(pulled)? {
+    for entry in files.read_dir_at(pulled)? {
         let from = entry?.path();
         // THE FORMATS COME IN WITH THE RECORDS (CLOUD-2959): a record names the
         // format its digest was taken in, and only record directories were
         // moved, so a pulling container held every record and could read none
         // ("held 0 of 20 sealed; dropped 20 unreadable format"). A format is
         // content-named, so one already held is the same file.
-        if from.is_file()
+        if files.is_file(&from)
             && let Some(name) = from.file_name().and_then(|name| name.to_str())
             && name.starts_with("format-")
             && std::path::Path::new(name)
@@ -3737,27 +3757,27 @@ fn merge_reach(local: &Path, pulled: &Path) -> Result<usize> {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
         {
             let to = local.join(name);
-            if !to.exists() {
-                std::fs::rename(&from, &to)?;
+            if !files.exists(&to) {
+                files.rename(&from, &to)?;
             }
             continue;
         }
-        if !from.is_dir() || !from.join("case").exists() || !proven(&from) {
+        if !files.is_dir(&from) || !files.exists(&from.join("case")) || !proven(&from) {
             continue;
         }
         let Some(name) = from.file_name() else {
             continue;
         };
         let to = local.join(name);
-        if to.exists() && proven(&to) {
+        if files.exists(&to) && proven(&to) {
             continue;
         }
-        let _ = std::fs::remove_dir_all(&to);
-        std::fs::rename(&from, &to)?;
+        let _ = files.remove_dir_all(&to);
+        files.rename(&from, &to)?;
         merged += 1;
     }
     if merged > 0 {
-        let _ = std::fs::remove_file(local.join(SEALED));
+        let _ = files.remove_file_at(local.join(SEALED));
     }
     Ok(merged)
 }
@@ -3807,7 +3827,7 @@ fn unpack_reach(
     // `sealed` and every record it carried, proven or not, and was resumed
     // with no per-record check.
     files.create_dir_all_at(&dir)?;
-    let merged = merge_reach(&dir, &staging)?;
+    let merged = merge_reach(files, &dir, &staging)?;
     let _ = files.remove_dir_all(&staging);
     // Written only after the merge returned whole, so a kill mid-merge leaves
     // the mark unwritten and the next pull merges again.
@@ -4332,6 +4352,7 @@ mod tests {
         std::fs::write(reach.join("format-k1.json"), "{}").unwrap();
         std::fs::write(reach.join("sealed"), "tree\n").unwrap();
         let archive = super::partial_archive(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &reach,
             &[reach.join("case-a")],
@@ -4639,7 +4660,11 @@ mod tests {
         reach_record(&pulled, "stale", true, "theirs");
         reach_record(&pulled, "new", true, "theirs");
         reach_record(&pulled, "anon", false, "theirs");
-        assert_eq!(merge_reach(&local, &pulled).unwrap(), 2, "stale and new");
+        assert_eq!(
+            merge_reach(&batten_fsio::disk::Disk, &local, &pulled).unwrap(),
+            2,
+            "stale and new"
+        );
         let read = |name: &str| {
             crate::fsio::stream::source_text(local.join(name).join("depends")).unwrap()
         };
@@ -4920,6 +4945,7 @@ mod tests {
         union.insert(format!("reach/{}.{}.at", other.0, other.1), b"1\n".to_vec());
         for (k, seconds) in [(256, 2), (512, 3)] {
             let added = in_flight_additions(
+                &batten_fsio::disk::Disk,
                 &batten_facts::unit_store::OnDisk,
                 &reach,
                 &union,
@@ -5013,6 +5039,7 @@ mod tests {
         tree: &str,
     ) -> BTreeMap<String, Vec<u8>> {
         in_flight_additions(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &from.join(REACH_DIR),
             &BTreeMap::new(),

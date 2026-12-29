@@ -560,7 +560,7 @@ fn stage(
     let file = binary_file(&package.bin, target);
     let built_dir = package.target_dir.join(target).join(PROFILE);
     let built = built_dir.join(&file);
-    if !built.is_file() {
+    if !cache.files().is_file(&built) {
         writeln!(
             err,
             "dist: expected a binary at {}, found none",
@@ -573,7 +573,7 @@ fn stage(
     cache.files().create_dir_all_at(&out_dir)?;
     let archive = out_dir.join(format!("{stem}{}", archive_ext(target)));
     // A stale archive from an earlier run must not survive a failed one.
-    if archive.exists() {
+    if cache.files().exists(&archive) {
         cache.files().remove_file_at(&archive)?;
     }
     let argv = archiver_argv(
@@ -591,7 +591,7 @@ fn stage(
     } else {
         package.root.as_path()
     };
-    if !ran_with(dir, &argv, err, run)? || !archive.is_file() {
+    if !ran_with(dir, &argv, err, run)? || !cache.files().is_file(&archive) {
         writeln!(
             err,
             "dist: no archive at {}",
@@ -758,7 +758,7 @@ fn run_cargo_dist(
     cache.files().replace_at(&manifest, fragment)?;
 
     for written in [&dist_archive, &checksum] {
-        if !written.is_file() {
+        if !cache.files().is_file(written) {
             writeln!(
                 err,
                 "dist: expected cargo-dist's {}, found none",
@@ -784,7 +784,7 @@ fn run_cargo_dist(
     writeln!(out, "version={}", package.version)?;
     // A Windows leg's MSI (CLOUD-2298), which dist writes only for a Windows
     // target and only when `dist-workspace.toml` declares the installer.
-    if msi.is_file() {
+    if cache.files().is_file(&msi) {
         writeln!(out, "msi={}", pointer(&msi, &package.root))?;
     }
     Ok(ExitCode::Success)

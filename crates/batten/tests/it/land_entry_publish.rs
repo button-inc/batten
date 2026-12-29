@@ -140,7 +140,6 @@ fn a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote(
     });
     let sibling = ref_id(&bare, "refs/heads/feat").unwrap();
     let published = land::publish_at_entry(
-        &batten::fsio::disk::Disk,
         &batten::run_cache::ParseCache::off(),
         &forge,
         &work,
@@ -178,7 +177,6 @@ fn an_entry_push_raced_past_its_bound_stops_and_says_so() {
     let (forge, counts) = stand_up(bare, move |get| sibling_push(&rival_bare, get));
 
     let published = land::publish_at_entry(
-        &batten::fsio::disk::Disk,
         &batten::run_cache::ParseCache::off(),
         &forge,
         &work,
@@ -218,7 +216,6 @@ fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
     git_in(&work, &["reset", "-q", "--hard", "HEAD~1"]);
 
     let published = land::publish_at_entry(
-        &batten::fsio::disk::Disk,
         &batten::run_cache::ParseCache::off(),
         &forge,
         &work,

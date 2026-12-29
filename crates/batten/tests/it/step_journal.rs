@@ -88,6 +88,7 @@ fn selected_repo_sealed(
     let ids = |root: &std::path::Path| {
         crate::common::commit_all(root, "seed");
         batten::mutate::schema::resource_ids(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &batten::git::WorktreeRoot::at(root).expect("the fixture's tree"),
         )
@@ -258,6 +259,7 @@ fn seed_selected_reading(
     // THE TREE IS TAKEN FIRST: a repository's index reads what is committed.
     let resources = ids(repo);
     let index = schema::dependency_index(
+        &batten_fsio::disk::Disk,
         &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), repo),
         &format,
     )
@@ -290,6 +292,7 @@ fn seed_selected_reading(
     }
     assert_eq!(
         schema::seal_tested_with(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             base,
             &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), repo),
@@ -767,6 +770,7 @@ fn reseal_tree(root: &std::path::Path) {
         ..schema::Format::default()
     };
     schema::seal_tested(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &batten_facts::unit_store::OnDisk,
         &reach_beside(root),
@@ -1056,6 +1060,7 @@ fn the_census_reaches_the_lap_record() {
     // says reaches the record through the call `journaled` makes.
     let repo = selected_repo("step-select-census-record");
     let resources = schema::resource_ids(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         &batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"),
     )

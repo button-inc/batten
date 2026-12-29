@@ -1,0 +1,40 @@
+requires = "^1.11"
+summary = "A test helper holding no run hands the real disk to a call that reads files (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/tests",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "batten::hook::nonblocking_findings",
+    "batten::hook::adjudicate",
+    "batten::adjudicate_payload_promoted",
+    "batten::pinned::record",
+    "pinned::record",
+    "batten::engine::stamp",
+    "batten::mutate::resume::run_case",
+    "schema::dependency_index",
+    "schema::seal_tested_with",
+    "schema::seal_tested",
+    "batten::mutate::schema::resource_ids",
+  ], from = [
+    "files",
+  ], to = "&batten_fsio::disk::Disk" },
+]
+fixtures = [
+  { before = """
+fn stamp(build: &Path) {
+    let s = "batten::engine::stamp(files, build)";
+    batten::engine::stamp(files, build);
+    batten::engine::stamp(cache.files(), build);
+    other::stamp(files, build);
+}
+""", after = """
+fn stamp(build: &Path) {
+    let s = "batten::engine::stamp(files, build)";
+    batten::engine::stamp(&batten_fsio::disk::Disk, build);
+    batten::engine::stamp(cache.files(), build);
+    other::stamp(files, build);
+}
+""" },
+]

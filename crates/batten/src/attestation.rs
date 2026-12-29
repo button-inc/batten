@@ -332,7 +332,7 @@ fn untar(
     into: &Path,
     binary: &str,
 ) -> std::result::Result<Option<PathBuf>, ()> {
-    let file = std::fs::File::open(archive).map_err(|_| ())?;
+    let file = files.open(archive).map_err(|_| ())?;
     let mut unpacked = tar::Archive::new(flate2::read::GzDecoder::new(file));
     for entry in unpacked.entries().map_err(|_| ())? {
         let mut entry = entry.map_err(|_| ())?;
@@ -370,21 +370,21 @@ fn unzip(
         word(into),
     ];
     match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
-        Some((0, _)) => Ok(find(into, binary)),
+        Some((0, _)) => Ok(find(cache.files(), into, binary)),
         _ => Err(()),
     }
 }
 
 /// The first file under `dir` named as the binary, walking in name order so the
 /// answer is the same on every run.
-fn find(dir: &Path, binary: &str) -> Option<PathBuf> {
+fn find(files: &dyn crate::fsio::files::Files, dir: &Path, binary: &str) -> Option<PathBuf> {
     let mut entries: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in files.read_dir_at(dir).ok()?.flatten() {
         entries.push(entry.path());
     }
     entries.sort();
     for path in &entries {
-        if path.is_file()
+        if files.is_file(path)
             && path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -395,8 +395,8 @@ fn find(dir: &Path, binary: &str) -> Option<PathBuf> {
     }
     entries
         .iter()
-        .filter(|path| path.is_dir())
-        .find_map(|path| find(path, binary))
+        .filter(|path| files.is_dir(path))
+        .find_map(|path| find(files, path, binary))
 }
 
 #[cfg(test)]
@@ -505,7 +505,10 @@ mod tests {
         let dir = scratch("find");
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/b/tool.exe"), b"PE").unwrap();
-        assert_eq!(find(&dir, "tool"), Some(dir.join("a/b/tool.exe")));
-        assert_eq!(find(&dir, "other"), None);
+        assert_eq!(
+            find(&batten_fsio::disk::Disk, &dir, "tool"),
+            Some(dir.join("a/b/tool.exe"))
+        );
+        assert_eq!(find(&batten_fsio::disk::Disk, &dir, "other"), None);
     }
 }

@@ -1785,6 +1785,7 @@ fn a_comment_edit_derives_no_case_digest() {
     let none = std::collections::BTreeMap::new();
     let derive = || {
         let index = schema::dependency_index(
+            &batten_fsio::disk::Disk,
             &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )

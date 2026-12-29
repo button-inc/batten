@@ -36,6 +36,7 @@
 use super::shown::Shown;
 use super::trace;
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use crate::step_state::{handback_target, mirror_state, mirror_target, schema_target};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -3821,6 +3822,7 @@ pub fn listing(text: &str) -> anyhow::Result<Vec<Listed>> {
 ///
 /// A directory cannot be read or a file cannot be written.
 pub fn sync(
+    files: &dyn crate::fsio::files::Files,
     root: &std::path::Path,
     work: &std::path::Path,
     rendered: &BTreeSet<String>,
@@ -3832,15 +3834,16 @@ pub fn sync(
     // floor and made every build start cold. Cleared at the start, so a run
     // killed mid-sweep leaves nothing the next one carries.
     for scratch in ["tmp", JUDGE_SCRATCH] {
-        match std::fs::remove_dir_all(work.join("target").join(scratch)) {
+        match files.remove_dir_all_at(work.join("target").join(scratch)) {
             Err(gone) if gone.kind() != std::io::ErrorKind::NotFound => return Err(gone.into()),
             _ => {}
         }
     }
-    sync_dir(root, work, std::path::Path::new(""), rendered)
+    sync_dir(files, root, work, std::path::Path::new(""), rendered)
 }
 
 fn sync_dir(
+    files: &dyn crate::fsio::files::Files,
     from: &std::path::Path,
     to: &std::path::Path,
     at: &std::path::Path,
@@ -3849,11 +3852,14 @@ fn sync_dir(
     // EVERY FAILURE NAMES ITS PATH: a bare `?` here surfaced as "No such file
     // or directory (os error 2)" with nothing to act on (F3, 7 Dec).
     use anyhow::Context as _;
-    std::fs::create_dir_all(to).with_context(|| format!("mirror: create {}", to.display()))?;
+    files
+        .create_dir_all_at(to)
+        .with_context(|| format!("mirror: create {}", to.display()))?;
     let top = at.as_os_str().is_empty();
     let mut present = BTreeSet::new();
-    for entry in
-        std::fs::read_dir(from).with_context(|| format!("mirror: read {}", from.display()))?
+    for entry in files
+        .read_dir_at(from)
+        .with_context(|| format!("mirror: read {}", from.display()))?
     {
         let entry = entry.with_context(|| format!("mirror: read {}", from.display()))?;
         let name = entry.file_name();
@@ -3871,61 +3877,55 @@ fn sync_dir(
         // crash-only): a mirror kept from a lap tree, whose `.git` is a file,
         // met a checkout whose `.git` is a directory, and `create` failed on
         // the file standing there, so the seed exited 3 every run after.
-        if let Ok(was) = std::fs::symlink_metadata(&dest)
-            && kind_of(was.file_type()) != kind_of(kind)
+        if let Ok(was) = files.symlink_meta(&dest)
+            && was.kind != kind
         {
-            let gone = if was.is_dir() {
-                std::fs::remove_dir_all(&dest)
+            let gone = if was.kind.is_dir() {
+                files.remove_dir_all_at(&dest)
             } else {
-                std::fs::remove_file(&dest)
+                files.remove_file_at(&dest)
             };
             gone.with_context(|| format!("mirror: replace {}", dest.display()))?;
         }
         if kind.is_dir() {
-            sync_dir(&source, &dest, &relative, rendered)?;
-        } else if kind.is_symlink() {
-            let link = std::fs::read_link(&source)
+            sync_dir(files, &source, &dest, &relative, rendered)?;
+        } else if !kind.is_file() {
+            // Neither directory nor file: a tree of tracked files holds a link.
+            let link = files
+                .read_link(&source)
                 .with_context(|| format!("mirror: read link {}", source.display()))?;
-            if std::fs::read_link(&dest).ok() != Some(link.clone()) {
-                let _ = std::fs::remove_file(&dest);
+            if files.read_link(&dest).ok() != Some(link.clone()) {
+                let _ = files.remove_file_at(&dest);
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(&link, &dest)
                     .with_context(|| format!("mirror: link {}", dest.display()))?;
             }
-        } else if rendered.contains(relative.to_string_lossy().as_ref()) && dest.exists() {
+        } else if rendered.contains(relative.to_string_lossy().as_ref()) && files.exists(&dest) {
             // The build writes it, only when its rendering changes.
         } else if !same_bytes(&dest, &source) {
-            std::fs::copy(&source, &dest).with_context(|| {
+            files.copy(&source, &dest).with_context(|| {
                 format!("mirror: copy {} to {}", source.display(), dest.display())
             })?;
         }
     }
-    for entry in std::fs::read_dir(to).with_context(|| format!("mirror: read {}", to.display()))? {
+    for entry in files
+        .read_dir_at(to)
+        .with_context(|| format!("mirror: read {}", to.display()))?
+    {
         let entry = entry.with_context(|| format!("mirror: read {}", to.display()))?;
         let name = entry.file_name();
         if (top && name == "target") || present.contains(&name) {
             continue;
         }
         let path = entry.path();
-        let gone = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
+        let gone = if files.is_dir(&path) {
+            files.remove_dir_all_at(&path)
         } else {
-            std::fs::remove_file(&path)
+            files.remove_file_at(&path)
         };
         gone.with_context(|| format!("mirror: remove {}", path.display()))?;
     }
     Ok(())
-}
-
-/// A file type's kind for [`sync_dir`]: directory, link or file.
-fn kind_of(kind: std::fs::FileType) -> u8 {
-    if kind.is_dir() {
-        0
-    } else if kind.is_symlink() {
-        1
-    } else {
-        2
-    }
 }
 
 /// Whether `name`, directly in the directory `at` of the tree, is the engine's
@@ -5112,27 +5112,29 @@ fn packed_paths(
 /// store, and saved once per run it evicted the Rust caches every other job
 /// restores. A reused run reads the test binaries and what they launch.
 fn pack(
+    files: &dyn crate::fsio::files::Files,
     state: &std::path::Path,
     document: &str,
     (tree, known, built): (&str, &Known, &std::collections::BTreeMap<String, String>),
 ) -> Option<()> {
-    let (target, files) = packed_paths(document.as_bytes())?;
+    let (target, packed) = packed_paths(document.as_bytes())?;
     let dir = state.join("reuse");
     let into = dir.join(PACKED);
-    let _ = std::fs::remove_dir_all(&into);
-    for file in &files {
+    let _ = files.remove_dir_all_at(&into);
+    for file in &packed {
         let (from, to) = (target.join(file), into.join(file));
-        std::fs::create_dir_all(to.parent()?).ok()?;
-        std::fs::copy(&from, &to).ok()?;
+        files.create_dir_all_at(to.parent()?).ok()?;
+        files.copy(&from, &to).ok()?;
     }
     let sets = batten_facts::json::to_string(known).ok()?;
-    crate::durable::replace(dir.join(PACKED_KNOWN), sets).ok()?;
-    crate::durable::replace(
-        dir.join(PACKED_BUILT),
-        batten_facts::json::to_string(built).ok()?,
-    )
-    .ok()?;
-    crate::durable::replace(dir.join(PACKED_TREE), tree).ok()
+    files.replace_at(dir.join(PACKED_KNOWN), sets).ok()?;
+    files
+        .replace_at(
+            dir.join(PACKED_BUILT),
+            batten_facts::json::to_string(built).ok()?,
+        )
+        .ok()?;
+    files.replace_at(dir.join(PACKED_TREE), tree).ok()
 }
 
 /// What the packed build under `state` recorded its build scripts wrote
@@ -5152,6 +5154,7 @@ fn packed_built(
 /// other rendering, or when anything packed cannot be put back, which leaves
 /// the run to record afresh.
 fn restore(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     state: &std::path::Path,
     tree: &str,
@@ -5161,20 +5164,20 @@ fn restore(
         return None;
     }
     let binaries = dir.join("binaries.json");
-    let ids = reuse_ids(crate::fsio::stream::open(&binaries).ok()?)?;
-    let document = crate::fsio::stream::open(&binaries).ok()?;
-    let (target, files) = packed_paths(document)?;
-    for file in &files {
+    let ids = reuse_ids(files.open_at(&binaries).ok()?)?;
+    let document = files.open_at(&binaries).ok()?;
+    let (target, packed) = packed_paths(document)?;
+    for file in &packed {
         let to = target.join(file);
-        std::fs::create_dir_all(to.parent()?).ok()?;
+        files.create_dir_all_at(to.parent()?).ok()?;
         // EVERY FILE, WHATEVER IS THERE (CLOUD-2904): a binary a build wrote
         // since, a hand-back's mutant compiled in, is not the pack's. A COPY,
         // NEVER A LINK: a later build writing its output in place would
         // otherwise rewrite the pack as well.
-        std::fs::copy(dir.join(PACKED).join(file), &to).ok()?;
+        files.copy(&dir.join(PACKED).join(file), &to).ok()?;
     }
     let metadata = dir.join("cargo-metadata.json");
-    metadata.is_file().then_some(())?;
+    files.is_file(&metadata).then_some(())?;
     Some(Reuse {
         binaries,
         metadata,
@@ -5479,7 +5482,7 @@ fn record_reuse_with(
 ) -> Option<Reuse> {
     let dir = state.join("reuse");
     // A record from an earlier sweep names binaries this build may not have.
-    let _ = files.remove_dir_all(&dir);
+    let _ = files.remove_dir_all_at(&dir);
     files.create_dir_all_at(&dir).ok()?;
     // THE BUILD'S OWN SELECTION AND DIRECTORIES, so cargo finds it fresh and
     // the list names exactly the binaries the build wrote.
@@ -5510,8 +5513,8 @@ fn record_reuse_with(
     )?;
     // PACKED FOR THE NEXT RUN OVER THIS RENDERING, a shard above all: best
     // effort, since a pack that fails costs that run a build and nothing else.
-    let built = built_outputs(target, &package_dirs(mutants));
-    let _ = pack(state, &listed, (tree, known, &built));
+    let built = built_outputs(files, target, &package_dirs(mutants));
+    let _ = pack(files, state, &listed, (tree, known, &built));
     Some(Reuse {
         binaries,
         metadata,
@@ -5665,7 +5668,7 @@ fn judge_run(
     // run's own temp so no two workers share one (#1276), and never under the
     // mirror's `target/tmp` ([`judge_files`]).
     let (store, config) = judge_files(&temp);
-    if let Err(why) = run_config(judging, &store, cases, cuts(active))
+    if let Err(why) = run_config(cache.files(), judging, &store, cases, cuts(active))
         .and_then(|text| Ok(cache.files().replace_at(&config, text)?))
     {
         return (Err(why), None);
@@ -5692,15 +5695,15 @@ fn judge_run(
         .source_text_at(store.join(JUDGE_PROFILE).join(JUDGE_REPORT))
         .ok();
     // THE RUN'S OWN SCRATCH GOES WITH IT: nothing else ever reads it.
-    let _ = cache.files().remove_dir_all(&own);
-    let _ = cache.files().remove_dir_all(&temp);
+    let _ = cache.files().remove_dir_all_at(&own);
+    let _ = cache.files().remove_dir_all_at(&temp);
     (ran, xml)
 }
 
 /// `dir` empty and present, whatever an earlier run left in it.
-fn fresh(dir: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(dir);
-    let _ = std::fs::create_dir_all(dir);
+fn fresh(files: &dyn crate::fsio::files::Files, dir: &std::path::Path) {
+    let _ = files.remove_dir_all_at(dir);
+    let _ = files.create_dir_all_at(dir);
 }
 
 /// The fixture scratch under `scratch` and the temp beside the mirror at
@@ -5718,8 +5721,8 @@ fn judge_scratch(
 ) -> (std::path::PathBuf, std::path::PathBuf) {
     let own = scratch.join(active);
     let temp = judge_temp(work, active);
-    fresh(&temp);
-    fresh(&own);
+    fresh(files, &temp);
+    fresh(files, &own);
     let _ = files.create_dir_all_at(own.join("fixtures"));
     (own, temp)
 }
@@ -6138,6 +6141,7 @@ const JUDGE_REPORT: &str = "judge.xml";
 ///
 /// The work tree's nextest config does not parse.
 fn run_config(
+    files: &dyn crate::fsio::files::Files,
     judging: &Judging<'_>,
     store: &std::path::Path,
     cases: &BTreeSet<Case>,
@@ -6151,7 +6155,7 @@ fn run_config(
     } else {
         Vec::new()
     };
-    judge_config(judging.work, store, &limits)
+    judge_config(files, judging.work, store, &limits)
 }
 
 /// A humantime period in seconds: one or more numbers each with its unit
@@ -6237,11 +6241,13 @@ fn held_overrides(doc: &toml_edit::DocumentMut, profile: &str) -> Vec<toml_edit:
 ///
 /// The work tree's nextest config does not parse.
 fn judge_config(
+    files: &dyn crate::fsio::files::Files,
     work: &std::path::Path,
     store: &std::path::Path,
     limits: &[(&Case, f64)],
 ) -> anyhow::Result<String> {
-    let text = crate::fsio::stream::source_text(work.join(".config").join("nextest.toml"))
+    let text = files
+        .source_text_at(work.join(".config").join("nextest.toml"))
         .unwrap_or_default();
     let mut doc: toml_edit::DocumentMut = text
         .parse()
@@ -6718,8 +6724,12 @@ fn journaled_kill(verdict: Verdict, killed_by: Option<&Case>) -> Option<&Case> {
 
 /// Whether the reach record under `base` was sealed by a finished run over
 /// the tree `inputs` digests.
-fn sealed_over(base: &std::path::Path, inputs: &str) -> bool {
-    crate::fsio::stream::holds(base.join(SEALED), inputs.as_bytes())
+fn sealed_over(
+    files: &dyn crate::fsio::files::Files,
+    base: &std::path::Path,
+    inputs: &str,
+) -> bool {
+    files.holds_at(base.join(SEALED), inputs.as_bytes())
 }
 
 /// [`carry_forward`], or under CI (`ci`) every restored record cleared and
@@ -6735,6 +6745,7 @@ fn sealed_over(base: &std::path::Path, inputs: &str) -> bool {
 ///
 /// As [`carry_forward`], or the records cannot be cleared.
 fn carried_unless_ci(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     (inputs, ci): (&str, bool),
@@ -6743,20 +6754,20 @@ fn carried_unless_ci(
     index: Option<&Index<'_>>,
 ) -> anyhow::Result<(usize, usize, Reasons)> {
     if !ci {
-        return carry_indexed(stores, base, inputs, identity, carry, (true, index));
+        return carry_indexed(files, stores, base, inputs, identity, carry, (true, index));
     }
     // EVERY RECORD CI WOULD HAVE TRUSTED IS A WITNESS (CLOUD-2904): it is about
     // to be recorded again over the same inputs anyway, so the second recording
     // is free and [`super::stable::judge`] compares the two.
-    let (_, _, reasons) = carry_counted(stores, base, inputs, identity, carry, false)?;
+    let (_, _, reasons) = carry_counted(files, stores, base, inputs, identity, carry, false)?;
     let witnesses = super::stable::witnesses(stores, base);
-    drop_cases(stores, base);
-    cleared(std::fs::remove_dir_all(base))?;
-    std::fs::create_dir_all(base)?;
+    drop_cases(files, stores, base);
+    cleared(files.remove_dir_all_at(base))?;
+    files.create_dir_all_at(base)?;
     for (case, functions) in &witnesses {
         super::stable::keep(stores, base, case, functions)?;
     }
-    crate::durable::replace(base.join(TREE), inputs)?;
+    files.replace_at(base.join(TREE), inputs)?;
     Ok((0, 0, reasons))
 }
 
@@ -7179,7 +7190,7 @@ impl<'a> CaseRecord<'a> {
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let name = entry.file_name().into_string().ok()?;
-                    let text = crate::fsio::stream::whole_text(entry.path()).unwrap_or_default();
+                    let text = crate::fsio::stream::source_text(entry.path()).unwrap_or_default();
                     Some((name, text))
                 })
                 .collect();
@@ -7372,13 +7383,17 @@ fn case_dirs(
 
 /// Remove every case record under `base`, rows included, and the store
 /// itself, so a reach directory cleared holds nothing a reader could find.
-fn drop_cases(stores: &dyn batten_facts::unit_store::Stores, base: &std::path::Path) {
+fn drop_cases(
+    files: &dyn crate::fsio::files::Files,
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &std::path::Path,
+) {
     let path = base.join(batten_facts::unit_store::REACH_FILE);
     batten_facts::unit_store::forget_shared(&path);
     for dir in case_dirs(stores, base) {
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = files.remove_dir_all_at(dir);
     }
-    let _ = std::fs::remove_file(path);
+    let _ = files.remove_file_at(path);
 }
 
 /// Whether the case recorded at `dir` finished, passing or not: a red record
@@ -7751,6 +7766,7 @@ pub type Recompute<'r> = dyn Fn(
 /// The directory cannot be read, cleared or written.
 #[cfg(test)]
 fn carry_forward(
+    files: &dyn crate::fsio::files::Files,
     base: &std::path::Path,
     inputs: &str,
     identity: &Identity<'_>,
@@ -7758,6 +7774,7 @@ fn carry_forward(
     carry: bool,
 ) -> anyhow::Result<(usize, usize)> {
     let (carried, resumed, _) = carry_counted(
+        files,
         &batten_facts::unit_store::OnDisk,
         base,
         inputs,
@@ -7839,6 +7856,7 @@ fn fresh_sites<'a>(
 ///
 /// As [`carry_forward`].
 fn carry_counted(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     inputs: &str,
@@ -7846,7 +7864,7 @@ fn carry_counted(
     with: (&Recompute<'_>, Option<Over<'_>>),
     carry: bool,
 ) -> anyhow::Result<(usize, usize, Reasons)> {
-    carry_indexed(stores, base, inputs, identity, with, (carry, None))
+    carry_indexed(files, stores, base, inputs, identity, with, (carry, None))
 }
 
 /// The file naming, for each record the last carry kept, every input its
@@ -7888,6 +7906,7 @@ impl std::fmt::Debug for Index<'_> {
 /// value over this tree other than the one [`TABLE`] holds. A store with no
 /// index (sealed before it) skips none.
 fn unopened(
+    files: &dyn crate::fsio::files::Files,
     base: &std::path::Path,
     index: &Index<'_>,
     candidates: &[(std::path::PathBuf, Case, Carried, bool)],
@@ -7895,10 +7914,8 @@ fn unopened(
     // BOTH FILES FOLDED AS THEY STREAM (CLOUD-3134): the names first, then
     // the table keeping only the names a candidate asks after.
     type ByDigest = std::collections::BTreeMap<(Case, String), BTreeSet<String>>;
-    let Ok(by_digest) = crate::fsio::stream::fold_lines(
-        base.join(NAMES),
-        ByDigest::new(),
-        |mut by_digest, line| {
+    let Ok(by_digest) =
+        files.fold_lines_at(base.join(NAMES), ByDigest::new(), |mut by_digest, line| {
             let mut parts = line.split('\t');
             if let (Some(name), Some(case), Some(binary), Some(digest), None) = (
                 parts.next(),
@@ -7913,8 +7930,8 @@ fn unopened(
                     .insert(name.to_owned());
             }
             std::ops::ControlFlow::Continue(by_digest)
-        },
-    ) else {
+        })
+    else {
         return BTreeSet::new();
     };
     let held: Vec<(&Case, &BTreeSet<String>)> = candidates
@@ -7929,7 +7946,7 @@ fn unopened(
         .iter()
         .flat_map(|(_, names)| names.iter().cloned())
         .collect();
-    let Ok(sealed) = crate::fsio::stream::fold_lines(
+    let Ok(sealed) = files.fold_lines_at(
         base.join(TABLE),
         std::collections::BTreeMap::<String, String>::new(),
         |mut sealed, line| {
@@ -7964,6 +7981,7 @@ fn unopened(
 ///
 /// Either file cannot be written.
 fn write_index(
+    files: &dyn crate::fsio::files::Files,
     base: &std::path::Path,
     index: &Index<'_>,
     kept: &[(std::path::PathBuf, Case, Ran)],
@@ -7990,8 +8008,8 @@ fn write_index(
                 let _ = writeln!(table, "{name}\t{value}");
                 table
             });
-    crate::durable::replace(base.join(NAMES), names)?;
-    crate::durable::replace(base.join(TABLE), table)?;
+    files.replace_at(base.join(NAMES), names)?;
+    files.replace_at(base.join(TABLE), table)?;
     Ok(())
 }
 
@@ -8040,6 +8058,7 @@ fn digests_now(
 ///
 /// As [`carry_forward`].
 fn carry_indexed(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     inputs: &str,
@@ -8048,11 +8067,11 @@ fn carry_indexed(
     (carry, index): (bool, Option<&Index<'_>>),
 ) -> anyhow::Result<(usize, usize, Reasons)> {
     let mut reasons = Reasons::new();
-    std::fs::create_dir_all(base)?;
-    let same_tree = crate::fsio::stream::holds(base.join(TREE), inputs.as_bytes());
+    files.create_dir_all_at(base)?;
+    let same_tree = files.holds_at(base.join(TREE), inputs.as_bytes());
     // A LINE RECORD, FOLDED AS IT ARRIVES (CLOUD-3134).
-    let listed: BTreeSet<String> =
-        crate::fsio::stream::fold_lines(base.join(LISTED), BTreeSet::new(), |mut listed, line| {
+    let listed: BTreeSet<String> = files
+        .fold_lines_at(base.join(LISTED), BTreeSet::new(), |mut listed, line| {
             listed.insert(line.to_owned());
             std::ops::ControlFlow::Continue(listed)
         })
@@ -8061,7 +8080,7 @@ fn carry_indexed(
     let functions = ids_by_value(identity.probes.iter().enumerate());
     let mut candidates: Vec<(std::path::PathBuf, Case, Carried, bool)> = Vec::new();
     let mut resumed = 0;
-    super::stable::clear(stores, base)?;
+    super::stable::clear(files, stores, base)?;
     for dir in case_dirs(stores, base) {
         let depends = CaseRecord::at(stores, &dir).read(DEPENDS);
         let record = depends.as_deref().and_then(carried);
@@ -8092,7 +8111,9 @@ fn carry_indexed(
     }
     // ONLY WHAT A CHANGE NAMES IS OPENED (CLOUD-2959 part 6): a record whose
     // every input holds the value it was sealed over keeps its digest unasked.
-    let skip = index.map_or_else(BTreeSet::new, |index| unopened(base, index, &candidates));
+    let skip = index.map_or_else(BTreeSet::new, |index| {
+        unopened(files, base, index, &candidates)
+    });
     let (read, now) = digests_now(stores, &candidates, &skip, &functions, recompute);
     let mut kept: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
     for (dir, case, record, carried) in candidates {
@@ -8134,12 +8155,12 @@ fn carry_indexed(
             .filter(|(dir, _, _)| finished_passing(stores, dir))
             .cloned()
             .collect();
-        let _ = retest_carried(stores, base, &green, over);
+        let _ = retest_carried(files, stores, base, &green, over);
     }
     if let Some(index) = index {
-        write_index(base, index, &kept, &now)?;
+        write_index(files, base, index, &kept, &now)?;
     }
-    crate::durable::replace(base.join(TREE), inputs)?;
+    files.replace_at(base.join(TREE), inputs)?;
     Ok((kept.len(), resumed, reasons))
 }
 
@@ -8159,6 +8180,7 @@ fn carry_indexed(
 ///
 /// The tree cannot be indexed, or a digest cannot be written.
 fn retest_carried(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     carried: &[(std::path::PathBuf, Case, Ran)],
@@ -8179,7 +8201,7 @@ fn retest_carried(
         return Ok(());
     }
     format.store(base)?;
-    let index = dependency_index(root, format)?;
+    let index = dependency_index(files, root, format)?;
     let cases: std::collections::BTreeMap<Case, Ran> = due
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
@@ -8608,7 +8630,8 @@ fn keep_leftovers(
     state: &std::path::Path,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
-    let (leftovers, derived) = seal_leftovers(&cache.env(), stores, &state.join("reach"))?;
+    let (leftovers, derived) =
+        seal_leftovers(cache.files(), &cache.env(), stores, &state.join("reach"))?;
     // WHAT IT DERIVED, SAID WHERE IT DERIVED ANY (CLOUD-2904): a null
     // relaunch derives none and says nothing, and this count, never the
     // stage's seconds, is how a gate sees one that did.
@@ -8640,12 +8663,13 @@ fn keep_leftovers(
 ///
 /// The context does not parse, or a record cannot be read or written.
 fn seal_leftovers(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
 ) -> anyhow::Result<(usize, usize)> {
     // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
-    let Ok(stream) = crate::fsio::stream::open(base.join(CONTEXT)) else {
+    let Ok(stream) = files.open_at(base.join(CONTEXT)) else {
         return Ok((0, 0));
     };
     let context: SealContext = batten_facts::json::from_reader(std::io::BufReader::new(stream))?;
@@ -8659,7 +8683,7 @@ fn seal_leftovers(
     // AND ONLY A RECORD MADE OVER THAT TREE (round 4 #11): one an earlier
     // run left names another tree in its `OVER`, and sealed under this
     // context it would key a run it never made.
-    let tree = crate::fsio::stream::whole_text(base.join(TREE)).ok();
+    let tree = files.source_text_at(base.join(TREE)).ok();
     let mut dirs = Vec::new();
     for dir in case_dirs(stores, base) {
         if finished_passing(stores, &dir)
@@ -8728,15 +8752,26 @@ fn seal_leftovers(
         }
     }
     if let Some(format) = &context.format {
-        seal_tested_with(stores, base, &sources, &context.resources, format, None)?;
+        seal_tested_with(
+            files,
+            stores,
+            base,
+            &sources,
+            &context.resources,
+            format,
+            None,
+        )?;
     }
     Ok((sealed, dirs.len()))
 }
 
 /// Remove `target`'s scratch parent, `tmp/`, before a recording pass: absent
 /// is empty, and anything else that stops it fails the pass.
-fn empty_scratch_parent(target: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(target.join("tmp")) {
+fn empty_scratch_parent(
+    files: &dyn crate::fsio::files::Files,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    match files.remove_dir_all_at(target.join("tmp")) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -8804,6 +8839,7 @@ fn records_held(stores: &dyn batten_facts::unit_store::Stores, base: &std::path:
 /// [`sealing_at`] admits, recording each seal in `sealed_at`. It never ends of
 /// itself; the suite's drive drops it.
 async fn seal_while_running(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
@@ -8819,7 +8855,7 @@ async fn seal_while_running(
         }
         // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the stage-end seal
         // takes every record regardless.
-        if seal_leftovers(host_env, stores, base).is_ok() {
+        if seal_leftovers(files, host_env, stores, base).is_ok() {
             (in_flight.handed)(base, finished);
             if let Ok(mut sealed) = sealed_at.lock() {
                 sealed.push(finished);
@@ -8849,7 +8885,12 @@ fn suite_watched(
     // records and seals from `floor` on, never a thread parked beside the run.
     let watching = in_flight.map(|in_flight| {
         Box::pin(seal_while_running(
-            host_env, stores, base, in_flight, &sealed_at,
+            cache.files(),
+            host_env,
+            stores,
+            base,
+            in_flight,
+            &sealed_at,
         )) as crate::capture::Watching<'_>
     });
     let ran = run_suite.reach().run((work, base), args, env, watching);
@@ -8861,7 +8902,7 @@ fn suite_watched(
     if let Some(in_flight) = in_flight {
         let held = records_held(stores, base);
         if held > sealed.last().copied().unwrap_or(0)
-            && seal_leftovers(host_env, stores, base).is_ok()
+            && seal_leftovers(cache.files(), host_env, stores, base).is_ok()
         {
             (in_flight.handed)(base, held);
             sealed.push(held);
@@ -9278,6 +9319,24 @@ fn compile(
     run_suite.reach().compile(work, args, env)
 }
 
+/// A PRIVATE COPY of this binary, the recorder: the suite runs for minutes, and
+/// the checkout's own `target/debug/batten` is relinked by any build in
+/// between, so a case could run a half-linked one. Renamed into place, so a
+/// running copy is never written.
+///
+/// THE RUNNING IMAGE, NOT ITS PATH (CLOUD-2886): a build during the schema
+/// build relinks the checkout's binary, and its path then names nothing.
+fn placed_recorder(
+    files: &dyn crate::fsio::files::Files,
+    state: &std::path::Path,
+) -> anyhow::Result<std::path::PathBuf> {
+    let recorder = state.join("recorder");
+    let staged = state.join(format!("recorder.{}", std::process::id()));
+    files.copy(&super::running_image()?, &staged)?;
+    files.rename(&staged, &recorder)?;
+    Ok(recorder)
+}
+
 /// Run the suite once on the schema build with no mutant active, recording
 /// which sites each case reaches; a case whose record [`carry_forward`] kept
 /// is skipped by the recorder, so a lap re-runs only what its change touched.
@@ -9313,7 +9372,7 @@ pub fn record_reach(
     // sealed too (CLOUD-2959), so whether it passed is read from its records,
     // never assumed.
     let inputs = tree_digest(work)?;
-    if sealed_over(&base, &inputs) {
+    if sealed_over(cache.files(), &base, &inputs) {
         let mut reach = collect_reach(stores, &base, identity)?;
         reach.tree = inputs;
         reach.resumed = true;
@@ -9331,6 +9390,7 @@ pub fn record_reach(
         recompute(executed, read)
     };
     let (carried, resumed, reasons) = carried_unless_ci(
+        cache.files(),
         stores,
         &base,
         (&inputs, crate::step::under_ci(cache)),
@@ -9345,32 +9405,23 @@ pub fn record_reach(
     // said nothing of where the time went.
     let at = stage_took(cache, out, "reach carry", &at)?;
     let config = state.join("nextest.toml");
-    // A PRIVATE COPY of this binary is the recorder: the suite runs for minutes,
-    // and the checkout's own `target/debug/batten` is relinked by any build in
-    // between, so a case could run a half-linked one. Renamed into place, so a
-    // running copy is never written.
-    let recorder = state.join("recorder");
-    let staged = state.join(format!("recorder.{}", std::process::id()));
-    // THE RUNNING IMAGE, NOT ITS PATH (CLOUD-2886): a build during the schema
-    // build relinks the checkout's binary, and its path then names nothing.
-    std::fs::copy(super::running_image()?, &staged)?;
-    std::fs::rename(&staged, &recorder)?;
+    let recorder = placed_recorder(cache.files(), state)?;
     let (binaries, metadata) = run_suite
         .reach()
         .binaries((work, target, state), packages)?;
-    let text = super::cover::wrapped_config(work, &recorder, RECORD_ARG, &state.join("nextest"))?;
+    let (files, into) = (cache.files(), state.join("nextest"));
+    let text = super::cover::wrapped_config(files, work, &recorder, RECORD_ARG, &into)?;
     let dirs = (work, state, base.as_path());
     let lists = (binaries.as_path(), metadata.as_path());
     let text = filtered_config(cache, stores, run_suite, text, dirs, lists, out)?;
     let at = stage_took(cache, out, "reach listing", &at)?;
-    crate::durable::replace(&config, text)?;
+    cache.files().replace_at(&config, text)?;
     let args = reach_args(&config, lists);
-    let mut env: Vec<(String, String)> = Vec::new();
-    env.extend([
+    let env = [
         (String::from(REACH), base.to_string_lossy().into_owned()),
         (String::from(TREE_ENV), work.to_string_lossy().into_owned()),
         mirror_trusted(cache, work),
-    ]);
+    ];
     // THE CASES READ THE ORIGINALS, THE BUILD'S BINARIES RUN (CLOUD-2911): a
     // case scanning the tree read the rendering and went red here alone.
     //
@@ -9385,7 +9436,7 @@ pub fn record_reach(
     // container reclaimed mid-suite loses fewer than half of them.
     let seams = (cache, stores);
     let mut suite = || -> anyhow::Result<bool> {
-        empty_scratch_parent(target)?;
+        empty_scratch_parent(cache.files(), target)?;
         let shown = Shown::originals(root, work, rendered)?;
         let (ran, sealed_at) = suite_watched(seams, run_suite, work, &base, &args, &env, in_flight);
         drop(shown);
@@ -9422,10 +9473,11 @@ pub fn record_reach(
     let at = stage_took(cache, out, "reach suite", &at)?;
     // THE FINISHED SUITE'S FIXTURES GO: nothing reads them once it has exited,
     // and on #1276 they held 3.7 GB of the tree's target while the judging ran.
-    let _ = std::fs::remove_dir_all(target.join("tmp"));
+    let _ = cache.files().remove_dir_all_at(target.join("tmp"));
     // EACH RED CASE'S LINE IS STORED IN ITS RECORD (CLOUD-2959), so a carry
     // names it without running it again.
-    let reported = crate::fsio::stream::source_text(reach_report(state))
+    let reported = cache.files().source_text_at(reach_report(state));
+    let reported = reported
         .ok()
         .and_then(|xml| junit_failures(&xml))
         .unwrap_or_default();
@@ -9436,7 +9488,7 @@ pub fn record_reach(
     // EVERY CASE RECORDED TWICE OVER IDENTICAL INPUTS RAN THE SAME FUNCTIONS,
     // or the sweep refuses ([`super::stable`]). A red case has its own verdict.
     let after = super::stable::passing(&reach.executed, identity.probes, &red);
-    if let Some(line) = stable_line(super::stable::judge(stores, &base, &after)?) {
+    if let Some(line) = stable_line(super::stable::judge(cache.files(), stores, &base, &after)?) {
         advance!(cache, out, "{line}")?;
     }
     stage_took(cache, out, "reach compare", &at)?;
@@ -9557,6 +9609,7 @@ fn hash_file(
 ///
 /// The checkout's index or working tree cannot be read.
 pub fn resource_ids(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     live: &crate::git::WorktreeRoot,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
@@ -9567,7 +9620,7 @@ pub fn resource_ids(
             ids.insert(entry.path, entry.oid);
         }
         for path in fact.diverged.into_iter().chain(fact.untracked) {
-            match content_id(&live.join(&path)) {
+            match content_id(files, &live.join(&path)) {
                 Some(id) => {
                     ids.insert(path, id);
                 }
@@ -9590,10 +9643,12 @@ const WHOLE_READ_BYTES: u64 = 64 << 20;
 ///
 /// NEVER A LARGE FILE WHOLE (CLOUD-2253): an untracked file of any size was
 /// read into memory to name it, so its size alone set the sweep's peak.
-pub(crate) fn content_id(path: &std::path::Path) -> Option<String> {
-    let len = std::fs::metadata(path).ok()?.len();
-    if len <= WHOLE_READ_BYTES {
-        let bytes = crate::fsio::stream::source_bytes(path).ok()?;
+pub(crate) fn content_id(
+    files: &dyn crate::fsio::files::Files,
+    path: &std::path::Path,
+) -> Option<String> {
+    if files.meta(path).ok()?.len <= WHOLE_READ_BYTES {
+        let bytes = files.source_bytes_at(path).ok()?;
         return Some(
             std::str::from_utf8(&bytes)
                 .ok()
@@ -9601,7 +9656,7 @@ pub(crate) fn content_id(path: &std::path::Path) -> Option<String> {
                 .unwrap_or_else(|| format!("b3:{}", blake3::hash(&bytes).to_hex())),
         );
     }
-    streamed_id(std::fs::File::open(path).ok()?)
+    streamed_id(files.open(path).ok()?)
 }
 
 /// The `b3:` id of the bytes `read` yields, hashed a buffer at a time
@@ -13449,7 +13504,7 @@ pub fn swept_in(
     };
     // THE WORKTREE, NEVER THE REPOSITORY'S ROOT (task #31).
     let swept = crate::git::WorktreeRoot::at(dir).and_then(|tree| {
-        let listed_over = super::cover::source_digest(&cache.env(), tree.path())?;
+        let listed_over = super::cover::source_digest(cache.files(), &cache.env(), tree.path())?;
         let mutants = listing(&cache.files().source_text_at(path)?)?;
         sweep(
             (cache, run_suite, &tree),
@@ -14345,20 +14400,22 @@ fn direct_tests(root: &Sources, file: &str, observers: &BTreeSet<String>) -> BTr
 /// `--file` lets through, and its exit is the worst of them. Read off the exit,
 /// a caught target beside a surviving extra was journaled missed.
 fn handback_verdict(
+    files: &dyn crate::fsio::files::Files,
     outcome: super::Outcome,
     output: &std::path::Path,
     name: &str,
     unobserved: bool,
 ) -> &'static str {
     let listed = |file: &str| {
-        crate::fsio::stream::fold_lines(output.join("mutants.out").join(file), false, |_, line| {
-            if line.trim() == name {
-                std::ops::ControlFlow::Break(true)
-            } else {
-                std::ops::ControlFlow::Continue(false)
-            }
-        })
-        .unwrap_or(false)
+        files
+            .fold_lines_at(output.join("mutants.out").join(file), false, |_, line| {
+                if line.trim() == name {
+                    std::ops::ControlFlow::Break(true)
+                } else {
+                    std::ops::ControlFlow::Continue(false)
+                }
+            })
+            .unwrap_or(false)
     };
     if listed("unviable.txt") {
         "unviable"
@@ -14385,54 +14442,70 @@ fn handback_verdict(
 /// script's output are written in place, so each is copied; linked, a
 /// hand-back's build would rewrite the schema build's. `incremental/` and
 /// `tmp/` are not seeded: neither is a unit.
-fn seed_handback_target(from: &std::path::Path, into: &std::path::Path) {
+fn seed_handback_target(
+    files: &dyn crate::fsio::files::Files,
+    from: &std::path::Path,
+    into: &std::path::Path,
+) {
     let tag = "CACHEDIR.TAG";
-    if into.join(tag).is_file() || !from.join(tag).is_file() {
+    if files.is_file(&into.join(tag)) || !files.is_file(&from.join(tag)) {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(from) else {
+    let Ok(entries) = files.read_dir_at(from) else {
         return;
     };
     for profile in entries.flatten().map(|entry| entry.path()) {
         let Some(name) = profile.file_name() else {
             continue;
         };
-        if !profile.join(".fingerprint").is_dir() {
+        if !files.is_dir(&profile.join(".fingerprint")) {
             continue;
         }
         for (part, link) in [(".fingerprint", false), ("build", false), ("deps", true)] {
-            if seed_tree(&profile.join(part), &into.join(name).join(part), link).is_err() {
+            if seed_tree(
+                files,
+                &profile.join(part),
+                &into.join(name).join(part),
+                link,
+            )
+            .is_err()
+            {
                 return;
             }
         }
     }
-    if std::fs::create_dir_all(into).is_ok() {
-        let _ = std::fs::copy(from.join(tag), into.join(tag));
+    if files.create_dir_all_at(into).is_ok() {
+        let _ = files.copy(&from.join(tag), &into.join(tag));
     }
 }
 
 /// Copy the tree at `from` to `into`, each file a hard link when `link` and
 /// rustc writes it as a new file ([`seed_handback_target`]), a copy otherwise.
-fn seed_tree(from: &std::path::Path, into: &std::path::Path, link: bool) -> std::io::Result<()> {
-    if !from.is_dir() {
+fn seed_tree(
+    files: &dyn crate::fsio::files::Files,
+    from: &std::path::Path,
+    into: &std::path::Path,
+    link: bool,
+) -> std::io::Result<()> {
+    if !files.is_dir(from) {
         return Ok(());
     }
-    std::fs::create_dir_all(into)?;
-    for entry in std::fs::read_dir(from)? {
+    files.create_dir_all_at(into)?;
+    for entry in files.read_dir_at(from)? {
         let entry = entry?;
         let (source, to) = (entry.path(), into.join(entry.file_name()));
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            seed_tree(&source, &to, link)?;
+            seed_tree(files, &source, &to, link)?;
             continue;
         }
         if !kind.is_file() {
             continue;
         }
         let written_in_place = source.extension().is_some_and(|ext| ext == "d");
-        let _ = std::fs::remove_file(&to);
+        let _ = files.remove_file_at(&to);
         if !(link && !written_in_place && std::fs::hard_link(&source, &to).is_ok()) {
-            std::fs::copy(&source, &to)?;
+            files.copy(&source, &to)?;
         }
     }
     Ok(())
@@ -14454,12 +14527,12 @@ fn handback_room(
     // WARM FROM THE SCHEMA BUILD: its units are seeded into the hand-back's
     // target before the first hand-back builds.
     if let Some(state) = tree.parent() {
-        seed_handback_target(&schema_target(state), &handback_target(state));
+        seed_handback_target(files, &schema_target(state), &handback_target(state));
     }
     // THE MIRROR'S OWN TARGET IS A FORMER BUILD'S (CLOUD-2904): a hand-back
     // builds into [`handback_target`] alone, and `classic/target` was left by
     // builds before it, 10.5 GB on #1276 that no collection ranks.
-    let _ = files.remove_dir_all(&tree.join("target"));
+    let _ = files.remove_dir_all_at(tree.join("target"));
     let Some((need_mb, floor_mb)) = handback.disk else {
         return Ok(());
     };
@@ -14521,7 +14594,7 @@ fn handback_run(
         )?;
         return Ok(Err(Verdict::NoRoom));
     }
-    match synced_run(live, tree, || {
+    match synced_run(cache.files(), live, tree, || {
         run_from_own_line(
             cache.files(),
             &cache.env(),
@@ -14572,7 +14645,7 @@ fn keep_handback_error(
 ) -> std::path::PathBuf {
     let errors = state.join("errors");
     let mut said = why.to_owned();
-    said.push_str(&handback_logs(output));
+    said.push_str(&handback_logs(files, output));
     let _ = files.create_dir_all_at(&errors);
     let _ = files.replace_at(errors.join(format!("handback-{id}.log")), said);
     errors
@@ -14627,11 +14700,11 @@ fn say_siblings(
 
 /// Every log cargo-mutants wrote under `output`, each headed by its path;
 /// empty where there is none.
-fn handback_logs(output: &std::path::Path) -> String {
+fn handback_logs(files: &dyn crate::fsio::files::Files, output: &std::path::Path) -> String {
     let mut said = String::new();
-    if let Ok(logs) = std::fs::read_dir(output.join("mutants.out").join("log")) {
+    if let Ok(logs) = files.read_dir_at(output.join("mutants.out").join("log")) {
         for log in logs.flatten() {
-            if let Ok(text) = crate::fsio::stream::source_text(log.path()) {
+            if let Ok(text) = files.source_text_at(log.path()) {
                 said.push_str("== ");
                 said.push_str(&log.path().to_string_lossy());
                 said.push('\n');
@@ -14762,6 +14835,7 @@ fn pair_decided(
 /// the case its log reports `FAIL` ([`failed_in`]). Nothing else is a pair's
 /// outcome: a timeout or an error decided nothing about any one case.
 fn pair_lines(
+    files: &dyn crate::fsio::files::Files,
     pairs: &std::collections::BTreeMap<Case, String>,
     ran: &BTreeSet<Case>,
     (name, mutant): (&str, &str),
@@ -14774,7 +14848,7 @@ fn pair_lines(
     };
     match name {
         "missed" => ran.iter().map(|case| line(case, PASSED)).collect(),
-        "caught" => handback_killer(&uncoloured(&handback_logs(output)), ran)
+        "caught" => handback_killer(&uncoloured(&handback_logs(files, output)), ran)
             .map_or_default(|case| line(&case, "caught")),
         _ => String::new(),
     }
@@ -14791,11 +14865,12 @@ fn pair_lines(
 ///
 /// The mirror cannot be synced, or `run` fails.
 fn synced_run<T>(
+    files: &dyn crate::fsio::files::Files,
     live: &std::path::Path,
     tree: &std::path::Path,
     run: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    sync(live, tree, &BTreeSet::new())?;
+    sync(files, live, tree, &BTreeSet::new())?;
     run()
 }
 
@@ -14837,7 +14912,8 @@ fn judge_handbacks(
     // reach run and every schema verdict, and a late `?` threw all of them and
     // the report away. A hand-back this run cannot judge is an `error`, which
     // is could-not-look, and the report of everything else is still printed.
-    let still = matches!(super::cover::source_digest(&cache.env(), live), Ok(digest) if digest == listed_over);
+    let files = cache.files();
+    let still = matches!(super::cover::source_digest(files, &cache.env(), live), Ok(digest) if digest == listed_over);
     if !still {
         advance!(cache, out, "{SOURCES_MOVED}")?;
     }
@@ -14914,7 +14990,7 @@ fn judge_handbacks(
             };
             let unobserved = observing.as_ref().is_some_and(BTreeSet::is_empty);
             let name = unpoisoned(
-                handback_verdict(outcome, output, &mutant.name, unobserved),
+                handback_verdict(cache.files(), outcome, output, &mutant.name, unobserved),
                 poisoner.is_some(),
             );
             // A RUN THAT ERRED KEEPS WHY (CLOUD-2253): a census's five
@@ -14932,7 +15008,8 @@ fn judge_handbacks(
             }
             let mut lines = journal_line(key.as_deref(), name, &mutant.name);
             let run_over = green_observing.as_ref().unwrap_or(ran);
-            lines.push_str(&pair_lines(&pairs, run_over, (name, &mutant.name), output));
+            let named = (name, mutant.name.as_str());
+            lines.push_str(&pair_lines(files, &pairs, run_over, named, output));
             journal_or_say(cache, (judging.stores, judging.store), &lines, out)?;
             name.to_owned()
         };
@@ -15058,8 +15135,11 @@ const LOCK: &str = "lock";
 /// # Errors
 ///
 /// The directory or the lock file cannot be created, or the lock call fails.
-fn hold(state: &std::path::Path) -> anyhow::Result<Option<std::fs::File>> {
-    std::fs::create_dir_all(state)?;
+fn hold(
+    files: &dyn crate::fsio::files::Files,
+    state: &std::path::Path,
+) -> anyhow::Result<Option<std::fs::File>> {
+    files.create_dir_all_at(state)?;
     let path = state.join(LOCK);
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -15142,7 +15222,7 @@ pub fn sweep(
     in_flight: Option<&InFlight<'_>>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<Swept> {
-    let stores = cache.stores();
+    let (stores, files) = (cache.stores(), cache.files());
     let root = tree.path();
     // READ ONCE, HERE (CLOUD-2850): whether no stored verdict may answer.
     let ci = crate::step::under_ci(cache);
@@ -15150,14 +15230,14 @@ pub fn sweep(
     // ONE SWEEP PER MIRROR, FOR THE WHOLE SWEEP: a second one would resync the
     // tree, rebuild into the target and judge under the first, and each would
     // read the other's half-written records as its own. Held until return.
-    let Some(_held) = hold(&state)? else {
+    let Some(_held) = hold(cache.files(), &state)? else {
         return held_elsewhere(cache, &state, out);
     };
     // WHAT THE HAND-BACKS NEED IS CHECKED BEFORE THE BUILD, NEVER AFTER IT: on
     // #1276 they were judged 40 minutes in, behind the build, the reach run and
     // every schema verdict, and a missing input there threw all of it away.
     if let Some(handback) = handback {
-        handback_inputs(handback)?;
+        handback_inputs(cache.files(), handback)?;
     }
     let work = state.join("tree");
     // INSIDE THE TREE, where cargo-mutants' copies keep theirs: a case's
@@ -15174,13 +15254,15 @@ pub fn sweep(
     // THE CONTENT IDS ARE OF THE TREE THE SYNC COPIED (CLOUD-2927 item 3):
     // taken before it and checked after, so a non-Rust edit landing between
     // the two refuses the sweep rather than keying new bytes to old verdicts.
-    let (snapshot, (resources, mut resource_ids)) = stable_resources(&cache.env(), tree, || {
-        copy_tree(&cache.env(), root, (&work, &state), mutants, listed_over)
-    })?;
+    let (snapshot, (resources, mut resource_ids)) =
+        stable_resources(files, &cache.env(), tree, || {
+            let (env, to) = (cache.env(), (work.as_path(), state.as_path()));
+            copy_tree(files, &env, root, to, mutants, listed_over)
+        })?;
     let (live, root) = (root, snapshot);
     let sources = Sources::new(&cache.env(), &root);
     let root = &sources;
-    clear_run_state(&state);
+    clear_run_state(cache.files(), &state);
     let at = stage_took(cache, out, "copy", &at)?;
     let cache_path = state.join("verdicts");
     // NOT UNDER CI (CLOUD-2850), for `step`'s "Local only" reason: CI's job is
@@ -15204,7 +15286,8 @@ pub fn sweep(
     )?;
     let at = stage_took(cache, out, "render and build", &at)?;
     // WHAT EACH BUILD SCRIPT PRODUCED, BY CONTENT (CLOUD-2927 item 5).
-    let outputs = build_outputs((stores, &work, &target, &state), mutants, &schema)?;
+    let built_at = (stores, work.as_path(), target.as_path(), state.as_path());
+    let outputs = build_outputs(files, built_at, mutants, &schema)?;
     resource_ids.extend(outputs);
     stage_took(cache, out, "build outputs", &at)?;
     // PACKED FOR A SHARD THAT READS NO JOURNAL (CLOUD-2882).
@@ -15327,12 +15410,12 @@ fn judge_todo(
 ///
 /// `out` cannot be written.
 /// What a killed sweep left under `state` that this one must not read.
-fn clear_run_state(state: &std::path::Path) {
+fn clear_run_state(files: &dyn crate::fsio::files::Files, state: &std::path::Path) {
     // AN ERROR LOG IS THIS SWEEP'S OR NOTHING: one left by a killed sweep
     // would read as a run of this one erring.
-    let _ = std::fs::remove_dir_all(state.join("errors"));
+    let _ = files.remove_dir_all_at(state.join("errors"));
     // A KILLED SWEEP'S TEMP ROOTS: beside the mirror, so `sync` never clears them.
-    let _ = std::fs::remove_dir_all(state.join(JUDGE_TEMP));
+    let _ = files.remove_dir_all_at(state.join(JUDGE_TEMP));
 }
 
 fn held_elsewhere(
@@ -15358,16 +15441,19 @@ fn held_elsewhere(
 /// # Errors
 ///
 /// Either is not a file.
-fn handback_inputs(handback: &Handback<'_>) -> anyhow::Result<()> {
+fn handback_inputs(
+    files: &dyn crate::fsio::files::Files,
+    handback: &Handback<'_>,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
-        handback.runner.is_file(),
+        files.is_file(handback.runner),
         "the provisioned cargo-mutants at {} is not a file, so no handed-back mutant \
          could be judged; run `batten provision apply`",
         handback.runner.display()
     );
     if let Some(diff) = handback.diff {
         anyhow::ensure!(
-            diff.is_file(),
+            files.is_file(diff),
             "the change the mutants were listed from, {}, is not a file, so no handed-back \
              mutant could be judged",
             diff.display()
@@ -15455,15 +15541,16 @@ fn settle_handed(
 ///
 /// The sync or the copy fails, or the sources moved since the listing.
 fn copy_tree(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     root: &std::path::Path,
     (work, state): (&std::path::Path, &std::path::Path),
     mutants: &[Listed],
     listed_over: &str,
 ) -> anyhow::Result<std::path::PathBuf> {
-    sync(root, work, &package_sources(root, mutants))?;
-    plain_rustc(work)?;
-    snapshot_as_listed(host_env, root, state, listed_over)
+    sync(files, root, work, &package_sources(root, mutants))?;
+    plain_rustc(files, work)?;
+    snapshot_as_listed(files, host_env, root, state, listed_over)
 }
 
 /// The schema tree's cargo config without its `rustc-workspace-wrapper`
@@ -15477,9 +15564,12 @@ fn copy_tree(
 /// # Errors
 ///
 /// The config exists and cannot be read or rewritten.
-fn plain_rustc(work: &std::path::Path) -> anyhow::Result<()> {
+fn plain_rustc(
+    files: &dyn crate::fsio::files::Files,
+    work: &std::path::Path,
+) -> anyhow::Result<()> {
     let config = work.join(".cargo").join("config.toml");
-    let Ok(text) = crate::fsio::stream::whole_text(&config) else {
+    let Ok(text) = files.source_text_at(&config) else {
         return Ok(());
     };
     let kept: String = text
@@ -15488,7 +15578,7 @@ fn plain_rustc(work: &std::path::Path) -> anyhow::Result<()> {
         .flat_map(|line| [line, "\n"])
         .collect();
     if kept != text {
-        crate::durable::replace(&config, kept)?;
+        files.replace_at(&config, kept)?;
     }
     Ok(())
 }
@@ -15504,13 +15594,14 @@ type Resources = (String, std::collections::BTreeMap<String, String>);
 ///
 /// `during` fails, the tree cannot be read, or a non-Rust file changed.
 fn stable_resources<T>(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     tree: &crate::git::WorktreeRoot,
     during: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<(T, Resources)> {
     let root = tree.path();
     let before = resource_digest(host_env, root)?;
-    let ids = resource_ids(host_env, tree)?;
+    let ids = resource_ids(files, host_env, tree)?;
     let done = during()?;
     anyhow::ensure!(
         resource_digest(host_env, root)? == before,
@@ -15531,6 +15622,7 @@ fn stable_resources<T>(
 /// The rendered tree cannot be read, or an output the schema includes is
 /// neither on disk nor packed.
 fn build_outputs(
+    files: &dyn crate::fsio::files::Files,
     (stores, work, target, state): (
         &dyn batten_facts::unit_store::Stores,
         &std::path::Path,
@@ -15540,7 +15632,7 @@ fn build_outputs(
     mutants: &[Listed],
     schema: &Schema,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
-    let mut produced = built_outputs(target, &package_dirs(mutants));
+    let mut produced = built_outputs(files, target, &package_dirs(mutants));
     if let Some(packed) = packed_built(stores, state, &tree_digest(work)?) {
         for (target, content) in packed {
             produced.entry(target).or_insert(content);
@@ -15566,17 +15658,18 @@ fn build_outputs(
 /// What each package's build script wrote, by content: every file under its
 /// `OUT_DIR`s in `target`, keyed as that package's [`built_target`].
 fn built_outputs(
+    files: &dyn crate::fsio::files::Files,
     target: &std::path::Path,
     packages: &std::collections::BTreeMap<String, String>,
 ) -> std::collections::BTreeMap<String, String> {
     let mut produced = std::collections::BTreeMap::new();
-    let Ok(profiles) = std::fs::read_dir(target) else {
+    let Ok(profiles) = files.read_dir_at(target) else {
         return produced;
     };
     let builds: Vec<std::path::PathBuf> = profiles
         .flatten()
         .map(|profile| profile.path().join("build"))
-        .filter(|build| build.is_dir())
+        .filter(|build| files.is_dir(build))
         .collect();
     for (name, dir) in packages {
         // BOTH OF CARGO'S LAYOUTS (CLOUD-3011): `build/<package>-<hash>/out`,
@@ -15584,7 +15677,8 @@ fn built_outputs(
         // name alone matched no hyphenated split and every sweep refused.
         let mut outs: Vec<std::path::PathBuf> = Vec::new();
         for build in &builds {
-            let hyphenated = std::fs::read_dir(build)
+            let hyphenated = files
+                .read_dir_at(build)
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -15595,7 +15689,8 @@ fn built_outputs(
                         .and_then(|file| file.rsplit_once('-'))
                         .is_some_and(|(package, _)| package == name)
                 });
-            let per_package = std::fs::read_dir(build.join(name))
+            let per_package = files
+                .read_dir_at(build.join(name))
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -15604,7 +15699,7 @@ fn built_outputs(
                 hyphenated
                     .chain(per_package)
                     .map(|unit| unit.join("out"))
-                    .filter(|out| out.is_dir()),
+                    .filter(|out| files.is_dir(out)),
             );
         }
         if outs.is_empty() {
@@ -15644,6 +15739,7 @@ fn built_outputs(
 ///
 /// The copy fails, or the sources changed since the listing.
 fn snapshot_as_listed(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     root: &std::path::Path,
     state: &std::path::Path,
@@ -15659,7 +15755,7 @@ fn snapshot_as_listed(
     // between the listing and this copy, every span after it pointed into the
     // wrong text, and five builds refused delimiters no mutant owned.
     let snapshot = state.join("pristine");
-    let copied = super::cover::pristine(host_env, root, &snapshot)?;
+    let copied = super::cover::pristine(files, host_env, root, &snapshot)?;
     anyhow::ensure!(
         copied == listed_over,
         "the checkout's Rust sources changed while the mutants were listed, so no span would \
@@ -15687,7 +15783,7 @@ fn announce_reuse(
     // restored it from the reach job, and recording asks cargo to list a build
     // whose fingerprints the shard never had, which rebuilds it all.
     let tree = tree_digest(work)?;
-    let (reuse, how) = match restore(stores, state, &tree) {
+    let (reuse, how) = match restore(cache.files(), stores, state, &tree) {
         Some(reuse) => (Some(reuse), "reuse the packed build's binaries"),
         None => match record_reuse(
             cache.files(),
@@ -16221,7 +16317,15 @@ fn take_selection_digest(
     (resources, format): (&std::collections::BTreeMap<String, String>, &Format),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
-    match seal_tested(&cache.env(), stores, base, root, resources, format) {
+    match seal_tested(
+        cache.files(),
+        &cache.env(),
+        stores,
+        base,
+        root,
+        resources,
+        format,
+    ) {
         Ok((taken, tried)) => advance!(
             cache,
             out,
@@ -16326,8 +16430,8 @@ fn reached(
         };
     let (values, names) = reach_index(root, &dirs, schema, ids, (&build, &unprobed), &derived);
     let base = state.join("reach");
-    std::fs::create_dir_all(&base)?;
-    crate::durable::replace(base.join(CONTEXT), &context)?;
+    cache.files().create_dir_all_at(&base)?;
+    cache.files().replace_at(base.join(CONTEXT), &context)?;
     stage_took(cache, out, "reach context", &started)?;
     let before = (root.case_derivations(), root.case_unheld());
     let (reach, passed, whole) = record_reach(
@@ -16360,7 +16464,7 @@ fn reached(
     // AN ECONOMY: a memo not kept costs the next run time, never a verdict.
     let _ = memo.save(&memo_file);
     let at = stage_took(cache, out, "reach digests", &at)?;
-    let seconds = sweep_seconds(state, &reach)?;
+    let seconds = sweep_seconds(cache.files(), state, &reach)?;
     seal_reach(
         stores,
         &state.join("reach"),
@@ -16382,7 +16486,7 @@ fn reached(
     let junit = if reach.resumed {
         None
     } else {
-        crate::fsio::stream::source_text(reach_report(state)).ok()
+        cache.files().source_text_at(reach_report(state)).ok()
     };
     let red = baseline_red(passed, junit.as_deref(), red_records(stores, &base))?;
     let bounded = (!memo.recalled.get()).then_some(&derived);
@@ -16502,13 +16606,14 @@ fn sweep_format(
 /// imported store carries its records, never the run's report, and a resumed
 /// sweep refused before judging for want of it.
 fn sweep_seconds(
+    files: &dyn crate::fsio::files::Files,
     state: &std::path::Path,
     reach: &Reach,
 ) -> anyhow::Result<std::collections::BTreeMap<Case, f64>> {
     if reach.resumed {
         return Ok(reach.seconds.clone());
     }
-    Ok(measured_seconds(case_seconds(state)?, reach))
+    Ok(measured_seconds(case_seconds(files, state)?, reach))
 }
 
 /// Where the reach run's junit report lands under `state`, as nextest's
@@ -16574,9 +16679,13 @@ pub fn write_run_report(
     Ok(())
 }
 
-fn case_seconds(state: &std::path::Path) -> anyhow::Result<std::collections::BTreeMap<Case, f64>> {
+fn case_seconds(
+    files: &dyn crate::fsio::files::Files,
+    state: &std::path::Path,
+) -> anyhow::Result<std::collections::BTreeMap<Case, f64>> {
     let at = reach_report(state);
-    let text = crate::fsio::stream::source_text(&at)
+    let text = files
+        .source_text_at(&at)
         .map_err(|why| anyhow::anyhow!("the reach run's report {}: {why}", at.display()))?;
     durations(&text)
         .ok_or_else(|| anyhow::anyhow!("the reach run's report {} is not XML", at.display()))
@@ -17083,6 +17192,7 @@ fn include_path_in(tree: &ast::TokenTree, file: &str) -> Option<Included> {
 /// Every Rust source of the tree at `root`: the files git tracks or sees
 /// changed in a checkout, every file under a snapshot ([`super::cover::pristine`]).
 fn tree_rust_files(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     root: &std::path::Path,
 ) -> anyhow::Result<Vec<String>> {
@@ -17091,15 +17201,15 @@ fn tree_rust_files(
             .extension()
             .is_some_and(|extension| extension == "rs")
     };
-    if root.join(".git").exists() {
+    if files.exists(&root.join(".git")) {
         let mut paths = crate::git::tracked_paths(host_env, root)?;
         paths.extend(crate::git::changed_paths(host_env, root)?);
         return Ok(paths
             .into_iter()
-            .filter(|path| is_rust(path) && root.join(path).is_file())
+            .filter(|path| is_rust(path) && files.is_file(&root.join(path)))
             .collect());
     }
-    let mut files: Vec<String> = crate::git::walker(root)
+    let mut sources: Vec<String> = crate::git::walker(root)
         .standard_filters(false)
         // THE ROOT'S BUILD OUTPUT AND HISTORY ONLY (round 4 #11): a source
         // directory named `target` deeper down is the tree's.
@@ -17115,8 +17225,8 @@ fn tree_rust_files(
         })
         .filter(|path| is_rust(path))
         .collect();
-    files.sort();
-    Ok(files)
+    sources.sort();
+    Ok(sources)
 }
 
 /// The tree at `root` read for selection, syntax alone: every Rust source
@@ -17127,7 +17237,11 @@ fn tree_rust_files(
 /// # Errors
 ///
 /// The tree's sources cannot be listed or read.
-pub fn dependency_index(root: &Sources, format: &Format) -> anyhow::Result<DependencyIndex> {
+pub fn dependency_index(
+    files: &dyn crate::fsio::files::Files,
+    root: &Sources,
+    format: &Format,
+) -> anyhow::Result<DependencyIndex> {
     root.indexed
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // ONCE PER TREE AND FORMAT PER MACHINE (CLOUD-2904): an index is a
@@ -17135,7 +17249,7 @@ pub fn dependency_index(root: &Sources, format: &Format) -> anyhow::Result<Depen
     // one another process built over the same sources is read back.
     let mut sources = Vec::new();
     let host_env = root.host_env();
-    for file in tree_rust_files(host_env, root)? {
+    for file in tree_rust_files(files, host_env, root)? {
         let source = root.text(&file)?.to_string();
         sources.push((file, source));
     }
@@ -17254,6 +17368,7 @@ pub type Census = (
 ///
 /// The tree's sources cannot be read to build the index.
 pub fn census_over(
+    files: &dyn crate::fsio::files::Files,
     root: &Sources,
     index: Option<&DependencyIndex>,
     format: &Format,
@@ -17266,7 +17381,7 @@ pub fn census_over(
         let index = if let Some(index) = index {
             index
         } else {
-            computed = dependency_index(root, format)?;
+            computed = dependency_index(files, root, format)?;
             &computed
         };
         let host_env = root.host_env();
@@ -17852,7 +17967,7 @@ pub fn prune_unreadable(
         {
             continue;
         }
-        files.remove_dir_all(&dir)?;
+        files.remove_dir_all_at(&dir)?;
         pruned += 1;
     }
     Ok(pruned)
@@ -17917,6 +18032,7 @@ pub fn sealed_cases(
 ///
 /// The tree cannot be indexed or a digest cannot be written.
 pub fn seal_tested(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
@@ -17925,6 +18041,7 @@ pub fn seal_tested(
     format: &Format,
 ) -> anyhow::Result<(usize, usize)> {
     seal_tested_with(
+        files,
         stores,
         base,
         &Sources::new(host_env, root),
@@ -17942,6 +18059,7 @@ pub fn seal_tested(
 ///
 /// As [`seal_tested`].
 pub fn seal_tested_with(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &std::path::Path,
     root: &Sources,
@@ -17949,7 +18067,7 @@ pub fn seal_tested_with(
     format: &Format,
     index: Option<&DependencyIndex>,
 ) -> anyhow::Result<(usize, usize)> {
-    let Ok(over) = crate::fsio::stream::whole_text(base.join(TREE)) else {
+    let Ok(over) = files.source_text_at(base.join(TREE)) else {
         return Ok((0, 0));
     };
     let mut todo: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();
@@ -17989,7 +18107,7 @@ pub fn seal_tested_with(
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
         .collect();
-    let (digests, parts) = census_over(root, index, format, &cases, resources)?;
+    let (digests, parts) = census_over(files, root, index, format, &cases, resources)?;
     let from = Provenance::taken("seal_tested", resources);
     let mut sealed = 0;
     for (dir, case, _) in &todo {
@@ -18056,7 +18174,11 @@ mod tests {
                 .is_none(),
             "a read of no record finds none"
         );
-        drop_cases(&batten_facts::unit_store::OnDisk, &base);
+        drop_cases(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &base,
+        );
         assert!(!base.join(batten_facts::unit_store::REACH_FILE).exists());
     }
 
@@ -18112,9 +18234,9 @@ mod tests {
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "old").unwrap();
         // GROWING WHILE IT IS WALKED: the trace is appended to between syncs.
-        sync(&live, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &live, &work, &BTreeSet::new()).unwrap();
         std::fs::write(git.join(&runtime[0]), "xx").unwrap();
-        sync(&live, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &live, &work, &BTreeSet::new()).unwrap();
         for path in &runtime {
             let top = path.split('/').next().unwrap();
             assert!(!work.join(".git").join(top).exists(), "{top} mirrored");
@@ -18126,7 +18248,7 @@ mod tests {
         assert!(work.join(".git/objects/ab/cd").is_file());
         // ONLY UNDER THE GIT DIRECTORY: a tree file of the same name is the tree's.
         std::fs::write(live.join(&runtime[1]), "tree").unwrap();
-        sync(&live, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &live, &work, &BTreeSet::new()).unwrap();
         assert!(work.join(&runtime[1]).is_file());
     }
 
@@ -18592,6 +18714,7 @@ mod tests {
         resources: &std::collections::BTreeMap<String, String>,
     ) -> Option<String> {
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), root),
             format,
         )
@@ -18703,6 +18826,7 @@ mod tests {
         let none = std::collections::BTreeMap::new();
         let (root, format) = selection_tree("schema-parts-own", SELECTED, "");
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -18804,6 +18928,7 @@ mod tests {
         );
         format.features = vec![String::from("x")];
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -18815,6 +18940,7 @@ mod tests {
         );
         let (root, format) = selection_tree("schema-select-gone", SELECTED, "");
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -18911,6 +19037,7 @@ mod tests {
             #[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(super::run(), 1); }\n}\n";
         let (root, format) = selection_tree("schema-seal-untaken", wrapped, "");
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -18933,6 +19060,7 @@ mod tests {
         let none = std::collections::BTreeMap::new();
         assert_eq!(
             seal_tested(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
@@ -18957,6 +19085,7 @@ mod tests {
         let sources = Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root);
         assert_eq!(
             seal_tested_with(
+                &batten_fsio::disk::Disk,
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 &sources,
@@ -18981,9 +19110,10 @@ mod tests {
     #[test]
     fn a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on() {
         use std::fmt::Write as _;
+        let disk = &crate::fsio::disk::Disk;
         let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let (root, format) = selection_tree("schema-seal-tested", SELECTED, "");
-        let index = dependency_index(&Sources::new(host_env, &root), &format).unwrap();
+        let index = dependency_index(disk, &Sources::new(host_env, &root), &format).unwrap();
         let base = crate::scratch::scratch("schema-seal-tested-base");
         std::fs::write(base.join(TREE), "t1").unwrap();
         let mut functions = String::from("D-\n");
@@ -19010,7 +19140,7 @@ mod tests {
         }
         let none = std::collections::BTreeMap::new();
         assert_eq!(
-            seal_tested(host_env, &OnDisk, &base, &root, &none, &format)
+            seal_tested(disk, host_env, &OnDisk, &base, &root, &none, &format)
                 .unwrap()
                 .0,
             1
@@ -19039,7 +19169,7 @@ mod tests {
             "the digest a seal took is the one the same tree gives"
         );
         assert_eq!(
-            seal_tested(host_env, &OnDisk, &base, &root, &none, &format)
+            seal_tested(disk, host_env, &OnDisk, &base, &root, &none, &format)
                 .unwrap()
                 .0,
             0,
@@ -19049,7 +19179,7 @@ mod tests {
         // unreadable, so it is taken again, not kept as sealed.
         std::fs::remove_file(base.join(format!("format-{}.json", sealed[0].format))).unwrap();
         assert_eq!(
-            seal_tested(host_env, &OnDisk, &base, &root, &none, &format)
+            seal_tested(disk, host_env, &OnDisk, &base, &root, &none, &format)
                 .unwrap()
                 .0,
             1,
@@ -19064,7 +19194,7 @@ mod tests {
         // missing over another tree, nothing ever reads it again.
         let key = sealed_cases(&OnDisk, &base)[0].format.clone();
         std::fs::remove_file(base.join(format!("format-{key}.json"))).unwrap();
-        let pruned = || prune_unreadable(&batten_fsio::disk::Disk, &OnDisk, &base).unwrap();
+        let pruned = || prune_unreadable(disk, &OnDisk, &base).unwrap();
         assert_eq!(pruned(), 0, "over this tree");
         assert!(base.join("made").is_dir());
         std::fs::write(base.join("made").join(OVER), "another tree").unwrap();
@@ -19090,6 +19220,7 @@ mod tests {
         use std::fmt::Write as _;
         let (root, format) = selection_tree("schema-tested-from", SELECTED, "");
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -19113,6 +19244,7 @@ mod tests {
             [(String::from("src/lib.rs"), String::from("id-1"))].into();
         assert_eq!(
             seal_tested(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &batten_facts::unit_store::OnDisk,
                 &base,
@@ -19159,9 +19291,10 @@ mod tests {
     #[test]
     fn an_all_carry_sweep_leaves_every_record_with_a_selection_digest() {
         use std::fmt::Write as _;
+        let disk = &crate::fsio::disk::Disk;
         let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let (root, format) = selection_tree("schema-carry-tested", SELECTED, "");
-        let index = dependency_index(&Sources::new(host_env, &root), &format).unwrap();
+        let index = dependency_index(disk, &Sources::new(host_env, &root), &format).unwrap();
         let base = crate::scratch::scratch("schema-carry-tested-base");
         std::fs::write(base.join(TREE), "t0").unwrap();
         let probes: Vec<String> = ["run", "helper", "checks"]
@@ -19206,18 +19339,10 @@ mod tests {
                 .collect()
         };
         let none = std::collections::BTreeMap::new();
+        let sources = Sources::new(host_env, &root);
+        let over = Some((&sources, &none, &format, None));
         assert_eq!(
-            carry_forward(
-                &base,
-                "t1",
-                &identity,
-                (
-                    &same,
-                    Some((&Sources::new(host_env, &root), &none, &format, None))
-                ),
-                true,
-            )
-            .unwrap(),
+            carry_forward(disk, &base, "t1", &identity, (&same, over), true).unwrap(),
             (3, 0),
             "every record carries"
         );
@@ -19463,13 +19588,29 @@ mod tests {
             std::collections::BTreeMap::new()
         };
         assert_eq!(
-            carry_forward(&base, "tree-1", &no_identity(), (&none, None), true).unwrap(),
+            carry_forward(
+                &batten_fsio::disk::Disk,
+                &base,
+                "tree-1",
+                &no_identity(),
+                (&none, None),
+                true
+            )
+            .unwrap(),
             (0, 2)
         );
         assert!(base.join("a").exists() && base.join("b").exists());
         assert!(!base.join("c").exists(), "run again");
         assert_eq!(
-            carry_forward(&base, "tree-2", &no_identity(), (&none, None), true).unwrap(),
+            carry_forward(
+                &batten_fsio::disk::Disk,
+                &base,
+                "tree-2",
+                &no_identity(),
+                (&none, None),
+                true
+            )
+            .unwrap(),
             (0, 0)
         );
         assert!(
@@ -19523,6 +19664,7 @@ mod tests {
                         .collect()
                 };
             let (carried, resumed, _) = carried_unless_ci(
+                &batten_fsio::disk::Disk,
                 &batten_facts::unit_store::OnDisk,
                 &base,
                 ("tree-2", ci),
@@ -19658,6 +19800,7 @@ mod tests {
                 .collect()
         };
         let (carried, resumed, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &base,
             "tree-2",
@@ -19727,6 +19870,7 @@ mod tests {
                 .collect()
         };
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &base,
             "tree-2",
@@ -19805,6 +19949,7 @@ mod tests {
             names: &names,
         };
         let (carried, _, _) = carry_indexed(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             base,
             "tree-1",
@@ -19955,6 +20100,7 @@ mod tests {
         );
         let probes = [String::from("fa"), String::from("fb")];
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &base,
             "tree-1",
@@ -20051,6 +20197,7 @@ mod tests {
         let listed = red_store(&base);
         let probes = [String::from("fa")];
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &base,
             "tree-1",
@@ -20104,6 +20251,7 @@ mod tests {
                 .collect()
         };
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &base,
             "tree-2",
@@ -20240,6 +20388,7 @@ mod tests {
         // `fa`'s body changed, so its digest is now `fa2`; `fb` is untouched.
         let probes = [String::from("fa2"), String::from("fb")];
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &base,
             "tree-2",
@@ -20267,6 +20416,7 @@ mod tests {
             "Pfrom seal_dir another-engine tree 4242@99\n",
         );
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &elsewhere,
             "tree-1",
@@ -20279,6 +20429,7 @@ mod tests {
         let anonymous = crate::scratch::scratch("schema-carry-anonymous");
         sealed_store(&anonymous, &[("a", "fa"), ("b", "fa")], "");
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &anonymous,
             "tree-1",
@@ -20313,6 +20464,7 @@ mod tests {
             &[(DEPENDS, &proven("same", "fa"))],
         );
         let (carried, _, reasons) = carry_counted(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &ci,
             "tree-2",
@@ -20400,7 +20552,15 @@ mod tests {
                     .collect()
             };
         assert_eq!(
-            carry_forward(&base, "tree-2", &identity, (&recompute, None), true).unwrap(),
+            carry_forward(
+                &batten_fsio::disk::Disk,
+                &base,
+                "tree-2",
+                &identity,
+                (&recompute, None),
+                true
+            )
+            .unwrap(),
             (1, 0)
         );
         assert!(base.join("kept").exists());
@@ -20462,6 +20622,7 @@ mod tests {
         assert!(!base.join(CONTEXT).exists(), "the seal retired its context");
         assert_eq!(
             seal_leftovers(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &batten_facts::unit_store::OnDisk,
                 &base
@@ -20530,7 +20691,15 @@ mod tests {
                 "{label}: no record could reach it, so it is not listed"
             );
             assert_eq!(
-                carry_forward(&base, "tree-2", &recorded, (&same, None), true).unwrap(),
+                carry_forward(
+                    &batten_fsio::disk::Disk,
+                    &base,
+                    "tree-2",
+                    &recorded,
+                    (&same, None),
+                    true
+                )
+                .unwrap(),
                 (1, 0),
                 "{label} still: the record of its function carries"
             );
@@ -20539,7 +20708,15 @@ mod tests {
                 ..recorded
             };
             assert_eq!(
-                carry_forward(&base, "tree-3", &now, (&same, None), true).unwrap(),
+                carry_forward(
+                    &batten_fsio::disk::Disk,
+                    &base,
+                    "tree-3",
+                    &now,
+                    (&same, None),
+                    true
+                )
+                .unwrap(),
                 (0, 0),
                 "{label} then switched: the record never saw it"
             );
@@ -20601,7 +20778,15 @@ mod tests {
             classic: &classic,
         };
         assert_eq!(
-            carry_forward(&base, "tree-2", &identity, (&same, None), true).unwrap(),
+            carry_forward(
+                &batten_fsio::disk::Disk,
+                &base,
+                "tree-2",
+                &identity,
+                (&same, None),
+                true
+            )
+            .unwrap(),
             (1, 0)
         );
         assert!(!base.join("near").exists(), "it ran the mutant's file");
@@ -20613,7 +20798,15 @@ mod tests {
             ..identity
         };
         assert_eq!(
-            carry_forward(&base, "tree-2", &identity, (&same, None), true).unwrap(),
+            carry_forward(
+                &batten_fsio::disk::Disk,
+                &base,
+                "tree-2",
+                &identity,
+                (&same, None),
+                true
+            )
+            .unwrap(),
             (0, 0)
         );
         assert!(!base.join("near").exists() && !base.join("far").exists());
@@ -20760,6 +20953,7 @@ mod tests {
     /// seal written with no context.
     #[test]
     fn a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry() {
+        let disk = &crate::fsio::disk::Disk;
         let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let context = seal_context("schema-seal-case-root");
         let by_recorder = crate::scratch::scratch("schema-seal-case-recorder");
@@ -20769,7 +20963,7 @@ mod tests {
         }
         let bare = crate::scratch::scratch("schema-seal-case-bare");
         record(&bare, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
-        assert_eq!(seal_leftovers(host_env, &OnDisk, &bare).unwrap().0, 0);
+        assert_eq!(seal_leftovers(disk, host_env, &OnDisk, &bare).unwrap().0, 0);
         assert!(
             !bare.join("one").join(DEPENDS).exists(),
             "no context, no seal"
@@ -20794,7 +20988,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(host_env, &OnDisk, &by_recorder).unwrap().0,
+            seal_leftovers(disk, host_env, &OnDisk, &by_recorder)
+                .unwrap()
+                .0,
             1,
             "only the leftover"
         );
@@ -20852,8 +21048,9 @@ mod tests {
              _: &std::collections::BTreeMap<Case, BTreeSet<String>>| {
                 digests.clone()
             };
+        let given: (&Recompute<'_>, _) = (&recompute, None);
         assert_eq!(
-            carry_forward(&by_recorder, "tree-2", &identity, (&recompute, None), true).unwrap(),
+            carry_forward(disk, &by_recorder, "tree-2", &identity, given, true).unwrap(),
             (1, 0),
             "the recorder's seal carries to a new tree"
         );
@@ -21041,7 +21238,7 @@ mod tests {
             "no report in this container"
         );
         assert_eq!(
-            sweep_seconds(&state, &resumed).unwrap(),
+            sweep_seconds(&batten_fsio::disk::Disk, &state, &resumed).unwrap(),
             [(case, 2.5)].into(),
             "the sealed records' seconds"
         );
@@ -21050,7 +21247,7 @@ mod tests {
             ..resumed
         };
         assert!(
-            sweep_seconds(&state, &ran).is_err(),
+            sweep_seconds(&batten_fsio::disk::Disk, &state, &ran).is_err(),
             "a run reads its report"
         );
     }
@@ -21064,11 +21261,17 @@ mod tests {
     #[test]
     fn a_missing_report_is_a_could_not_look_not_unmeasured() {
         let state = crate::scratch::scratch("schema-case-seconds");
-        assert!(case_seconds(&state).is_err(), "no report");
+        assert!(
+            case_seconds(&batten_fsio::disk::Disk, &state).is_err(),
+            "no report"
+        );
         let report = state.join("nextest").join("batten-cover");
         std::fs::create_dir_all(&report).unwrap();
         std::fs::write(report.join(super::super::cover::JUNIT), "<testsuites").unwrap();
-        assert!(case_seconds(&state).is_err(), "an unreadable report");
+        assert!(
+            case_seconds(&batten_fsio::disk::Disk, &state).is_err(),
+            "an unreadable report"
+        );
         std::fs::write(
             report.join(super::super::cover::JUNIT),
             "<testsuites><testsuite><testcase name=\"t\" classname=\"b\" time=\"1.5\"/>\
@@ -21076,7 +21279,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            case_seconds(&state).unwrap(),
+            case_seconds(&batten_fsio::disk::Disk, &state).unwrap(),
             [((String::from("t"), String::from("b")), 1.5)].into()
         );
     }
@@ -21216,8 +21419,13 @@ mod tests {
         // A TREE TO JUDGE IS A WORKTREE (#31, `WorktreeRoot`).
         crate::gitwrite::init_on_main(&root).unwrap();
         let state = mirror_state(&batten_ambient::host::HostEnv::default(), &root).unwrap();
-        let held = hold(&state).unwrap().expect("the first hold is taken");
-        assert!(hold(&state).unwrap().is_none(), "a second hold is refused");
+        let held = hold(&batten_fsio::disk::Disk, &state)
+            .unwrap()
+            .expect("the first hold is taken");
+        assert!(
+            hold(&batten_fsio::disk::Disk, &state).unwrap().is_none(),
+            "a second hold is refused"
+        );
         let mut out = Vec::new();
         let swept = sweep(
             (
@@ -21247,7 +21455,10 @@ mod tests {
         );
         assert!(!state.join("pristine").exists(), "nothing was staged");
         drop(held);
-        assert!(hold(&state).unwrap().is_some(), "released on drop");
+        assert!(
+            hold(&batten_fsio::disk::Disk, &state).unwrap().is_some(),
+            "released on drop"
+        );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&state);
     }
@@ -21422,11 +21633,26 @@ mod tests {
         let ran: BTreeSet<Case> = [a, b].into();
         let output = base.join("out");
         assert_eq!(
-            pair_lines(&pairs, &ran, ("missed", "m"), &output),
+            pair_lines(
+                &batten_fsio::disk::Disk,
+                &pairs,
+                &ran,
+                ("missed", "m"),
+                &output
+            ),
             journal_line(Some(&key), PASSED, "m"),
             "each case ran with a pair, passing"
         );
-        assert_eq!(pair_lines(&pairs, &ran, ("timeout", "m"), &output), "");
+        assert_eq!(
+            pair_lines(
+                &batten_fsio::disk::Disk,
+                &pairs,
+                &ran,
+                ("timeout", "m"),
+                &output
+            ),
+            ""
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -21605,6 +21831,7 @@ mod tests {
             .unwrap();
         }
         let still = super::super::cover::source_digest(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &base,
         )
@@ -21714,7 +21941,7 @@ mod tests {
         ] {
             file(&schema, name, "the schema build's");
         }
-        seed_handback_target(&schema, &own);
+        seed_handback_target(&batten_fsio::disk::Disk, &schema, &own);
         assert!(
             own.join("CACHEDIR.TAG").is_file(),
             "the seeded target is warm"
@@ -21765,7 +21992,7 @@ mod tests {
         // `|| -> &&`, which the land sweep at c72bd2ba6 found survived): a
         // second seed leaves the hand-back's own build, and a source with no
         // tag seeds nothing.
-        seed_handback_target(&schema, &own);
+        seed_handback_target(&batten_fsio::disk::Disk, &schema, &own);
         assert_eq!(
             crate::fsio::stream::source_text(own.join("debug/build/dep-3/output")).unwrap(),
             "built from classic",
@@ -21774,7 +22001,7 @@ mod tests {
         let (bare, fresh) = (state.join("bare"), state.join("fresh"));
         file(&bare, "debug/deps/libdep-1.rlib", "no build yet");
         file(&bare, "debug/.fingerprint/dep-1/lib-dep", "no build yet");
-        seed_handback_target(&bare, &fresh);
+        seed_handback_target(&batten_fsio::disk::Disk, &bare, &fresh);
         assert!(
             !fresh.exists(),
             "a source that is not a target seeds nothing"
@@ -21934,6 +22161,7 @@ mod tests {
         crate::gitwrite::init_on_main(&live).unwrap();
         crate::gitwrite::commit_paths(&live, &[String::from("src/lib.rs")], "lib").unwrap();
         let listed_over = crate::mutate::cover::source_digest(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &live,
         )
@@ -22011,6 +22239,7 @@ mod tests {
         crate::gitwrite::init_on_main(&live).unwrap();
         crate::gitwrite::commit_paths(&live, &[String::from("src/lib.rs")], "lib").unwrap();
         let listed_over = crate::mutate::cover::source_digest(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &live,
         )
@@ -22089,6 +22318,7 @@ mod tests {
         crate::gitwrite::init_on_main(&live).unwrap();
         crate::gitwrite::commit_paths(&live, &[String::from("src/lib.rs")], "lib").unwrap();
         let listed_over = crate::mutate::cover::source_digest(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &live,
         )
@@ -23613,7 +23843,7 @@ mod tests {
         std::fs::create_dir_all(work.join("was-dir")).unwrap();
         std::fs::write(work.join("was-dir/old"), "stale").unwrap();
         std::fs::write(work.join("was-file"), "gitdir: elsewhere").unwrap();
-        sync(&root, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &root, &work, &BTreeSet::new()).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(work.join("was-file/inside")).unwrap(),
             "dir now"
@@ -23636,7 +23866,7 @@ mod tests {
         std::fs::write(root.join("sub/b.txt"), "two").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
-        sync(&root, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &root, &work, &BTreeSet::new()).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(work.join("a.txt")).unwrap(),
             "one"
@@ -23654,7 +23884,7 @@ mod tests {
             "a nested target is source"
         );
         std::fs::write(root.join("a.txt"), "uno").unwrap();
-        sync(&root, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &root, &work, &BTreeSet::new()).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(work.join("a.txt")).unwrap(),
             "uno"
@@ -23667,7 +23897,7 @@ mod tests {
             );
             std::fs::remove_file(root.join("link")).unwrap();
             std::os::unix::fs::symlink("sub/b.txt", root.join("link")).unwrap();
-            sync(&root, &work, &BTreeSet::new()).unwrap();
+            sync(&batten_fsio::disk::Disk, &root, &work, &BTreeSet::new()).unwrap();
             assert_eq!(
                 std::fs::read_link(work.join("link")).unwrap(),
                 std::path::Path::new("sub/b.txt")
@@ -23689,7 +23919,13 @@ mod tests {
         std::fs::write(work.join("target/tmp/case/f"), "fixture").unwrap();
         std::fs::remove_file(root.join("sub/b.txt")).unwrap();
         std::fs::write(work.join("a.txt"), "rendered").unwrap();
-        sync(&root, &work, &[String::from("a.txt")].into()).unwrap();
+        sync(
+            &batten_fsio::disk::Disk,
+            &root,
+            &work,
+            &[String::from("a.txt")].into(),
+        )
+        .unwrap();
         assert!(
             !work.join("sub/b.txt").exists(),
             "a file gone from the checkout goes"
@@ -24311,6 +24547,10 @@ mod tests {
         let host_env = &batten_ambient::host::HostEnv::default().sealed();
         let root = two_package_tree();
         let disk = &batten_fsio::disk::Disk;
+        let carried = |base: &std::path::Path, recompute: &Recompute<'_>| {
+            let given = (recompute, None);
+            carry_forward(disk, base, "tree-2", &no_identity(), given, true).unwrap()
+        };
         let package = |dir: &str| [format!("{dir}Cargo.toml"), format!("{dir}src/lib.rs")];
         let ids: std::collections::BTreeMap<String, String> = [package(""), package("b/")]
             .concat()
@@ -24385,7 +24625,7 @@ mod tests {
                     now.clone()
                 };
             assert_eq!(
-                carry_forward(&base, "tree-2", &no_identity(), (&recompute, None), true).unwrap(),
+                carried(&base, &recompute),
                 (0, 0),
                 "{why} drops the carried record"
             );
@@ -24407,10 +24647,7 @@ mod tests {
         let recompute =
             |_: &std::collections::BTreeMap<Case, BTreeSet<usize>>,
              _: &std::collections::BTreeMap<Case, BTreeSet<String>>| { held.clone() };
-        assert_eq!(
-            carry_forward(&base, "tree-2", &no_identity(), (&recompute, None), true).unwrap(),
-            (1, 0)
-        );
+        assert_eq!(carried(&base, &recompute), (1, 0));
     }
 
     /// A site's key is its function's text and the mutation: two mutations
@@ -29049,6 +29286,7 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &[String::from("notes.txt")], "fixture").unwrap();
         assert!(
             stable_resources(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &crate::git::WorktreeRoot::at(&repo).expect("tree"),
                 || Ok(())
@@ -29057,6 +29295,7 @@ mod tests {
             "a still tree"
         );
         let moved = stable_resources(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &crate::git::WorktreeRoot::at(&repo).expect("tree"),
             || {
@@ -29256,12 +29495,20 @@ mod tests {
         write("debug/build/q-def/out/y.bin", "1");
         write("debug/build/p-zzz/output", "1");
         let packages = [(String::from("p"), String::from("crates/p"))].into();
-        let held = built_outputs(&target, &packages);
+        let held = built_outputs(&batten_fsio::disk::Disk, &target, &packages);
         assert_eq!(held.len(), 1, "{held:?}");
         write("debug/build/q-def/out/y.bin", "2");
-        assert_eq!(built_outputs(&target, &packages), held, "another package's");
+        assert_eq!(
+            built_outputs(&batten_fsio::disk::Disk, &target, &packages),
+            held,
+            "another package's"
+        );
         write("debug/build/p-abc/out/x.bin", "2");
-        assert_ne!(built_outputs(&target, &packages), held, "its own");
+        assert_ne!(
+            built_outputs(&batten_fsio::disk::Disk, &target, &packages),
+            held,
+            "its own"
+        );
     }
 
     /// Fails by: a source directory named `target` below the root left out of
@@ -29273,8 +29520,12 @@ mod tests {
             std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
             std::fs::write(root.join(path), "").unwrap();
         }
-        let files =
-            tree_rust_files(&batten_ambient::host::HostEnv::default().sealed(), &root).unwrap();
+        let files = tree_rust_files(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &root,
+        )
+        .unwrap();
         assert!(
             files.contains(&String::from("src/target/a.rs")),
             "{files:?}"
@@ -30930,8 +31181,9 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(outcomes.join("unviable.txt"), "src/lib.rs:9:1: dead\n").unwrap();
         std::fs::write(outcomes.join("missed.txt"), "src/lib.rs:4:1: live\n").unwrap();
         std::fs::write(outcomes.join("timeout.txt"), "src/lib.rs:6:1: slow\n").unwrap();
-        let verdict =
-            |outcome, name, unobserved| handback_verdict(outcome, &output, name, unobserved);
+        let verdict = |outcome, name, unobserved| {
+            handback_verdict(&batten_fsio::disk::Disk, outcome, &output, name, unobserved)
+        };
         assert_eq!(verdict(Passed, "src/lib.rs:2:7: kill", false), "caught");
         assert_eq!(
             verdict(Failed(Some(2)), "src/lib.rs:2:7: kill", false),
@@ -31406,10 +31658,16 @@ pub fn repo() -> u8 {{ scratch() }}
     #[test]
     fn only_a_seal_over_this_tree_skips_reach() {
         let base = crate::scratch::scratch("schema-reach-sealed");
-        assert!(!sealed_over(&base, "t1"), "no seal yet");
+        assert!(
+            !sealed_over(&batten_fsio::disk::Disk, &base, "t1"),
+            "no seal yet"
+        );
         std::fs::write(base.join(SEALED), "t1").unwrap();
-        assert!(sealed_over(&base, "t1"));
-        assert!(!sealed_over(&base, "t2"), "a seal over another tree");
+        assert!(sealed_over(&batten_fsio::disk::Disk, &base, "t1"));
+        assert!(
+            !sealed_over(&batten_fsio::disk::Disk, &base, "t2"),
+            "a seal over another tree"
+        );
     }
 
     /// The resource digest moves with a non-Rust file a run may read, and not
@@ -31487,6 +31745,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(dir.join("binaries.json"), &document).unwrap();
         std::fs::write(dir.join("cargo-metadata.json"), "{}").unwrap();
         pack(
+            &batten_fsio::disk::Disk,
             &state,
             &document,
             (
@@ -31498,12 +31757,23 @@ pub fn repo() -> u8 {{ scratch() }}
         .unwrap();
         std::fs::remove_dir_all(&target).unwrap();
         assert!(
-            restore(&batten_facts::unit_store::OnDisk, &state, "tree-2").is_none(),
+            restore(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &state,
+                "tree-2"
+            )
+            .is_none(),
             "another rendering"
         );
         assert!(!target.join("debug/batten").exists(), "nothing put back");
-        let reuse = restore(&batten_facts::unit_store::OnDisk, &state, "tree-1")
-            .expect("its own rendering");
+        let reuse = restore(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &state,
+            "tree-1",
+        )
+        .expect("its own rendering");
         assert_eq!(reuse.ids, BTreeSet::from([String::from("batten")]));
         assert_eq!(
             crate::fsio::stream::source_text(target.join("debug/deps/batten-1")).unwrap(),
@@ -31646,6 +31916,7 @@ pub fn repo() -> u8 {{ scratch() }}
             target.join("debug/deps/x-1").display()
         );
         pack(
+            &batten_fsio::disk::Disk,
             &state,
             &document,
             (
@@ -31706,6 +31977,7 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         let outputs = build_outputs(
+            &batten_fsio::disk::Disk,
             (&batten_facts::unit_store::OnDisk, &work, &target, &state),
             &[],
             &schema,
@@ -31714,6 +31986,7 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_eq!(outputs.get(&built).map(String::as_str), Some("out-1"));
         std::fs::remove_file(dir.join(PACKED_BUILT)).unwrap();
         let refused = build_outputs(
+            &batten_fsio::disk::Disk,
             (&batten_facts::unit_store::OnDisk, &work, &target, &state),
             &[],
             &schema,
@@ -31754,6 +32027,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(dir.join("cargo-metadata.json"), "{}").unwrap();
         let tree = tree_digest(&work).unwrap();
         pack(
+            &batten_fsio::disk::Disk,
             &state,
             &document,
             (&tree, &Known::default(), &std::collections::BTreeMap::new()),
@@ -31766,8 +32040,13 @@ pub fn repo() -> u8 {{ scratch() }}
             "the clean build",
             "the pack keeps what was packed"
         );
-        restore(&batten_facts::unit_store::OnDisk, &state, &tree)
-            .expect("the pack over this rendering");
+        restore(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &state,
+            &tree,
+        )
+        .expect("the pack over this rendering");
         assert_eq!(
             crate::fsio::stream::source_text(&binary).unwrap(),
             "the clean build",
@@ -31801,6 +32080,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(dir.join("cargo-metadata.json"), "{}").unwrap();
         let tree = tree_digest(&work).unwrap();
         pack(
+            &batten_fsio::disk::Disk,
             &state,
             &document,
             (&tree, &Known::default(), &std::collections::BTreeMap::new()),
@@ -32740,7 +33020,8 @@ pub fn repo() -> u8 {{ scratch() }}
             let work = crate::scratch::scratch("schema-judge-config-limits");
             std::fs::create_dir_all(work.join(".config")).unwrap();
             std::fs::write(work.join(".config").join("nextest.toml"), toml).unwrap();
-            let text = judge_config(&work, &work.join("store"), limits).expect("config");
+            let text = judge_config(&batten_fsio::disk::Disk, &work, &work.join("store"), limits)
+                .expect("config");
             let doc: toml_edit::DocumentMut = text.parse().expect("toml");
             let rows: Vec<(String, String)> = doc
                 .get("profile")
@@ -32850,13 +33131,27 @@ pub fn repo() -> u8 {{ scratch() }}
         };
         let cases: BTreeSet<Case> = [case("m::slow")].into();
         let store = work.join("store");
-        let judged = run_config(&judging, &store, &cases, cuts("7")).expect("config");
+        let judged = run_config(
+            &batten_fsio::disk::Disk,
+            &judging,
+            &store,
+            &cases,
+            cuts("7"),
+        )
+        .expect("config");
         assert!(
             judged.contains("(binary_id(=batten::it) & test(=m::slow))"),
             "{judged}"
         );
         assert!(judged.contains("50000ms"), "{judged}");
-        let control = run_config(&judging, &store, &cases, cuts(NULL_MUTANT)).expect("config");
+        let control = run_config(
+            &batten_fsio::disk::Disk,
+            &judging,
+            &store,
+            &cases,
+            cuts(NULL_MUTANT),
+        )
+        .expect("config");
         assert!(!control.contains("slow-timeout"), "{control}");
     }
 
@@ -33743,7 +34038,7 @@ pub fn repo() -> u8 {{ scratch() }}
     fn a_build_output_in_the_per_package_layout_is_read() {
         let target = target_with_output("schema-built-per-package", "batten/0984bc316511ae15");
         let packages = [(String::from("batten"), String::from("crates/batten"))].into();
-        let produced = built_outputs(&target, &packages);
+        let produced = built_outputs(&batten_fsio::disk::Disk, &target, &packages);
         assert!(
             produced.contains_key(&built_target("crates/batten/src/lib.rs")),
             "{produced:?}"
@@ -33756,7 +34051,7 @@ pub fn repo() -> u8 {{ scratch() }}
     fn a_build_output_in_the_hyphenated_layout_is_read() {
         let target = target_with_output("schema-built-hyphenated", "batten-dfee496b0486fee9");
         let packages = [(String::from("batten"), String::from("crates/batten"))].into();
-        let produced = built_outputs(&target, &packages);
+        let produced = built_outputs(&batten_fsio::disk::Disk, &target, &packages);
         assert!(
             produced.contains_key(&built_target("crates/batten/src/lib.rs")),
             "{produced:?}"
@@ -33833,6 +34128,8 @@ pub fn repo() -> u8 {{ scratch() }}
     /// which a later sweep would carry for that tree (CLOUD-2904).
     #[test]
     fn a_leftover_is_sealed_only_over_the_snapshot_it_ran_on() {
+        let host = batten_ambient::host::HostEnv::default().sealed();
+        let disk = &crate::fsio::disk::Disk;
         let mut context = seal_context("schema-seal-snapshot-root");
         let moved = crate::scratch::scratch("schema-seal-snapshot-moved");
         record(&moved, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
@@ -33843,13 +34140,9 @@ pub fn repo() -> u8 {{ scratch() }}
         .unwrap();
         std::fs::write(context.root.join("lib.rs"), "fn replaced() {}").unwrap();
         assert_eq!(
-            seal_leftovers(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &batten_facts::unit_store::OnDisk,
-                &moved
-            )
-            .unwrap()
-            .0,
+            seal_leftovers(disk, &host, &batten_facts::unit_store::OnDisk, &moved)
+                .unwrap()
+                .0,
             0,
             "the snapshot moved"
         );
@@ -33863,13 +34156,9 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &batten_facts::unit_store::OnDisk,
-                &unnamed
-            )
-            .unwrap()
-            .0,
+            seal_leftovers(disk, &host, &batten_facts::unit_store::OnDisk, &unnamed)
+                .unwrap()
+                .0,
             0,
             "no snapshot named"
         );
@@ -33882,13 +34171,9 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &batten_facts::unit_store::OnDisk,
-                &held
-            )
-            .unwrap()
-            .0,
+            seal_leftovers(disk, &host, &batten_facts::unit_store::OnDisk, &held)
+                .unwrap()
+                .0,
             1,
             "the snapshot held"
         );
@@ -33907,25 +34192,17 @@ pub fn repo() -> u8 {{ scratch() }}
         )
         .unwrap();
         assert_eq!(
-            seal_leftovers(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &batten_facts::unit_store::OnDisk,
-                &stale
-            )
-            .unwrap()
-            .0,
+            seal_leftovers(disk, &host, &batten_facts::unit_store::OnDisk, &stale)
+                .unwrap()
+                .0,
             0,
             "a record made over another tree than the context's"
         );
         std::fs::write(stale.join(TREE), "t-old").unwrap();
         assert_eq!(
-            seal_leftovers(
-                &batten_ambient::host::HostEnv::default().sealed(),
-                &batten_facts::unit_store::OnDisk,
-                &stale
-            )
-            .unwrap()
-            .0,
+            seal_leftovers(disk, &host, &batten_facts::unit_store::OnDisk, &stale)
+                .unwrap()
+                .0,
             1,
             "over the context's tree"
         );
@@ -34161,6 +34438,7 @@ pub fn repo() -> u8 {{ scratch() }}
             .unwrap();
         let snapshot = dir.join("pristine");
         super::super::cover::pristine(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &repo,
             &snapshot,
@@ -34356,14 +34634,14 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(root.join("a.txt"), "one").unwrap();
         std::fs::create_dir_all(work.join("target")).unwrap();
         std::fs::write(work.join("stale.txt"), "gone").unwrap();
-        sync(&root, &work, &BTreeSet::new()).unwrap();
+        sync(&batten_fsio::disk::Disk, &root, &work, &BTreeSet::new()).unwrap();
         assert!(
             !work.join("stale.txt").exists(),
             "a stale top-level file goes"
         );
         std::fs::write(work.join("target").join("tmp"), "a file, not a dir").unwrap();
         assert!(
-            sync(&root, &work, &BTreeSet::new()).is_err(),
+            sync(&batten_fsio::disk::Disk, &root, &work, &BTreeSet::new()).is_err(),
             "a scratch that cannot be cleared is an error"
         );
     }
@@ -34381,7 +34659,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(live.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
         let mirror = tree.join("src/lib.rs");
         for run in 0..2 {
-            let seen = synced_run(&live, &tree, || {
+            let seen = synced_run(&batten_fsio::disk::Disk, &live, &tree, || {
                 let seen = crate::fsio::stream::source_text(&mirror)?;
                 // A RUN THAT NEVER RESTORED ITS FILE, as a stopped one leaves it.
                 std::fs::write(&mirror, "pub fn f() { mutated() }\n")?;
@@ -34404,6 +34682,7 @@ pub fn repo() -> u8 {{ scratch() }}
         format.probed.insert(String::from("src/more.rs"));
         format.features = vec![String::from("x")];
         let index = dependency_index(
+            &batten_fsio::disk::Disk,
             &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -34509,6 +34788,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(base.join("lib.rs"), "fn f() {}\n").unwrap();
         crate::gitwrite::commit_paths(&base, &[String::from("lib.rs")], "base").unwrap();
         let over = super::super::cover::source_digest(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &base,
         )
@@ -34823,7 +35103,7 @@ pub fn repo() -> u8 {{ scratch() }}
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("left"), "stale").unwrap();
         }
-        clear_run_state(&state);
+        clear_run_state(&batten_fsio::disk::Disk, &state);
         assert!(!state.join("errors").exists());
         assert!(!state.join(JUDGE_TEMP).exists());
         assert!(state.is_dir(), "the state itself stays");
@@ -35264,13 +35544,13 @@ pub fn repo() -> u8 {{ scratch() }}
     #[test]
     fn emptying_the_scratch_parent_fails_on_all_but_absence() {
         let target = crate::scratch::scratch("schema-scratch-parent");
-        empty_scratch_parent(&target).expect("an absent parent is empty");
+        empty_scratch_parent(&batten_fsio::disk::Disk, &target).expect("an absent parent is empty");
         std::fs::create_dir_all(target.join("tmp/left")).unwrap();
-        empty_scratch_parent(&target).expect("a present one is emptied");
+        empty_scratch_parent(&batten_fsio::disk::Disk, &target).expect("a present one is emptied");
         assert!(!target.join("tmp").exists());
         std::fs::write(target.join("tmp"), "a file").unwrap();
         assert!(
-            empty_scratch_parent(&target).is_err(),
+            empty_scratch_parent(&batten_fsio::disk::Disk, &target).is_err(),
             "a parent that is no directory is not emptied"
         );
     }

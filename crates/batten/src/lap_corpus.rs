@@ -12,6 +12,7 @@
 //! The engine names no test, runner or tool (rule 1): the fixture runner and
 //! the cases file are the consumer's, given on the command line.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -775,7 +776,7 @@ pub fn spawn_runner(
             (CASES_ENV.to_owned(), ids.join(" ")),
         ],
     );
-    said(&ran, &file)
+    said(cache.files(), &ran, &file)
 }
 
 /// What a runner that ran as `ran` said: its lines from `file` when it
@@ -783,9 +784,13 @@ pub fn spawn_runner(
 /// case judges a failed runner without starting one).
 #[doc(hidden)]
 #[must_use]
-pub fn said(ran: &anyhow::Result<crate::ExitCode>, file: &Path) -> Option<String> {
+pub fn said(
+    files: &dyn crate::fsio::files::Files,
+    ran: &anyhow::Result<crate::ExitCode>,
+    file: &Path,
+) -> Option<String> {
     matches!(ran, Ok(crate::ExitCode::Success))
-        .then(|| crate::fsio::stream::source_text(file).unwrap_or_default())
+        .then(|| files.source_text_at(file).unwrap_or_default())
 }
 
 /// A triggered lap's verdict: unread inputs first, then the fixtures.

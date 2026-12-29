@@ -155,6 +155,7 @@ fn mint(dir: &Path) {
     let programs: BTreeSet<String> = ["jq".to_owned()].into_iter().collect();
     assert!(
         batten::pinned::record(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             dir,
             &[dir.join("mise.toml")],
@@ -293,7 +294,7 @@ fn every_session_start_fact_has_a_reader() {
             continue;
         }
         assert!(
-            batten::doctor::has_session_start_reader(*fact),
+            batten::doctor::has_session_start_reader(&batten_fsio::disk::Disk, *fact),
             "{} is minted at session start and `doctor::minted` has no reader for it",
             fact.as_str()
         );

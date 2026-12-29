@@ -91,6 +91,7 @@
 //! suite cannot be resolved or run — and `1` usage.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -316,7 +317,7 @@ fn declaring_lines(
     name: &str,
     source: &str,
 ) -> Option<Vec<String>> {
-    declaring_in(cache, name, source, lines_of(root, source)?)
+    declaring_in(cache, name, source, lines_of(cache.files(), root, source)?)
 }
 
 /// [`declaring_lines`] over a source's lines already read: the task block a
@@ -882,8 +883,8 @@ fn has_extension(path: &str, extension: &str) -> bool {
 }
 
 /// Every line of `path` under `root`, or `None` where it will not read.
-fn lines_of(root: &Path, path: &str) -> Option<Vec<String>> {
-    let text = crate::fsio::stream::lines(root.join(path)).ok()?;
+fn lines_of(files: &dyn crate::fsio::files::Files, root: &Path, path: &str) -> Option<Vec<String>> {
+    let text = files.lines_at(root.join(path)).ok()?;
     Some(text.map_while(Result::ok).collect())
 }
 
@@ -903,8 +904,8 @@ fn declared(lines: &[String], marker: &str) -> Option<String> {
 /// Every well-formed `#MUTANT` row in one source under `root`, for a census that
 /// applies them (CLOUD-2255): a malformed row is the sweep's to report.
 #[must_use]
-pub fn rows_of(root: &Path, source: &str) -> Vec<Row> {
-    lines_of(root, source).map_or_default(|lines| {
+pub fn rows_of(files: &dyn crate::fsio::files::Files, root: &Path, source: &str) -> Vec<Row> {
+    lines_of(files, root, source).map_or_default(|lines| {
         rows_in(&lines, source)
             .into_iter()
             .filter_map(std::result::Result::ok)
@@ -983,11 +984,11 @@ fn rows_in(lines: &[String], source: &str) -> Vec<std::result::Result<Row, (Stri
 #[must_use]
 pub fn sources_for(cache: &crate::run_cache::ParseCache, root: &Path, name: &str) -> Vec<String> {
     let task = format!("mise-tasks/{name}.sh");
-    if root.join(&task).is_file() {
+    if cache.files().is_file(&root.join(&task)) {
         return vec![task];
     }
     let module = format!("policy/{name}.rego");
-    if root.join(&module).is_file() {
+    if cache.files().is_file(&root.join(&module)) {
         return vec![module];
     }
     let mut found: Vec<String> = presets_dir(cache)
@@ -1016,7 +1017,8 @@ pub fn sources_for(cache: &crate::run_cache::ParseCache, root: &Path, name: &str
     // no landed gate changes meaning by growing a same-named task block.
     if let Some(task) = name.strip_prefix(TASK_PREFIX)
         && let Some(manifest) = task_manifest(cache)
-        && lines_of(root, &manifest).is_some_and(|lines| task_block(&lines, task).is_some())
+        && lines_of(cache.files(), root, &manifest)
+            .is_some_and(|lines| task_block(&lines, task).is_some())
     {
         return vec![manifest];
     }
@@ -1026,7 +1028,7 @@ pub fn sources_for(cache: &crate::run_cache::ParseCache, root: &Path, name: &str
     // gate name IS that file's repo-relative path, so a row declared in it mutates
     // the predicate itself rather than a caller's spelling of it. A kebab gate name
     // carries no extension, so no landed name can start resolving here.
-    if is_source_path(name) && root.join(name).is_file() {
+    if is_source_path(name) && cache.files().is_file(&root.join(name)) {
         return vec![name.to_owned()];
     }
     Vec::new()
@@ -1793,13 +1795,15 @@ pub fn absent(runner: RunnerKind) -> Finding {
 /// with a separator) that is a file, or a bare name found on `PATH`.
 fn resolves(cache: &crate::run_cache::ParseCache, root: &Path, program: &str) -> bool {
     if program.contains('/') {
-        return root.join(program).is_file();
+        return cache.files().is_file(&root.join(program));
     }
     cache
         .env()
         .var("PATH")
         .map(std::ffi::OsString::from)
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+        .is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| cache.files().is_file(&dir.join(program)))
+        })
 }
 
 /// What a `command` runner's exit says (CLOUD-2211): 0 caught, 2 survived, and
@@ -3619,7 +3623,7 @@ fn run_row_suite(
         std::process::id(),
         CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let _ = fs::remove_file(&junit);
+    let _ = cache.files().remove_file_at(&junit);
     // A REUSE AFTER A REBUILD REBUILDS CLEAN FIRST. The previous rebuild wrote
     // its mutant into the very binaries the record names; the staged tree is
     // restored (or carries only this row's unembedded mutation), so one build
@@ -3662,8 +3666,8 @@ fn run_row_suite(
     // so a case of the same name in another target is never selected.
     let binary = prebuilt
         .filter(|_| cargo)
-        .and_then(|built| suite_binary(&built.metadata, dir, suite.path()));
-    let config = harness_config(root, dir);
+        .and_then(|built| suite_binary(cache.files(), &built.metadata, dir, suite.path()));
+    let config = harness_config(cache.files(), root, dir);
     let (cwd, mut argv) = invocation(
         dir,
         suite,
@@ -3697,7 +3701,7 @@ fn run_row_suite(
         };
     };
     let selection = selection_of(cache, &ran, suite, want, dir, &junit);
-    let _ = fs::remove_file(&junit);
+    let _ = cache.files().remove_file_at(&junit);
     selection
 }
 
@@ -3722,9 +3726,11 @@ fn selection_of(
         Suite::Tofu { .. } => tofu_verdict(&ran.output, want),
         Suite::Kyverno { .. } => kyverno_verdict(&ran.output, want),
         Suite::Policy { .. } => Selection::default(),
-        Suite::Conftest { path } => {
-            conftest_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
-        }
+        Suite::Conftest { path } => conftest_verdict(
+            &ran.output,
+            want,
+            &lines_of(cache.files(), dir, path).unwrap_or_default(),
+        ),
         Suite::Pytest { .. } => {
             pytest_verdict(&cache.files().source_text_at(junit).unwrap_or_default())
         }
@@ -3859,13 +3865,17 @@ const NEXTEST_CONFIG: &str = ".config/nextest.toml";
 /// row read could-not-look; one that loosens it changed which cases ran and how
 /// they were judged. The case still reads the mutated file as data, which is
 /// what the row is about.
-fn harness_config(root: &Path, dir: &Path) -> Option<PathBuf> {
+fn harness_config(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    dir: &Path,
+) -> Option<PathBuf> {
     let original = root.join(NEXTEST_CONFIG);
     // Both must be readable, then compared chunk by chunk (CLOUD-3134).
     let staged = dir.join(NEXTEST_CONFIG);
-    drop(crate::fsio::stream::open(&staged).ok()?);
-    drop(crate::fsio::stream::open(&original).ok()?);
-    (!crate::fsio::stream::same_contents(&staged, &original)).then_some(original)
+    drop(files.open_at(&staged).ok()?);
+    drop(files.open_at(&original).ok()?);
+    (!files.same_contents_at(&staged, &original)).then_some(original)
 }
 
 /// Where each harness runs and what it is handed: the working directory and
@@ -4299,8 +4309,8 @@ fn pytest_verdict(report: &str) -> Selection {
 /// filter is an exact name in its suite's binary, so its bound is "exactly one
 /// selected" ([`judge_row`]), never a count of `#[test]` lines in one file
 /// that its selection, spanning the binary, would not match.
-fn total_cases(root: &Path, suite: &Suite) -> usize {
-    let Some(lines) = lines_of(root, suite.path()) else {
+fn total_cases(files: &dyn crate::fsio::files::Files, root: &Path, suite: &Suite) -> usize {
+    let Some(lines) = lines_of(files, root, suite.path()) else {
         return 0;
     };
     let marker = match suite {
@@ -4327,9 +4337,14 @@ fn total_cases(root: &Path, suite: &Suite) -> usize {
 ///
 /// `None` when it applied, else `unappliable-mutation`: a source that does not
 /// read, or a script outside the one-substitution subset.
-fn apply(staged: &Staged, overlay: Option<&Overlay>, row: &Row) -> Result<Option<Verdict>> {
+fn apply(
+    files: &dyn crate::fsio::files::Files,
+    staged: &Staged,
+    overlay: Option<&Overlay>,
+    row: &Row,
+) -> Result<Option<Verdict>> {
     let path = staged.dir().join(&row.source);
-    let Ok(before) = crate::fsio::stream::source_text(&path) else {
+    let Ok(before) = files.source_text_at(&path) else {
         return Ok(Some(Verdict::UnappliableMutation));
     };
     let Some(after) = substitute(&before, &row.script) else {
@@ -4340,10 +4355,12 @@ fn apply(staged: &Staged, overlay: Option<&Overlay>, row: &Row) -> Result<Option
     let copy = overlay.and_then(|overlay| Some((overlay, overlay.path_of(&row.source)?)));
     let target = copy.as_ref().map_or(path, |(_, copy)| copy.clone());
     if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir)
+        files
+            .create_dir_all_at(dir)
             .with_context(|| format!("mutate: could not create {}", dir.display()))?;
     }
-    crate::durable::replace(&target, after)
+    files
+        .replace_at(&target, after)
         .with_context(|| format!("mutate: could not write the mutated {}", row.source))?;
     match copy {
         Some((overlay, copy)) => overlay.mark(&copy)?,
@@ -4623,7 +4640,8 @@ const fn owes_build(cargo: bool, reused: bool, dirty: bool) -> bool {
 /// suite, so its key and its touch set leave the suite out (#1276). A config
 /// that does not resolve registers nothing, and the suite stays in both.
 fn judged_by_module(cache: &crate::run_cache::ParseCache, root: &Path, row: &Row) -> bool {
-    declares_own_case(root, row) && registered_modules(cache, root).contains(&row.source)
+    declares_own_case(cache.files(), root, row)
+        && registered_modules(cache, root).contains(&row.source)
 }
 
 /// A case index's key: the absolute root, the directory and the extension.
@@ -4715,12 +4733,12 @@ fn judge_row(
     // The previous row's mutated copy goes with its subject: a clean run must
     // read the embedded module.
     if let Some(overlay) = Overlay::declared(cache, root) {
-        let _ = fs::remove_dir_all(&overlay.dir);
+        let _ = cache.files().remove_dir_all(&overlay.dir);
     }
     // The overlay this row is mutated in, or none where a test target embeds
     // its source past the overlay ([`row_overlay`]).
     let overlay = row_overlay(cache, root, row, prebuilt);
-    if declares_own_case(root, row)
+    if declares_own_case(cache.files(), root, row)
         && let Some(verdict) = judge_by_module(cache, root, staged, row)?
     {
         return Ok(verdict);
@@ -4747,7 +4765,7 @@ fn judge_row(
     // emptied overlay leave every row's control the same run, so a case many
     // rows name is not re-run per row. Only a run that reported is kept; a
     // could-not-look is the next row's to retry, as it was.
-    let control = control_key(root, staged, suite, row);
+    let control = control_key(cache.files(), root, staged, suite, row);
     let clean = if let Some(held) = staged.controls.get(&control) {
         *held
     } else {
@@ -4786,7 +4804,7 @@ fn judge_row(
     // A CARGO ROW NAMES EXACTLY ONE CASE. Its filter is an exact name in the
     // suite's binary ([`invocation`]), so a second selected case is another
     // module's case of the same name, and redness could come from it.
-    let total = total_cases(root, suite);
+    let total = total_cases(cache.files(), root, suite);
     let wide = match suite {
         Suite::Cargo { .. } => clean.selected > 1,
         _ => total > 1 && clean.selected >= total,
@@ -4797,7 +4815,7 @@ fn judge_row(
         });
     }
 
-    if let Some(refused) = apply(staged, overlay.as_ref(), row)? {
+    if let Some(refused) = apply(cache.files(), staged, overlay.as_ref(), row)? {
         return Ok(refused);
     }
     let (changed, code_lines) =
@@ -4855,11 +4873,17 @@ fn kept(run: &Selection) -> bool {
 /// over the tree it runs against. That tree is the staged one with every
 /// subject restored, so it is [`Staged::tree`] and the subject's bytes as
 /// restored from `root`, which a change under the sweep is keyed by too.
-fn control_key(root: &Path, staged: &Staged, suite: &Suite, row: &Row) -> String {
+fn control_key(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    staged: &Staged,
+    suite: &Suite,
+    row: &Row,
+) -> String {
     // THE SUBJECT'S DIGEST STREAMED (CLOUD-3134): an unreadable source digests
     // as the empty file, as the whole read's default did.
     let mut subject = blake3::Hasher::new();
-    if let Ok(source) = crate::fsio::stream::open(root.join(&row.source)) {
+    if let Ok(source) = files.open_at(root.join(&row.source)) {
         drop(crate::stream::pump(source, &mut [&mut subject]));
     }
     let subject = subject.finalize();
@@ -4880,9 +4904,9 @@ fn control_key(root: &Path, staged: &Staged, suite: &Suite, row: &Row) -> String
 /// Whether a `.rego` row's case is a `test_` rule the mutated module itself
 /// declares (CLOUD-2255): an exact name in the module's own text, never a guess
 /// at which suite a name belongs to.
-fn declares_own_case(root: &Path, row: &Row) -> bool {
+fn declares_own_case(files: &dyn crate::fsio::files::Files, root: &Path, row: &Row) -> bool {
     has_extension(&row.source, "rego")
-        && lines_of(root, &row.source).is_some_and(|lines| {
+        && lines_of(files, root, &row.source).is_some_and(|lines| {
             let rule = format!("test_{} ", row.want);
             lines.iter().any(|line| line.starts_with(&rule))
         })
@@ -4915,7 +4939,7 @@ fn judge_by_module(
         }
     }
     // IN PLACE: this tier reads the staged file itself and builds nothing.
-    if let Some(refused) = apply(staged, None, row)? {
+    if let Some(refused) = apply(cache.files(), staged, None, row)? {
         return Ok(Some(refused));
     }
     let (changed, code_lines) = diff_shape(cache.files(), root, staged, None, &row.source);
@@ -5020,7 +5044,7 @@ fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: 
     let mut material = sha2::Sha256::new();
     material.update(row.script.as_bytes());
     material.update([0]);
-    if let Ok(source) = crate::fsio::stream::open(root.join(&row.source)) {
+    if let Ok(source) = cache.files().open_at(root.join(&row.source)) {
         drop(crate::stream::pump(source, &mut [&mut Fed(&mut material)]));
     }
     material.update([0]);
@@ -5032,7 +5056,13 @@ fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: 
     // never ran behind it. The tree's source digest until a case's own reach
     // record can narrow it; a digest that cannot be taken keys nothing reused.
     material.update(
-        engine_source(&cache.env(), cache.memo::<crate::mutate::SweepMemo>(), root).as_bytes(),
+        engine_source(
+            cache.files(),
+            &cache.env(),
+            cache.memo::<crate::mutate::SweepMemo>(),
+            root,
+        )
+        .as_bytes(),
     );
     material.update([0]);
     if let Some(suite) = gate
@@ -5040,7 +5070,10 @@ fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: 
         .filter(|_| !judged_by_module(cache, root, row))
     {
         let path = suite.path();
-        let text = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
+        let text = cache
+            .files()
+            .source_text_at(root.join(path))
+            .unwrap_or_default();
         material.update(crate::git::without_comments(path, &text).into_bytes());
         // AND EVERY FILE ITS CASE CAN LIVE IN (#1276): a case weakened in a
         // sibling module must not keep the catch recorded against the suite.
@@ -5051,7 +5084,10 @@ fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: 
             suite,
             &row.want,
         ) {
-            let text = crate::fsio::stream::source_text(root.join(&path)).unwrap_or_default();
+            let text = cache
+                .files()
+                .source_text_at(root.join(&path))
+                .unwrap_or_default();
             material.update([0]);
             material.update(path.as_bytes());
             material.update([0]);
@@ -5064,14 +5100,19 @@ fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: 
 /// The source digest of the code at `root` ([`crate::engine::digest`]), taken
 /// once per root a run keys rows over. A tree that tracks no engine source
 /// has no code a verdict could depend on, so it keys as `-`.
-fn engine_source(env: &batten_ambient::host::HostEnv, memo: &SweepMemo, root: &Path) -> String {
+fn engine_source(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    memo: &SweepMemo,
+    root: &Path,
+) -> String {
     let taken = &memo.sources;
     // KEYED BY THE ABSOLUTE ROOT, as `registered_modules` is.
     let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     if let Some(held) = taken.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return held;
     }
-    match crate::engine::digest(env, root) {
+    match crate::engine::digest(files, env, root) {
         Ok(digest) => {
             if let Ok(mut held) = taken.lock() {
                 held.insert(key, digest.clone());
@@ -5105,7 +5146,7 @@ pub fn naming_its_source(
         return Ok(cache.clone());
     }
     let env = cache.env().into_owned();
-    let digest = crate::engine::digest(&env, root)?;
+    let digest = crate::engine::digest(cache.files(), &env, root)?;
     Ok(cache
         .clone()
         .with_host_env(env.set(crate::build_identity::BUILD_SOURCE, digest)))
@@ -5765,12 +5806,16 @@ impl Prebuilt {
 /// `lib.rs` or `mod.rs` whose directory holds it (`tests/it/mutate.rs` in the
 /// `it` target, `src/x.rs` in the library): the deepest such directory wins.
 /// `None` where nothing matches, and the filter then runs unscoped.
-fn suite_binary(metadata: &Path, staged: &Path, suite: &str) -> Option<String> {
+fn suite_binary(
+    files: &dyn crate::fsio::files::Files,
+    metadata: &Path,
+    staged: &Path,
+    suite: &str,
+) -> Option<String> {
     // PARSED AS IT ARRIVES (CLOUD-3134): `cargo metadata` runs to megabytes.
-    let doc: batten_facts::json::Value = batten_facts::json::from_reader(std::io::BufReader::new(
-        crate::fsio::stream::open(metadata).ok()?,
-    ))
-    .ok()?;
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(files.open_at(metadata).ok()?))
+            .ok()?;
     let canonical = crate::git::canonical(staged);
     let suite = Path::new(suite);
     let mut best: Option<(usize, String)> = None;
@@ -5870,6 +5915,7 @@ fn prebuilt_dir(root: &Path) -> PathBuf {
 /// file is `<crate>-<hash>.d`) and skips build scripts: the test targets'
 /// own inputs, for [`Prebuilt::tests_embed`]. `None` reads everything.
 fn embedded_paths(
+    files: &dyn crate::fsio::files::Files,
     target: &Path,
     staged: &Path,
     crates: Option<&std::collections::BTreeSet<String>>,
@@ -5902,20 +5948,28 @@ fn embedded_paths(
     // profile's dep-info as `build/<package>/<hash>/out/<name>-<hash>.d`, with
     // no `deps/`, so a build read only there named no input it compiled.
     let debug = target.join("debug");
-    let mut infos: Vec<PathBuf> = fs::read_dir(debug.join("deps"))
+    let mut infos: Vec<PathBuf> = files
+        .read_dir_at(debug.join("deps"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
         .collect();
-    for package in fs::read_dir(debug.join("build"))
+    for package in files
+        .read_dir_at(debug.join("build"))
         .into_iter()
         .flatten()
         .flatten()
     {
-        for unit in fs::read_dir(package.path()).into_iter().flatten().flatten() {
+        for unit in files
+            .read_dir_at(package.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             infos.extend(
-                fs::read_dir(unit.path().join("out"))
+                files
+                    .read_dir_at(unit.path().join("out"))
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -5938,7 +5992,7 @@ fn embedded_paths(
             continue;
         }
         // DEP-INFO FOLDED AS IT STREAMS (CLOUD-3134).
-        let _ = crate::fsio::stream::fold_lines(&path, (), |(), line| {
+        let _ = files.fold_lines_at(&path, (), |(), line| {
             if let Some(input) = line.strip_suffix(':') {
                 found.extend(relative(&input.replace("\\ ", " ")));
             }
@@ -5947,7 +6001,8 @@ fn embedded_paths(
     }
     let build = target.join("debug").join("build");
     let scripts = if crates.is_none() {
-        fs::read_dir(&build)
+        files
+            .read_dir_at(&build)
             .into_iter()
             .flatten()
             .flatten()
@@ -5956,7 +6011,7 @@ fn embedded_paths(
         Vec::new()
     };
     for entry in scripts {
-        let _ = crate::fsio::stream::fold_lines(entry.path().join("output"), (), |(), line| {
+        let _ = files.fold_lines_at(entry.path().join("output"), (), |(), line| {
             let watched = line
                 .strip_prefix("cargo:rerun-if-changed=")
                 .or_else(|| line.strip_prefix("cargo::rerun-if-changed="));
@@ -5969,8 +6024,12 @@ fn embedded_paths(
 
 /// The crate names of every integration test target the recorded `cargo
 /// metadata` lists, as rustc names their dep-info (`-` read as `_`).
-fn test_crates(metadata: &Path) -> std::collections::BTreeSet<String> {
-    let doc: batten_facts::json::Value = crate::fsio::stream::open(metadata)
+fn test_crates(
+    files: &dyn crate::fsio::files::Files,
+    metadata: &Path,
+) -> std::collections::BTreeSet<String> {
+    let doc: batten_facts::json::Value = files
+        .open_at(metadata)
         .ok()
         .and_then(|stream| batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok())
         .unwrap_or_default();
@@ -6034,7 +6093,7 @@ fn build_if_owed(
     let owed = build_owed(cache, root, names, registry, caught);
     // A record from an earlier sweep describes binaries this one may not have.
     let dir = prebuilt_dir(root);
-    let _ = fs::remove_dir_all(&dir);
+    let _ = cache.files().remove_dir_all(&dir);
     if !owed {
         return None;
     }
@@ -6043,7 +6102,7 @@ fn build_if_owed(
         progress,
         "mutate sweep: building the cargo suites the rows run under"
     );
-    fs::create_dir_all(&dir).ok()?;
+    cache.files().create_dir_all_at(&dir).ok()?;
     let prebuilt = Prebuilt {
         binaries: dir.join("binaries.json"),
         metadata: dir.join("cargo-metadata.json"),
@@ -6068,17 +6127,32 @@ fn build_if_owed(
     // `suite_env` names `CARGO_BUILD_BUILD_DIR`: reading `root/target` again
     // found no `.d`, and an embedded subject's mutation survived (#1276).
     let build_dir = crate::lap_tree::cache_root(&cache.env(), root).join(MUTANT_BUILD_DIR);
-    Some(with_embedded(prebuilt, &build_dir, staged.dir()))
+    Some(with_embedded(
+        cache.files(),
+        prebuilt,
+        &build_dir,
+        staged.dir(),
+    ))
 }
 
 /// `prebuilt` with what the build under `target` embeds of `staged`: every
 /// input its dep-info and build scripts name, and apart from them the inputs
 /// of its integration test targets alone, as the recorded `cargo metadata`
 /// lists them.
-fn with_embedded(prebuilt: Prebuilt, target: &Path, staged: &Path) -> Prebuilt {
+fn with_embedded(
+    files: &dyn crate::fsio::files::Files,
+    prebuilt: Prebuilt,
+    target: &Path,
+    staged: &Path,
+) -> Prebuilt {
     Prebuilt {
-        embedded: embedded_paths(target, staged, None),
-        test_embedded: embedded_paths(target, staged, Some(&test_crates(&prebuilt.metadata))),
+        embedded: embedded_paths(files, target, staged, None),
+        test_embedded: embedded_paths(
+            files,
+            target,
+            staged,
+            Some(&test_crates(files, &prebuilt.metadata)),
+        ),
         ..prebuilt
     }
 }
@@ -6205,12 +6279,14 @@ type ShardRow<'a> = (&'a String, &'a Gate, &'a Row);
 /// hid which declarations went unjudged: three of `report-only`'s four rows
 /// read as enforced while the sweep never applied them.
 fn without_absent_nextest<'a>(
+    files: &dyn crate::fsio::files::Files,
     run_suite: &crate::mutate::schema::RunSuite,
     root: &Path,
     mine: Vec<ShardRow<'a>>,
 ) -> (Vec<ShardRow<'a>>, Vec<Finding>) {
     let runs_nextest = |(_, gate, row): &ShardRow<'_>| {
-        !declares_own_case(root, row) && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
+        !declares_own_case(files, root, row)
+            && matches!(gate.suite_for(row), Some(Suite::Cargo { .. }))
     };
     let absent = mine.iter().any(runs_nextest) && !run_suite.reach().runner_answers(root);
     if !absent {
@@ -6339,7 +6415,7 @@ pub fn sweep_shard(
         .filter(|(number, _)| shard_owns_row(*number, shard))
         .map(|(_, row)| row)
         .collect();
-    let (mine, nextest_absent) = without_absent_nextest(run_suite, root, mine);
+    let (mine, nextest_absent) = without_absent_nextest(cache.files(), run_suite, root, mine);
     // The gates holding a row of this shard's: only they can owe it a build.
     let mut holding: Vec<String> = mine.iter().map(|(name, _, _)| (*name).clone()).collect();
     holding.dedup();
@@ -6540,7 +6616,7 @@ pub fn subjects(
                 continue;
             };
             let path = format!("mise-tasks/{file}");
-            if lines_of(root, &path).is_some_and(|lines| is_gate(&lines)) {
+            if lines_of(cache.files(), root, &path).is_some_and(|lines| is_gate(&lines)) {
                 found.insert(name.to_owned(), path);
             }
         }
@@ -6569,7 +6645,7 @@ pub fn subjects(
     // a block is a subject only once it declares something — and then it is held
     // to the set, so a row nobody sweeps reads `uncovered` rather than covered.
     if let Some((manifest, lines)) = task_manifest(cache)
-        .and_then(|manifest| Some((manifest.clone(), lines_of(root, &manifest)?)))
+        .and_then(|manifest| Some((manifest.clone(), lines_of(cache.files(), root, &manifest)?)))
     {
         for task in task_names(&lines) {
             let declares = task_block(&lines, &task).is_some_and(|block| {
@@ -6584,7 +6660,7 @@ pub fn subjects(
         }
     }
     if let Some(table) = table {
-        declaring_files(&cache.env(), root, table, &mut found);
+        declaring_files(cache.files(), &cache.env(), root, table, &mut found);
     }
     found
 }
@@ -6601,6 +6677,7 @@ pub fn subjects(
 /// file no gate entry covers reads `uncovered`. Off without a table, so a
 /// census that declares none is unchanged.
 fn declaring_files(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     table: &crate::config_model::Mutate,
@@ -6618,7 +6695,7 @@ fn declaring_files(
         {
             continue;
         }
-        let declaring = lines_of(root, &path).is_some_and(|lines| {
+        let declaring = lines_of(files, root, &path).is_some_and(|lines| {
             lines.iter().any(|line| {
                 [ROW, SUITE, EXEMPT]
                     .iter()
@@ -6676,7 +6753,7 @@ pub fn census(
             let owned = registry
                 .owner(&source)
                 .is_ok_and(|owner| owner != RunnerKind::Declared)
-                && lines_of(root, &source)
+                && lines_of(cache.files(), root, &source)
                     .is_some_and(|lines| !rows_in(&lines, &source).is_empty());
             if owned {
                 findings.push((source, CensusVerdict::RunnerOwned));
@@ -7027,7 +7104,8 @@ pub fn write_change(
     }
     let patch = in_diff_patch(files, env, root, base, &sources)?;
     if let Some(dir) = diff.parent() {
-        fs::create_dir_all(dir)
+        files
+            .create_dir_all_at(dir)
             .with_context(|| format!("mutate cargo: create {}", dir.display()))?;
     }
     files
@@ -7422,7 +7500,7 @@ mod tests {
             if path.starts_with("crates/") && rust {
                 continue;
             }
-            for row in rows_of(root, &path) {
+            for row in rows_of(&batten_fsio::disk::Disk, root, &path) {
                 writeln!(out, "ROW\t{path}\t{}\t{}", row.slug, row.script).expect("a row");
             }
         }
@@ -8025,7 +8103,7 @@ mod tests {
         let suite = Suite::Pytest {
             path: String::from("tests/test_gate.py"),
         };
-        assert_eq!(total_cases(&root, &suite), 2);
+        assert_eq!(total_cases(&batten_fsio::disk::Disk, &root, &suite), 2);
     }
 
     /// Fails by: a missed mutant read as anything but a violation, or a timeout
@@ -8749,13 +8827,21 @@ mod tests {
         let argv_with = |config: Option<PathBuf>| {
             invocation(&dir, &suite, "a", None, junit, config.as_deref()).1
         };
-        assert_eq!(harness_config(&root, &dir), None, "no config at all");
+        assert_eq!(
+            harness_config(&batten_fsio::disk::Disk, &root, &dir),
+            None,
+            "no config at all"
+        );
         put(&root, NEXTEST_CONFIG, "[profile.default]\n");
         put(&dir, NEXTEST_CONFIG, "[profile.default]\n");
-        assert_eq!(harness_config(&root, &dir), None, "an unmutated copy");
+        assert_eq!(
+            harness_config(&batten_fsio::disk::Disk, &root, &dir),
+            None,
+            "an unmutated copy"
+        );
         assert!(!argv_with(None).contains(&String::from("--config-file")));
         put(&dir, NEXTEST_CONFIG, "[profile.default\n");
-        let config = harness_config(&root, &dir);
+        let config = harness_config(&batten_fsio::disk::Disk, &root, &dir);
         assert_eq!(config, Some(root.join(NEXTEST_CONFIG)), "the checkout's");
         let argv = argv_with(config);
         let at = argv
@@ -9601,18 +9687,27 @@ mod tests {
         let metadata = staged.join("metadata.json");
         std::fs::write(&metadata, doc.to_string()).unwrap_or_else(|e| panic!("write: {e}"));
         assert_eq!(
-            suite_binary(&metadata, &staged, "tests/it/mutate.rs").as_deref(),
+            suite_binary(
+                &batten_fsio::disk::Disk,
+                &metadata,
+                &staged,
+                "tests/it/mutate.rs"
+            )
+            .as_deref(),
             Some("p::first")
         );
         assert_eq!(
-            suite_binary(&metadata, &staged, "src/x.rs").as_deref(),
+            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "src/x.rs").as_deref(),
             Some("p")
         );
         assert_eq!(
-            suite_binary(&metadata, &staged, "tests/toy.rs").as_deref(),
+            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "tests/toy.rs").as_deref(),
             Some("p::toy")
         );
-        assert_eq!(suite_binary(&metadata, &staged, "benches/b.rs"), None);
+        assert_eq!(
+            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "benches/b.rs"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&staged);
     }
 
@@ -10032,7 +10127,7 @@ mod tests {
         ]}]});
         fs::write(&metadata, doc.to_string()).expect("write the metadata");
         assert_eq!(
-            suite_binary(&metadata, &staged, "src/a/b.rs").as_deref(),
+            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "src/a/b.rs").as_deref(),
             Some("pkg::bin/tool")
         );
     }
@@ -10288,7 +10383,9 @@ mod tests {
             want: want.to_owned(),
             ..row_from(source)
         };
-        let owns = |source: &str, want: &str| declares_own_case(&root, &row(source, want));
+        let owns = |source: &str, want: &str| {
+            declares_own_case(&batten_fsio::disk::Disk, &root, &row(source, want))
+        };
         assert!(owns("policy/p.rego", "limit_is_ten"));
         assert!(!owns("policy/p.rego", "limit"));
         assert!(!owns("policy/p.txt", "limit_is_ten"));
@@ -10381,7 +10478,13 @@ mod tests {
         };
         let env = batten_ambient::host::HostEnv::default();
         let mut scoped = BTreeMap::new();
-        declaring_files(&env, &root, &table(&["in/**"]), &mut scoped);
+        declaring_files(
+            &batten_fsio::disk::Disk,
+            &env,
+            &root,
+            &table(&["in/**"]),
+            &mut scoped,
+        );
         assert_eq!(
             scoped.keys().map(String::as_str).collect::<Vec<_>>(),
             ["in/decl.txt"]
@@ -10390,7 +10493,13 @@ mod tests {
             (String::from("dir-gate"), String::from("claimed")),
             (String::from("file-gate"), String::from("exact.txt")),
         ]);
-        declaring_files(&env, &root, &table(&[]), &mut claimed);
+        declaring_files(
+            &batten_fsio::disk::Disk,
+            &env,
+            &root,
+            &table(&[]),
+            &mut claimed,
+        );
         assert_eq!(
             claimed.keys().map(String::as_str).collect::<Vec<_>>(),
             ["dir-gate", "file-gate", "in/decl.txt", "out/decl.txt"]
@@ -10432,8 +10541,9 @@ mod tests {
             resolved: None,
         };
         let one = staged("tree-1");
-        let key =
-            |staged: &Staged, suite: &Suite, row: &Row| control_key(&root, staged, suite, row);
+        let key = |staged: &Staged, suite: &Suite, row: &Row| {
+            control_key(&batten_fsio::disk::Disk, &root, staged, suite, row)
+        };
         let base = key(&one, &suite, &row("a", "case_a", "lib/r.rego"));
         assert_eq!(base, key(&one, &suite, &row("b", "case_a", "lib/r.rego")));
         assert_ne!(base, key(&one, &suite, &row("a", "case_b", "lib/r.rego")));
@@ -10780,11 +10890,11 @@ mod tests {
         let pytest = Suite::Pytest {
             path: String::from("test_x.py"),
         };
-        assert_eq!(total_cases(&root, &pytest), 3);
+        assert_eq!(total_cases(&batten_fsio::disk::Disk, &root, &pytest), 3);
         let cargo = Suite::Cargo {
             path: String::from("test_x.py"),
         };
-        assert_eq!(total_cases(&root, &cargo), 0);
+        assert_eq!(total_cases(&batten_fsio::disk::Disk, &root, &cargo), 0);
     }
 
     /// Fails by: a test target that embeds nothing read as embedding every
@@ -10842,6 +10952,7 @@ mod tests {
             r#"{"packages": [{"targets": [{"name": "toy", "kind": ["test"]}, {"name": "libtoy", "kind": ["lib"]}]}]}"#,
         );
         let built = with_embedded(
+            &batten_fsio::disk::Disk,
             Prebuilt {
                 binaries: PathBuf::new(),
                 metadata,
@@ -10881,7 +10992,8 @@ mod tests {
         });
         let metadata = staged.join("metadata.json");
         fs::write(&metadata, doc.to_string()).expect("write the metadata");
-        let binary = |suite: &str| suite_binary(&metadata, &staged, suite);
+        let binary =
+            |suite: &str| suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, suite);
         assert_eq!(binary("src/x.rs").as_deref(), Some("pkg"));
         assert_eq!(binary("tests/it/mutate.rs").as_deref(), Some("pkg::it"));
         assert_eq!(binary("tests/other.rs").as_deref(), Some("pkg::other"));
@@ -11457,7 +11569,10 @@ mod tests {
         let [row] = gate.rows.as_slice() else {
             panic!("the module declares exactly one row");
         };
-        assert!(declares_own_case(&root, row), "the row names its own case");
+        assert!(
+            declares_own_case(&batten_fsio::disk::Disk, &root, row),
+            "the row names its own case"
+        );
         let mut staged = Staged::new(
             &batten_ambient::host::HostEnv::default(),
             &root,
@@ -11557,11 +11672,13 @@ mod tests {
             root
         };
         let one = engine_source(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &super::SweepMemo::new(),
             &tree("engine-source-one", "fn a() {}\n"),
         );
         let other = engine_source(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &super::SweepMemo::new(),
             &tree("engine-source-other", "fn a() { b() }\n"),
@@ -11570,6 +11687,7 @@ mod tests {
         assert_eq!(
             one,
             engine_source(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &super::SweepMemo::new(),
                 &tree("engine-source-again", "fn a() {}\n")
@@ -11580,6 +11698,7 @@ mod tests {
         crate::gitwrite::init_on_main(&bare).expect("a repository");
         assert_eq!(
             engine_source(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &super::SweepMemo::new(),
                 &bare
@@ -11609,7 +11728,8 @@ mod tests {
                 &root,
             )
             .expect("the tree reads");
-            let digest = crate::engine::digest(&env, &root).expect("the tree digests");
+            let digest = crate::engine::digest(&batten_fsio::disk::Disk, &env, &root)
+                .expect("the tree digests");
             (run.env().var(crate::build_identity::BUILD_SOURCE), digest)
         };
         let stale = "0".repeat(64);
@@ -11755,7 +11875,7 @@ mod tests {
             panic!("the module declares exactly one row");
         };
         assert!(
-            declares_own_case(&root, row),
+            declares_own_case(&batten_fsio::disk::Disk, &root, row),
             "premise: the case is its own"
         );
         assert!(!judged_by_module(
@@ -11780,11 +11900,23 @@ mod tests {
         }]});
         std::fs::write(&metadata, doc.to_string()).unwrap();
         assert_eq!(
-            suite_binary(&metadata, &staged, "crates/toy/tests/it/mutate.rs").as_deref(),
+            suite_binary(
+                &batten_fsio::disk::Disk,
+                &metadata,
+                &staged,
+                "crates/toy/tests/it/mutate.rs"
+            )
+            .as_deref(),
             Some("toy::it")
         );
         assert_eq!(
-            suite_binary(&metadata, &staged, "crates/toy/src/x.rs").as_deref(),
+            suite_binary(
+                &batten_fsio::disk::Disk,
+                &metadata,
+                &staged,
+                "crates/toy/src/x.rs"
+            )
+            .as_deref(),
             Some("toy")
         );
     }

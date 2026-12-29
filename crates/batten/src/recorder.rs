@@ -197,7 +197,7 @@ pub(crate) fn recorded_stores(
 ) {
     match (
         crate::git::store_git_dir(env, root),
-        crate::lap_tree::record_key(env, root),
+        crate::lap_tree::record_key(files, env, root),
     ) {
         (Ok(git_dir), Ok(branch)) => (
             recorder_records(
@@ -1054,7 +1054,7 @@ pub fn record_lap_line(
     root: &Path,
     line: &str,
 ) {
-    if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(env, root) {
+    if let Ok(Some(branch)) = crate::lap_tree::keyed_branch(files, env, root) {
         let _ = append_lap(env, stores, files, root, &branch, &[line.to_owned()]);
     }
 }

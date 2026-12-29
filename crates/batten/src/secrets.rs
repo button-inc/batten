@@ -1208,11 +1208,12 @@ fn resolve_scanner(
     // have warmed. Canonicalizing answers for the directory actually anchored,
     // which is what `provision apply` resolves to as well whenever the two run
     // from the same place.
-    let repo = root
-        .canonicalize()
+    let repo = cache
+        .files()
+        .canonicalize(root)
         .with_context(|| format!("resolve the repository root at {}", root.display()))?;
     let path = crate::provision::binary_path(cache, &repo, entry)?;
-    if !path.is_file() {
+    if !cache.files().is_file(&path) {
         // Never a silent pass — the missing-binary posture the command kind
         // already holds, with the verb named because a refusal that says only
         // what it would not do leaves the caller guessing (CLOUD-122).

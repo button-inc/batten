@@ -526,6 +526,7 @@ impl batten::mutate::schema::LapSuite for PromiseSuite {
                 // FROM THE PACKAGE'S OWN DIRECTORY, as nextest starts each
                 // case: the case's binary is named from it.
                 let code = batten::mutate::resume::run_case(
+                    &batten_fsio::disk::Disk,
                     &batten_facts::unit_store::OnDisk,
                     &root.join("units"),
                     run,

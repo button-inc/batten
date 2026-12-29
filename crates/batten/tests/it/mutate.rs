@@ -415,7 +415,7 @@ fn every_declared_row_applies_in_process_and_changes_its_file() {
         let Ok(text) = batten::fsio::stream::source_text(root.join(path)) else {
             continue;
         };
-        for row in batten::mutate::rows_of(&root, path) {
+        for row in batten::mutate::rows_of(&batten_fsio::disk::Disk, &root, path) {
             match batten::mutate::substitute(&text, &row.script) {
                 Some(after) if after != text => applied += 1,
                 Some(_) => broken.push(format!("{path} {} inert", row.slug)),
@@ -476,7 +476,7 @@ fn the_in_process_applier_matches_sed_on_every_declared_row() {
         let Ok(text) = batten::fsio::stream::source_text(root.join(path)) else {
             continue;
         };
-        for row in batten::mutate::rows_of(&root, path) {
+        for row in batten::mutate::rows_of(&batten_fsio::disk::Disk, &root, path) {
             let Some(sed) = oracle.get(&(path.clone(), row.slug.clone())) else {
                 unrecorded.push(format!("{path} {}", row.slug));
                 continue;

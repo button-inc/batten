@@ -48,6 +48,7 @@
 //! case it passed and the next one reads those back as passes.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1009,7 +1010,7 @@ fn admit(
     )?
     .join("replay")
     .join(BUILD_LOG);
-    if !json && !structural && kept.is_file() {
+    if !json && !structural && cache.files().is_file(&kept) {
         writeln!(
             out,
             "test replay: some base bodies did not compile against HEAD; each is its own \
@@ -1018,7 +1019,7 @@ fn admit(
         )?;
     }
     let ran = kept.with_file_name(RUN_LOG);
-    if !json && !structural && ran.is_file() {
+    if !json && !structural && cache.files().is_file(&ran) {
         writeln!(
             out,
             "test replay: a union test run failed; its output is at {}",
@@ -1049,12 +1050,15 @@ const MISE_TRUST: &str = "MISE_TRUSTED_CONFIG_PATHS";
 /// on `:`, so the canonical tree goes first and `inherited`, the operator's
 /// own list, is kept after it.
 fn published(
+    files: &dyn crate::fsio::files::Files,
     tree: &Path,
     target: &Path,
     build: &Path,
     inherited: Option<&str>,
 ) -> Vec<(String, Option<String>)> {
-    let canonical = std::fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
+    let canonical = files
+        .canonicalize(tree)
+        .unwrap_or_else(|_| tree.to_path_buf());
     let mut trust = canonical.to_string_lossy().into_owned();
     if let Some(rest) = inherited.filter(|rest| !rest.is_empty()) {
         trust.push(':');
@@ -1106,7 +1110,9 @@ fn replay(
     // journal nor by a commit id that moves with an unrelated trunk commit.
     let journal = Journal::open(cache, worktree, &state, base, &head, splices);
     if !journal.lacks_any(splices) {
-        return resume(&tree, splices, &journal, &|_| None, &|_| None);
+        return resume(cache.files(), &tree, splices, &journal, &|_| None, &|_| {
+            None
+        });
     }
     place_tree(
         cache.files(),
@@ -1134,7 +1140,7 @@ fn replay(
     // second build cache no prune ranks (721 MB measured on #1276).
     let target = crate::lap_tree::cache_root(&cache.env(), root).join("replay");
     let retired = state.join("target");
-    if retired.exists() {
+    if cache.files().exists(&retired) {
         cache
             .files()
             .remove_dir_all(&retired)
@@ -1144,6 +1150,7 @@ fn replay(
     // union tree's binaries never land over the checkout's, and its dependency
     // graph is the one every other build of this checkout already compiled.
     let published = published(
+        cache.files(),
         &tree,
         &target,
         &crate::lap_tree::build_root(cache, root),
@@ -1211,6 +1218,7 @@ fn replay(
     let ran = state.join(RUN_LOG);
     let _ = cache.files().remove_file_at(&ran);
     resume(
+        cache.files(),
         &tree,
         splices,
         &journal,
@@ -1266,7 +1274,7 @@ fn place_tree(
     let marker = state.join(TREE_ID);
     let recorded = files.source_text_at(&marker).ok();
     if files.is_dir(tree) && recorded.as_deref().map(str::trim_end) == Some(head) {
-        return restore(tree, after);
+        return restore(files, tree, after);
     }
     if files.exists(&marker) {
         files
@@ -1288,7 +1296,7 @@ fn place_tree(
                 .with_context(|| format!("test replay: clear {}", fresh.display()))?;
         }
         crate::git::materialize_rev(env, root, "HEAD", &fresh)?;
-        sync_tree(&fresh, tree)?;
+        sync_tree(files, &fresh, tree)?;
         files
             .remove_dir_all(&fresh)
             .with_context(|| format!("test replay: clear {}", fresh.display()))?;
@@ -1310,20 +1318,21 @@ fn place_tree(
 /// whose bytes match is left with its mtime, a differing or new one is copied
 /// over, and a file `from` lacks is removed. `to`'s own `.git` is never read
 /// as part of the tree.
-fn sync_tree(from: &Path, to: &Path) -> Result<()> {
-    let files = |root: &Path| -> Result<BTreeSet<std::path::PathBuf>> {
+fn sync_tree(files: &dyn crate::fsio::files::Files, from: &Path, to: &Path) -> Result<()> {
+    let below = |root: &Path| -> Result<BTreeSet<std::path::PathBuf>> {
         let mut found = BTreeSet::new();
         let mut pending = vec![root.to_path_buf()];
         while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir)
+            for name in files
+                .list(&dir)
                 .with_context(|| format!("test replay: read {}", dir.display()))?
             {
-                let path = entry?.path();
+                let path = dir.join(name);
                 let relative = path.strip_prefix(root)?.to_path_buf();
                 if relative == Path::new(".git") {
                     continue;
                 }
-                if std::fs::symlink_metadata(&path)?.is_dir() {
+                if files.symlink_meta(&path)?.kind == crate::fsio::files::Kind::Dir {
                     pending.push(path);
                 } else {
                     found.insert(relative);
@@ -1332,20 +1341,22 @@ fn sync_tree(from: &Path, to: &Path) -> Result<()> {
         }
         Ok(found)
     };
-    let (wanted, held) = (files(from)?, files(to)?);
+    let (wanted, held) = (below(from)?, below(to)?);
     for relative in &wanted {
         let (source, target) = (from.join(relative), to.join(relative));
-        if crate::fsio::stream::same_contents(&source, &target) {
+        if files.same_contents_at(&source, &target) {
             continue;
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            files.create_dir_all_at(parent)?;
         }
-        std::fs::copy(&source, &target)
+        files
+            .copy(&source, &target)
             .with_context(|| format!("test replay: sync {}", relative.display()))?;
     }
     for relative in held.difference(&wanted) {
-        std::fs::remove_file(to.join(relative))
+        files
+            .remove_file_at(to.join(relative))
             .with_context(|| format!("test replay: drop {}", relative.display()))?;
     }
     Ok(())
@@ -1353,11 +1364,16 @@ fn sync_tree(from: &Path, to: &Path) -> Result<()> {
 
 /// Rewrite every Rust file of a kept `tree` whose text is not HEAD's (`after`):
 /// the splices a stopped run left, and any a test wrote into its own tree.
-fn restore(tree: &Path, after: &BTreeMap<String, String>) -> Result<()> {
+fn restore(
+    files: &dyn crate::fsio::files::Files,
+    tree: &Path,
+    after: &BTreeMap<String, String>,
+) -> Result<()> {
     for (path, text) in after {
         let at = tree.join(path);
-        if !crate::fsio::stream::holds(&at, text.as_bytes()) {
-            crate::durable::replace(&at, text)
+        if !files.holds_at(&at, text.as_bytes()) {
+            files
+                .replace_at(&at, text)
                 .with_context(|| format!("test replay: restore {path}"))?;
         }
     }
@@ -1442,7 +1458,8 @@ impl<'a> Journal<'a> {
         splices: &BTreeMap<String, (String, Vec<Modified>)>,
     ) -> Self {
         let root = worktree.path();
-        let resources = crate::mutate::schema::resource_ids(&cache.env(), worktree).ok();
+        let resources =
+            crate::mutate::schema::resource_ids(cache.files(), &cache.env(), worktree).ok();
         let build = resources
             .as_ref()
             .and_then(|ids| crate::mutate::resume::build_digest(cache, root, ids));
@@ -1752,6 +1769,7 @@ fn names(body: &str) -> Option<BTreeSet<String>> {
 /// judged through `run` ([`judge`]), which journals each verdict as it reads
 /// it. Sorted, so a verdict read back prints where a judged one would.
 fn resume(
+    files: &dyn crate::fsio::files::Files,
     tree: &Path,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
     journal: &Journal,
@@ -1774,7 +1792,7 @@ fn resume(
         }
     }
     if !rest.is_empty() {
-        findings.extend(judge(tree, &rest, journal, run, control)?);
+        findings.extend(judge(files, tree, &rest, journal, run, control)?);
     }
     findings.sort_by(|a, b| (&a.path, a.line, &a.key).cmp(&(&b.path, b.line, &b.key)));
     Ok(findings)
@@ -1814,6 +1832,7 @@ type UnionRun<'a> = &'a dyn Fn(&BTreeMap<String, (String, Vec<Modified>)>) -> Op
 /// a charged body as it is charged, each other test as its result is read. The
 /// verdicts themselves are exactly what this loop decided before the journal.
 fn judge(
+    files: &dyn crate::fsio::files::Files,
     tree: &Path,
     splices: &BTreeMap<String, (String, Vec<Modified>)>,
     journal: &Journal,
@@ -1824,7 +1843,8 @@ fn judge(
     let mut findings = Vec::new();
     loop {
         for (path, (head_text, modified)) in &splices {
-            crate::durable::replace(tree.join(path), splice(head_text, modified))
+            files
+                .replace_at(tree.join(path), splice(head_text, modified))
                 .with_context(|| format!("test replay: splice {path}"))?;
         }
         if splices.values().all(|(_, modified)| modified.is_empty()) {
@@ -1864,7 +1884,8 @@ fn judge(
         // could not look. One that builds leaves the answer as it was.
         if unattributed {
             for (path, (head_text, _)) in &splices {
-                crate::durable::replace(tree.join(path), head_text)
+                files
+                    .replace_at(tree.join(path), head_text)
                     .with_context(|| format!("test replay: restore {path} for HEAD's build"))?;
             }
             if let Some((code, output)) = control(&splices)
@@ -1915,7 +1936,7 @@ fn judge(
                 }
             }
         }
-        findings.extend(controlled(tree, &failed, journal, control)?);
+        findings.extend(controlled(files, tree, &failed, journal, control)?);
         return Ok(findings);
     }
 }
@@ -1932,6 +1953,7 @@ fn judge(
 /// finding and is not journaled: the next tree may differ. A control that could
 /// not run answers nothing, so every failure stands.
 fn controlled(
+    files: &dyn crate::fsio::files::Files,
     tree: &Path,
     failed: &BTreeMap<String, (String, Vec<Modified>)>,
     journal: &Journal,
@@ -1941,7 +1963,8 @@ fn controlled(
         return Ok(Vec::new());
     }
     for (path, (head_text, _)) in failed {
-        crate::durable::replace(tree.join(path), head_text)
+        files
+            .replace_at(tree.join(path), head_text)
             .with_context(|| format!("test replay: restore {path} for its control"))?;
     }
     let held = control(failed);
@@ -2018,7 +2041,7 @@ fn run_union(
     .collect();
     let argv = match wrapped {
         Some((state, key)) => {
-            crate::mutate::resume::clear_tallies(state);
+            crate::mutate::resume::clear_tallies(cache.files(), state);
             // A replay's spliced tree is cargo's hand-off and keeps its
             // stores on the disk until replay's own slice (AU31).
             crate::mutate::resume::wrap(
@@ -2052,7 +2075,7 @@ fn run_union(
     .map(|(status, output)| outcome_of(status.code(), signal_of(status), output));
     // ITS ONE LINE OF UNITS HELD AND RUN (CLOUD-2784 §5), as `test:cargo`'s.
     if let Some((state, _)) = wrapped {
-        let (held, spawned) = crate::mutate::resume::tallies(state);
+        let (held, spawned) = crate::mutate::resume::tallies(cache.files(), state);
         let _ = std::io::Write::write_fmt(
             &mut cache.stderr(),
             format_args!(
@@ -2294,7 +2317,13 @@ mod tests {
     #[test]
     fn every_child_trusts_the_replay_tree_and_builds_where_it_is_told() {
         let tree = std::env::temp_dir();
-        let set = published(&tree, Path::new("/t"), Path::new("/b"), None);
+        let set = published(
+            &batten_fsio::disk::Disk,
+            &tree,
+            Path::new("/t"),
+            Path::new("/b"),
+            None,
+        );
         let canonical = std::fs::canonicalize(&tree).unwrap();
         assert_eq!(
             value_of(&set, MISE_TRUST),
@@ -2312,7 +2341,13 @@ mod tests {
     #[test]
     fn an_inherited_trust_list_is_kept_after_the_tree() {
         let tree = std::env::temp_dir();
-        let set = published(&tree, Path::new("/t"), Path::new("/b"), Some("/a"));
+        let set = published(
+            &batten_fsio::disk::Disk,
+            &tree,
+            Path::new("/t"),
+            Path::new("/b"),
+            Some("/a"),
+        );
         let canonical = std::fs::canonicalize(&tree).unwrap();
         assert_eq!(
             value_of(&set, MISE_TRUST),
@@ -2467,7 +2502,7 @@ mod tests {
         let tree = crate::scratch::scratch("replay-restore");
         std::fs::write(tree.join("a.rs"), "spliced\n").unwrap();
         let after = BTreeMap::from([("a.rs".to_owned(), "head a\n".to_owned())]);
-        restore(&tree, &after).unwrap();
+        restore(&batten_fsio::disk::Disk, &tree, &after).unwrap();
         assert_eq!(
             crate::fsio::stream::source_text(tree.join("a.rs")).unwrap(),
             "head a\n"
@@ -2961,7 +2996,7 @@ mod tests {
             .write(true)
             .open(to.join("src/same.rs"))?
             .set_modified(old)?;
-        sync_tree(&from, &to)?;
+        sync_tree(&batten_fsio::disk::Disk, &from, &to)?;
         assert_eq!(std::fs::metadata(to.join("src/same.rs"))?.modified()?, old);
         assert_eq!(
             crate::fsio::stream::source_text(to.join("src/changed.rs"))?,
@@ -3106,6 +3141,7 @@ mod tests {
             ))
         };
         let findings = judge(
+            &batten_fsio::disk::Disk,
             &tree,
             &splices,
             &journal("replay-judge-journal"),
@@ -3172,6 +3208,7 @@ mod tests {
             ))
         };
         let findings = judge(
+            &batten_fsio::disk::Disk,
             &tree,
             &splices,
             &journal("replay-control-journal"),
@@ -3187,6 +3224,7 @@ mod tests {
         );
         let none = |_: &Splices| None;
         let unchecked = judge(
+            &batten_fsio::disk::Disk,
             &tree,
             &splices,
             &journal("replay-control-unchecked"),
@@ -3333,7 +3371,15 @@ mod tests {
                 kept_passes()
             })
         };
-        let findings = resume(tree, &splices, journal, &run, &|_| None).unwrap();
+        let findings = resume(
+            &batten_fsio::disk::Disk,
+            tree,
+            &splices,
+            journal,
+            &run,
+            &|_| None,
+        )
+        .unwrap();
         assert_eq!(keys(&findings), ["src/x.rs::tests::narrowed"]);
         assert_eq!(runs.get(), 2, "a charge, then the rebuild without it");
     }
@@ -3353,7 +3399,15 @@ mod tests {
             (runs.get() == 1).then(|| refusal(helper_line))
         };
         assert!(
-            resume(&tree, &splices, &journal, &stopped, &|_| None).is_err(),
+            resume(
+                &batten_fsio::disk::Disk,
+                &tree,
+                &splices,
+                &journal,
+                &stopped,
+                &|_| None
+            )
+            .is_err(),
             "a rebuild that never reported measured nothing"
         );
         assert_eq!(runs.get(), 2);
@@ -3367,7 +3421,15 @@ mod tests {
             );
             Some(kept_passes())
         };
-        let findings = resume(&tree, &splices, &journal, &rest, &|_| None).unwrap();
+        let findings = resume(
+            &batten_fsio::disk::Disk,
+            &tree,
+            &splices,
+            &journal,
+            &rest,
+            &|_| None,
+        )
+        .unwrap();
         assert_eq!(
             keys(&findings),
             ["src/x.rs::tests::narrowed"],
@@ -3389,7 +3451,15 @@ mod tests {
             runs.set(runs.get() + 1);
             None::<(i32, String)>
         };
-        let findings = resume(&tree, &splices, &journal, &none, &|_| None).unwrap();
+        let findings = resume(
+            &batten_fsio::disk::Disk,
+            &tree,
+            &splices,
+            &journal,
+            &none,
+            &|_| None,
+        )
+        .unwrap();
         assert_eq!(keys(&findings), ["src/x.rs::tests::narrowed"]);
         assert_eq!(runs.get(), 0, "every verdict is read back");
         assert!(!journal.lacks_any(&splices));
@@ -3409,7 +3479,15 @@ mod tests {
             assert_eq!(standing(still), ["tests::kept"], "only the moved body runs");
             Some(kept_passes())
         };
-        let findings = resume(&tree, &splices, &journal, &run, &|_| None).unwrap();
+        let findings = resume(
+            &batten_fsio::disk::Disk,
+            &tree,
+            &splices,
+            &journal,
+            &run,
+            &|_| None,
+        )
+        .unwrap();
         assert_eq!(keys(&findings), ["src/x.rs::tests::narrowed"]);
         assert_eq!(runs.get(), 1);
     }
@@ -3885,7 +3963,14 @@ mod tests {
         };
         let unplaced =
             |_: &Splices| Some((BUILD_FAILED, String::from("error: could not compile `x`\n")));
-        let Err(refused) = judge(&tree, &splices, &unplaced_journal, &unplaced, &control) else {
+        let Err(refused) = judge(
+            &batten_fsio::disk::Disk,
+            &tree,
+            &splices,
+            &unplaced_journal,
+            &unplaced,
+            &control,
+        ) else {
             panic!("a build no body's error explains ran no test, so it judges none");
         };
         assert!(
@@ -3908,9 +3993,16 @@ mod tests {
             ))
         };
         assert!(
-            judge(&tree, &splices, &passed_journal, &passed, &control)
-                .unwrap()
-                .is_empty()
+            judge(
+                &batten_fsio::disk::Disk,
+                &tree,
+                &splices,
+                &passed_journal,
+                &passed,
+                &control
+            )
+            .unwrap()
+            .is_empty()
         );
         for (path, (_, tests)) in &splices {
             for test in tests {
@@ -3943,7 +4035,14 @@ mod tests {
                 ),
             ))
         };
-        let Err(refused) = judge(&tree, &splices, &broken_journal, &unplaced, &broken) else {
+        let Err(refused) = judge(
+            &batten_fsio::disk::Disk,
+            &tree,
+            &splices,
+            &broken_journal,
+            &unplaced,
+            &broken,
+        ) else {
             panic!("a HEAD that does not build judges nothing");
         };
         let said = refused.to_string();
@@ -3974,6 +4073,7 @@ mod tests {
         // no test ran, so none is an expectation change an owner could admit
         // unread (#1276: 607 such findings, from a `./` path no body matched).
         let Err(refused) = judge(
+            &batten_fsio::disk::Disk,
             &tree,
             &splices,
             &journal("replay-head-builds-journal"),
@@ -4029,6 +4129,7 @@ mod tests {
         };
         let tree = judged_tree("replay-one-round");
         let findings = judge(
+            &batten_fsio::disk::Disk,
             &tree,
             &splices,
             &journal("replay-one-round-journal"),
@@ -4075,6 +4176,7 @@ mod dependency_key_tests {
         )
         .unwrap();
         let resources = schema::resource_ids(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &crate::git::WorktreeRoot::at(&root).unwrap(),
         )
@@ -4098,6 +4200,7 @@ mod dependency_key_tests {
         )
         .unwrap();
         let index = schema::dependency_index(
+            &batten_fsio::disk::Disk,
             &schema::Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root),
             &format,
         )
@@ -4163,6 +4266,7 @@ mod dependency_key_tests {
     fn a_held_cases_test_keys_on_its_dependencies() {
         let root = sealed("replay-dependency-keys");
         let resources = schema::resource_ids(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &crate::git::WorktreeRoot::at(&root).unwrap(),
         )

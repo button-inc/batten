@@ -3495,7 +3495,7 @@ pub(crate) fn piped(
     stdin: &str,
 ) -> Option<(i32, String)> {
     let path = root.join(program);
-    if !path.is_file() {
+    if !cache.files().is_file(&path) {
         return None;
     }
     // `None` for the resolve root: the program is already absolute here, so a

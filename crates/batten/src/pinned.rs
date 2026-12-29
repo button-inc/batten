@@ -88,6 +88,7 @@
 //! refuses where it cannot see becomes the reason work cannot proceed, and this
 //! one would refuse every program in the project.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -361,11 +362,15 @@ fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathB
 /// trusted a little — it is an answer about a different toolchain, and reading
 /// it would be the fact model's own could-not-look-as-a-pass failure.
 #[must_use]
-pub fn cached(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
+pub fn cached(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> PinnedFacts {
     let Some(path) = record_path(env, root) else {
         return Look::CouldNotLook;
     };
-    let Ok(text) = crate::fsio::stream::source_text(path) else {
+    let Ok(text) = files.source_text_at(path) else {
         return Look::CouldNotLook;
     };
     let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {
@@ -406,8 +411,12 @@ pub fn cached(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
 /// A record that cannot be located at all is not stale: it is absent, which this
 /// reports as `false` for the same reason the fact allows on could-not-look.
 #[must_use]
-pub fn record_is_stale(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
-    record_exists(env, root) && matches!(cached(env, root), Look::CouldNotLook)
+pub fn record_is_stale(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    record_exists(files, env, root) && matches!(cached(files, env, root), Look::CouldNotLook)
 }
 
 // THE OBLIGATION IS BOUND HERE, AND THE SWEEP NOW APPLIES IT (CLOUD-1371, then
@@ -437,8 +446,12 @@ pub fn record_is_stale(env: &batten_ambient::host::HostEnv, root: &Path) -> bool
 /// the same file through the same helper rather than spelling the path a second
 /// time. Never spawns and never parses: presence is all it claims.
 #[must_use]
-pub fn record_exists(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
-    record_path(env, root).is_some_and(|path| path.is_file())
+pub fn record_exists(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    record_path(env, root).is_some_and(|path| files.is_file(&path))
 }
 
 /// Ask the pin, record the answer, and return it. Spawns.
@@ -448,20 +461,24 @@ pub fn record_exists(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// failure to answer: the caller still gets the resolved set, and the next
 /// session resolves again.
 #[must_use]
-pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
-    let resolved = resolve(env, root);
+pub fn refresh(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> PinnedFacts {
+    let resolved = resolve(files, env, root);
     if let Look::Is(programs) = &resolved {
         // Discarded deliberately: a record that could not be written is not a
         // failure to answer. The caller still gets the resolved set, and the next
         // session resolves again — which is the same could-not-look the reader
         // already handles.
-        let recorded = record(env, root, &configs(env, root), programs);
+        let recorded = record(files, env, root, &configs(files, env, root), programs);
         // A RECORD THAT CANNOT BE REWRITTEN IS REMOVED, never left stale: it
         // already answers nothing, and a stale one reads as a lapse to repair
         // on every later spawn (CLOUD-2904, once `resolve` read the install
         // store and stopped failing where nothing could key a record).
         if !recorded && let Some(path) = record_path(env, root) {
-            let _removed = std::fs::remove_file(path);
+            let _removed = files.remove_file_at(path);
         }
     }
     resolved
@@ -480,11 +497,12 @@ pub fn refresh(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts 
 /// Both share the one memo, so a root that asks either way asks once.
 #[must_use]
 pub fn re_resolved(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     memo: &std::sync::Mutex<Memo>,
     root: &Path,
 ) -> PinnedFacts {
-    memoised(env, memo, root, |root| refresh(env, root))
+    memoised(files, env, memo, root, |root| refresh(files, env, root))
 }
 
 /// [`refresh`], at most once per root per process, and only where a record
@@ -508,6 +526,7 @@ pub fn re_resolved(
 /// and a repair that kills the run is worse than one that declines.
 #[must_use]
 pub fn repaired(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     memo: &std::sync::Mutex<Memo>,
     root: &Path,
@@ -532,10 +551,10 @@ pub fn repaired(
     // as absent for the rest of the session. That case is [`re_resolved`]'s, off
     // a spawn that has already failed, where the cost is bounded by rarity
     // instead of by this guard.
-    if !(record_is_stale(env, root) || record_lapsed(env, root)) {
+    if !(record_is_stale(files, env, root) || record_lapsed(files, env, root)) {
         return Look::CouldNotLook;
     }
-    re_resolved(env, memo, root)
+    re_resolved(files, env, memo, root)
 }
 
 /// Whether this checkout's record is absent where session setup has already
@@ -548,9 +567,13 @@ pub fn repaired(
 /// absent record because a fixture has none and asking there stormed the
 /// suite; a fixture has no [`STORE`] directory either, so the store's
 /// existence is what separates the two without a spawn.
-fn record_lapsed(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+fn record_lapsed(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
     record_path(env, root)
-        .is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir))
+        .is_some_and(|path| !files.exists(&path) && path.parent().is_some_and(Path::is_dir))
 }
 
 /// [`refresh`] behind the shared per-root memo.
@@ -579,12 +602,13 @@ fn record_lapsed(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
 /// two in-process cases, a lap and its hook — never answer from each other's
 /// repair.
 fn memoised(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     memo: &std::sync::Mutex<Memo>,
     root: &Path,
     ask: impl FnOnce(&Path) -> PinnedFacts,
 ) -> PinnedFacts {
-    let at = (root.to_path_buf(), key(&configs(env, root)));
+    let at = (root.to_path_buf(), key(&configs(files, env, root)));
     if let Ok(seen) = memo.lock()
         && let Some(answer) = seen.get(&at)
     {
@@ -610,7 +634,7 @@ fn memoised(
     {
         // Discarded for `record`'s reason: a file that could not be removed is
         // not a failure to answer. The reading stays could-not-look either way.
-        let _removed = std::fs::remove_file(path);
+        let _removed = files.remove_file_at(path);
     }
     if let Ok(mut seen) = memo.lock() {
         seen.insert(at, resolved.clone());
@@ -632,6 +656,7 @@ fn memoised(
 /// should not have to infer it.
 #[must_use]
 pub fn record(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     configs: &[PathBuf],
@@ -654,11 +679,11 @@ pub fn record(
         return false;
     };
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && files.create_dir_all_at(parent).is_err()
     {
         return false;
     }
-    crate::durable::replace(path, body).is_ok()
+    files.replace_at(path, body).is_ok()
 }
 
 /// The paths that key the pin's record, READ, NEVER ASKED of the pin's runner
@@ -668,31 +693,37 @@ pub fn record(
 /// configuration stat'ed its whole install store. Nothing present is a real
 /// answer, and keys no record.
 #[must_use]
-pub fn configs(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
+pub fn configs(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Vec<PathBuf> {
     let pin = root.join("rust-toolchain.toml");
-    let mut paths: Vec<PathBuf> = pin.is_file().then_some(pin).into_iter().collect();
-    paths.extend(installed_versions(&install_store(env)));
+    let mut paths: Vec<PathBuf> = files.is_file(&pin).then_some(pin).into_iter().collect();
+    paths.extend(installed_versions(files, &install_store(env)));
     paths
 }
 
 /// Every `<tool>/<version>` directory under the install store `installs`,
 /// sorted; empty where it cannot be read.
-fn installed_versions(installs: &Path) -> Vec<PathBuf> {
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir).map_or_default(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect()
-        })
-    };
-    let mut versions: Vec<PathBuf> = children(installs)
+fn installed_versions(files: &dyn crate::fsio::files::Files, installs: &Path) -> Vec<PathBuf> {
+    let mut versions: Vec<PathBuf> = directories_in(files, installs)
         .iter()
-        .flat_map(|tool| children(tool))
+        .flat_map(|tool| directories_in(files, tool))
         .collect();
     versions.sort();
     versions
+}
+
+/// The directories directly under `dir`, sorted; none where it cannot be read.
+fn directories_in(files: &dyn crate::fsio::files::Files, dir: &Path) -> Vec<PathBuf> {
+    files
+        .list(dir)
+        .unwrap_or_default()
+        .iter()
+        .map(|name| dir.join(name))
+        .filter(|path| files.is_dir(path))
+        .collect()
 }
 
 /// Whether this process stands OUTSIDE the toolchain the checkout at `root`
@@ -767,10 +798,14 @@ pub fn routed(root: &Path, program: &str) -> Option<Route> {
 /// is one it provides, whatever the record says; `cached` keeps its own
 /// meaning, minted or not, for `doctor`.
 #[must_use]
-pub fn provided(env: &batten_ambient::host::HostEnv, root: &Path) -> PinnedFacts {
-    match cached(env, root) {
+pub fn provided(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> PinnedFacts {
+    match cached(files, env, root) {
         Look::CouldNotLook => {
-            let installed = installed_programs(&installs_dir(env));
+            let installed = installed_programs(files, &installs_dir(env));
             if installed.is_empty() {
                 Look::CouldNotLook
             } else {
@@ -790,8 +825,12 @@ fn installs_dir(env: &batten_ambient::host::HostEnv) -> PathBuf {
 /// Where the pin's install store holds the program `name`: the first
 /// executable of that name among its tools' directories, or `None`.
 #[must_use]
-pub fn installed_program(env: &batten_ambient::host::HostEnv, name: &str) -> Option<PathBuf> {
-    install_dirs(&install_store(env))
+pub fn installed_program(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    name: &str,
+) -> Option<PathBuf> {
+    install_dirs(files, &install_store(env))
         .into_iter()
         .map(|dir| dir.join(name))
         .find(|path| executable(path))
@@ -813,27 +852,18 @@ pub fn install_store(env: &batten_ambient::host::HostEnv) -> PathBuf {
 /// `bin/`, and one level of subdirectory with its own `bin/` — the depths the
 /// store's archives extract to (`.mise-bins/`, `cargo-dist-<target>/`). A
 /// version that is a link (Rust's is the rustup proxy directory) is followed.
-fn installed_programs(installs: &Path) -> BTreeSet<String> {
-    programs_in(&install_dirs(installs))
+fn installed_programs(files: &dyn crate::fsio::files::Files, installs: &Path) -> BTreeSet<String> {
+    programs_in(files, &install_dirs(files, installs))
 }
 
 /// Every directory the install store keeps programs in: each tool version's
 /// own directory and its `bin/`, one level of nesting deep.
-fn install_dirs(installs: &Path) -> Vec<PathBuf> {
+fn install_dirs(files: &dyn crate::fsio::files::Files, installs: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir).map_or_default(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect()
-        })
-    };
-    for tool in children(installs) {
-        for version in children(&tool) {
+    for tool in directories_in(files, installs) {
+        for version in directories_in(files, &tool) {
             dirs.push(version.join("bin"));
-            for nested in children(&version) {
+            for nested in directories_in(files, &version) {
                 dirs.push(nested.join("bin"));
                 dirs.push(nested);
             }
@@ -848,8 +878,12 @@ fn install_dirs(installs: &Path) -> Vec<PathBuf> {
 /// mediator (CLOUD-2904): batten work is never routed through the pin's
 /// runner. Asking it (`env --json`, `bin-paths`) stat'ed 14,055 files of its
 /// installs per process. An empty store is could-not-look, as before.
-fn resolve(env: &batten_ambient::host::HostEnv, _root: &Path) -> PinnedFacts {
-    let programs = installed_programs(&installs_dir(env));
+fn resolve(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    _root: &Path,
+) -> PinnedFacts {
+    let programs = installed_programs(files, &installs_dir(env));
     if programs.is_empty() {
         Look::CouldNotLook
     } else {
@@ -863,10 +897,10 @@ fn resolve(env: &batten_ambient::host::HostEnv, _root: &Path) -> PinnedFacts {
 /// be root, where a permission test decides nothing. What it distinguishes is a
 /// program from the `LICENSE` and `README.md` an extracted archive leaves beside
 /// one — six of the 49 names on this checkout.
-fn programs_in(dirs: &[PathBuf]) -> BTreeSet<String> {
+fn programs_in(files: &dyn crate::fsio::files::Files, dirs: &[PathBuf]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = files.read_dir_at(dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -944,12 +978,14 @@ mod tests {
         let second = crate::run_cache::ParseCache::off();
 
         let once = memoised(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             first.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
             spy,
         );
         let again = memoised(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             first.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
@@ -959,6 +995,7 @@ mod tests {
         assert_eq!(once, again, "and answers from its memo after");
 
         let other = memoised(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             second.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
@@ -1234,7 +1271,10 @@ mod tests {
         } else {
             BTreeSet::from(["README".to_owned(), "tool".to_owned()])
         };
-        assert_eq!(programs_in(std::slice::from_ref(&dir)), expected);
+        assert_eq!(
+            programs_in(&batten_fsio::disk::Disk, std::slice::from_ref(&dir)),
+            expected
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1251,6 +1291,7 @@ mod tests {
         let config = root.join("pin.toml");
         std::fs::write(&config, "before").expect("config");
         assert!(record(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             std::slice::from_ref(&config),
@@ -1258,15 +1299,21 @@ mod tests {
         ));
         std::fs::write(&config, "after").expect("config");
         assert!(
-            record_is_stale(&batten_ambient::host::HostEnv::default(), &root),
+            record_is_stale(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
             "the premise: the record is stale"
         );
         let _ = repaired(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &std::sync::Mutex::default(),
             &root,
         );
         assert!(!record_is_stale(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root
         ));
@@ -1310,7 +1357,11 @@ mod tests {
         let root = crate::scratch::scratch("pinned-lapsed");
         crate::gitwrite::init_on_main(&root).expect("init");
         assert!(
-            !record_lapsed(&batten_ambient::host::HostEnv::default(), &root),
+            !record_lapsed(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
             "no store: a fixture, not a lapse"
         );
         let store = record_path(&batten_ambient::host::HostEnv::default(), &root)
@@ -1319,12 +1370,20 @@ mod tests {
         std::fs::create_dir_all(&store).expect("store");
         std::fs::write(store.join("task-argv"), "").expect("a sibling fact");
         assert!(
-            record_lapsed(&batten_ambient::host::HostEnv::default(), &root),
+            record_lapsed(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
             "a store with no record: a failed mint"
         );
         std::fs::write(store.join(RECORD), "").expect("the record");
         assert!(
-            !record_lapsed(&batten_ambient::host::HostEnv::default(), &root),
+            !record_lapsed(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
             "a record on disk is not lapsed"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -1359,12 +1418,12 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("cargo-home/bin"), installs.join("rust/1.100.1"))
             .expect("link");
-        let names = installed_programs(&installs);
+        let names = installed_programs(&batten_fsio::disk::Disk, &installs);
         for name in ["jq", "cargo-llvm-cov", "node", "cargo"] {
             assert!(names.contains(name), "{name} missing from {names:?}");
         }
         assert!(!names.contains("LICENSE"), "a non-executable is no program");
-        assert!(installed_programs(&root.join("absent")).is_empty());
+        assert!(installed_programs(&batten_fsio::disk::Disk, &root.join("absent")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1387,12 +1446,12 @@ mod tests {
         let installs = root.join("installs");
         std::fs::create_dir_all(installs.join("jq").join("1.7")).expect("an install");
         assert_eq!(
-            installed_versions(&installs),
+            installed_versions(&batten_fsio::disk::Disk, &installs),
             [installs.join("jq").join("1.7")]
         );
         let paths = |installs: &Path| {
             let mut paths = vec![root.join("rust-toolchain.toml")];
-            paths.extend(installed_versions(installs));
+            paths.extend(installed_versions(&batten_fsio::disk::Disk, installs));
             paths
         };
         let before = key(&paths(&installs)).expect("the pin and an install key");
@@ -1400,12 +1459,16 @@ mod tests {
         let after = key(&paths(&installs)).expect("still keyed");
         assert_ne!(before, after, "an install added moves the key");
         assert!(
-            key(&installed_versions(&installs)).is_some(),
+            key(&installed_versions(&batten_fsio::disk::Disk, &installs)).is_some(),
             "installs alone, with no pin file, still key a record"
         );
         assert!(
-            configs(&batten_ambient::host::HostEnv::default().sealed(), &root)
-                .contains(&root.join("rust-toolchain.toml")),
+            configs(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &root
+            )
+            .contains(&root.join("rust-toolchain.toml")),
             "the checkout's pin keys the record"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -1476,6 +1539,7 @@ mod tests {
         let memo = std::sync::Mutex::default();
         let answered = |name: &str| {
             memoised(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &memo,
                 &dir,

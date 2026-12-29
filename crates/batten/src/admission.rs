@@ -64,6 +64,7 @@
 //! gated-model verdict a gate may not contain. The forcing function is articulation, not
 //! approval — the cost is thinking, not asking.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -730,8 +731,12 @@ fn lock_path(dir: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the store cannot be created or the lock cannot be taken.
-fn lock(dir: &Path) -> Result<batten_ambient::lock_wait::Held> {
-    std::fs::create_dir_all(dir)
+fn lock(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> Result<batten_ambient::lock_wait::Held> {
+    files
+        .create_dir_all_at(dir)
         .with_context(|| format!("create the override store at {}", dir.display()))?;
     let path = lock_path(dir);
     let file = std::fs::OpenOptions::new()
@@ -867,7 +872,7 @@ pub fn issue(
     binding: Binding,
 ) -> Result<String> {
     let dir = store_dir(env, repo_root)?;
-    let _guard = lock(&dir)?;
+    let _guard = lock(files, &dir)?;
     let record = Record::issue(binding);
     if load(env, stores, files, repo_root, &record.admission).is_some() {
         // Already articulated in exactly these words. Do not rewrite it — that
@@ -904,7 +909,7 @@ pub fn consume(
     expected: &Situation<'_>,
 ) -> Result<Result<Record, Refused>> {
     let dir = store_dir(env, repo_root)?;
-    let _guard = lock(&dir)?;
+    let _guard = lock(files, &dir)?;
     let Some(record) = load(env, stores, files, repo_root, admission) else {
         return Ok(Err(Refused::Unknown));
     };

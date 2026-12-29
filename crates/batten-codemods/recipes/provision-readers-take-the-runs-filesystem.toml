@@ -1,0 +1,105 @@
+requires = "^1.28"
+summary = "The disk readers of provision.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/provision.rs",
+]
+bases = [
+  { under = "crates/batten/src/provision.rs", base = "" },
+  { under = "", base = "provision::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "provision::apply_on",
+    "provision::status_on",
+    "{base}apply",
+    "{base}apply_on",
+    "{base}apply_with",
+    "{base}cached_artifact_matching_pin",
+    "{base}extract_tree_tar",
+    "{base}extract_tree_zip",
+    "{base}fetch",
+    "{base}freshness_of",
+    "{base}install",
+    "{base}install_tree",
+    "{base}is_a_launcher",
+    "{base}launcher_declares",
+    "{base}link_into",
+    "{base}link_onto_path",
+    "{base}place",
+    "{base}record_intent",
+    "{base}record_written",
+    "{base}relaunches_a_present_interpreter",
+    "{base}staged_bin",
+    "{base}status",
+    "{base}status_on",
+    "{base}write_link_record",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "provision::apply_on",
+    "provision::status_on",
+    "{base}apply",
+    "{base}apply_on",
+    "{base}apply_with",
+    "{base}cached_artifact_matching_pin",
+    "{base}extract_tree_tar",
+    "{base}extract_tree_zip",
+    "{base}fetch",
+    "{base}freshness_of",
+    "{base}install",
+    "{base}install_tree",
+    "{base}is_a_launcher",
+    "{base}launcher_declares",
+    "{base}link_into",
+    "{base}link_onto_path",
+    "{base}place",
+    "{base}record_intent",
+    "{base}record_written",
+    "{base}relaunches_a_present_interpreter",
+    "{base}staged_bin",
+    "{base}status",
+    "{base}status_on",
+    "{base}write_link_record",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "provisioned_binary",
+    "run_provision_apply",
+    "run_provision_status",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}install",
+    "{base}link_into",
+    "{base}write_link_record",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}extract_tree_tar",
+    "{base}freshness_of",
+    "{base}relaunches_a_present_interpreter",
+    "{base}staged_bin",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn apply(root: &Path) {
+    let s = "apply(root)";
+    apply(root);
+    other::apply(root);
+}
+""", after = """
+fn apply(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "apply(root)";
+    apply(files, root);
+    other::apply(root);
+}
+""" },
+]

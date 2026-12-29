@@ -2222,7 +2222,6 @@ pub const fn after_race(replay: &Replay, tip_moved: bool) -> AfterRace {
 /// None today: every failure is an [`EntryPublish`] arm, because the entry
 /// publish is durability and never stops a landing on a transport error.
 pub fn publish_at_entry(
-    files: &dyn crate::fsio::files::Files,
     cache: &crate::run_cache::ParseCache,
     fixture: &crate::rest::RunForge,
     root: &Path,
@@ -2235,7 +2234,7 @@ pub fn publish_at_entry(
     let mut last_tip: Option<String> = None;
     loop {
         attempts += 1;
-        match push_head(cache.stores(), files, fixture, root, remote, branch) {
+        match push_head(cache.stores(), cache.files(), fixture, root, remote, branch) {
             Ok(Pushed::Landed(head)) => return Ok(EntryPublish::Pushed(head)),
             Ok(Pushed::Raced) => {}
             Err(error) => return Ok(EntryPublish::Unreached(format!("{error:#}"))),
@@ -3101,9 +3100,14 @@ pub fn verify(
     // gate returns, whatever it answered.
     let lease = crate::lap_tree::is_lap_tree(&cache.env(), root)
         .then(|| crate::lap_tree::lap_target(&crate::lap_tree::owner_of(&cache.env(), root)))
-        .filter(|target| target.join("CACHEDIR.TAG").is_file());
+        .filter(|target| cache.files().is_file(&target.join("CACHEDIR.TAG")));
     if let Some(target) = &lease {
-        crate::build_lease::take(target, crate::build_lease::Side::Lap, std::process::id())?;
+        crate::build_lease::take(
+            cache.files(),
+            target,
+            crate::build_lease::Side::Lap,
+            std::process::id(),
+        )?;
     }
     let classified = match in_process {
         Some(groups) => {
@@ -3142,7 +3146,7 @@ pub fn verify(
         }),
     };
     if let Some(target) = &lease {
-        let _ = crate::build_lease::release(target, crate::build_lease::Side::Lap);
+        let _ = crate::build_lease::release(cache.files(), target, crate::build_lease::Side::Lap);
     }
     let verified = match classified {
         Ok(ran) => gate_said(head, ran, environment, cache.low_water().read()),

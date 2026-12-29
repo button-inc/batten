@@ -14,6 +14,7 @@
 //! and names the owner checkout, which [`crate::git::store_git_dir`] reads to keep every
 //! store the lap writes in that checkout.
 
+use crate::fsio::files::FilesAt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -141,7 +142,12 @@ impl LapTree {
 ///
 /// An index that will not write as a commit, or a worktree that will not
 /// prune, remove or link.
-pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -> Result<LapTree> {
+pub fn staged(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    owner: &Path,
+    commit: &str,
+) -> Result<LapTree> {
     let lap = of(env, owner)?;
     let tree = LapTree {
         dir: lap.dir.with_file_name("staged-tree"),
@@ -149,7 +155,7 @@ pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -
         ..lap
     };
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
-    let kept = tree.dir.join(".git").is_file()
+    let kept = files.is_file(&tree.dir.join(".git"))
         && crate::git::uncommitted(env, &tree.dir).is_ok_and(|dirty| dirty == 0);
     if kept && gitwrite::move_detached(env, &tree.common, &tree.id, commit).is_ok() {
         return Ok(tree);
@@ -171,12 +177,13 @@ pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -
 /// A worktree that will not prune, remove, move or link, or a marker that will
 /// not write.
 pub fn provision(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     owner: &Path,
     commit: &str,
 ) -> Result<(LapTree, Provisioned)> {
     let branch = crate::git::current_branch(env, owner).ok().flatten();
-    let provisioned = provision_detached(env, owner, commit)?;
+    let provisioned = provision_detached(files, env, owner, commit)?;
     if let Some(branch) = branch {
         crate::durable::replace_as(
             provisioned.0.admin().join(BRANCH_FILE),
@@ -196,10 +203,15 @@ pub fn provision(
 /// The branch the lap worktree holding `root` laps for, or `None` outside one
 /// (CLOUD-3013).
 #[must_use]
-pub fn lap_branch(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+pub fn lap_branch(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Option<String> {
     let own = crate::git::git_dir(env, root).ok()?;
     crate::git::marker_in(&own)?;
-    crate::fsio::stream::source_text(own.join(BRANCH_FILE))
+    files
+        .source_text_at(own.join(BRANCH_FILE))
         .ok()
         .map(|line| line.trim().to_owned())
         .filter(|branch| !branch.is_empty())
@@ -211,8 +223,12 @@ pub fn lap_branch(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<St
 /// # Errors
 ///
 /// As [`crate::git::current_branch`].
-pub fn keyed_branch(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Option<String>> {
-    Ok(crate::git::current_branch(env, root)?.or_else(|| lap_branch(env, root)))
+pub fn keyed_branch(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<Option<String>> {
+    Ok(crate::git::current_branch(env, root)?.or_else(|| lap_branch(files, env, root)))
 }
 
 /// The key a branch-scoped record under `root` is filed under: the branch, a
@@ -228,14 +244,19 @@ pub fn keyed_branch(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<
 /// # Errors
 ///
 /// As [`crate::git::record_key`].
-pub fn record_key(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
-    match keyed_branch(env, root)? {
+pub fn record_key(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<String> {
+    match keyed_branch(files, env, root)? {
         Some(branch) => Ok(branch),
         None => crate::git::record_key(env, root),
     }
 }
 
 fn provision_detached(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     owner: &Path,
     commit: &str,
@@ -243,7 +264,7 @@ fn provision_detached(
     let tree = of(env, owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
     let marker = tree.marker();
-    let linked = tree.dir.join(".git").is_file();
+    let linked = files.is_file(&tree.dir.join(".git"));
     // Asked only of a green linked tree: the dirty read is the costly one.
     let dirty = (marker.as_ref().is_some_and(|marker| marker.state == GREEN) && linked)
         .then(|| crate::git::uncommitted(env, &tree.dir).ok())
@@ -256,11 +277,11 @@ fn provision_detached(
         // replaced, but its `target/` holds what a cold compile costs minutes to
         // rebuild, and cargo's own fingerprints decide what in it is stale.
         let kept = kept_target(&tree.dir);
-        let _ = std::fs::remove_dir_all(&kept);
-        let held = std::fs::rename(tree.dir.join("target"), &kept).is_ok();
+        let _ = files.remove_dir_all(&kept);
+        let held = files.rename(&tree.dir.join("target"), &kept).is_ok();
         tree.remove()?;
         if let Some(parent) = tree.dir.parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
+            files.create_dir_all_at(parent).with_context(|| {
                 format!(
                     "land: the lap tree's parent {} will not create",
                     parent.display()
@@ -269,7 +290,7 @@ fn provision_detached(
         }
         gitwrite::link_detached(env, &tree.common, &tree.dir, commit, &tree.id)?;
         if held {
-            let _ = std::fs::rename(&kept, tree.dir.join("target"));
+            let _ = files.rename(&kept, &tree.dir.join("target"));
         }
         Provisioned::Linked
     };
@@ -598,6 +619,7 @@ mod tests {
         let second = crate::git::head_commit(&batten_ambient::host::HostEnv::default(), &top)
             .unwrap_or_else(|err| panic!("{err}"));
         let (early, _) = provision(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &top,
             &first,
@@ -605,6 +627,7 @@ mod tests {
         .unwrap_or_else(|err| panic!("{err}"));
         let early = Abandon::new(early);
         let (later, _) = provision(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &top,
             &second,
@@ -640,12 +663,13 @@ mod tests {
             root.join("a").display().to_string(),
         );
         assert_eq!(
-            record_key(&open, &nested).unwrap_or_else(|err| panic!("{err}")),
+            record_key(&batten_fsio::disk::Disk, &open, &nested)
+                .unwrap_or_else(|err| panic!("{err}")),
             "main",
             "the premise: an unfenced read keys the branch"
         );
         assert!(
-            record_key(&fenced, &nested).is_err(),
+            record_key(&batten_fsio::disk::Disk, &fenced, &nested).is_err(),
             "the run's own ceiling fences the repository"
         );
     }
@@ -692,6 +716,7 @@ mod tests {
 
     #[test]
     fn a_lap_worktree_names_the_branch_it_laps_for() {
+        let disk = &crate::fsio::disk::Disk;
         let cache = crate::run_cache::ParseCache::off();
         let top = crate::scratch::scratch("lap-branch");
         gitwrite::init_on_main(&top).unwrap_or_else(|err| panic!("{err}"));
@@ -706,7 +731,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("{err}"));
         let admin = common.join("worktrees").join("batten-lap-0");
         assert_eq!(
-            lap_branch(&batten_ambient::host::HostEnv::default(), &lap),
+            lap_branch(disk, &batten_ambient::host::HostEnv::default(), &lap),
             None
         );
         let marker = Marker {
@@ -725,11 +750,11 @@ mod tests {
             None
         );
         assert_eq!(
-            lap_branch(&batten_ambient::host::HostEnv::default(), &lap).as_deref(),
+            lap_branch(disk, &batten_ambient::host::HostEnv::default(), &lap).as_deref(),
             Some("main")
         );
         assert_eq!(
-            lap_branch(&batten_ambient::host::HostEnv::default(), &top),
+            lap_branch(disk, &batten_ambient::host::HostEnv::default(), &top),
             None
         );
         // Fails by: a lap tree's stages left to a mise that does not trust its
@@ -749,14 +774,14 @@ mod tests {
         // Fails by: a receipt publish in the lap tree keyed on `HEAD` alone,
         // which a detached lap cannot answer (CLOUD-2971).
         assert_eq!(
-            keyed_branch(&batten_ambient::host::HostEnv::default(), &lap)
+            keyed_branch(disk, &batten_ambient::host::HostEnv::default(), &lap)
                 .ok()
                 .flatten()
                 .as_deref(),
             Some("main")
         );
         assert_eq!(
-            keyed_branch(&batten_ambient::host::HostEnv::default(), &top)
+            keyed_branch(disk, &batten_ambient::host::HostEnv::default(), &top)
                 .ok()
                 .flatten()
                 .as_deref(),
@@ -766,12 +791,12 @@ mod tests {
         // while its owner files them under the branch, so a step key read
         // in one never matches the other at the same commit (plan step 5).
         assert_eq!(
-            record_key(&batten_ambient::host::HostEnv::default(), &lap).ok(),
-            record_key(&batten_ambient::host::HostEnv::default(), &top).ok(),
+            record_key(disk, &batten_ambient::host::HostEnv::default(), &lap).ok(),
+            record_key(disk, &batten_ambient::host::HostEnv::default(), &top).ok(),
             "a lap tree and its owner key records alike"
         );
         assert_eq!(
-            record_key(&batten_ambient::host::HostEnv::default(), &lap)
+            record_key(disk, &batten_ambient::host::HostEnv::default(), &lap)
                 .ok()
                 .as_deref(),
             Some("main")
@@ -814,9 +839,12 @@ mod tests {
         )
         .unwrap_or_else(|err| panic!("{err}"));
         let tree = || crate::git::WorktreeRoot::at(&lap).unwrap_or_else(|err| panic!("{err}"));
-        let clean =
-            crate::mutate::schema::resource_ids(&batten_ambient::host::HostEnv::default(), &tree())
-                .unwrap_or_else(|err| panic!("{err}"));
+        let clean = crate::mutate::schema::resource_ids(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &tree(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         let composed = crate::committed_stages(&crate::run_cache::ParseCache::off(), &top, "HEAD")
             .unwrap_or_else(|err| panic!("{err}"));
 
@@ -839,8 +867,12 @@ mod tests {
             "the lap judges its own tree"
         );
         assert_eq!(
-            crate::mutate::schema::resource_ids(&batten_ambient::host::HostEnv::default(), &tree())
-                .unwrap_or_else(|err| panic!("{err}")),
+            crate::mutate::schema::resource_ids(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &tree()
+            )
+            .unwrap_or_else(|err| panic!("{err}")),
             clean,
             "the lap's content ids do not see the owner's edits"
         );

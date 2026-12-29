@@ -1,0 +1,100 @@
+requires = "^1.28"
+summary = "The disk readers of lib.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/main.rs",
+  "crates/batten/tests/it/common/mod.rs",
+]
+bases = [
+  { under = "crates/batten/src/lib.rs", base = "" },
+  { under = "", base = "lib::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "super::built_under",
+    "{base}bench_drift",
+    "{base}built_under",
+    "{base}engine_pin_source_only",
+    "{base}placed_pathspecs",
+    "{base}release_bytes",
+    "{base}target_root",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "super::built_under",
+    "{base}bench_drift",
+    "{base}built_under",
+    "{base}engine_pin_source_only",
+    "{base}placed_pathspecs",
+    "{base}publish_at_landing_entry",
+    "{base}release_bytes",
+    "{base}run_declared_sweep",
+    "{base}run_land_lap",
+    "{base}run_land_on",
+    "{base}run_land_verify_gate",
+    "{base}run_session",
+    "{base}target_root",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "abandon_runs",
+    "install_wanted",
+    "land_verify_in",
+    "lap_engine_at_start",
+    "leased",
+    "pathspec_status_for",
+    "place_call",
+    "place_download",
+    "real_main",
+    "run_bench",
+    "run_engine",
+    "run_land",
+    "run_land_verify_seen",
+    "run_mutate_sweep",
+    "run_perf_latency",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}run_declared_sweep",
+    "{base}run_session",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}bench_drift",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}run_session",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}placed_pathspecs",
+    "{base}target_root",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn bench_drift(root: &Path) {
+    let s = "bench_drift(root)";
+    bench_drift(root);
+    other::bench_drift(root);
+}
+""", after = """
+fn bench_drift(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "bench_drift(root)";
+    bench_drift(files, root);
+    other::bench_drift(root);
+}
+""" },
+]

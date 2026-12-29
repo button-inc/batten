@@ -18,9 +18,11 @@ fn main() -> std::io::Result<()> {
     // `fix <package>…`: apply rustc's machine-applicable suggestions to a
     // fixpoint, imports decided per build and per package
     // (`batten_codemods::fix`).
-    if asked == "fix" {
+    // `lint <package>…`: the same, over clippy's suggestions as well.
+    if asked == "fix" || asked == "lint" {
+        let verb = if asked == "lint" { "clippy" } else { "check" };
         let scope: Vec<String> = args.collect();
-        return run_fix(&mut out, &scope);
+        return run_fix(&mut out, verb, &scope);
     }
     // `levels [src]` and `suggest [src] [n]`: the module graph's structure,
     // as counts and module names (Lakos levels, propagation cost, and the
@@ -48,7 +50,7 @@ fn main() -> std::io::Result<()> {
     // registry this driver ran is retired; recipes are data.
     writeln!(
         out,
-        "usage: codemod impl-plan|fix|file|levels|suggest …; a named recipe is `batten codemod run <name>`"
+        "usage: codemod impl-plan|fix|lint|file|levels|suggest …; a named recipe is `batten codemod run <name>`"
     )
 }
 
@@ -142,8 +144,10 @@ fn check_stream(verb: &[&str], units: &[&str], scope: &[String]) -> std::io::Res
     Ok(stream)
 }
 
-/// Plan and apply passes until one changes nothing; one count line per pass.
-fn run_fix(out: &mut impl std::io::Write, scope: &[String]) -> std::io::Result<()> {
+/// Plan and apply passes of `verb` (`check` or `clippy`) until one changes
+/// nothing; one count line per pass. The unit-test stream is always the
+/// compiler's: it decides imports, and clippy reads that unit under `--tests`.
+fn run_fix(out: &mut impl std::io::Write, verb: &str, scope: &[String]) -> std::io::Result<()> {
     let read = |path: &str| batten::fsio::stream::source_text(path).ok();
     // No package named means no stream is read, which printed "applied 0" as if
     // the workspace had been judged clean.
@@ -167,14 +171,14 @@ fn run_fix(out: &mut impl std::io::Write, scope: &[String]) -> std::io::Result<(
         for package in scope {
             let only = ["-p".to_owned(), package.clone()];
             let pick = |stream: String| recipe::fix::only_package(&stream, package);
-            non_test.push_str(&pick(check_stream(&["check"], &["--lib"], &only)?));
+            non_test.push_str(&pick(check_stream(&[verb], &["--lib"], &only)?));
             unit_test.push_str(&pick(check_stream(
                 &["test", "--no-run"],
                 &["--lib"],
                 &only,
             )?));
             other.push_str(&pick(check_stream(
-                &["check"],
+                &[verb],
                 &["--bins", "--tests", "--examples", "--benches"],
                 &only,
             )?));

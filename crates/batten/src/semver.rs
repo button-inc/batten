@@ -438,8 +438,9 @@ pub fn baseline_rustdoc(
     // into `tree/target/semver-baseline/target/`, and the JSON check then looked
     // where nobody had written. A build that succeeds into the wrong directory is
     // the worst shape available — it is a pass nobody can find.
-    let at = &at
-        .canonicalize()
+    let at = &cache
+        .files()
+        .canonicalize(at)
         .map_err(|err| format!("the baseline scratch directory could not be resolved: {err}"))?;
     let worktree = at.join("tree");
     let target = at.join("target");
@@ -512,7 +513,7 @@ pub fn baseline_rustdoc(
         ));
     }
     let json = target.join("doc").join(format!("{package}.json"));
-    if json.is_file() {
+    if cache.files().is_file(&json) {
         Ok(json)
     } else {
         Err(format!(
@@ -560,8 +561,9 @@ pub fn current_rustdoc(
     // ABSOLUTE, for the baseline twin's measured reason: a relative
     // `CARGO_TARGET_DIR` resolves against the build's cwd, and a build that
     // succeeds into the wrong directory is a pass nobody can find.
-    let target = at
-        .canonicalize()
+    let target = cache
+        .files()
+        .canonicalize(at)
         .map_err(|err| format!("the current scratch directory could not be resolved: {err}"))?
         .join("target");
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
@@ -621,7 +623,7 @@ pub fn current_rustdoc(
         ));
     }
     let json = target.join("doc").join(format!("{package}.json"));
-    if json.is_file() {
+    if cache.files().is_file(&json) {
         Ok(json)
     } else {
         Err(format!(

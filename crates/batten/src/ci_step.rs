@@ -202,14 +202,20 @@ pub fn summary_section(title: &str, output: &str) -> String {
 ///
 /// `named` is the variable's value as the caller read it, so the decision tests
 /// without the `unsafe` a set environment needs (CLOUD-2509).
-fn append_to(named: Option<std::ffi::OsString>, var: &str, text: &str) -> Result<()> {
+fn append_to(
+    files: &dyn crate::fsio::files::Files,
+    named: Option<std::ffi::OsString>,
+    var: &str,
+    text: &str,
+) -> Result<()> {
     let Some(path) = named.filter(|path| !path.is_empty()) else {
         return Ok(());
     };
     if text.is_empty() {
         return Ok(());
     }
-    crate::durable::append(std::path::Path::new(&path), text)
+    files
+        .append(std::path::Path::new(&path), text)
         .with_context(|| format!("ci step: write ${var}"))
 }
 
@@ -284,6 +290,7 @@ pub fn run(
     }
     let runner = |var: &str, text: &str| {
         append_to(
+            cache.files(),
             cache.env().var(var).map(std::ffi::OsString::from),
             var,
             text,
@@ -330,13 +337,39 @@ mod tests {
     fn a_runner_file_takes_the_text_only_where_one_is_named() {
         let dir = crate::scratch::scratch("ci-step-append");
         let file = dir.join("output");
-        append_to(Some(file.clone().into_os_string()), OUTPUT_VAR, "k=v\n").unwrap();
-        append_to(Some(file.clone().into_os_string()), OUTPUT_VAR, "").unwrap();
+        append_to(
+            &batten_fsio::disk::Disk,
+            Some(file.clone().into_os_string()),
+            OUTPUT_VAR,
+            "k=v\n",
+        )
+        .unwrap();
+        append_to(
+            &batten_fsio::disk::Disk,
+            Some(file.clone().into_os_string()),
+            OUTPUT_VAR,
+            "",
+        )
+        .unwrap();
         assert_eq!(crate::fsio::stream::source_text(&file).unwrap(), "k=v\n");
-        append_to(Some(std::ffi::OsString::new()), OUTPUT_VAR, "k=v\n").unwrap();
-        append_to(None, OUTPUT_VAR, "k=v\n").unwrap();
+        append_to(
+            &batten_fsio::disk::Disk,
+            Some(std::ffi::OsString::new()),
+            OUTPUT_VAR,
+            "k=v\n",
+        )
+        .unwrap();
+        append_to(&batten_fsio::disk::Disk, None, OUTPUT_VAR, "k=v\n").unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        assert!(append_to(Some(dir.into_os_string()), OUTPUT_VAR, "k=v\n").is_err());
+        assert!(
+            append_to(
+                &batten_fsio::disk::Disk,
+                Some(dir.into_os_string()),
+                OUTPUT_VAR,
+                "k=v\n"
+            )
+            .is_err()
+        );
     }
 
     #[test]

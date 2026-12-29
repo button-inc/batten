@@ -1,6 +1,7 @@
 //! The digest of a built artifact, below every module that keys on one
 //! (`step`, `perf`), so naming it reaches nothing else.
 
+use crate::fsio::reads::ReadsAt as _;
 use sha2::Digest as _;
 use std::path::Path;
 
@@ -14,7 +15,10 @@ use std::path::Path;
 /// # Errors
 ///
 /// The file cannot be read.
-pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
+pub fn artifact_digest(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+) -> std::io::Result<String> {
     // NEVER THE WHOLE FILE (S1): a test binary runs to hundreds of MB, nearly
     // all debug info. `ReadCache` reads only the ranges the parse asks for —
     // the headers and the loaded sections — and a file that is not ELF is
@@ -25,7 +29,7 @@ pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
     if !elf_sections(&cache, &mut hasher) {
         hasher = sha2::Sha256::new();
         hasher.update(b"raw\0");
-        crate::fsio::stream::each_chunk(path, |chunk| hasher.update(chunk))?;
+        files.each_chunk_at(path, |chunk| hasher.update(chunk))?;
     }
     Ok(hex_of(hasher))
 }
@@ -100,13 +104,15 @@ mod tests {
         let bytes = vec![7_u8; crate::fsio::stream::LARGE_FILE + 1];
         std::fs::write(&raw, &bytes).expect("write the raw artifact");
         assert_eq!(
-            super::artifact_digest(&raw).expect("a large raw artifact digests"),
+            super::artifact_digest(&batten_fsio::disk::Disk, &raw)
+                .expect("a large raw artifact digests"),
             super::loaded_digest(&bytes)
         );
         let exe = std::env::current_exe().expect("this test binary");
         let whole = crate::fsio::stream::whole_bytes(&exe).expect("read it");
         assert_eq!(
-            super::artifact_digest(&exe).expect("an ELF artifact digests"),
+            super::artifact_digest(&batten_fsio::disk::Disk, &exe)
+                .expect("an ELF artifact digests"),
             super::loaded_digest(&whole)
         );
     }

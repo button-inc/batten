@@ -24,11 +24,6 @@ steps = [
     "schema::Sources::new",
     "Sources::collecting",
     "schema::Sources::collecting",
-    "cover::source_digest",
-    "super::cover::source_digest",
-    "super::super::cover::source_digest",
-    "crate::mutate::cover::source_digest",
-    "mutate::cover::source_digest",
     "cover::pristine",
     "super::cover::pristine",
     "super::super::cover::pristine",
@@ -54,11 +49,6 @@ steps = [
     "seal_leftovers",
     "Sources::new",
     "schema::Sources::new",
-    "cover::source_digest",
-    "super::cover::source_digest",
-    "super::super::cover::source_digest",
-    "crate::mutate::cover::source_digest",
-    "mutate::cover::source_digest",
   ], from = [
     "host_env",
   ], to = "&cache.env()", within = [

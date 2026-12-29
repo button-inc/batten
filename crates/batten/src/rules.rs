@@ -40,6 +40,7 @@
 //! this walk without changing the rule model.
 
 use crate::config_check::rules::RuleExt as _;
+use crate::fsio::files::FilesAt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -2677,7 +2678,7 @@ fn run(
     };
 
     let mut scan = Scan::default();
-    evaluate_rules(rules, root, &inputs, &mut scan)?;
+    evaluate_rules(cache.files(), rules, root, &inputs, &mut scan)?;
     // BEFORE the sort, deliberately (CLOUD-396): the sort is what makes the
     // output byte-stable, so a dedup running after it would be reading an order
     // it also has to preserve, and "which duplicate survived" would become a
@@ -2744,6 +2745,7 @@ fn unresolved_declared_fact(
 /// this is the half with its own reason to be read: `run` resolves the facts a
 /// run shares, and this decides what each rule then did with them.
 fn evaluate_rules(
+    files: &dyn crate::fsio::files::Files,
     rules: &[Rule],
     root: &Path,
     inputs: &RunInputs<'_>,
@@ -2755,7 +2757,7 @@ fn evaluate_rules(
         // every scope: an ejected module usually decides the mediated call, which
         // `check` never evaluates, so this cannot wait for the row to run.
         if rule.kind == RuleKind::Policy && inputs.surface != crate::facts::Surface::Hook {
-            ejected_behind(rule, root, inputs.verdicts, &mut scan.findings);
+            ejected_behind(files, rule, root, inputs.verdicts, &mut scan.findings);
         }
         // THE DECLARED INPUT-PRECONDITION, BEFORE THE BODY (CLOUD-125). Here
         // rather than inside `run_rule` for the reason the row's acceptance
@@ -5631,9 +5633,10 @@ pub fn symbols_launcher(
     // ladder's lazy retry rebuilds the record on the first spawn that fails
     // anywhere, and the next census reads it. Recovering a fact one run later is
     // cheap; making every fixture pay two runner spawns is not.
-    let read = crate::pinned::cached(&cache.env(), root);
+    let read = crate::pinned::cached(cache.files(), &cache.env(), root);
     let pinned = match read {
         crate::facts::Look::CouldNotLook => crate::pinned::repaired(
+            cache.files(),
             &cache.env(),
             cache.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
             root,
@@ -5641,7 +5644,9 @@ pub fn symbols_launcher(
         other => other,
     };
     let installed = matches!(pinned, crate::facts::Look::Is(_))
-        .then(|| crate::pinned::installed_program(&cache.env(), crate::symbols::ANALYSER))
+        .then(|| {
+            crate::pinned::installed_program(cache.files(), &cache.env(), crate::symbols::ANALYSER)
+        })
         .flatten();
     launcher_for(installed.as_deref())
 }
@@ -6207,11 +6212,17 @@ pub const MODULE_PIN_STALE: &str = "module pin stale";
 ///
 /// A pointer and two numbers, never a diff (rule 4): what changed upstream is
 /// the release notes' to say, and merging it is the consumer's call.
-fn ejected_behind(rule: &Rule, root: &Path, registry: &Registry<'_>, findings: &mut Vec<Finding>) {
+fn ejected_behind(
+    files: &dyn crate::fsio::files::Files,
+    rule: &Rule,
+    root: &Path,
+    registry: &Registry<'_>,
+    findings: &mut Vec<Finding>,
+) {
     let paths: Vec<String> = match (rule.module.as_deref(), rule.bundle.as_deref()) {
         (Some(module), _) => vec![module.to_owned()],
         (None, Some(bundle)) => {
-            let Ok(entries) = std::fs::read_dir(root.join(bundle)) else {
+            let Ok(entries) = files.read_dir_at(root.join(bundle)) else {
                 return;
             };
             let mut paths: Vec<String> = entries
@@ -6230,7 +6241,7 @@ fn ejected_behind(rule: &Rule, root: &Path, registry: &Registry<'_>, findings: &
         (None, None) => return,
     };
     for path in paths {
-        let Ok(source) = crate::fsio::stream::source_text(root.join(&path)) else {
+        let Ok(source) = files.source_text_at(root.join(&path)) else {
             continue;
         };
         let Some((preset, module, recorded)) = crate::preset::ejected_from(&source) else {
@@ -9089,9 +9100,11 @@ pub(crate) fn spawn_resolving<T>(
 ) -> std::io::Result<T> {
     let memo = cache.memo::<std::sync::Mutex<crate::pinned::Memo>>();
     let toolchain = Toolchain {
-        cached: crate::pinned::cached,
-        repaired: &|env, root| crate::pinned::repaired(env, memo, root),
-        re_resolved: &|env, root| crate::pinned::re_resolved(env, memo, root),
+        cached: |env: &batten_ambient::host::HostEnv, root: &Path| {
+            crate::pinned::cached(cache.files(), env, root)
+        },
+        repaired: &|env, root| crate::pinned::repaired(cache.files(), env, memo, root),
+        re_resolved: &|env, root| crate::pinned::re_resolved(cache.files(), env, memo, root),
         outside: crate::pinned::outside,
         routed: crate::pinned::routed,
     };
@@ -9108,8 +9121,12 @@ pub(crate) fn spawn_resolving<T>(
 ///
 /// The two repairs are borrowed closures, so the real ones bind the run's pin
 /// memo ([`crate::run_cache::ParseCache::memo`], AU30).
-struct Toolchain<'memo> {
-    cached: fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
+struct Toolchain<
+    'memo,
+    Cached = fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
+> {
+    /// The recorded answer, read through the run's filesystem.
+    cached: Cached,
     repaired: &'memo dyn Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
     re_resolved: &'memo dyn Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
     /// Whether this process stands outside the pinned toolchain
@@ -9137,7 +9154,10 @@ fn pinned_off_path(env: &batten_ambient::host::HostEnv, program: &str) -> std::i
 /// [`spawn_resolving`] over the pin `toolchain` answers.
 fn spawn_resolving_pinned<T>(
     cache: &crate::run_cache::ParseCache,
-    toolchain: &Toolchain<'_>,
+    toolchain: &Toolchain<
+        '_,
+        impl Fn(&batten_ambient::host::HostEnv, &Path) -> crate::pinned::PinnedFacts,
+    >,
     root: Option<&Path>,
     program: &str,
     spawn: impl FnMut(&str, &[&str]) -> std::io::Result<T>,
@@ -10765,10 +10785,7 @@ fn reference_rule(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use crate::fsio::files::FilesAt as _;
     use crate::path_set::PathSet;
-    #[cfg(test)]
-    #[cfg(test)]
     use crate::rules::RuleExt as _;
     #[cfg(test)]
     use crate::rules::RuleKindExt as _;
@@ -13283,7 +13300,14 @@ mod tests {
         let facts = BareFacts::new();
         let inputs = facts.inputs(&files);
         let mut scan = Scan::default();
-        evaluate_rules(&[errs, ok], &root, &inputs, &mut scan).expect("the loop does not unwind");
+        evaluate_rules(
+            &batten_fsio::disk::Disk,
+            &[errs, ok],
+            &root,
+            &inputs,
+            &mut scan,
+        )
+        .expect("the loop does not unwind");
 
         assert_eq!(
             scan.not_evaluated.get("reads-a-directory"),
@@ -13328,7 +13352,14 @@ mod tests {
             ..facts.inputs(&files)
         };
         let mut scan = Scan::default();
-        evaluate_rules(std::slice::from_ref(&rule), &root, &inputs, &mut scan).expect("no unwind");
+        evaluate_rules(
+            &batten_fsio::disk::Disk,
+            std::slice::from_ref(&rule),
+            &root,
+            &inputs,
+            &mut scan,
+        )
+        .expect("no unwind");
 
         assert_eq!(
             scan.not_evaluated.get("needs-an-input"),
@@ -13350,7 +13381,14 @@ mod tests {
         // compatibility half, and what proves the fixture would otherwise match.
         store.put(&root, "absent/input.json", "{}\n");
         let mut met = Scan::default();
-        evaluate_rules(std::slice::from_ref(&rule), &root, &inputs, &mut met).expect("no unwind");
+        evaluate_rules(
+            &batten_fsio::disk::Disk,
+            std::slice::from_ref(&rule),
+            &root,
+            &inputs,
+            &mut met,
+        )
+        .expect("no unwind");
         assert_eq!(met.findings.len(), 1, "a met precondition is not a filter");
         assert!(met.unmet.is_empty());
         assert!(!root.exists(), "the precondition is met in the store alone");
@@ -15666,7 +15704,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     #[test]
     fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
         let cache = crate::run_cache::ParseCache::off();
-        let outside_pin = Toolchain {
+        let outside_pin: Toolchain<'_> = Toolchain {
             cached: pins_sh,
             repaired: &pins_sh,
             re_resolved: &pins_sh,
@@ -17494,7 +17532,13 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         write(&dir, "pol/notes.txt", &ejected_header("0.0.0"));
         let warned = |rule: Rule| {
             let mut findings = Vec::new();
-            ejected_behind(&rule, &dir, &Registry::fixed(&[]), &mut findings);
+            ejected_behind(
+                &batten_fsio::disk::Disk,
+                &rule,
+                &dir,
+                &Registry::fixed(&[]),
+                &mut findings,
+            );
             findings
                 .into_iter()
                 .map(|finding| (finding.rule, finding.path))
@@ -17578,7 +17622,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 ..facts.inputs(&files)
             };
             let mut scan = Scan::default();
-            evaluate_rules(&rows, &dir, &inputs, &mut scan).expect("evaluates");
+            evaluate_rules(&batten_fsio::disk::Disk, &rows, &dir, &inputs, &mut scan)
+                .expect("evaluates");
             scan.findings
                 .into_iter()
                 .map(|finding| finding.owner)
@@ -20133,7 +20178,7 @@ mod half_tests {
         // THE PROPERTY OVER THE ROWS THAT SHIP. Every committed row lands on one
         // half; a tree row declares only tree facts and is a kind that cannot
         // spawn; and the split buys something — some rows are tree.
-        let text = crate::config::committed_config_view();
+        let text = crate::config::committed_config_view(&batten_fsio::disk::Disk);
         let table: toml::Table = toml::from_str(&text).expect("the committed authority parses");
         let rows: Vec<Rule> = table
             .get("rule")

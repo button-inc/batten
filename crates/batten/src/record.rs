@@ -2209,7 +2209,7 @@ pub fn derive_reading(
                 ))
             })?;
             let root = Path::new(root);
-            if !root.is_dir() {
+            if !cache.files().is_dir(root) {
                 // THE QUESTION COULD NOT BE ASKED. Write NOTHING — an absent
                 // record is "the producer did not run", which must never be
                 // spelled the same way as a root that was walked and held no
@@ -2486,7 +2486,7 @@ pub(crate) fn stored_derived(
     family: &str,
 ) -> Option<String> {
     let git_dir = crate::git::store_git_dir(env, root).ok()?;
-    let branch = crate::lap_tree::record_key(env, root).ok()?;
+    let branch = crate::lap_tree::record_key(files, env, root).ok()?;
     let claim = claim_of(stores, files, &git_dir, &branch);
     files
         .source_text(&crate::recorder::record_path(
@@ -2535,7 +2535,7 @@ fn store_derived(
             "record derive: not a git repository, so there is nothing to key on".to_owned(),
         )
     })?;
-    let Ok(branch) = crate::lap_tree::record_key(env, root) else {
+    let Ok(branch) = crate::lap_tree::record_key(files, env, root) else {
         return Err(UsageError::raise(
             "record derive: HEAD resolves to no commit, so there is nothing to key the record on"
                 .to_owned(),
@@ -2646,7 +2646,7 @@ fn named_path(
             "{verb}: not a git repository, so there is nothing to key on"
         ))
     })?;
-    let Ok(branch) = crate::lap_tree::record_key(env, root) else {
+    let Ok(branch) = crate::lap_tree::record_key(files, env, root) else {
         return Err(UsageError::raise(format!(
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
         )));

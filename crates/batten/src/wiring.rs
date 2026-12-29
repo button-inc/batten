@@ -49,6 +49,7 @@
 //! directory resolves both to one file.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use crate::hook::HarnessExt as _;
 use crate::hook::HarnessWiringExt as _;
 use std::borrow::Cow;
@@ -1180,7 +1181,7 @@ pub fn link_commit_gate(
                 ));
             }
         }
-        link_hook(&source, &link).map_err(|error| {
+        link_hook(files, &source, &link).map_err(|error| {
             anyhow::anyhow!("wiring gate: the `{name}` hook will not link: {error}")
         })?;
     }
@@ -1287,7 +1288,7 @@ pub fn link_git_hooks(
         {
             continue;
         }
-        if is_foreign(&link, &exe) && !(owned && declared.contains_key(name)) {
+        if is_foreign(cache.files(), &link, &exe) && !(owned && declared.contains_key(name)) {
             report.foreign.push(name.to_owned());
             continue;
         }
@@ -1298,7 +1299,7 @@ pub fn link_git_hooks(
         // NOTHING THERE, OR A STALE LINK, goes; a remove that fails leaves the
         // path in place, and the link below then refuses it by name.
         let _ = cache.files().remove_file_at(&link);
-        link_hook(&exe, &link).map_err(|error| {
+        link_hook(cache.files(), &exe, &link).map_err(|error| {
             anyhow::anyhow!("wiring gate: the `{name}` hook will not link: {error}")
         })?;
     }
@@ -1311,8 +1312,8 @@ pub fn link_git_hooks(
 
 /// Whether the file at `link` exists and is not batten's: not a symlink whose
 /// target is `exe` or whose target's file name is batten's.
-fn is_foreign(link: &Path, exe: &Path) -> bool {
-    match std::fs::read_link(link) {
+fn is_foreign(files: &dyn crate::fsio::files::Files, link: &Path, exe: &Path) -> bool {
+    match files.read_link(link) {
         Ok(target) => {
             target != exe
                 && !target
@@ -1321,22 +1322,24 @@ fn is_foreign(link: &Path, exe: &Path) -> bool {
                     .is_some_and(|name| name == "batten" || name == "batten.exe")
         }
         // Not a symlink: a regular file is foreign; nothing there is not.
-        Err(_) => link.symlink_metadata().is_ok(),
+        Err(_) => files.symlink_meta(link).is_ok(),
     }
 }
 
 /// A symbolic link from `link` to `source`; off unix, the `core.symlinks=false`
 /// shape: the body's bytes, where no symlink exists. Only each platform's call is
 /// under `cfg` (CLOUD-2509).
-fn link_hook(source: &Path, link: &Path) -> std::io::Result<()> {
+fn link_hook(
+    files: &dyn crate::fsio::files::Files,
+    source: &Path,
+    link: &Path,
+) -> std::io::Result<()> {
+    if !cfg!(unix) {
+        return files.replace(link, &files.source_bytes_at(source)?);
+    }
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, link)
-    }
-    #[cfg(not(unix))]
-    {
-        crate::durable::replace(link, crate::fsio::stream::source_bytes(source)?)
-    }
+    std::os::unix::fs::symlink(source, link)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2183,13 +2186,37 @@ mod tests {
             symlink(target, &at);
             at
         };
-        assert!(!is_foreign(&link("own", exe.to_str().unwrap()), &exe));
-        assert!(!is_foreign(&link("named", "/opt/bin/batten"), &exe));
-        assert!(!is_foreign(&link("named-exe", "/opt/bin/batten.exe"), &exe));
-        assert!(is_foreign(&link("other", "/opt/bin/hk"), &exe));
+        assert!(!is_foreign(
+            &batten_fsio::disk::Disk,
+            &link("own", exe.to_str().unwrap()),
+            &exe
+        ));
+        assert!(!is_foreign(
+            &batten_fsio::disk::Disk,
+            &link("named", "/opt/bin/batten"),
+            &exe
+        ));
+        assert!(!is_foreign(
+            &batten_fsio::disk::Disk,
+            &link("named-exe", "/opt/bin/batten.exe"),
+            &exe
+        ));
+        assert!(is_foreign(
+            &batten_fsio::disk::Disk,
+            &link("other", "/opt/bin/hk"),
+            &exe
+        ));
         std::fs::write(dir.join("file"), "#!/bin/sh\n").unwrap();
-        assert!(is_foreign(&dir.join("file"), &exe));
-        assert!(!is_foreign(&dir.join("nothing"), &exe));
+        assert!(is_foreign(
+            &batten_fsio::disk::Disk,
+            &dir.join("file"),
+            &exe
+        ));
+        assert!(!is_foreign(
+            &batten_fsio::disk::Disk,
+            &dir.join("nothing"),
+            &exe
+        ));
     }
 
     /// Only a flat host's file gains `"version": 1`, and never over one the

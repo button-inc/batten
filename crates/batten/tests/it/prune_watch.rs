@@ -1448,6 +1448,7 @@ fn a_running_lap_s_own_target_is_collected_first() {
     std::fs::create_dir_all(dir.join("target/debug")).expect("checkout target");
     let tip = crate::common::head(&dir).trim().to_owned();
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -2198,7 +2199,10 @@ fn a_wrapped_compile_is_refused_while_the_lap_builds_never_queued() {
         (ran.status.code(), ran.stdout, said)
     };
     let me = std::process::id();
-    assert_eq!(take(&target, Side::Lap, me).unwrap(), Taken::Kept);
+    assert_eq!(
+        take(&batten_fsio::disk::Disk, &target, Side::Lap, me).unwrap(),
+        Taken::Kept
+    );
 
     let (code, out, said) = compile();
     assert_eq!((code, out), (Some(101), Vec::new()), "{said}");
@@ -2207,12 +2211,12 @@ fn a_wrapped_compile_is_refused_while_the_lap_builds_never_queued() {
         "{said}"
     );
     assert_eq!(
-        attempt(&target, Side::Checkout, me).unwrap(),
+        attempt(&batten_fsio::disk::Disk, &target, Side::Checkout, me).unwrap(),
         Attempt::Busy(me),
         "the lap keeps its lease"
     );
 
-    release(&target, Side::Lap).unwrap();
+    release(&batten_fsio::disk::Disk, &target, Side::Lap).unwrap();
     let (code, _, said) = compile();
     assert_eq!(code, Some(101), "the handover asks for a rerun: {said}");
     let (code, out, said) = compile();

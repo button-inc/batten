@@ -2344,12 +2344,13 @@ fn toolchain_line(
             },
             |home| Some(PathBuf::from(home)),
         )?;
-    toolchain_line_in(&cache.env(), root, tool, &rustup)
+    toolchain_line_in(cache.files(), &cache.env(), root, tool, &rustup)
 }
 
 /// [`toolchain_line`] with the rustup home `rustup` named, not read from the
 /// environment.
 fn toolchain_line_in(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     tool: &[String],
@@ -2360,7 +2361,8 @@ fn toolchain_line_in(
         .filter(|program| crate::pinned::TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
     let pin = root.join("rust-toolchain.toml");
     let channel = crate::pinned::toolchain_channel(&pin)?;
-    let toolchain = std::fs::read_dir(rustup.join("toolchains"))
+    let toolchain = files
+        .read_dir_at(rustup.join("toolchains"))
         .ok()?
         .flatten()
         .map(|entry| entry.path())
@@ -2374,7 +2376,7 @@ fn toolchain_line_in(
         .join("lib")
         .join("rustlib")
         .join("multirust-channel-manifest.toml");
-    let id = |path: &Path| crate::mutate::schema::content_id(path).unwrap_or_default();
+    let id = |path: &Path| crate::mutate::schema::content_id(files, path).unwrap_or_default();
     let argv = batten_facts::json::to_string(tool).ok()?;
     let key = batten_facts::cache::content_key(
         "tool-line/2",
@@ -2964,7 +2966,7 @@ fn check(
             return false;
         };
         crate::git::WorktreeRoot::at(root)
-            .is_ok_and(|tree| observed_holds(git_dir, &tree, material))
+            .is_ok_and(|tree| observed_holds(cache.files(), git_dir, &tree, material))
     };
     let decided = decide(
         &key,
@@ -3560,7 +3562,7 @@ fn pin_moved_under_at(
     let root = crate::git::worktree_root(start).ok()?;
     let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
     let text = files.source_text_at(&path).ok()?;
-    let refused = pin_refusal(env, &text, &path.display().to_string())?;
+    let refused = pin_refusal(files, env, &text, &path.display().to_string())?;
     let _ = writeln!(
         err,
         "step run {step}: not run — the authority's pin moved under this engine, so the command would meet the pin and not its inputs, and nothing is recorded: {refused}"
@@ -3569,8 +3571,13 @@ fn pin_moved_under_at(
 }
 
 /// The engine's refusal of `text`'s pin, or `None` when this engine answers it.
-fn pin_refusal(env: &batten_ambient::host::HostEnv, text: &str, source: &str) -> Option<String> {
-    crate::engine::check(env, text, source, crate::engine::running_stamp)
+fn pin_refusal(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    text: &str,
+    source: &str,
+) -> Option<String> {
+    crate::engine::check(files, env, text, source, crate::engine::running_stamp)
         .err()
         .map(|refusal| refusal.to_string())
 }
@@ -3712,7 +3719,7 @@ async fn run_step_once(
         if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none())
             && let Some(at) = observed_at(cache, root, step, (args, command), artifacts)
         {
-            keep_observed(&at, observed);
+            keep_observed(cache.files(), &at, observed);
         }
     }
     if passed {
@@ -4471,7 +4478,7 @@ fn extract_dir(
     // its copy, so a run stopped by a signal left `<pid>/` behind, nothing else
     // lists `nextest-extract`, and 9.7 GB of dead runs' copies held the lap
     // volume under its 2 GB floor. Each new extraction reaps the dead ones.
-    for dead in dead_extractions(&listed_extractions(&extracts), process_alive) {
+    for dead in dead_extractions(&listed_extractions(files, &extracts), process_alive) {
         drop(files.remove_dir_all(&dead));
     }
     let dir = extracts.join(name).join(std::process::id().to_string());
@@ -4480,13 +4487,18 @@ fn extract_dir(
 }
 
 /// Every `<archive>/<pid>` directory under `extracts`.
-fn listed_extractions(extracts: &Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(extracts)
+fn listed_extractions(
+    files: &dyn crate::fsio::files::Files,
+    extracts: &Path,
+) -> Vec<std::path::PathBuf> {
+    files
+        .read_dir_at(extracts)
         .into_iter()
         .flatten()
         .flatten()
         .flat_map(|archive| {
-            std::fs::read_dir(archive.path())
+            files
+                .read_dir_at(archive.path())
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -4743,17 +4755,18 @@ fn archived_binaries(
     if code != 0 {
         return Err(format!("`cargo nextest list` exited {code}"));
     }
-    binary_digests(&said).ok_or_else(|| String::from("a listed binary cannot be read"))
+    binary_digests(cache.files(), &said)
+        .ok_or_else(|| String::from("a listed binary cannot be read"))
 }
 
 /// [`archived_binaries`] over a `binaries-only` document already in hand.
-fn binary_digests(document: &str) -> Option<Artifacts> {
+fn binary_digests(files: &dyn crate::fsio::files::Files, document: &str) -> Option<Artifacts> {
     let parsed: batten_facts::json::Value = batten_facts::json::from_str(document).ok()?;
     let mut artifacts = Artifacts::new();
     for binary in parsed.get("rust-binaries")?.as_object()?.values() {
         let path = Path::new(binary.get("binary-path")?.as_str()?);
         let name = path.file_name()?.to_str()?.to_owned();
-        artifacts.insert(name, crate::artifact::artifact_digest(path).ok()?);
+        artifacts.insert(name, crate::artifact::artifact_digest(files, path).ok()?);
     }
     Some(artifacts)
 }
@@ -4951,7 +4964,7 @@ async fn watch_progress(
     let mut events = [0_u8; 4096];
     let mut printed = 0;
     loop {
-        let counts = crate::mutate::resume::progress_in(state);
+        let counts = crate::mutate::resume::progress_in(files, state);
         if let Some(line) = progress_due((step, every), &mut printed, counts) {
             say(&line);
         }
@@ -5265,7 +5278,7 @@ async fn run_sharded(
             return (outcome, shard_traces);
         }
         let passed = crate::mutate::resume::report_path(cache, root)
-            .and_then(|path| crate::fsio::stream::source_text(path).ok())
+            .and_then(|path| cache.files().source_text_at(path).ok())
             .and_then(|xml| passed_cases(&xml))
             .unwrap_or_default();
         let _ = writeln!(
@@ -5628,7 +5641,7 @@ async fn lint_traces(
 ) -> (LintStop, Option<Accessed>) {
     let (stops, observed) = lint_all(cache, step, trace_files, passed, err).await;
     for file in trace_files {
-        let _ = std::fs::remove_file(file);
+        let _ = cache.files().remove_file_at(file);
     }
     let gravest = if stops.iter().any(|each| matches!(each, LintStop::Fail)) {
         LintStop::Fail
@@ -6069,7 +6082,7 @@ fn report_flaky(
             let _ = writeln!(body, "{binary} {name}");
             body
         });
-    if crate::durable::replace(&listing, body).is_ok() {
+    if cache.files().replace_at(&listing, body).is_ok() {
         let _ = writeln!(
             err,
             "step run: {step} flaky-suspect {} of {failed} failing case(s); read {}",
@@ -6213,12 +6226,14 @@ fn step_lock_ending(
             .ok()
     };
     for _ in 0..LOCK_ROUNDS {
-        let holder = crate::fsio::stream::whole_text(&path)
+        let holder = cache
+            .files()
+            .source_text_at(&path)
             .ok()
             .and_then(|body| body.trim().parse::<u32>().ok());
         let live = holder.filter(|pid| process_alive(*pid));
         if let (Some(pid), None, Some(root)) = (holder, live, root) {
-            end_orphaned_run(&cache.env(), root, pid, open()?);
+            end_orphaned_run(cache.files(), &cache.env(), root, pid, open()?);
         }
         let waker = Stop::new().ok();
         // THE HOLDER'S DEATH ENDS THE WAIT (CLOUD-2692): its pidfd is polled
@@ -6253,10 +6268,10 @@ fn step_lock_ending(
                     drop(
                         holder
                             .and_then(|pid| crate::exec::recorded_group(&cache.env(), root, pid))
-                            .map(|(record, _)| std::fs::remove_file(record)),
+                            .map(|(record, _)| cache.files().remove_file_at(record)),
                     );
                 }
-                remove_dead_traces(git_dir, &digest);
+                remove_dead_traces(cache.files(), git_dir, &digest);
                 return Some(held);
             }
             Taken::Stopped => {}
@@ -6271,6 +6286,7 @@ fn step_lock_ending(
 /// under `holder` is sent SIGKILL. A free lock means nothing of that run lives,
 /// and its record is only removed.
 fn end_orphaned_run(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     holder: u32,
@@ -6282,7 +6298,7 @@ fn end_orphaned_run(
         if held {
             crate::exec::kill_group(pgid);
         }
-        drop(std::fs::remove_file(record));
+        drop(files.remove_file_at(record));
     }
 }
 
@@ -6306,16 +6322,16 @@ fn stamp(path: &Path) {
 /// Remove every trace of the step `digest` under `git_dir`: called with its
 /// lock held, so every earlier run is over and none is still writing. The
 /// listings stay.
-fn remove_dead_traces(git_dir: &Path, digest: &str) {
+fn remove_dead_traces(files: &dyn crate::fsio::files::Files, git_dir: &Path, digest: &str) {
     let prefix = format!("{TRACES}-{digest}.");
-    for entry in std::fs::read_dir(git_dir).into_iter().flatten().flatten() {
+    for entry in files.read_dir_at(git_dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
             continue;
         };
         let ext = rest.rsplit('.').next().unwrap_or(rest);
         if ext == "trace" || ext.starts_with("shard") {
-            drop(std::fs::remove_file(entry.path()));
+            drop(files.remove_file_at(entry.path()));
         }
     }
 }
@@ -6325,7 +6341,7 @@ fn remove_dead_traces(git_dir: &Path, digest: &str) {
 /// signalled.
 fn process_alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
-        return crate::fsio::stream::whole_text(format!("/proc/{pid}/stat")).is_ok_and(|body| {
+        return crate::fsio::stream::source_text(format!("/proc/{pid}/stat")).is_ok_and(|body| {
             body.rfind(')')
                 .and_then(|end| body[end + 1..].split_whitespace().next())
                 .is_some_and(|state| state != "Z")
@@ -6395,7 +6411,8 @@ pub fn watched_by_an_outer_step(cache: &crate::run_cache::ParseCache, root: &Pat
         .var(DISK_WATCHED)
         .map(std::ffi::OsString::from)
         .is_some_and(|watched| {
-            match (std::fs::canonicalize(&watched), std::fs::canonicalize(root)) {
+            let real = |path: &Path| cache.files().canonicalize(path);
+            match (real(Path::new(&watched)), real(root)) {
                 (Ok(watched), Ok(root)) => watched == root,
                 _ => false,
             }
@@ -6493,7 +6510,12 @@ fn entries_of(material: &str) -> BTreeMap<&str, &str> {
 /// directory by the digest of its tracked names sorted, a path that is not
 /// there as absent. `None` for an untracked path that is there, which no key
 /// covers (an ignored build output, the config).
-fn observed_line(entries: &BTreeMap<&str, &str>, root: &Path, path: &str) -> Option<String> {
+fn observed_line(
+    files: &dyn crate::fsio::files::Files,
+    entries: &BTreeMap<&str, &str>,
+    root: &Path,
+    path: &str,
+) -> Option<String> {
     if let Some(oid) = entries.get(path) {
         return Some(format!("file\t{path}\t{oid}"));
     }
@@ -6511,7 +6533,7 @@ fn observed_line(entries: &BTreeMap<&str, &str>, root: &Path, path: &str) -> Opt
         let names: Vec<&str> = names.into_iter().collect();
         return Some(format!("dir\t{path}\t{}", key_of(&names.join("\n"))));
     }
-    if root.join(path).exists() {
+    if files.exists(&root.join(path)) {
         return None;
     }
     Some(format!("absent\t{path}\t-"))
@@ -6522,6 +6544,7 @@ fn observed_line(entries: &BTreeMap<&str, &str>, root: &Path, path: &str) -> Opt
 /// Writes, the git directory and ignored paths are left out; a path that is
 /// not text is no set.
 fn observed_set(
+    files: &dyn crate::fsio::files::Files,
     material: &str,
     root: &Path,
     accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
@@ -6543,7 +6566,7 @@ fn observed_set(
         if !entries.contains_key(relative) && !relative.is_empty() && ignored(relative) {
             continue;
         }
-        if let Some(line) = observed_line(&entries, root, relative) {
+        if let Some(line) = observed_line(files, &entries, root, relative) {
             lines.insert(line);
         }
     }
@@ -6552,26 +6575,36 @@ fn observed_set(
 
 /// Whether every line of `body` still says the same of `material`'s tree.
 /// An empty set holds nothing: a run that read no tracked path keys no hit.
-fn observed_still(body: &str, material: &str, root: &Path) -> bool {
+fn observed_still(
+    files: &dyn crate::fsio::files::Files,
+    body: &str,
+    material: &str,
+    root: &Path,
+) -> bool {
     let entries = entries_of(material);
     !body.trim().is_empty()
         && body.lines().all(|line| {
-            line.split('\t')
-                .nth(1)
-                .is_some_and(|path| observed_line(&entries, root, path).as_deref() == Some(line))
+            line.split('\t').nth(1).is_some_and(|path| {
+                observed_line(files, &entries, root, path).as_deref() == Some(line)
+            })
         })
 }
 
 /// Whether the read set stored for `material`'s fixed part still holds over
 /// the worktree at `root`.
-fn observed_holds(git_dir: &Path, tree: &crate::git::WorktreeRoot, material: &str) -> bool {
+fn observed_holds(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+    tree: &crate::git::WorktreeRoot,
+    material: &str,
+) -> bool {
     crate::record::keyed_read(
         &crate::fsio::disk::Disk,
         git_dir,
         OBSERVED,
         &key_of(fixed_part(material)),
     )
-    .is_some_and(|body| observed_still(&body, material, tree.path()))
+    .is_some_and(|body| observed_still(files, &body, material, tree.path()))
 }
 
 /// Where a step's observed read set is kept and what it is keyed over: the
@@ -6610,7 +6643,11 @@ fn observed_at(
 /// Store what a traced, linted pass read, under its key's fixed part, so a
 /// later tree that moved only elsewhere answers `hit`. An economy: a set that
 /// will not form or store is dropped.
-fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)]) {
+fn keep_observed(
+    files: &dyn crate::fsio::files::Files,
+    at: &ObservedAt,
+    accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
+) {
     let ObservedAt {
         root,
         git_dir,
@@ -6626,7 +6663,7 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
                 .is_some_and(|rules| rules.ignored(path).unwrap_or(false))
         })
     };
-    if let Some(body) = observed_set(material, root, accessed, &mut ignored) {
+    if let Some(body) = observed_set(files, material, root, accessed, &mut ignored) {
         let _ = crate::record::keyed_write(
             &crate::fsio::disk::Disk,
             git_dir,
@@ -6731,7 +6768,7 @@ async fn lint_trace(
         config: reads_config(&row),
         runner: &runner_config(cache, cache.cwd()),
     };
-    let linted = lint_accessed(&declaration, &accessed, file, &mut ignored);
+    let linted = lint_accessed(cache.files(), &declaration, &accessed, file, &mut ignored);
     (linted, Some(accessed))
 }
 
@@ -6752,6 +6789,7 @@ struct Declaration<'a> {
 /// [`lint_trace`] so a case can hand it a synthetic trace on any host, traced
 /// or not, `strace` or none (CLOUD-2789).
 fn lint_accessed(
+    files: &dyn crate::fsio::files::Files,
     declaration: &Declaration<'_>,
     accessed: &[(std::path::PathBuf, crate::mutate::trace::Access)],
     file: &Path,
@@ -6771,7 +6809,7 @@ fn lint_accessed(
         let listing = listing_of(file, "wrote");
         let mut body = wrote.join("\n");
         body.push('\n');
-        if crate::durable::replace(&listing, body).is_err() {
+        if files.replace_at(&listing, body).is_err() {
             return Linted::Unread;
         }
         return Linted::Wrote(wrote.len(), listing);
@@ -6791,7 +6829,7 @@ fn lint_accessed(
     let listing = listing_of(file, "undeclared");
     let mut body = found.join("\n");
     body.push('\n');
-    if crate::durable::replace(&listing, body).is_err() {
+    if files.replace_at(&listing, body).is_err() {
         return Linted::Unread;
     }
     Linted::Undeclared(found.len(), listing)
@@ -7043,7 +7081,7 @@ pub fn run_graph_staged(
             err,
         );
     }
-    let tree = crate::lap_tree::staged(&cache.env(), &here, &index)?;
+    let tree = crate::lap_tree::staged(cache.files(), &cache.env(), &here, &index)?;
     let staged = cache
         .clone()
         .with_cwd(&tree.dir)
@@ -8404,6 +8442,7 @@ mod tests {
         let tool = [String::from("rustc"), String::from("-vV")];
         let key = || {
             toolchain_line_in(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &root,
                 &tool,
@@ -8530,6 +8569,7 @@ mod tests {
         let mismatched = "version = 1\nengine = { release = \"v9.9.9\" }\n";
         assert!(
             pin_refusal(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 mismatched,
                 "batten.toml"
@@ -8538,6 +8578,7 @@ mod tests {
         );
         assert!(
             pin_refusal(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 "version = 1\n",
                 "batten.toml"
@@ -8568,6 +8609,7 @@ mod tests {
         )
         .expect("a commit");
         let (lap, _) = crate::lap_tree::provision(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &owner,
             "HEAD",
@@ -8763,7 +8805,14 @@ mod tests {
             .iter()
             .map(|(path, access)| (std::path::PathBuf::from(path), *access))
             .collect();
-        observed_set(material, Path::new("/r"), &accessed, &mut |_| false).unwrap()
+        observed_set(
+            &batten_fsio::disk::Disk,
+            material,
+            Path::new("/r"),
+            &accessed,
+            &mut |_| false,
+        )
+        .unwrap()
     }
 
     /// Fails by: an edit to a file the run did not read moving the observed
@@ -8786,18 +8835,21 @@ mod tests {
         assert_eq!(body.lines().count(), 3, "{body}");
         let root = Path::new("/r");
         assert_eq!(fixed_part(&base), "step \"s\"");
-        assert!(observed_still(&body, &base, root));
+        assert!(observed_still(&batten_fsio::disk::Disk, &body, &base, root));
         assert!(observed_still(
+            &batten_fsio::disk::Disk,
             &body,
             &tree(&[("a.rs", "1"), ("b.rs", "9"), ("cases/x", "3")]),
             root
         ));
         assert!(!observed_still(
+            &batten_fsio::disk::Disk,
             &body,
             &tree(&[("a.rs", "9"), ("b.rs", "2"), ("cases/x", "3")]),
             root
         ));
         assert!(!observed_still(
+            &batten_fsio::disk::Disk,
             &body,
             &tree(&[
                 ("a.rs", "1"),
@@ -8808,6 +8860,7 @@ mod tests {
             root
         ));
         assert!(!observed_still(
+            &batten_fsio::disk::Disk,
             &body,
             &tree(&[
                 ("a.rs", "1"),
@@ -8818,7 +8871,7 @@ mod tests {
             root
         ));
         assert!(
-            !observed_still("", &base, root),
+            !observed_still(&batten_fsio::disk::Disk, "", &base, root),
             "an empty set holds nothing"
         );
     }
@@ -8827,8 +8880,15 @@ mod tests {
     /// an entry's content or a nested path moves it.
     #[test]
     fn a_listed_directory_is_keyed_by_its_names_alone() {
-        let line =
-            |material: &str| observed_line(&entries_of(material), Path::new("/r"), "d").unwrap();
+        let line = |material: &str| {
+            observed_line(
+                &batten_fsio::disk::Disk,
+                &entries_of(material),
+                Path::new("/r"),
+                "d",
+            )
+            .unwrap()
+        };
         let base = line(&tree(&[("d/a", "1"), ("d/b/c", "2")]));
         assert_eq!(base, line(&tree(&[("d/a", "7"), ("d/b/z", "8")])));
         assert_ne!(base, line(&tree(&[("d/a", "1"), ("d/c", "2")])));
@@ -8863,7 +8923,13 @@ mod tests {
             config: false,
             runner: &runner_names(),
         };
-        lint_accessed(&declaration, accessed, file, &mut |_| false)
+        lint_accessed(
+            &batten_fsio::disk::Disk,
+            &declaration,
+            accessed,
+            file,
+            &mut |_| false,
+        )
     }
 
     // Fails by: a run that only READ its declared input read as one that
@@ -9524,12 +9590,17 @@ mod tests {
             "rust-binaries": {"fix": {"binary-path": bin.to_string_lossy()}}
         })
         .to_string();
-        let digests = super::binary_digests(&document).expect("the document reads");
+        let digests =
+            super::binary_digests(&batten_fsio::disk::Disk, &document).expect("the document reads");
         assert_eq!(
             digests.get("fix-0123").map(String::as_str),
-            Some(crate::artifact::artifact_digest(&bin).unwrap().as_str())
+            Some(
+                crate::artifact::artifact_digest(&batten_fsio::disk::Disk, &bin)
+                    .unwrap()
+                    .as_str()
+            )
         );
-        assert_eq!(super::binary_digests("{}"), None);
+        assert_eq!(super::binary_digests(&batten_fsio::disk::Disk, "{}"), None);
     }
 
     /// Fails by: the unsharded run keeping its build scope (a rebuild beside

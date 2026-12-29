@@ -5404,8 +5404,13 @@ impl Policy {
 /// Pure: no I/O, no environment, no clock. The policy arrives as a value, so
 /// every verdict is a function of config plus argv and nothing else.
 #[must_use]
-pub fn adjudicate(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
-    adjudicated(policy, envelope, facts)
+pub fn adjudicate(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Decision {
+    adjudicated(files, policy, envelope, facts)
 }
 
 /// The verdict — every gate this module owns, and nothing else. No waiver
@@ -5418,8 +5423,13 @@ pub fn adjudicate(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> De
 /// config), or an admission where the class declares an override route. Each
 /// leaves a record, which the general hatch never did. The per-row hatch went
 /// the same way (CLOUD-2984): no variable switches a gate off.
-fn adjudicated(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
-    adjudicated_gates(policy, envelope, facts)
+fn adjudicated(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Decision {
+    adjudicated_gates(files, policy, envelope, facts)
 }
 
 // `match_same_arms` would collapse the eight event arms below into one
@@ -5431,7 +5441,12 @@ fn adjudicated(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decis
 // nobody wrote for it, which is what registering on every surface makes likely
 // rather than hypothetical.
 #[allow(clippy::match_same_arms)]
-fn adjudicated_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
+fn adjudicated_gates(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Decision {
     // The end-of-turn gate (CLOUD-85), and it no longer DENIES (CLOUD-889).
     //
     // It returned `Decision::Deny` here, which is exit 2 — the channel that
@@ -5490,7 +5505,7 @@ fn adjudicated_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) ->
     if policy.is_empty() && reach_refusal(facts.reach).is_none() {
         return Decision::Allow;
     }
-    adjudicated_call_gates(policy, envelope, facts)
+    adjudicated_call_gates(files, policy, envelope, facts)
 }
 
 /// What each `Event` decides BEFORE any gate reads the call (CLOUD-777).
@@ -6016,7 +6031,12 @@ fn history_gate(facts: &Facts<'_>) -> Option<Refusal> {
 /// still names the single fact it decides on, and the chain's ORDER is itself
 /// the contract — the destructive-reset gate's own comment says why it is
 /// first, and that argument is unchanged by the move.
-fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Decision {
+fn adjudicated_call_gates(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Decision {
     // Destructured once so the chain below reads as it always has. The bundle is
     // about how the fact set TRAVELS; each gate still names the single fact it
     // decides on, which is what keeps a reader able to see that `shape_rules`
@@ -6220,7 +6240,7 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => return decided,
         Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {}
     }
-    command_line_gates(policy, envelope, receipts)
+    command_line_gates(files, policy, envelope, receipts)
 }
 
 /// The gates below the command early-return, in the order they have always run.
@@ -6228,7 +6248,12 @@ fn adjudicated_call_gates(policy: &Policy, envelope: &Envelope, facts: &Facts<'_
 /// Split from [`adjudicated_call_gates`] when the repair arm pushed it past its
 /// line budget, at the seam the chain already had: everything here is about a
 /// COMMAND LINE, so a call carrying none is answered before the first of them.
-fn command_line_gates(policy: &Policy, envelope: &Envelope, receipts: &ReceiptFacts) -> Decision {
+fn command_line_gates(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    receipts: &ReceiptFacts,
+) -> Decision {
     if envelope.command.is_empty() {
         return Decision::Allow;
     }
@@ -6240,7 +6265,7 @@ fn command_line_gates(policy: &Policy, envelope: &Envelope, receipts: &ReceiptFa
     // hoisted rows above are first: a row a reviewer wrote by hand should be the
     // one they see quoted back, and its reason is more specific than the generic
     // path-class message.
-    match pipeline_rules(policy, envelope) {
+    match pipeline_rules(files, policy, envelope) {
         decided @ (Decision::Deny(_) | Decision::Ask(_)) => decided,
         Decision::Allow | Decision::Preapproved(_) | Decision::Repaired(_) => {
             match receipt_rules(policy, envelope, receipts) {
@@ -7359,7 +7384,12 @@ fn promoted_policy(policy: &Policy, graded: &[&Rule]) -> Policy {
     }
 }
 
-fn gate_nonblocking(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Vec<Graded> {
+fn gate_nonblocking(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Vec<Graded> {
     let graded: Vec<&Rule> = policy
         .shapes
         .iter()
@@ -7378,7 +7408,7 @@ fn gate_nonblocking(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> 
         content_rules(&promoted, envelope, facts.prospective),
         tool_rules(&promoted, envelope),
         ceiling_rules(&promoted, envelope, &mut measured),
-        pipeline_rules(&promoted, envelope),
+        pipeline_rules(files, &promoted, envelope),
     ];
     if shape_gated {
         decided.push(shape_rules(
@@ -7697,7 +7727,11 @@ fn per_line(parsed: &[Segment]) -> Vec<(usize, &Segment, &SegmentLine)> {
 /// `&&` is absent by construction rather than by exclusion: it is the one
 /// separator that preserves a non-zero status, so there is no false green to
 /// refuse and denying it would be a pure false positive.
-fn pipeline_rules(policy: &Policy, envelope: &Envelope) -> Decision {
+fn pipeline_rules(
+    files: &dyn crate::fsio::files::Files,
+    policy: &Policy,
+    envelope: &Envelope,
+) -> Decision {
     let rows: Vec<&Rule> = policy
         .shapes
         .iter()
@@ -7732,6 +7766,7 @@ fn pipeline_rules(policy: &Policy, envelope: &Envelope) -> Decision {
         // Its mirror (CLOUD-2304): an interpreter's script FILE outside the tree.
         if let Some(interprets) = rule.interprets.as_deref()
             && let Some(refusal) = interpreter_decision(
+                files,
                 rule,
                 interprets,
                 &parsed,
@@ -7990,6 +8025,7 @@ fn first_stages<'a>(parsed: &'a [Segment], cwd: Option<&Path>) -> Vec<FirstStage
 /// known directory, cannot be placed and is left alone, as is every operand
 /// when the root is unknown or does not resolve.
 fn interpreter_decision(
+    files: &dyn crate::fsio::files::Files,
     rule: &Rule,
     interprets: &[String],
     parsed: &[Segment],
@@ -8018,7 +8054,7 @@ fn interpreter_decision(
         // repository in one session both run reviewed code from their own
         // tree. Asked only on the refusal path, so the ordinary call never
         // opens a repository here.
-        if root.is_dir()
+        if files.is_dir(root)
             && outside_repository(&resolved, root)
             && stage
                 .cwd
@@ -9697,6 +9733,7 @@ fn policy_rules(policy: &Policy, envelope: &Envelope, facts: &Facts<'_>) -> Deci
 /// things a reader needs.
 #[must_use]
 pub fn nonblocking_findings(
+    files: &dyn crate::fsio::files::Files,
     policy: &Policy,
     envelope: &Envelope,
     facts: &Facts<'_>,
@@ -9725,7 +9762,7 @@ pub fn nonblocking_findings(
     found.extend(policy_advisories(policy, envelope, facts));
     if event_decides(envelope.event).is_none() {
         found.extend(receipt_nonblocking(policy, envelope, facts.receipts));
-        found.extend(gate_nonblocking(policy, envelope, facts));
+        found.extend(gate_nonblocking(files, policy, envelope, facts));
     }
     found
 }
@@ -16557,6 +16594,7 @@ mod tests {
         stop: &crate::stop::StopFacts,
     ) -> Decision {
         super::adjudicate(
+            &batten_fsio::disk::Disk,
             policy,
             envelope,
             &Facts {
@@ -25428,7 +25466,10 @@ deny contains "refused by themodule" if {
             receipts: &missing,
             ..Facts::none(&stop)
         };
-        assert_eq!(nonblocking_findings(&warned, &call, &facts).len(), 1);
+        assert_eq!(
+            nonblocking_findings(&batten_fsio::disk::Disk, &warned, &call, &facts).len(),
+            1
+        );
         let denied = ceiling_policy(vec![ready_receipt_row()]);
         assert!(matches!(
             receipt_rules(&denied, &call, &missing),
@@ -25450,19 +25491,21 @@ deny contains "refused by themodule" if {
             ..shape("push-warned", "git push", None)
         }]);
         assert_eq!(
-            no_facts(|f| super::adjudicate(&warned, &call, f)),
+            no_facts(|f| super::adjudicate(&batten_fsio::disk::Disk, &warned, &call, f)),
             Decision::Allow
         );
         assert_eq!(
-            no_facts(|f| nonblocking_findings(&warned, &call, f)).len(),
+            no_facts(|f| nonblocking_findings(&batten_fsio::disk::Disk, &warned, &call, f)).len(),
             1
         );
         let denied = ceiling_policy(vec![shape("push-denied", "git push", None)]);
         assert!(matches!(
-            no_facts(|f| super::adjudicate(&denied, &call, f)),
+            no_facts(|f| super::adjudicate(&batten_fsio::disk::Disk, &denied, &call, f)),
             Decision::Deny(_)
         ));
-        assert!(no_facts(|f| gate_nonblocking(&denied, &call, f)).is_empty());
+        assert!(
+            no_facts(|f| gate_nonblocking(&batten_fsio::disk::Disk, &denied, &call, f)).is_empty()
+        );
     }
 
     /// Fails by: the record pass running its rows at their own grade (a `warn`
@@ -25476,11 +25519,11 @@ deny contains "refused by themodule" if {
             ..shape("push-warned", "git push", None)
         };
         let alone = ceiling_policy(vec![warned.clone()]);
-        let found = no_facts(|f| gate_nonblocking(&alone, &call, f));
+        let found = no_facts(|f| gate_nonblocking(&batten_fsio::disk::Disk, &alone, &call, f));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, RuleSeverity::Advise);
         let beside = ceiling_policy(vec![shape("push-denied", "git push", None), warned]);
-        let found = no_facts(|f| gate_nonblocking(&beside, &call, f));
+        let found = no_facts(|f| gate_nonblocking(&batten_fsio::disk::Disk, &beside, &call, f));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1.rule(), "push-warned");
     }
@@ -26455,12 +26498,13 @@ deny contains "refused by themodule" if {
             no_facts(|f| policy_rules(&advised, &call, f)),
             Decision::Allow
         );
-        let found = no_facts(|f| nonblocking_findings(&advised, &call, f));
+        let found =
+            no_facts(|f| nonblocking_findings(&batten_fsio::disk::Disk, &advised, &call, f));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, RuleSeverity::Advise);
         assert!(no_facts(|f| stop_advice(&advised, &stop, f)).is_some());
         assert_eq!(
-            no_facts(|f| nonblocking_findings(&advised, &stop, f)).len(),
+            no_facts(|f| nonblocking_findings(&batten_fsio::disk::Disk, &advised, &stop, f)).len(),
             1
         );
         let recorded = module(RuleSeverity::Record);
@@ -26469,12 +26513,12 @@ deny contains "refused by themodule" if {
             Decision::Allow
         );
         assert_eq!(
-            no_facts(|f| nonblocking_findings(&recorded, &call, f))[0].0,
+            no_facts(|f| nonblocking_findings(&batten_fsio::disk::Disk, &recorded, &call, f))[0].0,
             RuleSeverity::Record
         );
         assert!(no_facts(|f| stop_advice(&recorded, &stop, f)).is_none());
         assert_eq!(
-            no_facts(|f| nonblocking_findings(&recorded, &stop, f)).len(),
+            no_facts(|f| nonblocking_findings(&batten_fsio::disk::Disk, &recorded, &stop, f)).len(),
             1
         );
         let denied = module(RuleSeverity::Deny);
@@ -26486,7 +26530,9 @@ deny contains "refused by themodule" if {
         assert!(no_facts(|f| stop_advice(&denied, &active, f)).is_none());
         assert!(no_facts(|f| stop_advice(&denied, &call, f)).is_none());
         let off = module(RuleSeverity::Allow);
-        assert!(no_facts(|f| nonblocking_findings(&off, &call, f)).is_empty());
+        assert!(
+            no_facts(|f| nonblocking_findings(&batten_fsio::disk::Disk, &off, &call, f)).is_empty()
+        );
     }
     /// A native gate graded `warn` advises on a moment the chain decides, and
     /// not on one it does not.
@@ -26501,7 +26547,15 @@ deny contains "refused by themodule" if {
             with_native_facts(
                 &Look::CouldNotLook,
                 &Look::Is(vec![String::from("row")]),
-                |f| nonblocking_findings(&policy, &envelope_at(event, "ls"), f).len(),
+                |f| {
+                    nonblocking_findings(
+                        &batten_fsio::disk::Disk,
+                        &policy,
+                        &envelope_at(event, "ls"),
+                        f,
+                    )
+                    .len()
+                },
             )
         };
         assert_eq!(advice(Event::PreTool), 1);
@@ -26898,7 +26952,11 @@ deny contains "refused by themodule" if {
     }
 
     fn piped(row: Rule, command: &str) -> Decision {
-        pipeline_rules(&ceiling_policy(vec![row]), &envelope(command))
+        pipeline_rules(
+            &batten_fsio::disk::Disk,
+            &ceiling_policy(vec![row]),
+            &envelope(command),
+        )
     }
 
     /// A verdict is discarded by a detach, by a filter downstream in its own

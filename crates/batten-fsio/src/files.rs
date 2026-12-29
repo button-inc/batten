@@ -405,6 +405,98 @@ pub trait FilesAt {
     ///
     /// As [`Files::remove_file`].
     fn remove_file_at(&self, path: impl AsRef<Path>) -> io::Result<()>;
+
+    /// [`Files::remove_dir_all`] at any path.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::remove_dir_all`].
+    fn remove_dir_all_at(&self, path: impl AsRef<Path>) -> io::Result<()>;
+
+    /// [`Files::list`] at any path, as entries `std::fs::read_dir`'s callers
+    /// already read: sorted, each naming itself and answering what it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::list`].
+    fn read_dir_at(&self, path: impl AsRef<Path>) -> io::Result<Entries<'_, Self>>;
+}
+
+impl Kind {
+    /// Whether this is a directory.
+    #[must_use]
+    pub fn is_dir(self) -> bool {
+        self == Self::Dir
+    }
+
+    /// Whether this is a regular file.
+    #[must_use]
+    pub fn is_file(self) -> bool {
+        self == Self::File
+    }
+}
+
+/// The entries of one directory, from [`FilesAt::read_dir_at`].
+#[derive(Debug)]
+pub struct Entries<'a, F: ?Sized> {
+    files: &'a F,
+    dir: PathBuf,
+    names: std::vec::IntoIter<String>,
+}
+
+impl<'a, F: ?Sized> Iterator for Entries<'a, F> {
+    type Item = io::Result<Entry<'a, F>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let name = self.names.next()?;
+        Some(Ok(Entry {
+            files: self.files,
+            path: self.dir.join(&name),
+            name,
+        }))
+    }
+}
+
+/// One name under a directory, with the methods of `std::fs::DirEntry`.
+#[derive(Debug)]
+pub struct Entry<'a, F: ?Sized> {
+    files: &'a F,
+    path: PathBuf,
+    name: String,
+}
+
+impl<F: ?Sized> Entry<'_, F> {
+    /// The directory's path with this name joined.
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    /// The bare name.
+    #[must_use]
+    pub fn file_name(&self) -> std::ffi::OsString {
+        self.name.clone().into()
+    }
+}
+
+impl<F: Files + ?Sized> Entry<'_, F> {
+    /// What the name is, a symbolic link not followed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::symlink_meta`].
+    pub fn file_type(&self) -> io::Result<Kind> {
+        Ok(self.metadata()?.kind)
+    }
+
+    /// What the name is and how long, a symbolic link not followed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::symlink_meta`].
+    pub fn metadata(&self) -> io::Result<Meta> {
+        self.files.symlink_meta(&self.path)
+    }
 }
 
 impl<T: Files + ?Sized> FilesAt for T {
@@ -438,6 +530,19 @@ impl<T: Files + ?Sized> FilesAt for T {
     fn remove_file_at(&self, path: impl AsRef<Path>) -> io::Result<()> {
         self.remove_file(path.as_ref())
     }
+
+    fn remove_dir_all_at(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        self.remove_dir_all(path.as_ref())
+    }
+
+    fn read_dir_at(&self, path: impl AsRef<Path>) -> io::Result<Entries<'_, Self>> {
+        let dir = path.as_ref();
+        Ok(Entries {
+            files: self,
+            dir: dir.to_path_buf(),
+            names: self.list(dir)?.into_iter(),
+        })
+    }
 }
 
 #[cfg(all(test, feature = "test-util"))]
@@ -451,6 +556,44 @@ mod tests {
     use super::{Files, FilesAt, Held, Kind};
     use crate::disk::Disk;
     use crate::memory::Memory;
+
+    /// A listing's entries answer as `std::fs::read_dir`'s do, over the disk
+    /// and over memory alike.
+    ///
+    /// Fails by: an entry naming the bare name as its path, a directory told
+    /// as a file, a length lost, or a missing directory listed as empty.
+    #[test]
+    fn a_listings_entries_answer_as_the_disks_own_do() {
+        let on_disk =
+            std::env::temp_dir().join(format!("batten-files-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&on_disk);
+        let disk: &dyn Files = &Disk;
+        let memory: &dyn Files = &Memory::new();
+        for (files, dir) in [(disk, on_disk.clone()), (memory, PathBuf::from("/d"))] {
+            files.create_dir_all(&dir.join("sub")).expect("a tree");
+            files.replace_at(dir.join("f"), "four").expect("a file");
+            let told: Vec<_> = files
+                .read_dir_at(&dir)
+                .expect("a listing")
+                .map(|entry| entry.expect("an entry"))
+                .map(|entry| {
+                    let kind = entry.file_type().expect("a kind");
+                    let len = entry.metadata().expect("a stat").len;
+                    let own = entry.path() == dir.join(entry.file_name());
+                    (entry.file_name(), kind.is_file(), kind.is_dir(), len, own)
+                })
+                .collect();
+            assert_eq!(told.len(), 2);
+            assert_eq!(told.first(), Some(&("f".into(), true, false, 4, true)));
+            let (name, file, sub, _, own) = told.last().expect("the directory");
+            assert_eq!(
+                (name.to_str(), *file, *sub, *own),
+                (Some("sub"), false, true, true)
+            );
+            assert!(files.read_dir_at(dir.join("absent")).is_err());
+        }
+        std::fs::remove_dir_all(&on_disk).expect("the scratch directory goes");
+    }
 
     /// Each generic form reaches the method it wraps, from owned arguments as
     /// `std::fs` takes them.

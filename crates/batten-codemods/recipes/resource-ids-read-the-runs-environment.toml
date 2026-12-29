@@ -11,7 +11,6 @@ steps = [
   { primitive = "add-leading-argument", functions = [
     "resource_ids",
     "schema::resource_ids",
-    "crate::mutate::schema::resource_ids",
   ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
   { primitive = "respell-leading-argument", functions = [
     "schema::resource_ids",
@@ -58,13 +57,6 @@ fn stable_resources(host_env: &HostEnv, tree: &WorktreeRoot) {
 fn other_ids(tree: &WorktreeRoot) {
     crate::git::index_facts(&batten_ambient::host::current().unwrap_or_default(), tree, &[]);
 }
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_case() {
-        let ids = crate::mutate::schema::resource_ids(&tree()).unwrap();
-    }
-}
 """
 after = """
 pub fn resource_ids(env: &batten_ambient::host::HostEnv, live: &WorktreeRoot) -> Result<BTreeMap<String, String>> {
@@ -85,12 +77,5 @@ fn stable_resources(host_env: &HostEnv, tree: &WorktreeRoot) {
 }
 fn other_ids(tree: &WorktreeRoot) {
     crate::git::index_facts(&batten_ambient::host::current().unwrap_or_default(), tree, &[]);
-}
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_case() {
-        let ids = crate::mutate::schema::resource_ids(&batten_ambient::host::HostEnv::default(), &tree()).unwrap();
-    }
 }
 """

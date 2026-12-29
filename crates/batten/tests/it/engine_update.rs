@@ -150,7 +150,7 @@ fn stub_build(at: &Path, digest: &str, script: &str) {
 /// Spelling either here would let the two drift, which is the defect the
 /// production half of this change exists to close.
 fn stamp(build: &Path, digest: &str) {
-    batten::engine::stamp(build, digest).expect("stamp the stub build");
+    batten::engine::stamp(&batten_fsio::disk::Disk, build, digest).expect("stamp the stub build");
 }
 
 /// How many times a stub build was spawned, read from the file it appends to.

@@ -1851,7 +1851,7 @@ mod repair {
             "an unasked tree build is refused, naming the install: {}",
             text(&output)
         );
-        batten::engine::stamp(&binary, &digest).unwrap();
+        batten::engine::stamp(&batten_fsio::disk::Disk, &binary, &digest).unwrap();
         let output = run(&binary, &dir, &["config", "show"], "");
         assert!(output.status.success(), "{}", text(&output));
         assert!(!dir.join("cargo-ran").exists(), "nothing built");

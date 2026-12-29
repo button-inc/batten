@@ -1,0 +1,43 @@
+requires = "^1.28"
+summary = "The disk readers of lap_corpus.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_corpus.rs",
+]
+bases = [
+  { under = "crates/batten/src/lap_corpus.rs", base = "" },
+  { under = "", base = "lap_corpus::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}said",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}said",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "spawn_runner",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}said",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn said(root: &Path) {
+    let s = "said(root)";
+    said(root);
+    other::said(root);
+}
+""", after = """
+fn said(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "said(root)";
+    said(files, root);
+    other::said(root);
+}
+""" },
+]

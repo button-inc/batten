@@ -17,6 +17,7 @@
 //! reaches it only at `batten rustc`, after cargo planned and took its own lock,
 //! so it never waits ([`attempt`]): that build fails, asking for a rerun.
 
+use crate::fsio::files::FilesAt as _;
 use std::path::{Path, PathBuf};
 
 /// The lease record's file, in the target root.
@@ -92,9 +93,14 @@ pub enum Attempt {
 /// # Errors
 ///
 /// The record's lock or file cannot be read or written.
-pub fn take(target: &Path, side: Side, pid: u32) -> std::io::Result<Taken> {
+pub fn take(
+    files: &dyn crate::fsio::files::Files,
+    target: &Path,
+    side: Side,
+    pid: u32,
+) -> std::io::Result<Taken> {
     loop {
-        match attempt(target, side, pid)? {
+        match attempt(files, target, side, pid)? {
             Attempt::Taken(taken) => return Ok(taken),
             Attempt::Busy(owner) => wait_for(owner),
         }
@@ -110,7 +116,12 @@ pub fn take(target: &Path, side: Side, pid: u32) -> std::io::Result<Taken> {
 /// # Errors
 ///
 /// The record's lock or file cannot be read or written.
-pub fn attempt(target: &Path, side: Side, pid: u32) -> std::io::Result<Attempt> {
+pub fn attempt(
+    files: &dyn crate::fsio::files::Files,
+    target: &Path,
+    side: Side,
+    pid: u32,
+) -> std::io::Result<Attempt> {
     let lock = target.join(format!("{RECORD}.lock"));
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -128,20 +139,34 @@ pub fn attempt(target: &Path, side: Side, pid: u32) -> std::io::Result<Attempt> 
             "the build lease's lock was not taken",
         ));
     };
-    match read(target) {
+    match read(files, target) {
         Some((holder, owner)) if holder != side && crate::collect::process_alive(owner) => {
             Ok(Attempt::Busy(owner))
         }
         Some((holder, _)) if holder != side => {
-            invalidate(target);
-            write(target, side, pid)?;
+            let packages = workspace_packages(files, &owner_of(files, target));
+            invalidate(files, target, &packages);
+            // A TARGET INSIDE THIS ONE CHANGES HANDS WITH IT (CLOUD-2904): a
+            // tool that builds in a directory of its own (`trybuild`, a named
+            // triple) runs under the holder of the outer lease, and asking it
+            // to run again would fail the gate that started it.
+            for nested in nested_targets(files, target) {
+                let live = read(files, &nested).is_some_and(|(held, owner)| {
+                    held != side && crate::collect::process_alive(owner)
+                });
+                if !live {
+                    invalidate(files, &nested, &packages);
+                    write(files, &nested, side, 0)?;
+                }
+            }
+            write(files, target, side, pid)?;
             Ok(Attempt::Taken(Taken::HandedOver))
         }
         Some((_, owner)) if owner != pid && crate::collect::process_alive(owner) => {
             Ok(Attempt::Taken(Taken::Joined))
         }
         _ => {
-            write(target, side, pid)?;
+            write(files, target, side, pid)?;
             Ok(Attempt::Taken(Taken::Kept))
         }
     }
@@ -153,22 +178,25 @@ pub fn attempt(target: &Path, side: Side, pid: u32) -> std::io::Result<Attempt> 
 /// # Errors
 ///
 /// The record cannot be written.
-pub fn release(target: &Path, side: Side) -> std::io::Result<()> {
-    write(target, side, 0)
+pub fn release(
+    files: &dyn crate::fsio::files::Files,
+    target: &Path,
+    side: Side,
+) -> std::io::Result<()> {
+    write(files, target, side, 0)
 }
 
 /// When the live hold on `target` began, or `None` where nobody holds it: the
 /// collector's live window (CLOUD-2907), so a unit the holder's stage built and
 /// will read again is never taken between two of its cargo calls.
 #[must_use]
-pub fn held_since(target: &Path) -> Option<std::time::SystemTime> {
-    let (_, pid) = read(target).filter(|(_, pid)| *pid != 0)?;
+pub fn held_since(
+    files: &dyn crate::fsio::files::Files,
+    target: &Path,
+) -> Option<std::time::SystemTime> {
+    let (_, pid) = read(files, target).filter(|(_, pid)| *pid != 0)?;
     crate::collect::process_alive(pid)
-        .then(|| {
-            std::fs::metadata(target.join(RECORD))
-                .and_then(|meta| meta.modified())
-                .ok()
-        })
+        .then(|| files.modified(&target.join(RECORD)))
         .flatten()
 }
 
@@ -179,8 +207,8 @@ fn wait_for(pid: u32) {
     }
 }
 
-fn read(target: &Path) -> Option<(Side, u32)> {
-    let text = crate::fsio::stream::whole_text(target.join(RECORD)).ok()?;
+fn read(files: &dyn crate::fsio::files::Files, target: &Path) -> Option<(Side, u32)> {
+    let text = files.source_text_at(target.join(RECORD)).ok()?;
     let (side, pid) = text.trim().split_once(' ')?;
     let side = match side {
         "lap" => Side::Lap,
@@ -190,23 +218,74 @@ fn read(target: &Path) -> Option<(Side, u32)> {
     Some((side, pid.parse().ok()?))
 }
 
-fn write(target: &Path, side: Side, pid: u32) -> std::io::Result<()> {
-    crate::durable::replace(target.join(RECORD), format!("{} {pid}\n", side.token()))
+fn write(
+    files: &dyn crate::fsio::files::Files,
+    target: &Path,
+    side: Side,
+    pid: u32,
+) -> std::io::Result<()> {
+    files.replace_at(target.join(RECORD), format!("{} {pid}\n", side.token()))
 }
 
-/// Every workspace crate's fingerprint under `target`, in every profile and
+/// The checkout `target` belongs to: the directory holding the outermost
+/// target around it, since a nested target's own parent holds no crates.
+fn owner_of(files: &dyn crate::fsio::files::Files, target: &Path) -> PathBuf {
+    target
+        .ancestors()
+        .filter(|dir| files.is_file(&dir.join("CACHEDIR.TAG")))
+        .last()
+        .unwrap_or(target)
+        .parent()
+        .map_or_else(PathBuf::new, Path::to_path_buf)
+}
+
+/// The directories directly under `dir`; none where it cannot be read.
+fn directories(files: &dyn crate::fsio::files::Files, dir: &Path) -> Vec<PathBuf> {
+    files
+        .read_dir_at(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| files.is_dir(path))
+        .collect()
+}
+
+/// Whether `dir` holds a profile's units.
+fn is_profile(files: &dyn crate::fsio::files::Files, dir: &Path) -> bool {
+    files.is_dir(&dir.join(".fingerprint")) || files.is_dir(&dir.join("build"))
+}
+
+/// The targets inside `target` that carry a lease of their own, to the three
+/// levels `tests/trybuild/<triple>` takes; a profile's units are not searched.
+fn nested_targets(files: &dyn crate::fsio::files::Files, target: &Path) -> Vec<PathBuf> {
+    let mut level = vec![target.to_path_buf()];
+    let mut found = Vec::new();
+    for _ in 0..3 {
+        level = level
+            .iter()
+            .flat_map(|dir| directories(files, dir))
+            .filter(|dir| !is_profile(files, dir))
+            .collect();
+        found.extend(
+            level
+                .iter()
+                .filter(|dir| files.is_file(&dir.join(RECORD)))
+                .cloned(),
+        );
+    }
+    found
+}
+
+/// Every one of `packages`' fingerprints under `target`, in every profile and
 /// triple, in both of cargo's layouts: the units the two sides alias.
-fn invalidate(target: &Path) {
-    let Some(owner) = target.parent() else {
-        return;
-    };
-    let packages = workspace_packages(owner);
-    for profile in profiles(target) {
+fn invalidate(files: &dyn crate::fsio::files::Files, target: &Path, packages: &[String]) {
+    for profile in profiles(files, target) {
         for (package, _, fingerprint) in
             crate::prune::fingerprint_dirs(&profile.join(".fingerprint"))
         {
             if packages.contains(&package) {
-                drop(std::fs::remove_dir_all(fingerprint));
+                drop(files.remove_dir_all_at(fingerprint));
             }
         }
     }
@@ -214,36 +293,28 @@ fn invalidate(target: &Path) {
 
 /// Every directory under `target`, to two levels, that holds a profile's
 /// units: `debug`, `release`, `<triple>/debug`.
-fn profiles(target: &Path) -> Vec<PathBuf> {
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect()
-    };
-    children(target)
+fn profiles(files: &dyn crate::fsio::files::Files, target: &Path) -> Vec<PathBuf> {
+    directories(files, target)
         .into_iter()
-        .flat_map(|dir| std::iter::once(dir.clone()).chain(children(&dir)))
-        .filter(|dir| dir.join(".fingerprint").is_dir() || dir.join("build").is_dir())
+        .flat_map(|dir| std::iter::once(dir.clone()).chain(directories(files, &dir)))
+        .filter(|dir| is_profile(files, dir))
         .collect()
 }
 
 /// The package names of `owner`'s path-sourced crates: each `crates/*` and
 /// `vendor/*` manifest's `[package] name`, read from its head.
-fn workspace_packages(owner: &Path) -> Vec<String> {
+fn workspace_packages(files: &dyn crate::fsio::files::Files, owner: &Path) -> Vec<String> {
     ["crates", "vendor"]
         .iter()
         .flat_map(|dir| {
-            std::fs::read_dir(owner.join(dir))
+            files
+                .read_dir_at(owner.join(dir))
                 .into_iter()
                 .flatten()
                 .flatten()
         })
         .filter_map(|entry| {
-            let head = crate::fsio::stream::whole_text(entry.path().join("Cargo.toml")).ok()?;
+            let head = files.source_text_at(entry.path().join("Cargo.toml")).ok()?;
             package_name(&head)
         })
         .collect()
@@ -304,17 +375,70 @@ mod tests {
         let target = target("handover");
         let fingerprints = target.join("debug/.fingerprint");
         let me = std::process::id();
-        assert_eq!(take(&target, Side::Lap, me).expect("take"), Taken::Kept);
-        assert_eq!(take(&target, Side::Lap, 0).expect("join"), Taken::Joined);
-        assert!(fingerprints.join("batten-fsio-3b50a339aa3987db").exists());
-        release(&target, Side::Lap).expect("release");
         assert_eq!(
-            take(&target, Side::Checkout, 0).expect("hand over"),
+            take(&batten_fsio::disk::Disk, &target, Side::Lap, me).expect("take"),
+            Taken::Kept
+        );
+        assert_eq!(
+            take(&batten_fsio::disk::Disk, &target, Side::Lap, 0).expect("join"),
+            Taken::Joined
+        );
+        assert!(fingerprints.join("batten-fsio-3b50a339aa3987db").exists());
+        release(&batten_fsio::disk::Disk, &target, Side::Lap).expect("release");
+        assert_eq!(
+            take(&batten_fsio::disk::Disk, &target, Side::Checkout, 0).expect("hand over"),
             Taken::HandedOver
         );
         assert!(!fingerprints.join("batten-fsio-3b50a339aa3987db").exists());
         assert!(fingerprints.join("serde-1111111111111111").exists());
         assert_eq!(target_root(&fingerprints), Some(target));
+    }
+
+    /// Fails by: a handover that leaves a nested target with the side that
+    /// built it last, so the first compile there is refused and the gate that
+    /// started it is red (29 Dec: `trybuild` in the lap's `tree-gates` step),
+    /// that keeps the nested target's stale workspace unit, or that takes the
+    /// lease from a live holder.
+    #[test]
+    fn a_handover_reaches_the_targets_inside_the_target() {
+        let target = target("nested");
+        let me = std::process::id();
+        let nested = target.join("tests/trybuild/x86_64-unknown-linux-gnu");
+        let unit = nested.join("debug/.fingerprint/batten-fsio-3b50a339aa3987db");
+        std::fs::create_dir_all(&unit).expect("nested unit");
+        std::fs::write(nested.join("CACHEDIR.TAG"), "").expect("nested tag");
+        let held = target.join("x86_64-pc-windows-gnu");
+        std::fs::create_dir_all(held.join("debug/build")).expect("held target");
+        std::fs::write(held.join("CACHEDIR.TAG"), "").expect("held tag");
+
+        assert_eq!(
+            take(&batten_fsio::disk::Disk, &target, Side::Checkout, 0).expect("take"),
+            Taken::Kept
+        );
+        assert_eq!(
+            take(&batten_fsio::disk::Disk, &nested, Side::Checkout, 0).expect("nested"),
+            Taken::Kept
+        );
+        assert_eq!(
+            take(&batten_fsio::disk::Disk, &held, Side::Checkout, me).expect("held"),
+            Taken::Kept
+        );
+
+        assert_eq!(
+            take(&batten_fsio::disk::Disk, &target, Side::Lap, me).expect("hand over"),
+            Taken::HandedOver
+        );
+        assert!(!unit.exists(), "the nested stale unit is gone");
+        assert_eq!(
+            attempt(&batten_fsio::disk::Disk, &nested, Side::Lap, me).expect("nested compile"),
+            Attempt::Taken(Taken::Kept),
+            "the nested build goes on"
+        );
+        assert_eq!(
+            read(&batten_fsio::disk::Disk, &held),
+            Some((Side::Checkout, me)),
+            "a live holder keeps"
+        );
     }
 
     /// Fails by: an attempt that waits for the other side's live holder, takes
@@ -323,12 +447,18 @@ mod tests {
     fn an_attempt_on_a_lease_the_other_side_holds_is_busy_and_changes_nothing() {
         let target = target("busy");
         let me = std::process::id();
-        assert_eq!(take(&target, Side::Lap, me).expect("take"), Taken::Kept);
         assert_eq!(
-            attempt(&target, Side::Checkout, 0).expect("look"),
+            take(&batten_fsio::disk::Disk, &target, Side::Lap, me).expect("take"),
+            Taken::Kept
+        );
+        assert_eq!(
+            attempt(&batten_fsio::disk::Disk, &target, Side::Checkout, 0).expect("look"),
             Attempt::Busy(me)
         );
-        assert_eq!(read(&target), Some((Side::Lap, me)));
+        assert_eq!(
+            read(&batten_fsio::disk::Disk, &target),
+            Some((Side::Lap, me))
+        );
         assert!(
             target
                 .join("debug/.fingerprint/batten-fsio-3b50a339aa3987db")

@@ -29,7 +29,6 @@ steps = [
     "branch_moved_since",
     "push",
     "push_commit",
-    "publish_at_entry",
     "push_verified",
     "record_watch",
     "replay_onto_proposing",

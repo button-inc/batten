@@ -46,12 +46,34 @@ enum Stream {
     Other,
 }
 
+/// A diagnostic's code, parsed once where the stream is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Code {
+    /// `unused_imports`: code that compiled, reported at error level only
+    /// because the workspace denies warnings.
+    UnusedImports,
+    /// Any clippy lint: likewise a finding over code that compiled.
+    Clippy,
+    /// Another code, or none: at error level, the code did not compile.
+    Compiler,
+}
+
+impl Code {
+    fn parse(code: Option<&str>) -> Self {
+        match code {
+            Some("unused_imports") => Self::UnusedImports,
+            Some(code) if code.starts_with("clippy::") => Self::Clippy,
+            Some(_) | None => Self::Compiler,
+        }
+    }
+}
+
 /// One diagnostic out of cargo's `--message-format json` stream.
 struct Diagnostic {
     /// The rustc diagnostic object, re-serialised for `rustfix`.
     json: String,
-    /// Its lint code, if any.
-    code: Option<String>,
+    /// What kind of diagnostic its code names.
+    code: Code,
     /// Whether it is an error.
     error: bool,
 }
@@ -65,7 +87,7 @@ fn diagnostics(stream: &str) -> Vec<Diagnostic> {
             let message = &value["message"];
             Diagnostic {
                 json: message.to_string(),
-                code: message["code"]["code"].as_str().map(str::to_owned),
+                code: Code::parse(message["code"]["code"].as_str()),
                 error: message["level"] == "error",
             }
         })
@@ -144,7 +166,7 @@ pub fn plan(streams: Streams<'_>, read: &dyn Fn(&str) -> Option<String>) -> Plan
     let unused_sites = |stream: &[Diagnostic]| -> BTreeSet<(String, usize, usize)> {
         stream
             .iter()
-            .filter(|diagnostic| diagnostic.code.as_deref() == Some("unused_imports"))
+            .filter(|diagnostic| diagnostic.code == Code::UnusedImports)
             .flat_map(suggestions)
             .filter_map(|suggestion| site(&suggestion))
             .map(|(file, range)| (file, range.start, range.end))
@@ -159,7 +181,7 @@ pub fn plan(streams: Streams<'_>, read: &dyn Fn(&str) -> Option<String>) -> Plan
             .iter()
             .chain(&unit)
             .chain(&other)
-            .filter(|d| d.error && d.code.as_deref() != Some("unused_imports"))
+            .filter(|d| d.error && d.code == Code::Compiler)
             .count(),
         ..Plan::default()
     };
@@ -172,7 +194,7 @@ pub fn plan(streams: Streams<'_>, read: &dyn Fn(&str) -> Option<String>) -> Plan
             let Some((file, range)) = site(&suggestion) else {
                 continue;
             };
-            let unused = diagnostic.code.as_deref() == Some("unused_imports");
+            let unused = diagnostic.code == Code::UnusedImports;
             let key = (file.clone(), range.start, range.end);
             // The library's own warning, repeated by a dependent target's
             // build: already decided from the first two streams.
@@ -295,6 +317,7 @@ mod tests {
             )
         };
         assert!(may_apply(&plan_of(&line("unused_imports"))));
+        assert!(may_apply(&plan_of(&line("clippy::needless_borrow"))));
         assert!(!may_apply(&plan_of(&line("E0599"))));
     }
 

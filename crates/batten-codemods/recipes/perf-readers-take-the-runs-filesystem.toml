@@ -1,0 +1,86 @@
+requires = "^1.28"
+summary = "The disk readers of perf.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/perf.rs",
+]
+bases = [
+  { under = "crates/batten/src/perf.rs", base = "" },
+  { under = "", base = "perf::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}keep_as_base",
+    "{base}marked_for",
+    "{base}seed_base_target_dir",
+    "{base}take_arm",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}keep_as_base",
+    "{base}marked_for",
+    "{base}seed_base_target_dir",
+    "{base}take_arm",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "keep_head_as_base",
+    "measure",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}keep_as_base",
+    "{base}take_arm",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "{base}keep_as_base",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}keep_as_base",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::copy",
+    "std::fs::copy",
+  ], to = "files.copy", within = [
+    "{base}keep_as_base",
+    "{base}take_arm",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::rename",
+    "std::fs::rename",
+  ], to = "files.rename", within = [
+    "{base}seed_base_target_dir",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}seed_base_target_dir",
+    "{base}take_arm",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn keep_as_base(root: &Path) {
+    let s = "keep_as_base(root)";
+    keep_as_base(root);
+    other::keep_as_base(root);
+}
+""", after = """
+fn keep_as_base(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "keep_as_base(root)";
+    keep_as_base(files, root);
+    other::keep_as_base(root);
+}
+""" },
+]

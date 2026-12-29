@@ -1044,15 +1044,27 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         // that reported its first step and wedged leaves in the registry. A
         // token that never moved is a gate that does not report, which the
         // arm never stalls (`land::stalled`), so the first reading differs.
-        progress: |_, _| {
+        progress: |git_dir, _| {
             static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let read = READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            // Two distinct readings first: the seed takes one, so at least one
-            // move is seen after it whatever tick the reading lands on.
-            Some(if read < 2 {
+            // MOVING UNTIL THE GATE'S GROUP IS ON RECORD, then still: a stall
+            // called before the gate registered has no group to reclaim yet,
+            // which is another behaviour (the cancel is kept for the gate), and
+            // two five-millisecond beats beat a slow spawn. Two distinct
+            // readings first, since the seed takes one.
+            let env = batten_ambient::host::HostEnv::default();
+            let registered = git_dir
+                .parent()
+                .map(|root| batten::git::state_checkout(&env, root))
+                .and_then(|root| batten::state::repo_state_dir_in(&env, &root).ok())
+                .is_some_and(|dir| {
+                    dir.join(format!("exec/group.{}", std::process::id()))
+                        .is_file()
+                });
+            Some(if read < 2 || !registered {
                 format!("{read} verify")
             } else {
-                String::from("2 wedged")
+                String::from("wedged")
             })
         },
         red: |_, _| None,
@@ -1762,6 +1774,7 @@ fn a_refused_second_land_does_not_move_the_live_laps_tree() {
     common::git_in(&repo, &["remote", "add", "origin", &url]);
     let first = crate::common::head(&repo).trim().to_owned();
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &repo,
         &first,

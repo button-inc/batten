@@ -116,8 +116,12 @@ pub fn witnesses(stores: &dyn batten_facts::unit_store::Stores, base: &Path) -> 
 /// # Errors
 ///
 /// The witnesses cannot be removed.
-pub fn clear(stores: &dyn batten_facts::unit_store::Stores, base: &Path) -> anyhow::Result<()> {
-    if !base.join(batten_facts::unit_store::REACH_FILE).exists() {
+pub fn clear(
+    files: &dyn crate::fsio::files::Files,
+    stores: &dyn batten_facts::unit_store::Stores,
+    base: &Path,
+) -> anyhow::Result<()> {
+    if !files.exists(&base.join(batten_facts::unit_store::REACH_FILE)) {
         return Ok(());
     }
     let units = super::schema::units_for(stores, base, false)
@@ -224,6 +228,7 @@ pub fn refuse(moved: &[Moved], compared: usize) -> anyhow::Result<()> {
 ///
 /// A case moved, or the witnesses cannot be removed.
 pub fn judge(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     base: &Path,
     after: &Witness,
@@ -234,7 +239,7 @@ pub fn judge(
         .filter(|case| after.contains_key(*case))
         .count();
     let moved = moved(&before, after);
-    clear(stores, base)?;
+    clear(files, stores, base)?;
     refuse(&moved, compared)?;
     Ok(compared)
 }
@@ -276,7 +281,13 @@ mod tests {
         assert_eq!(held.get(&case("a")), Some(&set(&["f1", "f2"])));
         assert_eq!(held.get(&case("b")), Some(&set(&[])));
         assert_eq!(
-            judge(&batten_facts::unit_store::OnDisk, &base, &held).unwrap(),
+            judge(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &base,
+                &held
+            )
+            .unwrap(),
             2
         );
         assert!(
@@ -311,8 +322,13 @@ mod tests {
             (case("flaky"), set(&["f", "exit"])),
             (case("steady"), set(&["g"])),
         ]);
-        let refused = judge(&batten_facts::unit_store::OnDisk, &base, &after)
-            .expect_err("a flaky case is refused");
+        let refused = judge(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &base,
+            &after,
+        )
+        .expect_err("a flaky case is refused");
         let said = format!("{refused:#}");
         assert!(said.starts_with(UNSTABLE), "{said}");
         assert!(said.contains("1 of 2 case(s)"), "{said}");
@@ -421,7 +437,12 @@ mod tests {
     fn a_witness_store_that_cannot_be_cleared_is_an_error() {
         let base = crate::scratch::scratch("stable-witness-unremovable");
         assert!(
-            clear(&batten_facts::unit_store::OnDisk, &base).is_ok(),
+            clear(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &base
+            )
+            .is_ok(),
             "nothing to clear is cleared"
         );
         std::fs::write(
@@ -430,7 +451,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            clear(&batten_facts::unit_store::OnDisk, &base).is_err(),
+            clear(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &base
+            )
+            .is_err(),
             "a store that cannot be cleared is refused"
         );
     }
@@ -452,7 +478,12 @@ mod tests {
             witnesses(&batten_facts::unit_store::OnDisk, &base),
             Witness::from([(case("green"), set(&["d0", "d1"]))])
         );
-        clear(&batten_facts::unit_store::OnDisk, &base).unwrap();
+        clear(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &base,
+        )
+        .unwrap();
         assert!(witnesses(&batten_facts::unit_store::OnDisk, &base).is_empty());
     }
 }

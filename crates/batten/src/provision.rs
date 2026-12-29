@@ -59,6 +59,7 @@
 //! property the obvious streaming idiom destroys silently.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -327,8 +328,12 @@ pub fn cache_root(cache: &crate::run_cache::ParseCache, repo_root: &Path) -> Res
 ///
 /// An I/O failure other than a missing cache entry propagates as an internal
 /// error (→ exit `3`). A missing entry is a verdict, not a failure.
-pub fn status(entries: &[Provision], cache_root: &Path) -> Result<Report> {
-    status_on(entries, cache_root, Host::isolated(true))
+pub fn status(
+    files: &dyn crate::fsio::files::Files,
+    entries: &[Provision],
+    cache_root: &Path,
+) -> Result<Report> {
+    status_on(files, entries, cache_root, Host::isolated(true))
 }
 
 /// [`status`], with each declared link judged where [`link_dir`] resolves it
@@ -337,13 +342,18 @@ pub fn status(entries: &[Provision], cache_root: &Path) -> Result<Report> {
 /// # Errors
 ///
 /// As [`status`].
-pub fn status_on(entries: &[Provision], cache_root: &Path, host: Host<'_>) -> Result<Report> {
+pub fn status_on(
+    files: &dyn crate::fsio::files::Files,
+    entries: &[Provision],
+    cache_root: &Path,
+    host: Host<'_>,
+) -> Result<Report> {
     let mut report = Vec::with_capacity(entries.len());
     for entry in entries {
         report.push(EntryStatus {
             name: entry.name.clone(),
             version: entry.version.clone(),
-            freshness: freshness_of(entry, cache_root, link_of(entry, host)?.as_ref())?,
+            freshness: freshness_of(files, entry, cache_root, link_of(entry, host)?.as_ref())?,
         });
     }
     Ok(Report { entries: report })
@@ -562,9 +572,15 @@ fn link_record(cache_root: &Path, entry: &Provision) -> PathBuf {
 /// KEEPS ONLY A STAMP [`vouched_stamp`] VOUCHES FOR: batten's earlier copy
 /// must stay batten's if this write never lands, and a stamp read off whatever
 /// file is there now could vouch for one batten never wrote.
-fn record_intent(cache_root: &Path, entry: &Provision, linked: &Path) -> Result<()> {
+fn record_intent(
+    files: &dyn crate::fsio::files::Files,
+    cache_root: &Path,
+    entry: &Provision,
+    linked: &Path,
+) -> Result<()> {
     let kept = vouched_stamp(linked, entry, cache_root).unwrap_or_default();
     write_link_record(
+        files,
         cache_root,
         entry,
         &format!("{}\n{kept}\n{INTENT}", linked.to_string_lossy()),
@@ -573,9 +589,15 @@ fn record_intent(cache_root: &Path, entry: &Provision, linked: &Path) -> Result<
 
 /// Record that batten WROTE `entry`'s link at `linked`: the path and the
 /// written file's [`written_stamp`].
-fn record_written(cache_root: &Path, entry: &Provision, linked: &Path) -> Result<()> {
+fn record_written(
+    files: &dyn crate::fsio::files::Files,
+    cache_root: &Path,
+    entry: &Provision,
+    linked: &Path,
+) -> Result<()> {
     let stamp = written_stamp(linked).context("stamp the written link")?;
     write_link_record(
+        files,
         cache_root,
         entry,
         &format!("{}\n{stamp}", linked.to_string_lossy()),
@@ -584,12 +606,21 @@ fn record_written(cache_root: &Path, entry: &Provision, linked: &Path) -> Result
 
 /// The one writer of [`link_record`], which may run before `install` has made
 /// the entry's cache directory.
-fn write_link_record(cache_root: &Path, entry: &Provision, body: &str) -> Result<()> {
+fn write_link_record(
+    files: &dyn crate::fsio::files::Files,
+    cache_root: &Path,
+    entry: &Provision,
+    body: &str,
+) -> Result<()> {
     let record = link_record(cache_root, entry);
     if let Some(parent) = record.parent() {
-        fs::create_dir_all(parent).context("create the link record's directory")?;
+        files
+            .create_dir_all_at(parent)
+            .context("create the link record's directory")?;
     }
-    crate::durable::replace(record, body.as_bytes()).context("record the written link")
+    files
+        .replace_at(record, body.as_bytes())
+        .context("record the written link")
 }
 
 /// A written file's stamp for [`vouched_stamp`]: [`crate::cache::stamp`]'s
@@ -671,7 +702,12 @@ fn cached_binary(dir: &Path, entry: &Provision) -> PathBuf {
     }
 }
 
-fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Result<Freshness> {
+fn freshness_of(
+    files: &dyn crate::fsio::files::Files,
+    entry: &Provision,
+    cache_root: &Path,
+    link: Option<&Link>,
+) -> Result<Freshness> {
     // A SHARED DIRECTORY'S NAME MUST BE BATTEN'S, and that is asked FIRST: it
     // is the one verdict no apply can change, so a cold cache must not answer
     // `missing` over it. Another tool's `mise` would otherwise also answer the
@@ -683,7 +719,7 @@ fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Re
     }
     let dir = entry_dir(cache_root, entry);
     let binary = cached_binary(&dir, entry);
-    if !binary.is_file() {
+    if !files.is_file(&binary) {
         return Ok(Freshness::Missing);
     }
     // A DECLARED LINK IS PART OF THE QUESTION, and leaving it out made the
@@ -704,7 +740,7 @@ fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Re
     // nothing cached and takes the same repair.
     if let Some(link) = link {
         let linked = link.dir.join(entry.cached_name());
-        if !linked.is_file() {
+        if !files.is_file(&linked) {
             return Ok(Freshness::Missing);
         }
         // AND A LAUNCHER NAMING AN INTERPRETER THAT IS NO LONGER THERE IS STALE
@@ -714,7 +750,7 @@ fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Re
         // present, still executable, and refuses to run with the kernel's own
         // ENOENT — which names the interpreter, not the tool, and reads as the
         // tool being broken. Answering `Missing` re-writes it on the next apply.
-        if !relaunches_a_present_interpreter(&linked) {
+        if !relaunches_a_present_interpreter(files, &linked) {
             return Ok(Freshness::Missing);
         }
         // AND THE DECLARED ENVIRONMENT IS PART OF WHAT IS CACHED, which is the
@@ -736,10 +772,10 @@ fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Re
         // copy entry still holding a LAUNCHER is stale, since that launcher
         // injects an environment the manifest no longer declares.
         if links_a_launcher(entry) {
-            if !launcher_declares(&linked, entry, &binary) {
+            if !launcher_declares(files, &linked, entry, &binary) {
                 return Ok(Freshness::Missing);
             }
-        } else if is_a_launcher(&linked) {
+        } else if is_a_launcher(files, &linked) {
             return Ok(Freshness::Missing);
         }
     }
@@ -796,6 +832,7 @@ pub enum Applied {
 /// `links_host` is [`links_host`]'s answer: `false` leaves the declared link —
 /// the host's, not the repository's — unjudged and unwritten.
 pub fn apply(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     entry: &Provision,
     cache_root: &Path,
@@ -803,6 +840,7 @@ pub fn apply(
     links_host: bool,
 ) -> Result<Applied> {
     apply_on(
+        files,
         answering,
         entry,
         cache_root,
@@ -818,6 +856,7 @@ pub fn apply(
 ///
 /// As [`apply`].
 pub fn apply_on(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     entry: &Provision,
     cache_root: &Path,
@@ -825,6 +864,7 @@ pub fn apply_on(
     host: Host<'_>,
 ) -> Result<Applied> {
     apply_with(
+        files,
         answering,
         entry,
         cache_root,
@@ -835,6 +875,7 @@ pub fn apply_on(
 
 /// [`apply_on`] for an already resolved `link`.
 fn apply_with(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     entry: &Provision,
     cache_root: &Path,
@@ -845,7 +886,7 @@ fn apply_with(
     // `freshness_of` asks it first, from a `stat` and a record, and no download
     // can change it, so a session repeating this repair must not pay for one
     // each time. `install` is reached only past it.
-    match (freshness_of(entry, cache_root, link)?, link) {
+    match (freshness_of(files, entry, cache_root, link)?, link) {
         (Freshness::Fresh, _) => return Ok(Applied::AlreadyFresh),
         (Freshness::Foreign, Some(link)) => {
             // A preview reports the refusal and changes nothing.
@@ -872,11 +913,19 @@ fn apply_with(
     let artifact = entry.artifact()?;
     let unpack = artifact.unpack.unwrap_or(entry.unpack);
     let subtree = subtree_of(entry, &artifact);
-    if let Some(bytes) = cached_artifact_matching_pin(entry, cache_root, &artifact.sha256) {
-        install(entry, unpack, subtree.as_ref(), cache_root, &bytes, link)?;
+    if let Some(bytes) = cached_artifact_matching_pin(files, entry, cache_root, &artifact.sha256) {
+        install(
+            files,
+            entry,
+            unpack,
+            subtree.as_ref(),
+            cache_root,
+            &bytes,
+            link,
+        )?;
         return Ok(Applied::Installed);
     }
-    let bytes = fetch(answering, &artifact.url)?;
+    let bytes = fetch(files, answering, &artifact.url)?;
     let found = digest(&bytes);
     if !found.eq_ignore_ascii_case(&artifact.sha256) {
         // Pointer-only: the two digests, never a byte of what was fetched. A
@@ -895,7 +944,15 @@ fn apply_with(
         return Err(crate::Denial::raise(&refusal, crate::refusal::Arm::Full));
     }
 
-    install(entry, unpack, subtree.as_ref(), cache_root, &bytes, link)?;
+    install(
+        files,
+        entry,
+        unpack,
+        subtree.as_ref(),
+        cache_root,
+        &bytes,
+        link,
+    )?;
     Ok(Applied::Installed)
 }
 
@@ -906,6 +963,7 @@ fn apply_with(
 /// has already refused a foreign `link` name (see [`claimable`]). `unpack` is
 /// this platform's ([`Artifact::unpack`], else the entry's).
 fn install(
+    files: &dyn crate::fsio::files::Files,
     entry: &Provision,
     unpack: Unpack,
     subtree: Option<&Subtree>,
@@ -917,23 +975,27 @@ fn install(
     // A SUBTREE ENTRY (CLOUD-2682): the tree, then the link, then the artifact
     // last, the same crash order as the single file below.
     if let Some(subtree) = subtree {
-        let cached = install_tree(&dir, unpack, subtree, bytes)?;
+        let cached = install_tree(files, &dir, unpack, subtree, bytes)?;
         // Recorded in a shared directory as the single file's link is below.
         if let Some(link) = link {
             let linked = link.dir.join(entry.cached_name());
             if link.shared {
-                record_intent(cache_root, entry, &linked)?;
+                record_intent(files, cache_root, entry, &linked)?;
             }
-            link_into(entry, &link.dir, &cached, &[], Some(subtree))?;
+            link_into(files, entry, &link.dir, &cached, &[], Some(subtree))?;
             if link.shared {
-                record_written(cache_root, entry, &linked)?;
+                record_written(files, cache_root, entry, &linked)?;
             }
         }
-        crate::durable::replace(dir.join(ARTIFACT), bytes).context("write the cached artifact")?;
+        files
+            .replace_at(dir.join(ARTIFACT), bytes)
+            .context("write the cached artifact")?;
         return Ok(());
     }
     let bin_dir = dir.join(BIN_DIR);
-    fs::create_dir_all(&bin_dir).context("create the provision cache directory")?;
+    files
+        .create_dir_all_at(&bin_dir)
+        .context("create the provision cache directory")?;
 
     let name = entry.cached_name();
     let binary = match unpack {
@@ -962,15 +1024,16 @@ fn install(
     // Keyed on the pid and dot-prefixed for `link_into`'s reasons exactly —
     // two provisions running at once must not write each other's staging file.
     let staged = bin_dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let written = crate::durable::replace(&staged, &binary)
+    let written = files
+        .replace_at(&staged, &binary)
         .context("write the provisioned binary")
         .and_then(|()| make_executable(&staged));
     if let Err(err) = written {
-        let _ = fs::remove_file(&staged);
+        let _ = files.remove_file_at(&staged);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&staged, &cached) {
-        let _ = fs::remove_file(&staged);
+    if let Err(err) = files.rename(&staged, &cached) {
+        let _ = files.remove_file_at(&staged);
         return Err(err).context("move the provisioned binary into place");
     }
     // BEFORE the artifact, so the same crash window that leaves the entry
@@ -987,16 +1050,18 @@ fn install(
         // exists, so a run killed in between finds its own file claimable.
         let linked = link.dir.join(entry.cached_name());
         if link.shared {
-            record_intent(cache_root, entry, &linked)?;
+            record_intent(files, cache_root, entry, &linked)?;
         }
-        link_into(entry, &link.dir, &cached, &binary, None)?;
+        link_into(files, entry, &link.dir, &cached, &binary, None)?;
         if link.shared {
-            record_written(cache_root, entry, &linked)?;
+            record_written(files, cache_root, entry, &linked)?;
         }
     }
     // The artifact is written last, so a crash between the two leaves the entry
     // reading `missing` rather than `fresh` — the direction that re-applies.
-    crate::durable::replace(dir.join(ARTIFACT), bytes).context("write the cached artifact")?;
+    files
+        .replace_at(dir.join(ARTIFACT), bytes)
+        .context("write the cached artifact")?;
     Ok(())
 }
 
@@ -1007,6 +1072,7 @@ fn install(
 /// in. It never reports an error of its own: a cache this cannot read is not a
 /// finding, it is a reason to fetch.
 fn cached_artifact_matching_pin(
+    files: &dyn crate::fsio::files::Files,
     entry: &Provision,
     cache_root: &Path,
     pinned: &str,
@@ -1020,7 +1086,7 @@ fn cached_artifact_matching_pin(
     {
         return None;
     }
-    crate::fsio::stream::stored_bytes(&path).ok()
+    files.source_bytes_at(&path).ok()
 }
 
 /// The first line of a launcher, so a reader and [`is_launcher`] agree.
@@ -1062,13 +1128,16 @@ const LAUNCHER_VERB: &str = "provision-exec";
 /// `dir` is already resolved, by [`link_dir`] on the host [`status_on`] judges
 /// (CLOUD-2617).
 fn link_into(
+    files: &dyn crate::fsio::files::Files,
     entry: &Provision,
     dir: &Path,
     cached: &Path,
     binary: &[u8],
     subtree: Option<&Subtree>,
 ) -> Result<()> {
-    fs::create_dir_all(dir).context("create the linked binary's directory")?;
+    files
+        .create_dir_all_at(dir)
+        .context("create the linked binary's directory")?;
     let name = entry.cached_name();
     let path = dir.join(&name);
     // Keyed on the PID so two provisions running at once cannot write each
@@ -1079,17 +1148,21 @@ fn link_into(
     // files beside its real path, and a copy on `PATH` has none beside it.
     let written = if launches(entry, subtree.is_some()) {
         launcher(entry, cached).and_then(|bytes| {
-            crate::durable::replace(&staged, bytes).context("write the linked launcher")
+            files
+                .replace_at(&staged, bytes)
+                .context("write the linked launcher")
         })
     } else {
-        crate::durable::replace(&staged, binary).context("write the linked binary")
+        files
+            .replace_at(&staged, binary)
+            .context("write the linked binary")
     };
     if let Err(err) = written.and_then(|()| make_executable(&staged)) {
-        let _ = fs::remove_file(&staged);
+        let _ = files.remove_file_at(&staged);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&staged, &path) {
-        let _ = fs::remove_file(&staged);
+    if let Err(err) = files.rename(&staged, &path) {
+        let _ = files.remove_file_at(&staged);
         return Err(err).context("move the linked binary into place");
     }
     Ok(())
@@ -1103,13 +1176,21 @@ fn link_into(
 /// against, so that case runs unchanged.
 #[cfg(all(test, unix))]
 fn link_onto_path(
+    files: &dyn crate::fsio::files::Files,
     entry: &Provision,
     dest: &str,
     cached: &Path,
     binary: &[u8],
     subtree: Option<&Subtree>,
 ) -> Result<()> {
-    link_into(entry, &expand_home(dest, None)?, cached, binary, subtree)
+    link_into(
+        files,
+        entry,
+        &expand_home(dest, None)?,
+        cached,
+        binary,
+        subtree,
+    )
 }
 
 /// The bytes of the launcher that stands in for a tool needing an environment.
@@ -1200,15 +1281,15 @@ struct Launch {
 /// `true` for a plain copy, which has no interpreter to lose — the question does
 /// not apply, and answering `false` there would make every ordinary linked
 /// binary permanently stale.
-fn relaunches_a_present_interpreter(linked: &Path) -> bool {
+fn relaunches_a_present_interpreter(files: &dyn crate::fsio::files::Files, linked: &Path) -> bool {
     // THE SHEBANG LINE ALONE (CLOUD-3134): a linked binary is never read whole.
-    let Ok(bytes) = crate::fsio::stream::first_line(linked, SHEBANG_BOUND) else {
+    let Ok(bytes) = files.first_line_at(linked, SHEBANG_BOUND) else {
         // Unreadable is not this predicate's finding: the `is_file` check above
         // already answered presence, and a read failure here is a permissions or
         // races question that re-linking would not fix.
         return true;
     };
-    launcher_interpreter(&bytes).is_none_or(|interpreter| Path::new(interpreter).is_file())
+    launcher_interpreter(&bytes).is_none_or(|interpreter| files.is_file(Path::new(interpreter)))
 }
 
 /// Whether `entry`'s link is a launcher rather than a plain copy (CLOUD-2210):
@@ -1232,9 +1313,9 @@ fn links_a_launcher(entry: &Provision) -> bool {
 /// Whether the file at `linked` is a launcher: its `#!` line ends in
 /// [`LAUNCHER_VERB`]. Unreadable answers `false`; presence was answered by the
 /// caller, and re-linking does not fix a permissions failure.
-fn is_a_launcher(linked: &Path) -> bool {
+fn is_a_launcher(files: &dyn crate::fsio::files::Files, linked: &Path) -> bool {
     // THE SHEBANG LINE ALONE (CLOUD-3134).
-    let Ok(first) = crate::fsio::stream::first_line(linked, SHEBANG_BOUND) else {
+    let Ok(first) = files.first_line_at(linked, SHEBANG_BOUND) else {
         return false;
     };
     std::str::from_utf8(&first)
@@ -1255,8 +1336,13 @@ fn is_a_launcher(linked: &Path) -> bool {
 /// answered above, and re-linking does not fix a permissions failure. A body
 /// that will not parse is `false`, because that is precisely the launcher
 /// [`exec_launcher`] refuses and tells the operator to rewrite.
-fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
-    let Ok(bytes) = crate::fsio::stream::whole_bytes(linked) else {
+fn launcher_declares(
+    files: &dyn crate::fsio::files::Files,
+    linked: &Path,
+    entry: &Provision,
+    cached: &Path,
+) -> bool {
+    let Ok(bytes) = files.source_bytes_at(linked) else {
         return true;
     };
     let Some(body) = bytes.split_once_newline() else {
@@ -2172,42 +2258,58 @@ fn expand_home(dest: &str, home: Option<&Path>) -> Result<PathBuf> {
 /// Staged beside and renamed in, never written in place: a running process
 /// keeps its open files, and a failed extraction leaves the old tree and the
 /// artifact as they were.
-fn install_tree(dir: &Path, unpack: Unpack, subtree: &Subtree, bytes: &[u8]) -> Result<PathBuf> {
-    fs::create_dir_all(dir).context("create the provision cache directory")?;
+fn install_tree(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    unpack: Unpack,
+    subtree: &Subtree,
+    bytes: &[u8],
+) -> Result<PathBuf> {
+    files
+        .create_dir_all_at(dir)
+        .context("create the provision cache directory")?;
     let pid = std::process::id();
     let staged = dir.join(format!(".tree.{pid}.tmp"));
-    let _ = fs::remove_dir_all(&staged);
-    fs::create_dir_all(&staged).context("create the staged tree")?;
+    let _ = files.remove_dir_all(&staged);
+    files
+        .create_dir_all_at(&staged)
+        .context("create the staged tree")?;
     let extracted = match unpack {
-        Unpack::TarGz => extract_tree_tar(bytes, &staged, subtree),
-        Unpack::Zip => extract_tree_zip(bytes, &staged, subtree),
+        Unpack::TarGz => extract_tree_tar(files, bytes, &staged, subtree),
+        Unpack::Zip => extract_tree_zip(files, bytes, &staged, subtree),
         _ => Err(UsageError::raise(
             "a subtree needs an archive, and this row unpacks none".to_owned(),
         )),
     }
-    .and_then(|()| staged_bin(&staged, subtree));
+    .and_then(|()| staged_bin(files, &staged, subtree));
     if let Err(err) = extracted {
-        let _ = fs::remove_dir_all(&staged);
+        let _ = files.remove_dir_all(&staged);
         return Err(err);
     }
     let tree = dir.join(TREE_DIR);
     let aside = dir.join(format!(".tree.{pid}.old"));
-    if fs::symlink_metadata(&tree).is_ok() {
-        fs::rename(&tree, &aside).context("move the old tree aside")?;
+    if files.symlink_meta(&tree).is_ok() {
+        files
+            .rename(&tree, &aside)
+            .context("move the old tree aside")?;
     }
-    if let Err(err) = fs::rename(&staged, &tree) {
-        let _ = fs::rename(&aside, &tree);
-        let _ = fs::remove_dir_all(&staged);
+    if let Err(err) = files.rename(&staged, &tree) {
+        let _ = files.rename(&aside, &tree);
+        let _ = files.remove_dir_all(&staged);
         return Err(err).context("move the extracted tree into place");
     }
-    let _ = fs::remove_dir_all(&aside);
+    let _ = files.remove_dir_all(&aside);
     Ok(tree.join(&subtree.bin))
 }
 
 /// The staged tree's binary must be a file, and is made executable.
-fn staged_bin(staged: &Path, subtree: &Subtree) -> Result<()> {
+fn staged_bin(
+    files: &dyn crate::fsio::files::Files,
+    staged: &Path,
+    subtree: &Subtree,
+) -> Result<()> {
     let bin = &subtree.bin;
-    if !staged.join(bin).is_file() {
+    if !files.is_file(&staged.join(bin)) {
         return Err(UsageError::raise(format!(
             "the archive has no file at `bin = \"{}\"` after `strip = {}`",
             bin.display(),
@@ -2271,6 +2373,7 @@ fn lexically_inside(parent: &Path, link: &Path) -> bool {
 /// Write one archive entry under `tree` (CLOUD-2682), the one rule set the tar
 /// and zip loops share.
 fn place(
+    files: &dyn crate::fsio::files::Files,
     tree: &Path,
     strip: usize,
     bin: &Path,
@@ -2286,7 +2389,9 @@ fn place(
     let Some(parent) = target.parent() else {
         return Err(climbs_out(raw));
     };
-    fs::create_dir_all(parent).context("create an archive entry's directory")?;
+    files
+        .create_dir_all_at(parent)
+        .context("create an archive entry's directory")?;
     let parent = crate::git::canonical(parent);
     if !parent.starts_with(&root) {
         return Err(climbs_out(raw));
@@ -2296,15 +2401,24 @@ fn place(
     };
     let target = parent.join(name);
     // A later entry never writes through an earlier link.
-    if fs::symlink_metadata(&target).is_ok_and(|meta| !meta.is_dir()) {
-        fs::remove_file(&target).context("replace an archive entry")?;
+    if files
+        .symlink_meta(&target)
+        .is_ok_and(|meta| !meta.kind.is_dir())
+    {
+        files
+            .remove_file_at(&target)
+            .context("replace an archive entry")?;
     }
     match kind {
-        Kind::Dir => fs::create_dir_all(&target).context("create an archive directory")?,
+        Kind::Dir => files
+            .create_dir_all_at(&target)
+            .context("create an archive directory")?,
         Kind::File { executable } => {
             // stream: an archive entry, committed by the staged tree's rename
-            let mut out = fs::File::create(&target).context("write an archive file")?; // stream: tree rename
+            let mut out = files.create(&target).context("write an archive file")?;
             crate::stream::pump(reader, &mut [&mut out]).context("write an archive file")?;
+            std::io::Write::flush(&mut out).context("write an archive file")?;
+            drop(out);
             set_mode(&target, executable || rel.as_path() == bin)?;
         }
         Kind::Symlink(link) => {
@@ -2358,7 +2472,12 @@ fn set_mode(_path: &Path, _executable: bool) -> Result<()> {
 }
 
 /// Extract a gzipped tarball as a subtree (CLOUD-2682).
-fn extract_tree_tar(bytes: &[u8], tree: &Path, subtree: &Subtree) -> Result<()> {
+fn extract_tree_tar(
+    files: &dyn crate::fsio::files::Files,
+    bytes: &[u8],
+    tree: &Path,
+    subtree: &Subtree,
+) -> Result<()> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
     for entry in archive.entries().context("read the tar archive")? {
         let mut entry = entry.context("read a tar entry")?;
@@ -2390,13 +2509,26 @@ fn extract_tree_tar(bytes: &[u8], tree: &Path, subtree: &Subtree) -> Result<()> 
                 )));
             }
         };
-        place(tree, subtree.strip, &subtree.bin, &raw, kind, &mut entry)?;
+        place(
+            files,
+            tree,
+            subtree.strip,
+            &subtree.bin,
+            &raw,
+            kind,
+            &mut entry,
+        )?;
     }
     Ok(())
 }
 
 /// Extract a zip archive as a subtree (CLOUD-2682).
-fn extract_tree_zip(bytes: &[u8], tree: &Path, subtree: &Subtree) -> Result<()> {
+fn extract_tree_zip(
+    files: &dyn crate::fsio::files::Files,
+    bytes: &[u8],
+    tree: &Path,
+    subtree: &Subtree,
+) -> Result<()> {
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("read the zip archive")?;
     for index in 0..archive.len() {
@@ -2417,7 +2549,15 @@ fn extract_tree_zip(bytes: &[u8], tree: &Path, subtree: &Subtree) -> Result<()> 
                 executable: entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0),
             }
         };
-        place(tree, subtree.strip, &subtree.bin, &raw, kind, &mut entry)?;
+        place(
+            files,
+            tree,
+            subtree.strip,
+            &subtree.bin,
+            &raw,
+            kind,
+            &mut entry,
+        )?;
     }
     Ok(())
 }
@@ -2492,9 +2632,15 @@ fn make_executable(path: &Path) -> Result<()> {
 /// Plain `http://` is absent on purpose: a pinned checksum makes tampering
 /// detectable, not impossible to attempt, and there is no reason to fetch a
 /// pinned artifact over a channel that can be rewritten in flight.
-fn fetch(answering: &crate::fetch::Answering, url: &str) -> Result<Vec<u8>> {
+fn fetch(
+    files: &dyn crate::fsio::files::Files,
+    answering: &crate::fetch::Answering,
+    url: &str,
+) -> Result<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
-        return crate::fsio::stream::stored_bytes(path).with_context(|| format!("fetch {url}"));
+        return files
+            .source_bytes_at(path)
+            .with_context(|| format!("fetch {url}"));
     }
     if url.starts_with("https://") {
         return fetch_https(answering, url);
@@ -2635,6 +2781,7 @@ mod tests {
     /// Homebrew's or an image's `mise` is renamed over.
     #[test]
     fn a_fallback_never_takes_a_name_another_tool_owns() {
+        let disk = &crate::fsio::disk::Disk;
         let dir = scratch("claimable");
         let cache = dir.join("cache");
         let shared = dir.join("shared-bin");
@@ -2658,7 +2805,7 @@ mod tests {
         );
         // AN INTENT ALONE, the crash between the two record writes: it admits
         // the file only where it holds this entry's own cached bytes.
-        record_intent(&cache, &entry, &linked).unwrap();
+        record_intent(disk, &cache, &entry, &linked).unwrap();
         assert!(
             !claimable(&shared, &entry, &cache),
             "an intent does not vouch for bytes batten never cached"
@@ -2680,7 +2827,7 @@ mod tests {
         );
         fs::write(&linked, &body).unwrap();
 
-        record_written(&cache, &entry, &linked).unwrap();
+        record_written(disk, &cache, &entry, &linked).unwrap();
         assert!(
             claimable(&shared, &entry, &cache),
             "the link batten recorded writing"
@@ -2695,7 +2842,7 @@ mod tests {
         );
         // A RELINK THAT NEVER LANDS: the next version's intent, then a failure
         // before its rename. The earlier copy keeps the stamp the intent kept.
-        record_intent(&cache, &entry, &linked).unwrap();
+        record_intent(disk, &cache, &entry, &linked).unwrap();
         assert!(
             claimable(&shared, &entry, &cache),
             "batten's earlier copy, under a relink that failed"
@@ -2729,12 +2876,12 @@ mod tests {
             shared: true,
         };
         let live = crate::fetch::Answering::network();
-        assert!(apply_with(&live, &entry, &cache, true, Some(&link)).is_err());
+        assert!(apply_with(disk, &live, &entry, &cache, true, Some(&link)).is_err());
         assert!(
             link_record(&cache, &entry).exists(),
             "a preview refuses and changes nothing"
         );
-        assert!(apply_with(&live, &entry, &cache, false, Some(&link)).is_err());
+        assert!(apply_with(disk, &live, &entry, &cache, false, Some(&link)).is_err());
         assert_eq!(
             crate::fsio::stream::source_bytes(&linked).unwrap(),
             b"a different tool's longer binary"
@@ -2744,16 +2891,14 @@ mod tests {
             "a refused apply forgets the stale record"
         );
         assert_eq!(
-            freshness_of(&entry, &cache, Some(&link)).unwrap(),
+            freshness_of(disk, &entry, &cache, Some(&link)).unwrap(),
             Freshness::Foreign,
             "a foreign name in a shared directory reads foreign, never fresh"
         );
-        let unshared = Link {
-            dir: shared.clone(),
-            shared: false,
-        };
+        let (dir, shared) = (shared.clone(), false);
+        let unshared = Link { dir, shared };
         assert_ne!(
-            freshness_of(&entry, &cache, Some(&unshared)).unwrap(),
+            freshness_of(disk, &entry, &cache, Some(&unshared)).unwrap(),
             Freshness::Foreign,
             "only a SHARED directory's name is judged foreign"
         );
@@ -3208,14 +3353,24 @@ mod tests {
         .expect("write the launcher");
 
         assert!(
-            launcher_declares(&linked, &declared, Path::new("/cache/bin/tool")),
+            launcher_declares(
+                &batten_fsio::disk::Disk,
+                &linked,
+                &declared,
+                Path::new("/cache/bin/tool")
+            ),
             "the launcher this entry just wrote carries this entry's environment"
         );
 
         let mut edited = declared.clone();
         edited.env = vec![rule("OTHER_TOKEN")];
         assert!(
-            !launcher_declares(&linked, &edited, Path::new("/cache/bin/tool")),
+            !launcher_declares(
+                &batten_fsio::disk::Disk,
+                &linked,
+                &edited,
+                Path::new("/cache/bin/tool")
+            ),
             "an edited row must reach the tool, and it only can if the cache reports stale"
         );
 
@@ -3223,6 +3378,7 @@ mod tests {
         // tells the operator to rewrite, so it is stale rather than fresh.
         std::fs::write(&linked, b"#!/x provision-exec\nnot json\n").expect("write a broken one");
         assert!(!launcher_declares(
+            &batten_fsio::disk::Disk,
             &linked,
             &declared,
             Path::new("/cache/bin/tool")
@@ -3272,8 +3428,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch directory");
         let dest = dir.display().to_string();
-        link_onto_path(&declared, &dest, Path::new("/cache/bin/tool"), &[], None)
-            .expect("first link");
+        link_onto_path(
+            &batten_fsio::disk::Disk,
+            &declared,
+            &dest,
+            Path::new("/cache/bin/tool"),
+            &[],
+            None,
+        )
+        .expect("first link");
 
         let linked = dir.join("tool");
         let inode = |path: &Path| {
@@ -3285,8 +3448,15 @@ mod tests {
 
         let mut relinked = declared.clone();
         relinked.env = vec![rule("OTHER_TOKEN")];
-        link_onto_path(&relinked, &dest, Path::new("/cache/bin/tool"), &[], None)
-            .expect("the re-link");
+        link_onto_path(
+            &batten_fsio::disk::Disk,
+            &relinked,
+            &dest,
+            Path::new("/cache/bin/tool"),
+            &[],
+            None,
+        )
+        .expect("the re-link");
         assert_ne!(
             before,
             inode(&linked),
@@ -3294,7 +3464,12 @@ mod tests {
              executed would have refused them with ETXTBSY"
         );
         assert!(
-            launcher_declares(&linked, &relinked, Path::new("/cache/bin/tool")),
+            launcher_declares(
+                &batten_fsio::disk::Disk,
+                &linked,
+                &relinked,
+                Path::new("/cache/bin/tool")
+            ),
             "and the file on PATH carries what the re-link declared"
         );
 
@@ -3486,7 +3661,12 @@ mod tests {
             "ftp://example.com/x",
             "example.com/x",
         ] {
-            let err = fetch(&crate::fetch::Answering::network(), url).unwrap_err();
+            let err = fetch(
+                &batten_fsio::disk::Disk,
+                &crate::fetch::Answering::network(),
+                url,
+            )
+            .unwrap_err();
             assert!(
                 err.downcast_ref::<UsageError>().is_some(),
                 "{url} must be refused as bad input"
@@ -3582,6 +3762,7 @@ mod tests {
     /// does not match is refused rather than installed.
     #[test]
     fn an_artifact_installs_verified_and_reinstalls_from_the_cache() {
+        let disk = &crate::fsio::disk::Disk;
         let dir = scratch("apply");
         let artifact = dir.join("tool.sh");
         let body = b"#!/bin/sh\nexit 0\n".to_vec();
@@ -3589,11 +3770,13 @@ mod tests {
         let mut entry = entry("tool", &digest(&body));
         entry.url = Some(format!("file://{}", artifact.display()));
         let cache = dir.join("cache");
-        let freshness = |entry: &Provision| status(std::slice::from_ref(entry), &cache).unwrap();
+        let freshness =
+            |entry: &Provision| status(disk, std::slice::from_ref(entry), &cache).unwrap();
 
         assert_eq!(freshness(&entry).entries[0].freshness, Freshness::Missing);
         assert_eq!(
             apply(
+                disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3605,6 +3788,7 @@ mod tests {
         );
         assert_eq!(
             apply(
+                disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3630,6 +3814,7 @@ mod tests {
         assert_eq!(freshness(&entry).entries[0].freshness, Freshness::Fresh);
         assert_eq!(
             apply(
+                disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3645,6 +3830,7 @@ mod tests {
         fs::remove_file(&artifact).unwrap();
         assert_eq!(
             apply(
+                disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3665,6 +3851,7 @@ mod tests {
         fs::write(&artifact, &body).unwrap();
         let cache = dir.join("other-cache");
         let err = apply(
+            disk,
             &crate::fetch::Answering::network(),
             &wrong,
             &cache,
@@ -3700,11 +3887,19 @@ mod tests {
         entry.env = vec![row];
         let cache = dir.join("cache");
         let freshness = |entry: &Provision| {
-            status(std::slice::from_ref(entry), &cache).unwrap().entries[0].freshness
+            status(
+                &batten_fsio::disk::Disk,
+                std::slice::from_ref(entry),
+                &cache,
+            )
+            .unwrap()
+            .entries[0]
+                .freshness
         };
 
         assert_eq!(
             apply(
+                &batten_fsio::disk::Disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3759,11 +3954,19 @@ mod tests {
         entry.link = Some(bin.to_string_lossy().into_owned());
         let cache = dir.join("cache");
         let freshness = |entry: &Provision| {
-            status(std::slice::from_ref(entry), &cache).unwrap().entries[0].freshness
+            status(
+                &batten_fsio::disk::Disk,
+                std::slice::from_ref(entry),
+                &cache,
+            )
+            .unwrap()
+            .entries[0]
+                .freshness
         };
 
         assert_eq!(
             apply(
+                &batten_fsio::disk::Disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3782,6 +3985,7 @@ mod tests {
         assert_eq!(freshness(&entry), Freshness::Fresh);
         assert_eq!(
             apply(
+                &batten_fsio::disk::Disk,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3852,22 +4056,25 @@ mod tests {
             path
         };
         let me = std::env::current_exe().unwrap();
-        assert!(relaunches_a_present_interpreter(&file(
-            "plain",
-            "ELF".to_owned()
-        )));
-        assert!(relaunches_a_present_interpreter(&file(
-            "present",
-            format!("#!{} {LAUNCHER_VERB}\n{{}}\n", me.display())
-        )));
-        assert!(!relaunches_a_present_interpreter(&file(
-            "gone",
-            format!("#!/nowhere/batten {LAUNCHER_VERB}\n{{}}\n")
-        )));
-        assert!(relaunches_a_present_interpreter(&file(
-            "other-verb",
-            "#!/nowhere/batten other\n{}\n".to_owned()
-        )));
+        assert!(relaunches_a_present_interpreter(
+            &batten_fsio::disk::Disk,
+            &file("plain", "ELF".to_owned())
+        ));
+        assert!(relaunches_a_present_interpreter(
+            &batten_fsio::disk::Disk,
+            &file(
+                "present",
+                format!("#!{} {LAUNCHER_VERB}\n{{}}\n", me.display())
+            )
+        ));
+        assert!(!relaunches_a_present_interpreter(
+            &batten_fsio::disk::Disk,
+            &file("gone", format!("#!/nowhere/batten {LAUNCHER_VERB}\n{{}}\n"))
+        ));
+        assert!(relaunches_a_present_interpreter(
+            &batten_fsio::disk::Disk,
+            &file("other-verb", "#!/nowhere/batten other\n{}\n".to_owned())
+        ));
     }
 
     /// ISRG Root X2, a public root, whose subject spells `O` as a
@@ -4123,7 +4330,16 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         let bin = Path::new("bin/tool");
         let mode = |path: &str| mode_of(&tree.join(path));
         let put = |raw: &str, kind: Kind, body: &[u8]| {
-            place(&tree, 0, bin, Path::new(raw), kind, &mut &body[..]).unwrap();
+            place(
+                &batten_fsio::disk::Disk,
+                &tree,
+                0,
+                bin,
+                Path::new(raw),
+                kind,
+                &mut &body[..],
+            )
+            .unwrap();
         };
         put("bin/tool", Kind::File { executable: false }, b"t");
         put("lib/data", Kind::File { executable: false }, b"d");
@@ -4199,11 +4415,11 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             ("lib/run", tar::EntryType::Regular, 0o755, b"r"),
             ("lib/data", tar::EntryType::Regular, 0o644, b"d"),
         ]);
-        extract_tree_tar(&bytes, &tree, &subtree).unwrap();
+        extract_tree_tar(&batten_fsio::disk::Disk, &bytes, &tree, &subtree).unwrap();
         let mode = |path: &str| mode_of(&tree.join(path));
         assert_eq!((mode("lib/run"), mode("lib/data")), (0o755, 0o644));
         let fifo = tarball(&[("lib/pipe", tar::EntryType::Fifo, 0o644, b"")]);
-        assert!(extract_tree_tar(&fifo, &tree, &subtree).is_err());
+        assert!(extract_tree_tar(&batten_fsio::disk::Disk, &fifo, &tree, &subtree).is_err());
     }
 
     #[test]
@@ -4223,7 +4439,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             strip: 0,
             bin: PathBuf::from("bin/tool"),
         };
-        extract_tree_zip(&bytes, &tree, &subtree).unwrap();
+        extract_tree_zip(&batten_fsio::disk::Disk, &bytes, &tree, &subtree).unwrap();
         let mode = |path: &str| mode_of(&tree.join(path));
         assert_eq!((mode("lib/run"), mode("lib/data")), (0o755, 0o644));
     }
@@ -4238,10 +4454,22 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
             path
         };
         let verb = format!("#!/opt/batten {LAUNCHER_VERB}\nexec tool\n");
-        assert!(is_a_launcher(&file("launcher", &verb)));
-        assert!(!is_a_launcher(&file("other", "#!/opt/batten other\n")));
-        assert!(!is_a_launcher(&file("shell", "#!/bin/sh\n")));
-        assert!(!is_a_launcher(&dir.join("missing")));
+        assert!(is_a_launcher(
+            &batten_fsio::disk::Disk,
+            &file("launcher", &verb)
+        ));
+        assert!(!is_a_launcher(
+            &batten_fsio::disk::Disk,
+            &file("other", "#!/opt/batten other\n")
+        ));
+        assert!(!is_a_launcher(
+            &batten_fsio::disk::Disk,
+            &file("shell", "#!/bin/sh\n")
+        ));
+        assert!(!is_a_launcher(
+            &batten_fsio::disk::Disk,
+            &dir.join("missing")
+        ));
     }
 
     /// A `bin` is a relative path with no `..`: blank, absolute or climbing

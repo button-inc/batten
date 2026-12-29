@@ -1,0 +1,102 @@
+requires = "^1.28"
+summary = "The disk readers of mutate/cover.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate/cover.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+]
+bases = [
+  { under = "crates/batten/src/mutate/cover.rs", base = "" },
+  { under = "", base = "cover::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::mutate::cover::source_digest",
+    "mutate::cover::source_digest",
+    "super::cover::pristine",
+    "super::cover::source_digest",
+    "super::cover::wrapped_config",
+    "super::cover::wrapper_experimental",
+    "super::super::cover::pristine",
+    "super::super::cover::source_digest",
+    "{base}checkout_files",
+    "{base}pristine",
+    "{base}rust_sources",
+    "{base}source_digest",
+    "{base}wrapped_config",
+    "{base}wrapper_experimental",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::mutate::cover::source_digest",
+    "mutate::cover::source_digest",
+    "super::cover::pristine",
+    "super::cover::source_digest",
+    "super::cover::wrapped_config",
+    "super::cover::wrapper_experimental",
+    "super::super::cover::pristine",
+    "super::super::cover::source_digest",
+    "{base}checkout_files",
+    "{base}pristine",
+    "{base}rust_sources",
+    "{base}source_digest",
+    "{base}wrapped_config",
+    "{base}wrapper_experimental",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "config_text",
+    "report_path",
+    "run_mutate_cargo",
+    "run_reach_seed",
+    "swept_in",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}pristine",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "{base}pristine",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}wrapper_experimental",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::copy",
+    "std::fs::copy",
+  ], to = "files.copy", within = [
+    "{base}pristine",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}checkout_files",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn checkout_files(root: &Path) {
+    let s = "checkout_files(root)";
+    checkout_files(root);
+    other::checkout_files(root);
+}
+""", after = """
+fn checkout_files(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "checkout_files(root)";
+    checkout_files(files, root);
+    other::checkout_files(root);
+}
+""" },
+]

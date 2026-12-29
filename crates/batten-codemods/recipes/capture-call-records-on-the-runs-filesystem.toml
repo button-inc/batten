@@ -8,7 +8,6 @@ steps = [
   ], statement = "let files = cache.files();" },
   { primitive = "add-leading-argument", functions = [
     "record_stored",
-    "record_absent_response",
     "record_absence",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
 ]

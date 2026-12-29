@@ -1,0 +1,99 @@
+requires = "^1.28"
+summary = "The disk readers of pinned.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/pinned.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/tests/it/pinned_programs.rs",
+]
+bases = [
+  { under = "crates/batten/src/pinned.rs", base = "" },
+  { under = "", base = "pinned::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::pinned::cached",
+    "crate::pinned::re_resolved",
+    "crate::pinned::record_exists",
+    "crate::pinned::record_is_stale",
+    "crate::pinned::repaired",
+    "pinned::cached",
+    "pinned::provided",
+    "pinned::record_exists",
+    "pinned::record_is_stale",
+    "pinned::repaired",
+    "{base}cached",
+    "{base}memoised",
+    "{base}provided",
+    "{base}re_resolved",
+    "{base}record_exists",
+    "{base}record_is_stale",
+    "{base}record_lapsed",
+    "{base}repaired",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::pinned::cached",
+    "crate::pinned::re_resolved",
+    "crate::pinned::record_exists",
+    "crate::pinned::record_is_stale",
+    "crate::pinned::repaired",
+    "pinned::cached",
+    "pinned::provided",
+    "pinned::record_exists",
+    "pinned::record_is_stale",
+    "pinned::repaired",
+    "{base}cached",
+    "{base}memoised",
+    "{base}provided",
+    "{base}re_resolved",
+    "{base}record_exists",
+    "{base}record_is_stale",
+    "{base}record_lapsed",
+    "{base}repaired",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "diagnose",
+    "pinned_for",
+    "spawn_resolving",
+    "symbols_launcher",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}memoised",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}cached",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}record_exists",
+    "{base}record_lapsed",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn cached(root: &Path) {
+    let s = "cached(root)";
+    cached(root);
+    other::cached(root);
+}
+""", after = """
+fn cached(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "cached(root)";
+    cached(files, root);
+    other::cached(root);
+}
+""" },
+]

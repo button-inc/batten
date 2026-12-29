@@ -104,7 +104,13 @@ pub fn parse_shared(
     // THE PIN BEFORE THE PARSE (CLOUD-2061): a stale engine is named before a key
     // it cannot read gets the chance to fail the parse, so the refusal says which
     // engine to install rather than which field was unknown.
-    crate::engine::check(&cache.env(), text, source, crate::engine::running_stamp)?;
+    crate::engine::check(
+        cache.files(),
+        &cache.env(),
+        text,
+        source,
+        crate::engine::running_stamp,
+    )?;
     let config = parse_remembered(cache, text, source)?;
     check_min_version(cache, &config, source)?;
     // NO FORGE WRITE HERE (CLOUD-2904): a load once declared the `[forge]` row
@@ -3597,6 +3603,7 @@ fn warm_parse(
     let config = warm_config(cache, path, source)?;
     let gated = || -> Result<std::sync::Arc<Config>> {
         crate::engine::check(
+            cache.files(),
             &cache.env(),
             &read_head_in(cache.files(), path)?,
             source,
@@ -7314,7 +7321,7 @@ mod tests {
 
     #[test]
     fn one_config_survives_the_parse_cache_unchanged() {
-        let text = super::committed_config_view();
+        let text = super::committed_config_view(&batten_fsio::disk::Disk);
         let cache = held_cache();
         let parsed = parse_ungated(&cache, &text, "batten.toml").unwrap();
         let entry = Path::new(HELD_ROOT).join("config").join("entry.cfg");
@@ -7791,10 +7798,10 @@ pub fn config_raw(text: &str) -> Option<String> {
 /// `common::committed_config`, so no case reads bytes its step does not key.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn committed_config_view() -> String {
+pub(crate) fn committed_config_view(files: &dyn crate::fsio::files::Files) -> String {
     // THE ONE READ OF THE CHECKOUT CONFIG in the crate's sources (CLOUD-2960).
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let text = crate::fsio::stream::source_text(path).unwrap_or_default();
+    let text = files.source_text(&path).unwrap_or_default();
     config_view(&text).unwrap_or_default()
 }
 
@@ -7806,7 +7813,7 @@ pub(crate) fn committed_config_view() -> String {
 #[cfg(test)]
 #[test]
 fn the_view_of_the_committed_config_loads() {
-    let view = committed_config_view();
+    let view = committed_config_view(&batten_fsio::disk::Disk);
     assert!(!view.is_empty(), "the committed config has a view");
     if let Err(why) = parse_ungated(&ParseCache::off(), &view, "view") {
         panic!("the view does not load: {why:#}");

@@ -1781,6 +1781,7 @@ fn a_tree_relinked_over_a_running_one_opens() {
     std::fs::write(tree.dir.join("tracked.txt"), "left behind\n").expect("dirty it");
     let opens = batten_ambient::stops::Stops::at_nth("G1", u64::MAX);
     let (relinked, provisioned) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default()
             .sealed()
             .with_stops(opens.clone()),
@@ -1828,6 +1829,7 @@ fn a_tree_relinked_over_a_running_one_opens() {
 fn a_tree_left_torn_by_a_power_loss_still_relinks() {
     let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-torn");
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -1837,6 +1839,7 @@ fn a_tree_left_torn_by_a_power_loss_still_relinks() {
         .expect("a green marker");
     std::fs::write(tree.admin().join("HEAD"), "").expect("tear the admin HEAD");
     let (again, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &trunk,
@@ -1864,6 +1867,7 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
     // RED: the replay onto the moved trunk, then a refusing gate.
     {
         let (tree, _) = batten::lap_tree::provision(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &dir,
             &tip,
@@ -1910,6 +1914,7 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
     );
     // KILLED: the guard never runs.
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -1937,6 +1942,7 @@ fn a_red_or_killed_lap_leaves_the_checkout_byte_identical() {
 fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     let (dir, tip) = lap_fixture("land-lap-tree-gate");
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -2008,6 +2014,7 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
 fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
     let (dir, tip) = lap_fixture("land-lap-tree-write");
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -2049,6 +2056,7 @@ fn a_dirty_checkout_does_not_stop_a_lap() {
         "the premise: the checkout carries an edit"
     );
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -2067,6 +2075,7 @@ fn a_dirty_checkout_does_not_stop_a_lap() {
 fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
     let (dir, tip) = lap_fixture("land-lap-tree-receipt");
     let (tree, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -2110,6 +2119,7 @@ fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
     let (dir, tip) = lap_fixture("land-lap-tree-killed");
     let base = base_of(&dir);
     let (killed, _) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &base,
@@ -2119,6 +2129,7 @@ fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
     std::fs::remove_dir_all(&killed.dir).expect("the kill");
     assert!(killed.admin().exists());
     let (next, provisioned) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,
@@ -2182,6 +2193,7 @@ fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
         .expect("backdate");
     assert_eq!(mtime(&tree), before);
     let (tree, provisioned) = batten::lap_tree::provision(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default().sealed(),
         &dir,
         &tip,

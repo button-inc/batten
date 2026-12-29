@@ -129,7 +129,7 @@ fn a_source_pin_matching_the_stamp_loads() {
         "{}",
         text(&refused)
     );
-    batten::engine::stamp(&binary, &digest).unwrap();
+    batten::engine::stamp(&batten_fsio::disk::Disk, &binary, &digest).unwrap();
     common::write(
         &dir,
         "batten.toml",
@@ -205,7 +205,7 @@ fn pinned_checkout(name: &str) -> (PathBuf, PathBuf, PathBuf) {
     std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
     std::fs::copy(common::batten_exe(), &tree).unwrap();
     let installed = common::scratch(&format!("{name}-installed"));
-    batten::engine::stamp(&private_binary(&installed), PIN).unwrap();
+    batten::engine::stamp(&batten_fsio::disk::Disk, &private_binary(&installed), PIN).unwrap();
     (dir, tree, installed.join("bin"))
 }
 
@@ -272,7 +272,7 @@ fn a_tree_build_follows_a_source_pin_to_its_stamped_engine() {
 #[test]
 fn a_build_stamped_with_another_digest_is_not_the_pinned_engine() {
     let (dir, tree, installed) = pinned_checkout("engine-pin-other-stamp");
-    batten::engine::stamp(&tree, &"2".repeat(64)).unwrap();
+    batten::engine::stamp(&batten_fsio::disk::Disk, &tree, &"2".repeat(64)).unwrap();
     let refused = run_on_path(&tree, &dir, &["config", "show"], &[], None);
     assert!(!refused.status.success(), "{}", text(&refused));
     assert!(
@@ -969,9 +969,13 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
             .unwrap(),
         ),
         committed: reading(&["show", "-s", "--format=%ct", "HEAD"]).map(|ct| ct.parse().unwrap()),
-        digest: batten::engine::digest(&batten_ambient::host::HostEnv::default(), &root)
-            .ok()
-            .map(|digest| digest[..identity::DIGEST_HEX].to_owned()),
+        digest: batten::engine::digest(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+        )
+        .ok()
+        .map(|digest| digest[..identity::DIGEST_HEX].to_owned()),
     };
     assert_eq!(
         printed,
@@ -1015,7 +1019,14 @@ fn the_build_fold_is_engine_stamps_digest() {
     }
     inputs.insert(String::from("batten.toml"), b"version = 1\n".to_vec());
     assert_eq!(
-        Some(batten::engine::digest(&batten_ambient::host::HostEnv::default(), &dir).unwrap()),
+        Some(
+            batten::engine::digest(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &dir
+            )
+            .unwrap()
+        ),
         batten::build_identity::source_digest(&inputs)
     );
 }

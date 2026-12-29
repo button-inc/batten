@@ -1,0 +1,102 @@
+requires = "^1.28"
+summary = "The disk readers of engine.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/config.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/codemod.rs",
+  "crates/batten/tests/it/engine_install.rs",
+  "crates/batten/tests/it/engine_pin.rs",
+  "crates/batten/tests/it/engine_update.rs",
+]
+bases = [
+  { under = "crates/batten/src/engine.rs", base = "" },
+  { under = "", base = "engine::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::engine::digest",
+    "batten::engine::stamp",
+    "crate::engine::check",
+    "crate::engine::digest",
+    "crate::engine::worktree_pin",
+    "engine::declared_file",
+    "engine::digest",
+    "engine::stamp",
+    "engine::worktree_pin",
+    "super::engine::digest",
+    "{base}built_in",
+    "{base}built_in_at",
+    "{base}canonical_exe",
+    "{base}check",
+    "{base}declared_file",
+    "{base}digest",
+    "{base}stamp",
+    "{base}top_level_file",
+    "{base}worktree_pin",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::engine::digest",
+    "batten::engine::stamp",
+    "crate::engine::check",
+    "crate::engine::digest",
+    "crate::engine::worktree_pin",
+    "engine::declared_file",
+    "engine::digest",
+    "engine::stamp",
+    "engine::worktree_pin",
+    "super::engine::digest",
+    "{base}built_in",
+    "{base}built_in_at",
+    "{base}canonical_exe",
+    "{base}check",
+    "{base}declared_file",
+    "{base}digest",
+    "{base}stamp",
+    "{base}top_level_file",
+    "{base}worktree_pin",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "adopt_engine_key",
+    "diagnose_mediator",
+    "engine_install",
+    "engine_pin",
+    "follow_pin",
+    "gate_copy_attested",
+    "hand_to_checkout_build",
+    "install_source",
+    "lap_engine",
+    "lap_engine_at_start",
+    "naming_its_source",
+    "parse_shared",
+    "run_engine",
+    "warm_parse",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}stamp",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn built_in(root: &Path) {
+    let s = "built_in(root)";
+    built_in(root);
+    other::built_in(root);
+}
+""", after = """
+fn built_in(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "built_in(root)";
+    built_in(files, root);
+    other::built_in(root);
+}
+""" },
+]

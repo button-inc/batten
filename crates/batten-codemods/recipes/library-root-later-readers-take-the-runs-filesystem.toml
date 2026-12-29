@@ -1,0 +1,52 @@
+requires = "^1.28"
+summary = "The disk readers of lib.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/common/mod.rs",
+]
+bases = [
+  { under = "crates/batten/src/lib.rs", base = "" },
+  { under = "", base = "lib::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}compose",
+    "{base}rewrite_through_pin",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::adjudicate_payload_promoted",
+    "{base}adjudicate_payload_promoted",
+    "{base}compose",
+    "{base}dispatch_envelope",
+    "{base}fill_turn_advice",
+    "{base}forge_round",
+    "{base}intake_one",
+    "{base}rewrite_through_pin",
+    "{base}run_forge_intake",
+    "{base}run_forge_poll",
+    "{base}run_hook",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "adjudicate_payload",
+    "admitted",
+    "answer_decision",
+    "dispatch_session_endings",
+  ] },
+]
+fixtures = [
+  { before = """
+fn compose(root: &Path) {
+    let s = "compose(root)";
+    compose(root);
+    other::compose(root);
+}
+""", after = """
+fn compose(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "compose(root)";
+    compose(files, root);
+    other::compose(root);
+}
+""" },
+]

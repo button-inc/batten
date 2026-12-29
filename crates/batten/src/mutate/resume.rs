@@ -31,6 +31,7 @@
 //! independently.
 
 use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -117,15 +118,20 @@ fn steps_state(runs: &Path, step: &str) -> PathBuf {
 }
 
 /// Every journaled step's run state in the checkout at `root`.
-fn step_states(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
+fn step_states(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Vec<PathBuf> {
     let Ok(dir) = run_root(env, root).map(|root| root.join(STEPS)) else {
         return Vec::new();
     };
-    std::fs::read_dir(dir)
+    files
+        .read_dir_at(dir)
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.is_dir())
+        .filter(|path| files.is_dir(path))
         .collect()
 }
 
@@ -271,13 +277,14 @@ pub fn wrapped(
         return None;
     }
     let stores = publishing(cache.cwd(), cache.stores());
-    let code = case(&stores, args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
-        let _ = std::io::Write::write_fmt(
-            &mut crate::exec::stderr(),
-            format_args!("batten: {CASE_ARG}: {why:#}\n"),
-        );
-        101
-    });
+    let code =
+        case(cache.files(), &stores, args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
+            let _ = std::io::Write::write_fmt(
+                &mut crate::exec::stderr(),
+                format_args!("batten: {CASE_ARG}: {why:#}\n"),
+            );
+            101
+        });
     // THE PASS LEAVES WITH THE CASE (F6, crash-only): the wrapper is a process
     // per case and ended before its drainer pushed, so every pass a killed
     // lap had earned stayed in that container's store.
@@ -341,7 +348,7 @@ pub fn journaled(
 ) -> Result<Wrapped> {
     let root = tree.path();
     let state = step_state(&cache.env(), root, step_id)?;
-    let resources = schema::resource_ids(&cache.env(), tree)?;
+    let resources = schema::resource_ids(cache.files(), &cache.env(), tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
     // comment edit that rebuilds a byte-identical binary keeps its passes.
@@ -349,7 +356,7 @@ pub fn journaled(
     // (CLOUD-2904, promise 4): each case's binary digest ([`case`]) proves
     // its code held, so a comment edit no binary sees reruns no case.
     let inputs = archived_inputs(cache, root, &resources)?;
-    retire_legacy(&state)?;
+    retire_legacy(cache.files(), &state)?;
     match artifacts {
         Some(artifacts) => {
             cache.files().create_dir_all_at(&state)?;
@@ -428,28 +435,31 @@ const DIGESTS: &str = "digests";
 /// The digest ([`crate::artifact::artifact_digest`]) of the test binary at
 /// `program`, cached under `state` while its length and mtime stand, so a
 /// binary's ~hundreds of cases digest it once. `None` where it cannot be read.
-fn built_digest(state: &Path, program: &str) -> Option<String> {
-    let meta = std::fs::metadata(program).ok()?;
-    let mtime = meta
-        .modified()
-        .ok()?
+fn built_digest(
+    files: &dyn crate::fsio::files::Files,
+    state: &Path,
+    program: &str,
+) -> Option<String> {
+    let binary = Path::new(program);
+    let mtime = files
+        .modified(binary)?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_nanos();
-    let stamp = format!("{}\t{mtime}\t", meta.len());
+    let stamp = format!("{}\t{mtime}\t", files.meta(binary).ok()?.len);
     let cache = state
         .join(DIGESTS)
         .join(blake3::hash(program.as_bytes()).to_hex().as_str());
-    if let Ok(text) = crate::fsio::stream::whole_text(&cache)
+    if let Ok(text) = files.source_text_at(&cache)
         && let Some(digest) = text.strip_prefix(&stamp)
         && !digest.is_empty()
     {
         return Some(digest.to_owned());
     }
-    let digest = crate::artifact::artifact_digest(Path::new(program)).ok()?;
+    let digest = crate::artifact::artifact_digest(files, Path::new(program)).ok()?;
     // An economy: a digest that cannot be cached is taken again next case.
-    let _ = std::fs::create_dir_all(state.join(DIGESTS));
-    let _ = crate::durable::replace(&cache, format!("{stamp}{digest}"));
+    let _ = files.create_dir_all_at(state.join(DIGESTS));
+    let _ = files.replace_at(&cache, format!("{stamp}{digest}"));
     Some(digest)
 }
 
@@ -470,19 +480,24 @@ fn artifact_lines(artifacts: &std::collections::BTreeMap<String, String>) -> Str
 
 /// The digest [`ARTIFACT`] under `state` holds for the binary at `program`, by
 /// its file name; `None` where the file or the binary is absent.
-fn archived_digest(state: &Path, program: &str) -> Option<String> {
+fn archived_digest(
+    files: &dyn crate::fsio::files::Files,
+    state: &Path,
+    program: &str,
+) -> Option<String> {
     let name = Path::new(program).file_name()?.to_str()?;
     // THE FIRST MATCHING LINE ENDS THE READ (CLOUD-3134).
-    crate::fsio::stream::fold_lines(state.join(ARTIFACT), None, |_, line| {
-        match line.split_once('\t') {
-            Some((file, digest)) if file == name => {
-                std::ops::ControlFlow::Break(Some(digest.to_owned()))
+    files
+        .fold_lines_at(state.join(ARTIFACT), None, |_, line| {
+            match line.split_once('\t') {
+                Some((file, digest)) if file == name => {
+                    std::ops::ControlFlow::Break(Some(digest.to_owned()))
+                }
+                _ => std::ops::ControlFlow::Continue(None),
             }
-            _ => std::ops::ControlFlow::Continue(None),
-        }
-    })
-    .ok()
-    .flatten()
+        })
+        .ok()
+        .flatten()
 }
 
 /// [`build_inputs`] without the Rust files: the key of a run whose cases are
@@ -527,18 +542,22 @@ fn rustless(
 /// cannot be named.
 #[must_use]
 pub fn progress(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     step: &str,
 ) -> Option<(usize, usize)> {
-    Some(progress_in(&step_state(env, root, step).ok()?))
+    Some(progress_in(files, &step_state(env, root, step).ok()?))
 }
 
 /// [`progress`] over the run state `state` itself.
 #[must_use]
-pub fn progress_in(state: &Path) -> (usize, usize) {
-    let count =
-        |name: &str| std::fs::read_dir(state.join(name)).map_or(0, std::iter::Iterator::count);
+pub fn progress_in(files: &dyn crate::fsio::files::Files, state: &Path) -> (usize, usize) {
+    let count = |name: &str| {
+        files
+            .read_dir_at(state.join(name))
+            .map_or(0, std::iter::Iterator::count)
+    };
     (count(HIT), count(SPAWNED))
 }
 
@@ -717,37 +736,46 @@ pub fn moved_since_start(
     let Ok(start) = files.source_text_at(start_file(&state, root)) else {
         return Ok(Vec::new());
     };
-    Ok(moved(&start, &schema::resource_ids(env, tree)?))
+    Ok(moved(&start, &schema::resource_ids(files, env, tree)?))
 }
 
 /// How many cases the journaled run in the checkout at `root` held from a pass
 /// and how many it ran.
 #[must_use]
-pub fn closing(env: &batten_ambient::host::HostEnv, root: &Path, step: &str) -> (usize, usize) {
+pub fn closing(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    step: &str,
+) -> (usize, usize) {
     let Ok(state) = step_state(env, root, step) else {
         return (0, 0);
     };
-    counts(&state)
+    counts(files, &state)
 }
 
 /// Clear the held and ran tallies under the run state `state`, so a run that
 /// reuses its state counts only its own cases. An economy: a tally that will
 /// not clear overcounts the closing line, never a case's verdict.
-pub fn clear_tallies(state: &Path) {
-    let _ = std::fs::remove_dir_all(state.join(HIT));
-    let _ = std::fs::remove_dir_all(state.join(SPAWNED));
-    let _ = std::fs::remove_dir_all(state.join(REPLAYED));
+pub fn clear_tallies(files: &dyn crate::fsio::files::Files, state: &Path) {
+    let _ = files.remove_dir_all_at(state.join(HIT));
+    let _ = files.remove_dir_all_at(state.join(SPAWNED));
+    let _ = files.remove_dir_all_at(state.join(REPLAYED));
 }
 
 /// How many cases a run under the state `state` held from a pass and ran.
 #[must_use]
-pub fn tallies(state: &Path) -> (usize, usize) {
-    counts(state)
+pub fn tallies(files: &dyn crate::fsio::files::Files, state: &Path) -> (usize, usize) {
+    counts(files, state)
 }
 
 /// [`closing`] over the run state `state`.
-fn counts(state: &Path) -> (usize, usize) {
-    let count = |dir: &str| std::fs::read_dir(state.join(dir)).map_or(0, Iterator::count);
+fn counts(files: &dyn crate::fsio::files::Files, state: &Path) -> (usize, usize) {
+    let count = |dir: &str| {
+        files
+            .read_dir_at(state.join(dir))
+            .map_or(0, Iterator::count)
+    };
     (count(HIT), count(SPAWNED))
 }
 
@@ -777,7 +805,7 @@ pub fn settle(
         restore_times(cache, root, &state);
     }
     let _ = seed(cache, root);
-    let (held, ran) = closing(&cache.env(), root, step);
+    let (held, ran) = closing(cache.files(), &cache.env(), root, step);
     let _ = std::io::Write::write_fmt(err, format_args!("{}\n", closing_line(step, held, ran)));
     // THE CASES THIS RUN RAN, to a supervising lap (CLOUD-2982).
     crate::lap_counts::to_supervisor(
@@ -854,12 +882,12 @@ pub fn wrap(
 ) -> Result<Wrapped> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
-    prune_others(&bins, &journal)?;
+    prune_others(cache.files(), &bins, &journal)?;
     cache.files().create_dir_all_at(&journal)?;
     let config = state.join("nextest.toml");
     let image = super::running_image()?;
     let exe = crate::own_image::named_image()?;
-    let wrapper = pinned_wrapper(state, &exe, &image)?;
+    let wrapper = pinned_wrapper(cache.files(), state, &exe, &image)?;
     cache.files().replace_at(
         &config,
         config_text(cache, config_root, &wrapper, &journal, (skip, unwrapped))?,
@@ -936,6 +964,7 @@ pub struct JournaledRun {
 ///
 /// The journal cannot be read or written.
 pub fn run_case(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     package_dir: &Path,
     run: &JournaledRun,
@@ -948,7 +977,7 @@ pub fn run_case(
         program.to_owned(),
     ];
     args.extend(test.iter().map(|arg| (*arg).to_owned()));
-    case_with(stores, package_dir, &args, &|_, _| {
+    case_with(files, stores, package_dir, &args, &|_, _| {
         Ok((u8::from(!passes()), true))
     })
 }
@@ -965,15 +994,20 @@ pub fn run_case(
 /// with exit 70, and the replay read 597 base bodies as expectation changes,
 /// measured on #1276. A link keeps the inode the run started with; a copy keeps
 /// its bytes.
-fn pinned_wrapper(state: &Path, exe: &Path, image: &Path) -> Result<std::path::PathBuf> {
+fn pinned_wrapper(
+    files: &dyn crate::fsio::files::Files,
+    state: &Path,
+    exe: &Path,
+    image: &Path,
+) -> Result<std::path::PathBuf> {
     let pinned = state.join("wrapper");
-    match std::fs::remove_file(&pinned) {
+    match files.remove_file_at(&pinned) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err).context("retire the last run's wrapper"),
     }
     if std::fs::hard_link(exe, &pinned).is_err() {
-        std::fs::copy(image, &pinned).context("pin the run-wrapper")?;
+        files.copy(image, &pinned).context("pin the run-wrapper")?;
     }
     Ok(pinned)
 }
@@ -1150,23 +1184,28 @@ fn select(
     whole_tree: &[String],
 ) -> Result<Census> {
     let expect = state.join(EXPECT);
-    let _ = std::fs::remove_dir_all(&expect);
+    let _ = cache.files().remove_dir_all_at(&expect);
     // A RUN KILLED BEFORE ITS CLEAN END left its passes pending (CLOUD-2970
     // part 2): kept when the tree it started on is this one, which is
     // [`promote`]'s own test, so a pass of a moved tree still never outlives it.
     let now = schema::tree_ids_digest(resources);
-    let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
-    promote_pending(stores, state, stood(started.as_deref(), Some(&now)))?;
-    let _ = std::fs::remove_dir_all(state.join(RAN));
-    let _ = std::fs::remove_dir_all(state.join(HIT));
-    let _ = std::fs::remove_dir_all(state.join(SPAWNED));
-    let _ = std::fs::remove_dir_all(state.join(REPLAYED));
-    let _ = std::fs::remove_dir_all(state.join(HELD_STARTS));
-    let _ = std::fs::remove_file(state.join(FINISHED));
-    let _ = std::fs::remove_file(state.join(RUN_ENV));
-    std::fs::create_dir_all(&expect)?;
-    std::fs::create_dir_all(state.join(PENDING))?;
-    crate::durable::replace(state.join(RUN), now)?;
+    let started = cache.files().source_text_at(state.join(RUN)).ok();
+    promote_pending(
+        cache.files(),
+        stores,
+        state,
+        stood(started.as_deref(), Some(&now)),
+    )?;
+    let _ = cache.files().remove_dir_all_at(state.join(RAN));
+    let _ = cache.files().remove_dir_all_at(state.join(HIT));
+    let _ = cache.files().remove_dir_all_at(state.join(SPAWNED));
+    let _ = cache.files().remove_dir_all_at(state.join(REPLAYED));
+    let _ = cache.files().remove_dir_all_at(state.join(HELD_STARTS));
+    let _ = cache.files().remove_file_at(state.join(FINISHED));
+    let _ = cache.files().remove_file_at(state.join(RUN_ENV));
+    cache.files().create_dir_all_at(&expect)?;
+    cache.files().create_dir_all_at(state.join(PENDING))?;
+    cache.files().replace_at(state.join(RUN), now)?;
     if !builds_as_swept(command) {
         return Ok(Census {
             unswept: true,
@@ -1176,19 +1215,21 @@ fn select(
     let env = env_digest(cache.env().vars_os(), &journal_env(cache, root));
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
-    crate::durable::replace(state.join(RUN_ENV), &env)?;
+    cache.files().replace_at(state.join(RUN_ENV), &env)?;
     let (held, mut census) = held_census(cache, stores, root, resources, &env)?;
     let expected = expectations(&held, whole_tree);
     census.held -= held.len() - expected.len();
     for ((name, binary), key) in &expected {
-        crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
+        cache
+            .files()
+            .replace_at(expect.join(expect_name(name, binary)), key)?;
     }
-    census.skip = receipted(stores, state, &expected)?;
+    census.skip = receipted(cache.files(), stores, state, &expected)?;
     // A CASE WITH A KEPT RED RUNS UNDER THE WRAPPER, which replays it
     // ([`DEP_RED`]); unwrapped, it would run and fail again.
     census.expected = expected
         .iter()
-        .filter(|(_, key)| dep_red(state, &case_key(Key::Dep(key), &[])).is_none())
+        .filter(|(_, key)| dep_red(cache.files(), state, &case_key(Key::Dep(key), &[])).is_none())
         .map(|(case, _)| case.clone())
         .collect();
     Ok(census)
@@ -1204,6 +1245,7 @@ fn select(
 ///
 /// A hit tally cannot be written.
 fn receipted(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     state: &Path,
     expected: &HeldCases,
@@ -1211,8 +1253,8 @@ fn receipted(
     let mut skip = Vec::new();
     for ((name, binary), key) in expected {
         if held_took(stores, state, &case_key(Key::Dep(key), &[])).is_some() {
-            std::fs::create_dir_all(state.join(HIT))?;
-            crate::durable::replace(state.join(HIT).join(expect_name(name, binary)), "")?;
+            files.create_dir_all_at(state.join(HIT))?;
+            files.replace_at(state.join(HIT).join(expect_name(name, binary)), "")?;
             skip.push((name.clone(), binary.clone()));
         }
     }
@@ -1379,7 +1421,7 @@ pub fn held_census(
         case_build_digest(cache, root, resources).context("the compiler cannot be asked")
     })?;
     if let Some(dump) = dump {
-        append_dump(std::path::Path::new(&dump), &judged.lines);
+        append_dump(cache.files(), std::path::Path::new(&dump), &judged.lines);
     }
     Ok((judged.held, judged.census))
 }
@@ -1518,6 +1560,7 @@ pub fn held_census_over(
         // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904), kept
         // whole with its parts ([`schema::census_over`]).
         let (now, parts) = schema::census_over(
+            cache.files(),
             &schema::Sources::new(&cache.env(), root),
             index,
             &format,
@@ -1575,15 +1618,15 @@ fn census_lines(
 
 /// Append `lines` to `dump` ([`CENSUS_DUMP`]). An economy: a dump that
 /// cannot be written is skipped.
-fn append_dump(dump: &Path, lines: &[String]) {
+fn append_dump(files: &dyn crate::fsio::files::Files, dump: &Path, lines: &[String]) {
     let mut text = String::new();
     for line in lines {
         text.push_str(line);
         text.push('\n');
     }
-    // Through `durable`, as ONE write of whole lines with a torn tail dropped, so
-    // a dump cut short by a crash never glues a fragment to the next run's lines.
-    let _ = crate::durable::append_whole_lines_as(dump, &text, crate::durable::Persist::Atomic);
+    // ONE write of whole lines with a torn tail dropped, so a dump cut short by a
+    // crash never glues a fragment to the next run's lines.
+    let _ = files.append_whole_lines_as(dump, &text, crate::durable::Persist::Atomic);
 }
 
 /// The resources a format's records are keyed against: the index's, plus
@@ -1669,7 +1712,7 @@ pub fn unprobed_folds(
         .map(|(name, dir, table)| {
             (
                 name.as_str(),
-                package_manifest_digest(root, resources, (dir, table), &workspace, &lock),
+                package_manifest_digest(files, root, resources, (dir, table), &workspace, &lock),
             )
         })
         .collect();
@@ -1890,6 +1933,7 @@ pub fn build_digest(
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
     Some(build_digest_with(
+        cache.files(),
         root,
         resources,
         &compiler_version(cache, root)?,
@@ -1937,6 +1981,7 @@ pub fn case_build_digest_with(
 /// [`build_digest`] with the compiler's `-vV` already in hand.
 #[must_use]
 pub fn build_digest_with(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     compiler: &[u8],
@@ -1954,9 +1999,7 @@ pub fn build_digest_with(
         }
         if file == "build.rs" {
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let script = crate::fsio::stream::lines(root.join(path))
-                .into_iter()
-                .flatten();
+            let script = files.lines_at(root.join(path)).into_iter().flatten();
             for line in script.map_while(Result::ok) {
                 if let Some(rest) = line.trim().strip_prefix("#[path = \"")
                     && let Some((included, _)) = rest.split_once('"')
@@ -2054,6 +2097,7 @@ fn root_manifest(files: &dyn crate::fsio::files::Files, root: &Path) -> toml::Ta
 /// entry it reaches, a workspace package's by name alone. A version field is
 /// the release's, never the build's: release-plz moves every one on a bump.
 fn package_manifest_digest(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     (dir, table): (&str, &toml::Table),
@@ -2089,9 +2133,7 @@ fn package_manifest_digest(
     let script = format!("{prefix}build.rs");
     if let Some(id) = resources.get(&script) {
         hasher.update(format!("\x1d{script}\x1f{id}").as_bytes());
-        let text = crate::fsio::stream::lines(root.join(&script))
-            .into_iter()
-            .flatten();
+        let text = files.lines_at(root.join(&script)).into_iter().flatten();
         for line in text.map_while(Result::ok) {
             if let Some(rest) = line.trim().strip_prefix("#[path = \"")
                 && let Some((included, _)) = rest.split_once('"')
@@ -2399,8 +2441,8 @@ pub fn env_digest(
 /// # Errors
 ///
 /// A directory cannot be removed.
-fn retire_legacy(state: &Path) -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(state) else {
+fn retire_legacy(files: &dyn crate::fsio::files::Files, state: &Path) -> Result<()> {
+    let Ok(entries) = files.read_dir_at(state) else {
         return Ok(());
     };
     for entry in entries {
@@ -2409,8 +2451,10 @@ fn retire_legacy(state: &Path) -> Result<()> {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| [BIN, EXPECT, PASS, PENDING, RAN, DEP_RED].contains(&name));
-        if path.is_dir() && !ours {
-            std::fs::remove_dir_all(&path).with_context(|| format!("prune {}", path.display()))?;
+        if files.is_dir(&path) && !ours {
+            files
+                .remove_dir_all_at(&path)
+                .with_context(|| format!("prune {}", path.display()))?;
         }
     }
     Ok(())
@@ -2431,14 +2475,19 @@ pub fn promote(
 ) -> Result<usize> {
     let root = tree.path();
     let stores = &publishing(cache.cwd(), stores);
-    let now = schema::resource_ids(&cache.env(), tree)
+    let now = schema::resource_ids(cache.files(), &cache.env(), tree)
         .map(|ids| schema::tree_ids_digest(&ids))
         .ok();
     let mut promoted = 0;
-    for state in step_states(&cache.env(), root) {
+    for state in step_states(cache.files(), &cache.env(), root) {
         pending_from_report(cache, &state, root);
         let started = cache.files().source_text_at(state.join(RUN)).ok();
-        promoted += promote_pending(stores, &state, stood(started.as_deref(), now.as_deref()))?;
+        promoted += promote_pending(
+            cache.files(),
+            stores,
+            &state,
+            stood(started.as_deref(), now.as_deref()),
+        )?;
     }
     Ok(promoted)
 }
@@ -2468,6 +2517,7 @@ static TREE_MEMO: std::sync::Mutex<Option<TreeMemo>> = std::sync::Mutex::new(Non
 /// last read keyed, and every directory above one (a created or removed file
 /// moves its directory's mtime), is stat'd; any difference reads again.
 fn stood_digest(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     tree: &crate::git::WorktreeRoot,
 ) -> Option<String> {
@@ -2487,7 +2537,7 @@ fn stood_digest(
     {
         return Some(digest.clone());
     }
-    let ids = schema::resource_ids(env, tree).ok()?;
+    let ids = schema::resource_ids(files, env, tree).ok()?;
     let digest = schema::tree_ids_digest(&ids);
     let mut paths: std::collections::BTreeSet<std::path::PathBuf> =
         std::collections::BTreeSet::new();
@@ -2529,11 +2579,13 @@ pub fn promote_passed(
 ) -> Result<usize> {
     let stores = &publishing(cache.cwd(), stores);
     let started = cache.files().source_text_at(state.join(RUN)).ok();
-    let now = stood_digest(&cache.env(), tree);
+    let now = stood_digest(cache.files(), &cache.env(), tree);
     if !stood(started.as_deref(), now.as_deref()) {
         return Ok(0);
     }
-    promote_written(stores, state, |path| cache.files().remove_file_at(path))
+    promote_written(cache.files(), stores, state, |path| {
+        cache.files().remove_file_at(path)
+    })
 }
 
 /// Put every pass written pending under `state` into the store, `taken` told
@@ -2544,11 +2596,12 @@ pub fn promote_passed(
 /// Taken as a pass, the temp was removed, the rename failed, and the case's
 /// pass was lost: a killed lap's rerun ran 4 cases where 1 was owed.
 fn promote_written(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     state: &Path,
     mut taken: impl FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<usize> {
-    let Ok(entries) = std::fs::read_dir(state.join(PENDING)) else {
+    let Ok(entries) = files.read_dir_at(state.join(PENDING)) else {
         return Ok(0);
     };
     let mut promoted = 0;
@@ -2565,9 +2618,7 @@ fn promote_written(
             stores,
             state,
             name,
-            crate::fsio::stream::whole_text(&path)
-                .unwrap_or_default()
-                .as_bytes(),
+            files.source_text_at(&path).unwrap_or_default().as_bytes(),
         )?;
         taken(&path)?;
         promoted += 1;
@@ -2782,20 +2833,21 @@ impl Promoter {
 ///
 /// The state cannot be read or written.
 pub fn promote_pending(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     state: &Path,
     stood: bool,
 ) -> Result<usize> {
     let pending = state.join(PENDING);
-    if !pending.exists() {
+    if !files.exists(&pending) {
         return Ok(0);
     }
     let promoted = if stood {
-        promote_written(stores, state, |_| Ok(()))?
+        promote_written(files, stores, state, |_| Ok(()))?
     } else {
         0
     };
-    std::fs::remove_dir_all(&pending)?;
+    files.remove_dir_all_at(&pending)?;
     Ok(promoted)
 }
 
@@ -2884,9 +2936,9 @@ fn seed_with(
     if nested(&var) {
         return Seeded::Nested;
     }
-    if step_states(&cache.env(), root)
+    if step_states(cache.files(), &cache.env(), root)
         .iter()
-        .all(|state| owed(state).is_empty())
+        .all(|state| owed(cache.files(), state).is_empty())
     {
         return Seeded::Covered;
     }
@@ -2898,9 +2950,10 @@ fn seed_with(
 /// A FAILING CASE IS NEVER OWED (CLOUD-2961): it left no note, so a red run
 /// seeds every case that passed in it and nothing else, and the failing one
 /// runs again.
-fn owed(state: &Path) -> std::collections::BTreeSet<String> {
+fn owed(files: &dyn crate::fsio::files::Files, state: &Path) -> std::collections::BTreeSet<String> {
     let names = |dir: &str| -> std::collections::BTreeSet<String> {
-        std::fs::read_dir(state.join(dir))
+        files
+            .read_dir_at(state.join(dir))
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
@@ -3088,14 +3141,16 @@ pub fn preempt(
 }
 
 /// Remove every journal under `state` but `keep`.
-fn prune_others(state: &Path, keep: &Path) -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(state) else {
+fn prune_others(files: &dyn crate::fsio::files::Files, state: &Path, keep: &Path) -> Result<()> {
+    let Ok(entries) = files.read_dir_at(state) else {
         return Ok(());
     };
     for entry in entries {
         let path = entry?.path();
-        if path.is_dir() && path != keep {
-            std::fs::remove_dir_all(&path).with_context(|| format!("prune {}", path.display()))?;
+        if files.is_dir(&path) && path != keep {
+            files
+                .remove_dir_all_at(&path)
+                .with_context(|| format!("prune {}", path.display()))?;
         }
     }
     Ok(())
@@ -3114,7 +3169,7 @@ pub fn config_text(
     journal: &Path,
     (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
 ) -> Result<String> {
-    let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(root)?
+    let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(cache.files(), root)?
         .parse()
         .context("parse nextest.toml")?;
     // A `JUnit` REPORT ON EVERY JOURNALED RUN (CLOUD-2786): a failing run's
@@ -3300,7 +3355,7 @@ fn report_name(
 /// nextest's store (the config's `store.dir`, else `<target>/nextest`), the
 /// profile, then the report's name ([`config_text`]).
 pub(crate) fn report_path(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
-    let text = super::cover::wrapper_experimental(root).ok()?;
+    let text = super::cover::wrapper_experimental(cache.files(), root).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     let store = doc
         .get("store")
@@ -3459,8 +3514,9 @@ fn reds_from_xml(files: &dyn crate::fsio::files::Files, state: &Path, xml: &str)
 
 /// The red kept under the dependency key `key` ([`DEP_RED`]): its exit code
 /// and duration, or `None`.
-fn dep_red(state: &Path, key: &str) -> Option<(u8, u64)> {
-    crate::fsio::stream::whole_text(state.join(DEP_RED).join(key))
+fn dep_red(files: &dyn crate::fsio::files::Files, state: &Path, key: &str) -> Option<(u8, u64)> {
+    files
+        .source_text_at(state.join(DEP_RED).join(key))
         .ok()
         .and_then(|text| red_of(&text))
 }
@@ -3561,7 +3617,7 @@ pub fn flaky_suspects(
         .files()
         .source_text_at(report_path(cache, root)?)
         .ok()?;
-    let held = schema::resource_ids(&cache.env(), tree)
+    let held = schema::resource_ids(cache.files(), &cache.env(), tree)
         .ok()
         .and_then(|resources| held_cases(cache, stores, root, &resources, "").ok())
         .unwrap_or_default();
@@ -3588,8 +3644,12 @@ fn flaky_suspects_in(report: &str, held: &HeldCases) -> Option<(Vec<(String, Str
 /// THE WRAPPER'S OWN PROCESS BOUNDARY: nextest starts each case in its
 /// package's directory, so this is the one place the working directory is
 /// read; everything under [`case_with`] takes it as a value (CLOUD-2904).
-fn case(stores: &dyn batten_facts::unit_store::Stores, args: &[String]) -> Result<u8> {
-    case_with(stores, &std::env::current_dir()?, args, &spawn_case)
+fn case(
+    files: &dyn crate::fsio::files::Files,
+    stores: &dyn batten_facts::unit_store::Stores,
+    args: &[String],
+) -> Result<u8> {
+    case_with(files, stores, &std::env::current_dir()?, args, &spawn_case)
 }
 
 /// [`case`], running a case through `run` (its program and the rest of its
@@ -3599,6 +3659,7 @@ fn case(stores: &dyn batten_facts::unit_store::Stores, args: &[String]) -> Resul
 type RunCase<'a> = dyn Fn(&str, &[String]) -> Result<(u8, bool)> + 'a;
 
 fn case_with(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     package_dir: &Path,
     args: &[String],
@@ -3619,8 +3680,9 @@ fn case_with(
     // it of its own binary, cached per binary ([`built_digest`]). A case with
     // no digest neither reads nor writes a target marker, since the journal's
     // key leaves the Rust files out and only the digest proves they held.
-    let digest = state
-        .and_then(|state| archived_digest(state, program).or_else(|| built_digest(state, program)));
+    let digest = state.and_then(|state| {
+        archived_digest(files, state, program).or_else(|| built_digest(files, state, program))
+    });
     let target = case_target(program, package_dir, digest.as_deref())?;
     let marker = journal.join(case_key(Key::Target(&target), test));
     let marker = if digest.is_some() {
@@ -3630,8 +3692,8 @@ fn case_with(
     };
     let tally = |dir: &str| {
         if let Some(state) = state {
-            let _ = std::fs::create_dir_all(state.join(dir));
-            let _ = crate::durable::replace(
+            let _ = files.create_dir_all_at(state.join(dir));
+            let _ = files.replace_at(
                 state.join(dir).join(case_key(Key::Target(&target), test)),
                 "",
             );
@@ -3643,16 +3705,17 @@ fn case_with(
     let replayed = |took: u64| {
         tally(HIT);
         if let Some(state) = state {
-            note_replayed(package_dir, state, program, test, took);
+            note_replayed(files, package_dir, state, program, test, took);
         }
     };
-    if let Some(took) = crate::fsio::stream::whole_text(&marker)
+    if let Some(took) = files
+        .source_text_at(&marker)
         .ok()
         .and_then(|text| took_of(text.as_bytes()))
     {
         replayed(took);
         if let Some(state) = state {
-            note_ran(package_dir, state, program, test, took);
+            note_ran(files, package_dir, state, program, test, took);
         }
         return Ok(0);
     }
@@ -3660,7 +3723,8 @@ fn case_with(
     // the receipt gets used. Red or green"): the same binary and argv failed
     // before, so it answers that code without running.
     let red = red_marker(&marker);
-    if let Some((code, took)) = crate::fsio::stream::whole_text(&red)
+    if let Some((code, took)) = files
+        .source_text_at(&red)
         .ok()
         .and_then(|text| red_of(&text))
     {
@@ -3671,10 +3735,11 @@ fn case_with(
         );
         return Ok(code);
     }
-    let dependency = state.and_then(|state| dependency_key(package_dir, state, program, test));
+    let dependency =
+        state.and_then(|state| dependency_key(files, package_dir, state, program, test));
     if let Some((code, took)) = state
         .zip(dependency.as_deref())
-        .and_then(|(state, key)| dep_red(state, key))
+        .and_then(|(state, key)| dep_red(files, state, key))
     {
         replayed(took);
         let _ = std::io::Write::write_fmt(
@@ -3706,10 +3771,10 @@ fn case_with(
     // so it is run again, never replayed red.
     if code != 0 && said && digest.is_some() {
         // An economy: a red that cannot be kept is run again next time.
-        let _ = crate::durable::replace(&red, format!("{code}\n{took}"));
+        let _ = files.replace_at(&red, format!("{code}\n{took}"));
     }
     if code == 0 && digest.is_some() {
-        crate::durable::replace(&marker, took.to_string())?;
+        files.replace_at(&marker, took.to_string())?;
     }
     if code == 0 {
         // An economy: a pending pass that cannot be written costs the next head
@@ -3720,10 +3785,10 @@ fn case_with(
             // behind one lock, and the `0e79b81` lap's `test:cargo` ran a
             // 0.03 s unit test in 2.7 to 9.5 s. The promoter, which outlives
             // every case, moves it to the store and wakes its drainer.
-            let _ = crate::durable::replace(state.join(PENDING).join(key), took.to_string());
+            let _ = files.replace_at(state.join(PENDING).join(key), took.to_string());
         }
         if let Some(state) = state {
-            note_ran(package_dir, state, program, test, took);
+            note_ran(files, package_dir, state, program, test, took);
         }
     }
     Ok(code)
@@ -3750,13 +3815,20 @@ const REPLAYED: &str = "replayed";
 
 /// Note that case `test` of `program` was replayed at its sealed duration
 /// `took` (microseconds). An economy that fails toward the wrapper's time.
-fn note_replayed(package_dir: &Path, state: &Path, program: &str, test: &[String], took: u64) {
+fn note_replayed(
+    files: &dyn crate::fsio::files::Files,
+    package_dir: &Path,
+    state: &Path,
+    program: &str,
+    test: &[String],
+    took: u64,
+) {
     let Some(name) = super::cover::test_name(test) else {
         return;
     };
     let binary = super::cover::binary_id(program, package_dir);
-    let _ = std::fs::create_dir_all(state.join(REPLAYED));
-    let _ = crate::durable::replace(
+    let _ = files.create_dir_all_at(state.join(REPLAYED));
+    let _ = files.replace_at(
         state.join(REPLAYED).join(expect_name(name, &binary)),
         format!("{binary}\n{name}\n{took}"),
     );
@@ -3764,12 +3836,16 @@ fn note_replayed(package_dir: &Path, state: &Path, program: &str, test: &[String
 
 /// Every replayed case under `state`, by name and binary id, at its sealed
 /// duration in microseconds.
-fn replayed_times(state: &Path) -> std::collections::BTreeMap<(String, String), u64> {
-    std::fs::read_dir(state.join(REPLAYED))
+fn replayed_times(
+    files: &dyn crate::fsio::files::Files,
+    state: &Path,
+) -> std::collections::BTreeMap<(String, String), u64> {
+    files
+        .read_dir_at(state.join(REPLAYED))
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let text = crate::fsio::stream::whole_text(entry.ok()?.path()).ok()?;
+            let text = files.source_text_at(entry.ok()?.path()).ok()?;
             let mut lines = text.splitn(3, '\n');
             let (binary, name) = (lines.next()?, lines.next()?);
             let took = took_of(lines.next()?.as_bytes())?;
@@ -3820,16 +3896,21 @@ pub fn bare_times(
 
 /// Every case the run under `state` ran, by its [`expect_name`], at the
 /// wrapper's timing in microseconds ([`note_ran`]).
-fn ran_times(state: &Path) -> std::collections::BTreeMap<String, u64> {
-    std::fs::read_dir(state.join(RAN))
+fn ran_times(
+    files: &dyn crate::fsio::files::Files,
+    state: &Path,
+) -> std::collections::BTreeMap<String, u64> {
+    files
+        .read_dir_at(state.join(RAN))
         .into_iter()
         .flatten()
         .filter_map(|entry| {
             let entry = entry.ok()?;
-            let last = crate::fsio::stream::fold_lines(entry.path(), String::new(), |_, line| {
-                std::ops::ControlFlow::Continue(line.to_owned())
-            })
-            .ok()?;
+            let last = files
+                .fold_lines_at(entry.path(), String::new(), |_, line| {
+                    std::ops::ControlFlow::Continue(line.to_owned())
+                })
+                .ok()?;
             let took = took_of(last.as_bytes())?;
             Some((entry.file_name().to_str()?.to_owned(), took))
         })
@@ -3857,11 +3938,11 @@ fn bare_to_supervisor(cache: &crate::run_cache::ParseCache, root: &Path, step: &
     };
     let (run_next, run_wrap, held_next, held_seal) = bare_times(
         &xml,
-        &replayed_times(state)
+        &replayed_times(cache.files(), state)
             .into_iter()
             .map(|((name, binary), took)| (expect_name(&name, &binary), took))
             .collect(),
-        &ran_times(state),
+        &ran_times(cache.files(), state),
     );
     to_supervisor(cache, Some(step), Field::RunNext, run_next);
     to_supervisor(cache, Some(step), Field::RunWrap, run_wrap);
@@ -3876,7 +3957,7 @@ fn bare_to_supervisor(cache: &crate::run_cache::ParseCache, root: &Path, step: &
 /// per-module corpus, any later one), so none needs a change of its own. An
 /// economy: a report that cannot be rewritten keeps the wrapper's times.
 pub fn restore_times(cache: &crate::run_cache::ParseCache, root: &Path, state: &Path) {
-    let times = replayed_times(state);
+    let times = replayed_times(cache.files(), state);
     if times.is_empty() {
         return;
     }
@@ -4136,7 +4217,8 @@ fn a_held_cases_report_time_is_its_sealed_duration() {
         "<system-out>&lt;testcase time=\"9\"</system-out></testcase>\n",
         "</testsuite></testsuites>\n",
     );
-    let rewritten = with_sealed_times(xml, &replayed_times(&state)).expect("rewritten");
+    let rewritten = with_sealed_times(xml, &replayed_times(&batten_fsio::disk::Disk, &state))
+        .expect("rewritten");
     let times: Vec<(String, String)> = roxmltree::Document::parse(&rewritten)
         .unwrap()
         .descendants()
@@ -4219,10 +4301,17 @@ const RUN_ENV: &str = "env";
 /// Note that the case `test` of `program` passed over the run's tree, so a
 /// seed sealing that tree can key its pass ([`seed_passes`]). An economy: a
 /// note that cannot be written costs the next head a rerun.
-fn note_ran(package_dir: &Path, state: &Path, program: &str, test: &[String], took: u64) {
+fn note_ran(
+    files: &dyn crate::fsio::files::Files,
+    package_dir: &Path,
+    state: &Path,
+    program: &str,
+    test: &[String],
+    took: u64,
+) {
     let (Some(name), Ok(over)) = (
         super::cover::test_name(test),
-        crate::fsio::stream::whole_text(state.join(RUN)),
+        files.source_text_at(state.join(RUN)),
     ) else {
         return;
     };
@@ -4231,8 +4320,8 @@ fn note_ran(package_dir: &Path, state: &Path, program: &str, test: &[String], to
         return;
     }
     let args = test.get(1..).unwrap_or_default().join("\x1f");
-    let _ = std::fs::create_dir_all(state.join(RAN));
-    let _ = crate::durable::replace(
+    let _ = files.create_dir_all_at(state.join(RAN));
+    let _ = files.replace_at(
         state.join(RAN).join(expect_name(name, &binary)),
         format!("{over}\n{args}\n{took}"),
     );
@@ -4259,11 +4348,11 @@ pub fn seed_passes(
 ) -> Result<usize> {
     let root = tree.path();
     let stores = &publishing(cache.cwd(), stores);
-    let resources = schema::resource_ids(&cache.env(), tree)?;
+    let resources = schema::resource_ids(cache.files(), &cache.env(), tree)?;
     seed_passes_in(
         cache.files(),
         stores,
-        &step_states(&cache.env(), root),
+        &step_states(cache.files(), &cache.env(), root),
         &resources,
         &|env: &str| held_census(cache, stores, root, &resources, env),
         &mut cache.stderr(),
@@ -4383,6 +4472,7 @@ fn key_ran_passes(
 /// The dependency key of the case `test` of `program`, where the run selected
 /// it ([`EXPECT`]); `None` keeps it on the build key.
 fn dependency_key(
+    files: &dyn crate::fsio::files::Files,
     package_dir: &Path,
     state: &Path,
     program: &str,
@@ -4393,10 +4483,10 @@ fn dependency_key(
     if binary.is_empty() {
         return None;
     }
-    let expected =
-        crate::fsio::stream::whole_text(state.join(EXPECT).join(expect_name(name, &binary)))
-            .ok()
-            .filter(|held| !held.is_empty())?;
+    let expected = files
+        .source_text_at(state.join(EXPECT).join(expect_name(name, &binary)))
+        .ok()
+        .filter(|held| !held.is_empty())?;
     Some(case_key(Key::Dep(&expected), test))
 }
 
@@ -4593,8 +4683,13 @@ mod tests {
             b"10",
         )
         .unwrap();
-        let held =
-            super::receipted(&batten_facts::unit_store::OnDisk, state.path(), &expected).unwrap();
+        let held = super::receipted(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            state.path(),
+            &expected,
+        )
+        .unwrap();
         let run = expected.len() - held.len();
         let hits = std::fs::read_dir(state.path().join(super::HIT))
             .unwrap()
@@ -4618,7 +4713,12 @@ mod tests {
         std::fs::write(&same, b"\x7fELF same code").unwrap();
         std::fs::write(&changed, b"\x7fELF old code").unwrap();
         let digest = |path: &std::path::Path| {
-            super::built_digest(state.path(), path.to_str().unwrap()).unwrap()
+            super::built_digest(
+                &batten_fsio::disk::Disk,
+                state.path(),
+                path.to_str().unwrap(),
+            )
+            .unwrap()
         };
         let before = (digest(&same), digest(&changed));
         std::fs::write(&same, b"\x7fELF same code").unwrap();
@@ -4810,8 +4910,8 @@ mod tests {
         assert_eq!(
             (
                 super::reds_from_xml(&batten_fsio::disk::Disk, &dir, xml),
-                super::dep_red(&dir, &key("k-bad")),
-                super::dep_red(&dir, &key("k-free")),
+                super::dep_red(&batten_fsio::disk::Disk, &dir, &key("k-bad")),
+                super::dep_red(&batten_fsio::disk::Disk, &dir, &key("k-free")),
             ),
             (1, Some((7, 3000)), None),
             "the expected red is kept with its code and time; the unexpected one is not"
@@ -5064,7 +5164,7 @@ mod tests {
         std::fs::write(state.join(EXPECT).join(expect_name("h", "bin")), "dep-h").unwrap();
         let want: std::collections::BTreeSet<String> =
             ["a", "b"].map(|name| expect_name(name, "bin")).into();
-        assert_eq!(owed(&state), want);
+        assert_eq!(owed(&batten_fsio::disk::Disk, &state), want);
         let sealed: std::collections::BTreeMap<(String, String), String> = ["a", "b", "h", "f"]
             .into_iter()
             .map(|name| ((name.to_owned(), "bin".to_owned()), format!("dep-{name}")))
@@ -5128,7 +5228,7 @@ mod tests {
                 std::fs::write(state.join(dir).join(i.to_string()), "").unwrap();
             }
         }
-        let (held, ran) = counts(&state);
+        let (held, ran) = counts(&batten_fsio::disk::Disk, &state);
         assert_eq!(
             closing_line("test:cargo", held, ran),
             "test:cargo held 3 ran 2"
@@ -5264,7 +5364,7 @@ mod tests {
         std::fs::write(&exe, "the build the run started with")?;
         let state = dir.join("state");
         std::fs::create_dir_all(&state)?;
-        let pinned = pinned_wrapper(&state, &exe, &exe)?;
+        let pinned = pinned_wrapper(&batten_fsio::disk::Disk, &state, &exe, &exe)?;
         assert!(pinned.starts_with(&state));
         // Cargo writes a new file and renames it over the old one.
         let fresh = dir.join("batten.new");
@@ -5276,7 +5376,12 @@ mod tests {
         );
         // A second run pins afresh, over the first run's.
         assert_eq!(
-            crate::fsio::stream::source_text(pinned_wrapper(&state, &exe, &exe)?)?,
+            crate::fsio::stream::source_text(pinned_wrapper(
+                &batten_fsio::disk::Disk,
+                &state,
+                &exe,
+                &exe
+            )?)?,
             "a rebuild"
         );
         std::fs::remove_dir_all(&dir)?;
@@ -5296,7 +5401,7 @@ mod tests {
         let state = dir.join("state");
         std::fs::create_dir_all(&state)?;
         let gone = dir.join("batten (deleted)");
-        let pinned = pinned_wrapper(&state, &gone, &image)?;
+        let pinned = pinned_wrapper(&batten_fsio::disk::Disk, &state, &gone, &image)?;
         assert_eq!(
             crate::fsio::stream::source_text(pinned)?,
             "the build this run is running"
@@ -5335,7 +5440,7 @@ mod tests {
         std::fs::write(&exe, "the build").unwrap();
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("wrapper")).unwrap();
-        let err = pinned_wrapper(&state, &exe, &exe).unwrap_err();
+        let err = pinned_wrapper(&batten_fsio::disk::Disk, &state, &exe, &exe).unwrap_err();
         assert!(
             format!("{err:#}").contains("retire the last run's wrapper"),
             "{err:#}"
@@ -5400,7 +5505,7 @@ mod tests {
         let test = [program.as_str(), "--exact", "tests::a", "--nocapture"].map(String::from);
         // KEYED ON THE BINARY'S DIGEST (CLOUD-2904, promise 4): a relink whose
         // loaded bytes stand keeps the pass; the digest proves the code held.
-        let digest = crate::artifact::artifact_digest(&bin).unwrap();
+        let digest = crate::artifact::artifact_digest(&batten_fsio::disk::Disk, &bin).unwrap();
         let target =
             case_target(&program, &std::env::current_dir().unwrap(), Some(&digest)).unwrap();
         // A SEALED PASS CARRIES ITS DURATION (CLOUD-2904): `case` runs a seal
@@ -5412,7 +5517,12 @@ mod tests {
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
         assert_eq!(
-            case(&batten_facts::unit_store::OnDisk, &args).unwrap(),
+            case(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &args
+            )
+            .unwrap(),
             0,
             "the pass holds across an identical relink"
         );
@@ -5450,11 +5560,19 @@ mod tests {
         ]);
         std::fs::write(base.join(super::ARTIFACT), super::artifact_lines(&digests)).unwrap();
         assert_eq!(
-            super::archived_digest(&base, "/elsewhere/fix-0123456789abcdef").as_deref(),
+            super::archived_digest(
+                &batten_fsio::disk::Disk,
+                &base,
+                "/elsewhere/fix-0123456789abcdef"
+            )
+            .as_deref(),
             Some("aa"),
             "looked up by file name, wherever the archive extracted it"
         );
-        assert_eq!(super::archived_digest(&base, "/x/absent-00"), None);
+        assert_eq!(
+            super::archived_digest(&batten_fsio::disk::Disk, &base, "/x/absent-00"),
+            None
+        );
     }
 
     /// Fails by: a `.rs` edit that leaves the run's journal key standing (a
@@ -5522,8 +5640,13 @@ mod tests {
         for (stood, kept) in [(false, false), (true, true)] {
             std::fs::create_dir_all(state.join(PENDING)).unwrap();
             std::fs::write(state.join(PENDING).join("k"), "").unwrap();
-            let promoted =
-                promote_pending(&batten_facts::unit_store::OnDisk, &state, stood).unwrap();
+            let promoted = promote_pending(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &state,
+                stood,
+            )
+            .unwrap();
             assert_eq!((promoted == 1, has_pass(&state, "k")), (kept, kept));
             assert!(!state.join(PENDING).exists(), "pending outlives its run");
         }
@@ -5539,10 +5662,15 @@ mod tests {
             std::fs::write(state.join(PENDING).join(name), "1").unwrap();
         }
         let mut taken = Vec::new();
-        let promoted = promote_written(&batten_facts::unit_store::OnDisk, &state, |path| {
-            taken.push(path.to_path_buf());
-            Ok(())
-        })
+        let promoted = promote_written(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &state,
+            |path| {
+                taken.push(path.to_path_buf());
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!((promoted, taken), (1, vec![state.join(PENDING).join("k")]));
         assert!(has_pass(&state, "k"), "the written pass is in the store");
@@ -5599,7 +5727,14 @@ mod tests {
             "the premise: a case runs in its package's directory, which names a binary"
         );
         let test: Vec<String> = [program, "--exact", "a"].map(str::to_owned).to_vec();
-        note_ran(&std::env::current_dir().unwrap(), &state, program, &test, 7);
+        note_ran(
+            &batten_fsio::disk::Disk,
+            &std::env::current_dir().unwrap(),
+            &state,
+            program,
+            &test,
+            7,
+        );
         assert_eq!(
             crate::fsio::stream::source_text(state.join(RAN).join(expect_name("a", &binary)))
                 .unwrap(),
@@ -5685,7 +5820,7 @@ mod tests {
             std::fs::create_dir_all(state.join(name)).unwrap();
         }
         std::fs::write(state.join("loose"), "").unwrap();
-        retire_legacy(&state).unwrap();
+        retire_legacy(&batten_fsio::disk::Disk, &state).unwrap();
         assert!(!state.join("0123abcd").exists(), "the legacy journal goes");
         for name in [BIN, EXPECT, PASS, PENDING, "loose"] {
             assert!(state.join(name).exists(), "{name} stays");
@@ -5775,7 +5910,9 @@ mod tests {
         // THE COMPILER'S ANSWER AS DATA ([`build_digest_with`]): each key asked
         // `rustc -vV` again, six spawns for one compiler. It is asked once,
         // below, for the release line the key reads.
-        let key = |resources| build_digest_with(&root, &resources, b"rustc 1.0.0");
+        let key = |resources| {
+            build_digest_with(&batten_fsio::disk::Disk, &root, &resources, b"rustc 1.0.0")
+        };
         let held = key(ids("1", "1", "1", "1"));
         assert_eq!(held, key(ids("1", "1", "1", "2")));
         for moved in [
@@ -5787,7 +5924,12 @@ mod tests {
         }
         assert_ne!(
             held,
-            build_digest_with(&root, &ids("1", "1", "1", "1"), b"rustc 2.0.0"),
+            build_digest_with(
+                &batten_fsio::disk::Disk,
+                &root,
+                &ids("1", "1", "1", "1"),
+                b"rustc 2.0.0"
+            ),
             "another compiler release moves the key"
         );
         let release =
@@ -6255,12 +6397,14 @@ mod tests {
         let keyed = || {
             let snapshot = dir.join("pristine");
             super::super::cover::pristine(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &repo,
                 &snapshot,
             )
             .unwrap();
             let ids = schema::resource_ids(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &crate::git::WorktreeRoot::at(&repo).unwrap(),
             )
@@ -6336,7 +6480,7 @@ mod tests {
             std::fs::create_dir_all(state.join(name)).unwrap();
         }
         std::fs::write(state.join("nextest.toml"), "").unwrap();
-        prune_others(&state, &state.join("live")).unwrap();
+        prune_others(&batten_fsio::disk::Disk, &state, &state.join("live")).unwrap();
         assert!(state.join("live").is_dir());
         assert!(!state.join("stale").exists());
         assert!(
@@ -6648,10 +6792,15 @@ mod tests {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
         append_dump(
+            &batten_fsio::disk::Disk,
             &dump,
             &lines(&["moved\tread\ttests::b\tfix", "held\t-\ttests::a\tfix"]),
         );
-        append_dump(&dump, &lines(&["held\t-\ttests::c\tfix"]));
+        append_dump(
+            &batten_fsio::disk::Disk,
+            &dump,
+            &lines(&["held\t-\ttests::c\tfix"]),
+        );
         let expected =
             "moved\tread\ttests::b\tfix\nheld\t-\ttests::a\tfix\nheld\t-\ttests::c\tfix\n";
         let held = std::fs::File::open(&dump).unwrap();
@@ -6720,7 +6869,7 @@ mod tests {
         std::fs::write(&bin, "one build").unwrap();
         let program = bin.to_string_lossy().into_owned();
         let test = [program.as_str(), "--exact", "tests::a"].map(String::from);
-        let digest = crate::artifact::artifact_digest(&bin).unwrap();
+        let digest = crate::artifact::artifact_digest(&batten_fsio::disk::Disk, &bin).unwrap();
         let target =
             case_target(&program, &std::env::current_dir().unwrap(), Some(&digest)).unwrap();
         let marker = journal.join(case_key(Key::Target(&target), &test));
@@ -6728,7 +6877,12 @@ mod tests {
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
         assert_eq!(
-            case(&batten_facts::unit_store::OnDisk, &args).unwrap(),
+            case(
+                &batten_fsio::disk::Disk,
+                &batten_facts::unit_store::OnDisk,
+                &args
+            )
+            .unwrap(),
             101,
             "replayed red, not run"
         );
@@ -6811,6 +6965,7 @@ mod tests {
             args.extend([bin.to_string_lossy().as_ref(), "--exact", "tests::a"].map(String::from));
             (
                 case_with(
+                    &batten_fsio::disk::Disk,
                     &batten_facts::unit_store::OnDisk,
                     &std::env::current_dir().unwrap(),
                     &args,

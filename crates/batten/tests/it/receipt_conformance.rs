@@ -11779,15 +11779,16 @@ fn case_n4(_: &Case) -> Outcome {
     unreachable!("case_n4 needs a seeded base, built on linux")
 }
 
-/// `each` over every item at once, one thread per item, answers in `items`'
-/// order: the cells run side by side as the case reads them. A cell that
-/// panicked fails the case with `what`.
+/// The cells a case works on at once: the four CPUs of the smallest host the
+/// lap runs on, since a cell computes rather than waits.
+const CELLS_AT_ONCE: usize = 4;
+
+/// `each` over every item, [`CELLS_AT_ONCE`] side by side, answers in `items`'
+/// order. A cell that panicked fails the case with `what`. Each cell owns its
+/// fixture, its armed stop and its environment, so none reads another's.
 fn every<T: Sync, R: Send>(items: &[T], each: &(dyn Fn(&T) -> R + Sync), what: &str) -> Vec<R> {
-    // IN TURN, NEVER FANNED OUT (17 Dec): each item now runs its verbs in this
-    // process, and the armed stop, the host scope and the publishing run are
-    // one per process, so two items at once read each other's (X6b's K5 lap
-    // ran nothing beside K4's). The fan-out paid for spawned engines'
-    // seconds; in process an item takes a fraction of one.
-    let _ = what;
-    items.iter().map(each).collect()
+    batten_ambient::thread::fan_out(items, CELLS_AT_ONCE, each)
+        .into_iter()
+        .map(|cell| cell.expect(what))
+        .collect()
 }

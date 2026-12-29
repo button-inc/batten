@@ -710,7 +710,7 @@ pub fn live_since(trees: &[PathBuf]) -> Option<SystemTime> {
     // stage's next call reads.
     let leased = trees
         .iter()
-        .filter_map(|tree| crate::build_lease::held_since(tree))
+        .filter_map(|tree| crate::build_lease::held_since(&crate::fsio::disk::Disk, tree))
         .min();
     let building = match processes() {
         Some(table) => earliest_build_start(&table, trees),

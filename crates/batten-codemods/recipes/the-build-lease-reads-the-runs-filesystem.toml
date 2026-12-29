@@ -1,0 +1,97 @@
+requires = "^1.28"
+summary = "The build lease reads and writes its records through the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/build_lease.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/tests/it/prune_watch.rs",
+]
+bases = [
+  { under = "crates/batten/src/build_lease.rs", base = "" },
+  { under = "crates/batten/tests/it/prune_watch.rs", base = "" },
+  { under = "crates/batten/src/land.rs", base = "crate::build_lease::" },
+  { under = "", base = "build_lease::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}attempt",
+    "{base}directories",
+    "{base}held_since",
+    "{base}invalidate",
+    "{base}is_profile",
+    "{base}nested_targets",
+    "{base}owner_of",
+    "{base}profiles",
+    "{base}read",
+    "{base}release",
+    "{base}take",
+    "{base}workspace_packages",
+    "{base}write",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "build_lease::attempt",
+    "build_lease::release",
+    "build_lease::take",
+    "crate::build_lease::release",
+    "crate::build_lease::take",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "{base}leased",
+    "leased",
+    "rustc_wrapped",
+    "verify",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}directories",
+    "{base}is_profile",
+    "{base}nested_targets",
+    "{base}owner_of",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}directories",
+    "{base}workspace_packages",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all_at", within = [
+    "{base}invalidate",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}write",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}read",
+    "{base}workspace_packages",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+]
+fixtures = [
+  { before = """
+fn is_profile(dir: &Path) -> bool {
+    let s = "is_profile(dir)";
+    dir.is_dir() && other::is_profile(dir)
+}
+fn profiles(target: &Path) -> bool {
+    is_profile(target) && target.is_dir()
+}
+""", after = """
+fn is_profile(files: &dyn crate::fsio::files::Files, dir: &Path) -> bool {
+    let s = "is_profile(dir)";
+    files.is_dir(&dir) && other::is_profile(dir)
+}
+fn profiles(files: &dyn crate::fsio::files::Files, target: &Path) -> bool {
+    is_profile(files, target) && target.is_dir()
+}
+""" },
+]

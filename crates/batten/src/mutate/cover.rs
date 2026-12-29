@@ -9,6 +9,8 @@
 //! schema records each case's reach by the switches themselves, in the same
 //! build it judges (#1276).
 
+use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -80,16 +82,17 @@ pub fn target_args(binaries: &BTreeSet<&str>, mutated_file: &str) -> Vec<String>
 ///
 /// The checkout cannot be listed, or a source cannot be copied.
 pub fn pristine(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     root: &Path,
     dest: &Path,
 ) -> Result<String> {
-    let _ = std::fs::remove_dir_all(dest);
+    let _ = files.remove_dir_all(dest);
     let mut digest = blake3::Hasher::new();
-    for path in checkout_files(host_env, root)? {
+    for path in checkout_files(files, host_env, root)? {
         let to = dest.join(&path);
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
+            files.create_dir_all_at(parent)?;
         }
         // ONLY A SOURCE IS READ, AND ONLY TO DIGEST IT (CLOUD-2253): every
         // other file, untracked and ignored ones too, is copied by the kernel,
@@ -101,7 +104,7 @@ pub fn pristine(
             digest.update(&[0]);
             crate::durable::replace_with(&to, |file| {
                 let mut wrote = Ok(());
-                crate::fsio::stream::each_chunk(root.join(&path), |chunk| {
+                files.each_chunk_at(root.join(&path), |chunk| {
                     digest.update(chunk);
                     if wrote.is_ok() {
                         wrote = std::io::Write::write_all(file, chunk);
@@ -112,7 +115,9 @@ pub fn pristine(
             .with_context(|| format!("copy {path}"))?;
             digest.update(&[0]);
         } else {
-            std::fs::copy(root.join(&path), &to).with_context(|| format!("copy {path}"))?;
+            files
+                .copy(&root.join(&path), &to)
+                .with_context(|| format!("copy {path}"))?;
         }
     }
     Ok(digest.finalize().to_hex().to_string())
@@ -124,17 +129,22 @@ pub fn pristine(
 /// # Errors
 ///
 /// The checkout cannot be listed, or a source cannot be read.
-pub fn source_digest(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<String> {
+pub fn source_digest(
+    files: &dyn crate::fsio::files::Files,
+    host_env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<String> {
     let mut digest = blake3::Hasher::new();
-    for path in rust_sources(host_env, root)? {
+    for path in rust_sources(files, host_env, root)? {
         // STREAMED (S1): the path, a NUL, the bytes chunk by chunk, a NUL, as
         // `pristine` digests its copy.
         digest.update(path.as_bytes());
         digest.update(&[0]);
-        crate::fsio::stream::each_chunk(root.join(&path), |chunk| {
-            digest.update(chunk);
-        })
-        .with_context(|| format!("read {path}"))?;
+        files
+            .each_chunk_at(root.join(&path), |chunk| {
+                digest.update(chunk);
+            })
+            .with_context(|| format!("read {path}"))?;
         digest.update(&[0]);
     }
     Ok(digest.finalize().to_hex().to_string())
@@ -147,7 +157,11 @@ pub fn source_digest(host_env: &batten_ambient::host::HostEnv, root: &Path) -> R
 /// IGNORED AND LINKED FILES TOO (CLOUD-2927 item 2): a git-ignored source a
 /// build compiles, or a file under a symlinked directory, was in no snapshot
 /// and so in no key.
-fn checkout_files(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
+fn checkout_files(
+    files: &dyn crate::fsio::files::Files,
+    host_env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<Vec<String>> {
     let mut paths: BTreeSet<String> = crate::git::tracked_paths(host_env, root)?
         .into_iter()
         .collect();
@@ -155,7 +169,9 @@ fn checkout_files(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Resu
     // A LINK OUT OF THE CHECKOUT IS NOT ITS TREE (CLOUD-2959): a harness's
     // live transcript, once linked in, moved every snapshot, so no digest was
     // ever recalled, lap after lap. A link landing inside the checkout is still followed.
-    let home = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let home = files
+        .canonicalize(root)
+        .unwrap_or_else(|_| root.to_path_buf());
     for entry in crate::git::walker(root)
         .standard_filters(false)
         .follow_links(true)
@@ -176,7 +192,7 @@ fn checkout_files(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Resu
     }
     Ok(paths
         .into_iter()
-        .filter(|path| root.join(path).is_file())
+        .filter(|path| files.is_file(&root.join(path)))
         .collect())
 }
 
@@ -188,8 +204,12 @@ fn is_rust(path: &str) -> bool {
 }
 
 /// Every Rust file the checkout tracks or has changed that exists, sorted.
-fn rust_sources(host_env: &batten_ambient::host::HostEnv, root: &Path) -> Result<Vec<String>> {
-    Ok(checkout_files(host_env, root)?
+fn rust_sources(
+    files: &dyn crate::fsio::files::Files,
+    host_env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Result<Vec<String>> {
+    Ok(checkout_files(files, host_env, root)?
         .into_iter()
         .filter(|path| is_rust(path))
         .collect())
@@ -253,8 +273,14 @@ pub fn test_name(args: &[String]) -> Option<&str> {
 /// # Errors
 ///
 /// The repository's nextest config does not parse.
-pub fn wrapped_config(root: &Path, recorder: &Path, arg: &str, store: &Path) -> Result<String> {
-    let mut config = wrapper_experimental(root)?;
+pub fn wrapped_config(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    recorder: &Path,
+    arg: &str,
+    store: &Path,
+) -> Result<String> {
+    let mut config = wrapper_experimental(files, root)?;
     let recorder = toml_edit::Value::from(recorder.to_string_lossy().into_owned());
     // THE STORE IS NAMED, so the report is where the build reads it: left to
     // nextest, it went under the checkout's `target/`, not the build's.
@@ -275,9 +301,9 @@ pub fn wrapped_config(root: &Path, recorder: &Path, arg: &str, store: &Path) -> 
 /// # Errors
 ///
 /// The repository's nextest config does not parse.
-pub fn wrapper_experimental(root: &Path) -> Result<String> {
+pub fn wrapper_experimental(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<String> {
     let path = root.join(".config").join("nextest.toml");
-    let text = crate::fsio::stream::source_text(&path).unwrap_or_default();
+    let text = files.source_text_at(&path).unwrap_or_default();
     let mut doc: toml_edit::DocumentMut = text.parse().context("parse nextest.toml")?;
     let mut experimental = doc
         .get("experimental")
@@ -391,10 +417,15 @@ mod tests {
         .unwrap();
         std::fs::write(repo.join("src/new.rs"), "fn n() {}\n").unwrap();
         let dest = dir.join("pristine");
-        let listed_over =
-            source_digest(&batten_ambient::host::HostEnv::default().sealed(), &repo).unwrap();
+        let listed_over = source_digest(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &repo,
+        )
+        .unwrap();
         assert_eq!(
             pristine(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &repo,
                 &dest
@@ -420,14 +451,24 @@ mod tests {
             "the snapshot does not follow the checkout"
         );
         assert_ne!(
-            source_digest(&batten_ambient::host::HostEnv::default().sealed(), &repo).unwrap(),
+            source_digest(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &repo
+            )
+            .unwrap(),
             listed_over,
             "an edit since the listing moves the digest the sweep checks"
         );
         std::fs::write(repo.join("notes.txt"), "moved\n").unwrap();
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
         assert_eq!(
-            source_digest(&batten_ambient::host::HostEnv::default().sealed(), &repo).unwrap(),
+            source_digest(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &repo
+            )
+            .unwrap(),
             listed_over,
             "a non-source edit does not"
         );
@@ -469,6 +510,7 @@ mod tests {
         }
         let dest = dir.join("pristine");
         pristine(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &repo,
             &dest,
@@ -528,6 +570,7 @@ mod tests {
         symlink(&outside, &repo.join("tasks")).unwrap();
         let dest = dir.join("pristine");
         pristine(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &repo,
             &dest,
@@ -557,7 +600,8 @@ mod tests {
         let root = crate::scratch::scratch("cover-wrapped-config");
         let recorder = Path::new("/bin/recorder");
         let store = Path::new("/state/nextest");
-        let bare = wrapped_config(&root, recorder, "__rec", store).unwrap();
+        let bare =
+            wrapped_config(&batten_fsio::disk::Disk, &root, recorder, "__rec", store).unwrap();
         assert!(
             bare.contains("experimental = [\"wrapper-scripts\"]"),
             "{bare}"
@@ -568,7 +612,8 @@ mod tests {
             "experimental = [\"setup-scripts\"]\n[profile.default]\nretries = 1\n",
         )
         .unwrap();
-        let config = wrapped_config(&root, recorder, "__rec", store).unwrap();
+        let config =
+            wrapped_config(&batten_fsio::disk::Disk, &root, recorder, "__rec", store).unwrap();
         assert!(
             config.contains("experimental = [\"setup-scripts\", \"wrapper-scripts\"]"),
             "{config}"
@@ -594,7 +639,8 @@ mod tests {
             "experimental = [\"wrapper-scripts\"]\n",
         )
         .unwrap();
-        let once = wrapped_config(&root, recorder, "__rec", store).unwrap();
+        let once =
+            wrapped_config(&batten_fsio::disk::Disk, &root, recorder, "__rec", store).unwrap();
         assert_eq!(once.matches("wrapper-scripts").count(), 1, "{once}");
     }
 }
