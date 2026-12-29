@@ -523,7 +523,7 @@ fn the_in_diff_patch_is_read_under_the_runs_ceiling() {
     );
     let sources = [String::from("c.rs")];
     let patch_under = |env: &batten_ambient::host::HostEnv| {
-        batten::mutate::in_diff_patch(env, &nested, "HEAD", &sources)
+        batten::mutate::in_diff_patch(&batten_fsio::disk::Disk, env, &nested, "HEAD", &sources)
     };
     assert!(
         patch_under(&open).is_ok(),
@@ -552,6 +552,7 @@ fn the_in_diff_patch_is_written_without_git() {
 
     let sources = ["a.rs", "new.rs", "same.rs"].map(String::from);
     let patch = batten::mutate::in_diff_patch(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         &root,
         "HEAD",
@@ -622,6 +623,7 @@ fn numbered_patch(name: &str, lines: u32, changed: &[u32]) -> String {
         .build();
     common::write(&root, "a.rs", &text(changed));
     batten::mutate::in_diff_patch(
+        &batten_fsio::disk::Disk,
         &batten_ambient::host::HostEnv::default(),
         &root,
         "HEAD",

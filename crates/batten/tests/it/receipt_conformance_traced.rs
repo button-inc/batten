@@ -457,6 +457,7 @@ impl batten::mutate::schema::Suite for PromiseSuite {
         for n in 0..self.units {
             let case = (format!("u{n}"), String::from("units::u"));
             batten::mutate::schema::write_case_record(
+                &batten_fsio::disk::Disk,
                 &batten_facts::unit_store::OnDisk,
                 base,
                 (&case.0, &case.1),
@@ -465,7 +466,7 @@ impl batten::mutate::schema::Suite for PromiseSuite {
             )?;
             timed.push((case, 0.001));
         }
-        batten::mutate::schema::write_reach_report(base, &timed)?;
+        batten::mutate::schema::write_reach_report(&batten_fsio::disk::Disk, base, &timed)?;
         Ok(Self::passed())
     }
 
@@ -542,7 +543,7 @@ impl batten::mutate::schema::LapSuite for PromiseSuite {
             passed.push((case, 0.001));
         }
         if let Some(report) = &run.report {
-            batten::mutate::schema::write_run_report(report, &passed)?;
+            batten::mutate::schema::write_run_report(&batten_fsio::disk::Disk, report, &passed)?;
         }
         Ok(true)
     }

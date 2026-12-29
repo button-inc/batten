@@ -296,8 +296,8 @@ fn record_the_forge_shapes() {
         }
         writeln!(out, "{call}\t{}", Value::Object(by_status)).unwrap();
     }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../batten-facts/tests/fixtures/forge-shapes.tsv");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../batten-facts/src/forge_shape/published.tsv");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, out).unwrap();
 }

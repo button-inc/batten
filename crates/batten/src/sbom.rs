@@ -50,6 +50,7 @@
 //! spelling rewritten to ` OR `. Pinned actions take licence and copyright from
 //! the consumer's table.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
@@ -1124,10 +1125,11 @@ fn read_json(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<Value
 
 /// Write one JSON document in place through a temporary, so a failed write never
 /// leaves a truncated document where a valid one was.
-fn write_json(path: &Path, document: &Value) -> Result<()> {
+fn write_json(files: &dyn crate::fsio::files::Files, path: &Path, document: &Value) -> Result<()> {
     let mut rendered = batten_facts::json::to_string_pretty(document)?;
     rendered.push('\n');
-    crate::durable::replace(path, rendered)
+    files
+        .replace_at(path, rendered)
         .map_err(|error| anyhow::anyhow!("write {}: {error}", path.display()))
 }
 
@@ -1229,8 +1231,8 @@ fn derive_tree(
     if derived.is_err() {
         // Nothing written behind a refusal: a document the passes never finished
         // would be published as though they had.
-        let _ = std::fs::remove_file(spdx);
-        let _ = std::fs::remove_file(cdx);
+        let _ = files.remove_file_at(spdx);
+        let _ = files.remove_file_at(cdx);
     }
     derived
 }
@@ -1262,7 +1264,8 @@ fn derive_tree_inner(
     };
     for path in [spdx, cdx] {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            files
+                .create_dir_all_at(parent)
                 .map_err(|error| anyhow::anyhow!("create {}: {error}", parent.display()))?;
         }
     }
@@ -1302,8 +1305,8 @@ fn derive_tree_inner(
         actions_spdx(&mut spdx_doc, actions);
         actions_cdx(&mut cdx_doc, actions);
     }
-    write_json(spdx, &spdx_doc)?;
-    write_json(cdx, &cdx_doc)?;
+    write_json(cache.files(), spdx, &spdx_doc)?;
+    write_json(cache.files(), cdx, &cdx_doc)?;
     Ok(metadata)
 }
 
@@ -1332,7 +1335,8 @@ fn derive_binary(
     asset: &Path,
 ) -> Result<usize> {
     if let Some(parent) = asset.parent() {
-        std::fs::create_dir_all(parent)
+        files
+            .create_dir_all_at(parent)
             .map_err(|error| anyhow::anyhow!("create {}: {error}", parent.display()))?;
     }
     let scratch = scratch(cache, "binary")?;
@@ -1352,7 +1356,7 @@ fn derive_binary(
     ];
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if !matches!(spawn(cache, "syft", &args, root, false), Some((true, _))) {
-        let _ = std::fs::remove_file(asset);
+        let _ = files.remove_file_at(asset);
         return unseen(format!(
             "syft could not scan {binary}, so its contents are unverified"
         ));
@@ -1360,7 +1364,7 @@ fn derive_binary(
     let Some(recovered) =
         read_json(&crate::fsio::disk::Disk, &scan).map(|scan| recovered_crates(&scan))
     else {
-        let _ = std::fs::remove_file(asset);
+        let _ = files.remove_file_at(asset);
         return unseen("could not read the scan's artifact list, so the inventory is unverified");
     };
     let name = asset

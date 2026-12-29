@@ -119,6 +119,7 @@
 //! crosses that hop is a file list, never a verdict: no `Finding` is minted on
 //! this path and no rule is evaluated.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -3535,16 +3536,18 @@ fn millis_of(elapsed: std::time::Duration) -> u64 {
 /// not its inputs: nothing runs and nothing is recorded. `None` otherwise,
 /// including where the authority cannot be read, which the run itself reports.
 fn pin_moved_under(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     step: &str,
     err: &mut dyn Write,
 ) -> Option<Result<ExitCode>> {
-    pin_moved_under_at(env, root, step, err)
+    pin_moved_under_at(files, env, root, step, err)
 }
 
 /// [`pin_moved_under`] for a step run from `start`.
 fn pin_moved_under_at(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     start: &Path,
     step: &str,
@@ -3556,7 +3559,7 @@ fn pin_moved_under_at(
     // 14, 7 Dec: `test:skill-contract` read /home/user/batten/batten.toml).
     let root = crate::git::worktree_root(start).ok()?;
     let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::stream::source_text(&path).ok()?;
+    let text = files.source_text_at(&path).ok()?;
     let refused = pin_refusal(env, &text, &path.display().to_string())?;
     let _ = writeln!(
         err,
@@ -3638,7 +3641,7 @@ async fn run_step_once(
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
     let archive = archived.as_ref().map(|(archive, _)| archive.as_path());
-    let running = running_argv(&cache.env(), declared_argv, archive, root);
+    let running = running_argv(cache.files(), &cache.env(), declared_argv, archive, root);
     // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
@@ -3874,7 +3877,7 @@ fn checked(
     // `policy-budget`, `lint:rego:fmt` and `mutant-census` refused by the pin,
     // and each refusal was stored as a FAILURE that then answered red from the
     // shared store everywhere. The authority is re-read as it stands now.
-    if let Some(done) = pin_moved_under(&cache.env(), root, step, err) {
+    if let Some(done) = pin_moved_under(cache.files(), &cache.env(), root, step, err) {
         return Err(done);
     }
     Ok(answer)
@@ -3939,9 +3942,9 @@ fn published_to(
     // batten process it runs. Emptied first, so the file names this run only.
     if let Some(path) = config_reads_path(cache, cache.cwd(), step) {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = cache.files().create_dir_all_at(parent);
         }
-        let emptied = std::fs::write(&path, ""); // stream: the recorded key commits it
+        let emptied = cache.files().write_at(&path, ""); // stream: the recorded key commits it
         if emptied.is_ok() {
             published.push((
                 batten_base::config_reads::VAR.to_owned(),
@@ -4372,6 +4375,7 @@ pub(crate) fn journal_for(
 /// What a miss spawns: `declared_run` over `archive` where the suite was
 /// archived ([`archive_run_argv`]), else `declared_run` as it is.
 fn running_argv(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     declared_run: &[String],
     archive: Option<&Path>,
@@ -4383,7 +4387,7 @@ fn running_argv(
             archive_run_argv(
                 declared_run,
                 archive,
-                extract_dir(env, from, archive).as_deref(),
+                extract_dir(files, env, from, archive).as_deref(),
             )
         },
     )
@@ -4451,6 +4455,7 @@ fn over_archive(
 /// Where the archive at `archive` is extracted: the owner's lap target, under
 /// the archive's own directory name, so two suites never share one.
 fn extract_dir(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     from: &Path,
     archive: &Path,
@@ -4467,10 +4472,10 @@ fn extract_dir(
     // lists `nextest-extract`, and 9.7 GB of dead runs' copies held the lap
     // volume under its 2 GB floor. Each new extraction reaps the dead ones.
     for dead in dead_extractions(&listed_extractions(&extracts), process_alive) {
-        drop(std::fs::remove_dir_all(dead));
+        drop(files.remove_dir_all(&dead));
     }
     let dir = extracts.join(name).join(std::process::id().to_string());
-    std::fs::create_dir_all(&dir).ok()?;
+    files.create_dir_all_at(&dir).ok()?;
     Some(dir)
 }
 
@@ -4583,7 +4588,7 @@ async fn archive_suite(
         // the per-row directories were keeping apart.
         let writing = dir.join(format!("suite.{}.tar.zst", std::process::id()));
         let archiving = archive_argv(command, &writing)?;
-        std::fs::create_dir_all(&dir).ok()?;
+        cache.files().create_dir_all_at(&dir).ok()?;
         Some((root, (archive, writing), archiving))
     });
     let Some((root, (archive, writing), archiving)) = planned else {
@@ -4621,10 +4626,10 @@ async fn archive_suite(
         }
     };
     if !matches!(built, Ok(ExitCode::Success)) {
-        drop(std::fs::remove_file(&writing));
+        drop(cache.files().remove_file_at(&writing));
         return Err(built);
     }
-    if let Err(why) = std::fs::rename(&writing, &archive) {
+    if let Err(why) = cache.files().rename(&writing, &archive) {
         let _ = writeln!(err, "step run: the archive cannot be put in place ({why})");
         return Err(Ok(ExitCode::Internal));
     }
@@ -4839,8 +4844,10 @@ fn after_miss(
     // THE EXTRACTION ENDS WITH ITS RUN (15 Dec): every run re-extracts with
     // `--extract-overwrite`, so a kept copy is never read again, and fourteen
     // suites' 2.7 GB copies left the lap volume under its 2 GB floor.
-    if let Some(dir) = archive.and_then(|archive| extract_dir(&cache.env(), root, archive)) {
-        drop(std::fs::remove_dir_all(dir));
+    if let Some(dir) =
+        archive.and_then(|archive| extract_dir(cache.files(), &cache.env(), root, archive))
+    {
+        drop(cache.files().remove_dir_all(&dir));
     }
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
     // the whole of it; an economy either way, so its failure is swallowed.
@@ -4872,9 +4879,12 @@ fn progress_beside(
             root.and_then(|root| crate::mutate::resume::run_state(&cache.env(), root, step))?;
         let step = step.to_owned();
         let said = cache.stderr();
+        // The task outlives this call, so it holds the run by its own clone.
+        let run = cache.clone();
         Some(Box::new(move || {
             Box::pin(async move {
                 watch_progress(
+                    run.files(),
                     (&step, crate::mutate::schema::PROGRESS_EVERY),
                     &state,
                     &|line: &str| {
@@ -4914,13 +4924,14 @@ fn progress_due(
 /// watch on the journal's two directories, and the stop's eventfd.
 #[cfg(target_os = "linux")]
 async fn watch_progress(
+    files: &dyn crate::fsio::files::Files,
     (step, every): (&str, usize),
     state: &Path,
     say: &dyn Fn(&str),
     until: impl std::future::Future<Output = ()>,
 ) {
     use rustix::fs::inotify;
-    let Some(dirs) = crate::mutate::resume::progress_dirs_in(state) else {
+    let Some(dirs) = crate::mutate::resume::progress_dirs_in(files, state) else {
         return;
     };
     let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
@@ -5219,7 +5230,10 @@ async fn run_sharded(
     for k in 1..=shards {
         let argv = shard_argv(
             journaled,
-            (archive, extract_dir(&cache.env(), root, archive).as_deref()),
+            (
+                archive,
+                extract_dir(cache.files(), &cache.env(), root, archive).as_deref(),
+            ),
             k,
             shards,
         );
@@ -8477,7 +8491,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn progress_watch_says_what_the_journal_holds() {
         let state = crate::fixture_root::fixture_root("step-progress");
-        let [hit, spawned] = crate::mutate::resume::progress_dirs_in(&state).expect("the dirs");
+        let [hit, spawned] =
+            crate::mutate::resume::progress_dirs_in(&batten_fsio::disk::Disk, &state)
+                .expect("the dirs");
         std::fs::write(hit.join("case-0"), "").unwrap();
         for n in 1..4 {
             std::fs::write(spawned.join(format!("case-{n}")), "").unwrap();
@@ -8488,6 +8504,7 @@ mod tests {
         batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(watch_progress(
+                &batten_fsio::disk::Disk,
                 ("suite", 4),
                 &state,
                 &|line: &str| {
@@ -8565,6 +8582,7 @@ mod tests {
         let mut err = Vec::new();
         assert!(
             pin_moved_under_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &tree,
                 "s",
@@ -8576,6 +8594,7 @@ mod tests {
         );
         assert!(
             pin_moved_under_at(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &owner,
                 "s",

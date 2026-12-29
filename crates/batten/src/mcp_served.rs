@@ -134,6 +134,16 @@ impl Served {
         self
     }
 
+    /// This server, refusing a tool it does not serve with `error`, answered as
+    /// the recorded refusal was.
+    #[must_use]
+    pub fn refusing(mut self, error: &Value) -> Self {
+        self.refused.body = json!({"jsonrpc": "2.0", "id": 2, "error": error})
+            .to_string()
+            .into_bytes();
+        self
+    }
+
     /// This server, its handshake minting `session` (empty is a header with no
     /// value).
     #[must_use]

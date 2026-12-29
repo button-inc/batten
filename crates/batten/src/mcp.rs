@@ -74,6 +74,7 @@
 //!   is dispatched and the run says which, loudly. A reducer that silently
 //!   truncated would be a correctness disaster rather than a saving.
 
+use crate::fsio::files::FilesAt as _;
 use std::path::Path;
 
 use crate::Result;
@@ -1532,7 +1533,8 @@ fn spawn_record(
     // reads. So this is a launch that records nothing and still launches.
     let git_dir = crate::git::store_git_dir(env, root).ok()?;
     let ledger = git_dir.join(SPAWN_LEDGER);
-    let load = crate::fsio::stream::source_text("/proc/loadavg")
+    let load = files
+        .source_text_at("/proc/loadavg")
         .ok()
         .and_then(|text| text.split_whitespace().next().map(str::to_owned))
         .unwrap_or_else(|| String::from("?"));
@@ -1947,7 +1949,6 @@ pub(crate) fn frame(text: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::fsio::files::FilesAt as _;
 
     /// A scratch repository with a ledger holding `lines`, for the record's
     /// composition in process (CLOUD-2904): no `mcp spawn`, no exec.

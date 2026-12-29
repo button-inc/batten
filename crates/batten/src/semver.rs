@@ -42,6 +42,7 @@
 //! caller reports, so a green never hides which baseline produced it.
 
 use crate::capture::Streamed as _;
+use crate::fsio::files::FilesAt as _;
 use std::path::{Path, PathBuf};
 
 use crate::exit::ExitCode;
@@ -377,8 +378,12 @@ fn named_toolchain(value: Option<String>) -> Option<String> {
 ///
 /// The directory cannot be created, or a stale tree or document cannot be
 /// removed.
-pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(at)?;
+pub fn prepare_scratch(
+    files: &dyn crate::fsio::files::Files,
+    at: &Path,
+    package: &str,
+) -> std::io::Result<()> {
+    files.create_dir_all_at(at)?;
     let stale = [
         at.join("tree"),
         at.join("target")
@@ -386,10 +391,10 @@ pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
             .join(format!("{package}.json")),
     ];
     for path in stale {
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)?;
-        } else if path.exists() {
-            std::fs::remove_file(&path)?;
+        if files.is_dir(&path) {
+            files.remove_dir_all(&path)?;
+        } else if files.exists(&path) {
+            files.remove_file_at(&path)?;
         }
     }
     Ok(())
@@ -799,7 +804,7 @@ mod tests {
         let kept = at.join("target").join("debug").join("deps");
         std::fs::create_dir_all(&kept)?;
         std::fs::write(kept.join("libdep.rmeta"), "checked once")?;
-        prepare_scratch(&at, "batten")?;
+        prepare_scratch(&batten_fsio::disk::Disk, &at, "batten")?;
         assert!(
             kept.join("libdep.rmeta").is_file(),
             "the dependency build is kept"

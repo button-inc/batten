@@ -1,0 +1,93 @@
+requires = "^1.16"
+summary = "The mutation sweep bodies that already hold the run's parse cache or filesystem reach the disk through it (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "journaled",
+    "wrap",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "cache.files().remove_file_at", within = [
+    "clear_report",
+    "journaled",
+    "lap_ended",
+    "promote_passed",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "cache.files().remove_dir_all", within = [
+    "judge_run",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "bare_to_supervisor",
+    "enrolled_since",
+    "flaky_suspects",
+    "inert_rows",
+    "judge_run",
+    "report_text",
+    "restore_times",
+    "selection_of",
+    "swept_in",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "cache.files().source_text_at", within = [
+    "promote",
+    "promote_passed",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "cache.files().replace_at", within = [
+    "journaled",
+    "judge_run",
+    "restore_times",
+    "settle",
+    "wrap",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+fn journaled(cache: &H, root: &Path) -> Result<()> {
+    let s = "crate::durable::replace(p)";
+    // crate::durable::replace(p)
+    crate::durable::replace(parent)?;
+    other::replace(parent)?;
+    Ok(())
+}
+fn holds_no_run(root: &Path) -> Result<()> {
+    crate::durable::replace(&work)?;
+    Ok(())
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+fn journaled(cache: &H, root: &Path) -> Result<()> {
+    let s = "crate::durable::replace(p)";
+    // crate::durable::replace(p)
+    cache.files().replace_at(parent)?;
+    other::replace(parent)?;
+    Ok(())
+}
+fn holds_no_run(root: &Path) -> Result<()> {
+    crate::durable::replace(&work)?;
+    Ok(())
+}
+""" },
+]

@@ -37,6 +37,7 @@
 //! pass: a source pin exists to say "this exact build", and a binary that cannot
 //! say what it was built from has not said it.
 
+use crate::fsio::files::FilesAt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -356,6 +357,7 @@ fn hex(bytes: &[u8]) -> String {
 /// hook runs — the case #1132 measured.
 #[must_use]
 pub fn install_targets(
+    files: &dyn crate::fsio::files::Files,
     running: &Path,
     path: Option<&std::ffi::OsStr>,
     root: &Path,
@@ -367,7 +369,7 @@ pub fn install_targets(
         .flatten()
         .map(|dir| crate::git::canonical(&dir.join("batten")))
         .find(|candidate| {
-            candidate.is_file() && !candidate.starts_with(crate::git::canonical(root))
+            files.is_file(candidate) && !candidate.starts_with(crate::git::canonical(root))
         });
     if let Some(resolved) = resolved
         && resolved != crate::git::canonical(running)
@@ -384,7 +386,12 @@ pub fn install_targets(
 /// An installed engine is repaired in place over [`install_targets`]; anything
 /// else is a fresh binary to place where `install::destination` says.
 #[must_use]
-pub fn is_installed(running: &Path, path: Option<&std::ffi::OsStr>, root: Option<&Path>) -> bool {
+pub fn is_installed(
+    files: &dyn crate::fsio::files::Files,
+    running: &Path,
+    path: Option<&std::ffi::OsStr>,
+    root: Option<&Path>,
+) -> bool {
     let running = crate::git::canonical(running);
     let in_tree = root.is_some_and(|root| running.starts_with(crate::git::canonical(root)));
     let first = path
@@ -392,7 +399,7 @@ pub fn is_installed(running: &Path, path: Option<&std::ffi::OsStr>, root: Option
         .into_iter()
         .flatten()
         .map(|dir| dir.join("batten"))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| files.is_file(candidate))
         .map(|candidate| crate::git::canonical(&candidate));
     in_tree || first.as_deref() == Some(running.as_path())
 }
@@ -1037,6 +1044,7 @@ pub fn source_engine(
         |_| Vec::new(),
         |exe| {
             install_targets(
+                cache.files(),
                 &exe,
                 cache
                     .env()
@@ -1048,18 +1056,19 @@ pub fn source_engine(
         },
     );
     candidates.extend(own_build(cache, root));
-    stamped_engine(digest, candidates)
+    stamped_engine(cache.files(), digest, candidates)
 }
 
 /// The first of `candidates` that is a file stamped with `digest`.
 #[must_use]
 pub fn stamped_engine(
+    files: &dyn crate::fsio::files::Files,
     digest: &str,
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> Option<PathBuf> {
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file() && stamp_of(candidate).as_deref() == Some(digest))
+    candidates.into_iter().find(|candidate| {
+        files.is_file(candidate) && stamp_of(candidate).as_deref() == Some(digest)
+    })
 }
 
 /// This running binary's stamp, or `None` when it carries none.
@@ -1952,20 +1961,21 @@ pub fn asset_of(url: &str) -> &str {
 ///
 /// As [`release_sums`], and an internal error when the cache cannot be written.
 pub fn pinned_sums(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     state_dir: &Path,
     repository: &str,
     tag: &str,
 ) -> Result<String> {
     let path = release_dir(state_dir, tag).join("SHA256SUMS");
-    if let Ok(body) = crate::fsio::stream::source_text(&path) {
+    if let Ok(body) = files.source_text_at(&path) {
         return Ok(body);
     }
     let body = release_sums(answering, repository, tag)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all_at(parent)?;
     }
-    crate::durable::replace(&path, &body)?;
+    files.replace_at(&path, &body)?;
     Ok(body)
 }
 
@@ -2307,20 +2317,21 @@ pub fn cached_release(state_dir: &Path, tag: &str) -> PathBuf {
 ///
 /// As [`fetch_release`], or a cache that will not write.
 pub fn pinned_release(
+    files: &dyn crate::fsio::files::Files,
     answering: &crate::fetch::Answering,
     state_dir: &Path,
     repository: &str,
     tag: &str,
 ) -> Result<PathBuf> {
     let path = cached_release(state_dir, tag);
-    if path.is_file() {
+    if files.is_file(&path) {
         return Ok(path);
     }
     let bytes = fetch_release(answering, repository, tag)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        files.create_dir_all_at(parent)?;
     }
-    crate::durable::replace(&path, bytes)?;
+    files.replace_at(&path, bytes)?;
     make_executable(&path)?;
     Ok(path)
 }
@@ -2357,17 +2368,34 @@ mod tests {
                 pinned.clone(),
             ]
         };
-        assert_eq!(stamped_engine("ab", candidates()), Some(pinned.clone()));
-        assert_eq!(stamped_engine("cd", candidates()), Some(other.clone()));
-        assert_eq!(stamped_engine("ef", candidates()), None);
+        assert_eq!(
+            stamped_engine(&batten_fsio::disk::Disk, "ab", candidates()),
+            Some(pinned.clone())
+        );
+        assert_eq!(
+            stamped_engine(&batten_fsio::disk::Disk, "cd", candidates()),
+            Some(other.clone())
+        );
+        assert_eq!(
+            stamped_engine(&batten_fsio::disk::Disk, "ef", candidates()),
+            None
+        );
         let source = "engine = { source = \"ab\" }\n";
         assert_eq!(
-            source_pinned_in(source, |digest| stamped_engine(digest, candidates())),
+            source_pinned_in(source, |digest| stamped_engine(
+                &batten_fsio::disk::Disk,
+                digest,
+                candidates()
+            )),
             Some(pinned.clone())
         );
         let release = "engine = { release = \"v0.0.1\" }\n";
         assert_eq!(
-            source_pinned_in(release, |digest| stamped_engine(digest, candidates())),
+            source_pinned_in(release, |digest| stamped_engine(
+                &batten_fsio::disk::Disk,
+                digest,
+                candidates()
+            )),
             None
         );
         std::fs::remove_dir_all(&dir).unwrap();

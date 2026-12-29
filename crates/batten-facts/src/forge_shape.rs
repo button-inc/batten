@@ -1,7 +1,7 @@
 //! What a case's typed forge answer is held to: the shape the forge publishes
 //! for that call (CLOUD-2904).
 //!
-//! `tests/fixtures/forge-shapes.tsv` is GitHub's own API description, reduced
+//! `forge_shape/published.tsv` is GitHub's own API description, reduced
 //! by the recorder in `crates/batten/tests/it/forge_shapes.rs` to the calls
 //! this workspace makes: one line a call, `<METHOD> <path template>` and, for
 //! each status, the names and types its answer holds. A case types only the
@@ -14,7 +14,7 @@
 use crate::token_enum;
 use batten_facts::json::{Value, from_str};
 
-const SHAPES: &str = include_str!("../tests/fixtures/forge-shapes.tsv");
+const SHAPES: &str = include_str!("forge_shape/published.tsv");
 
 /// What a call the description gives no answer for a refusal's status is held
 /// to: the forge's basic error.
@@ -166,7 +166,7 @@ pub fn strays(method: &str, path: &str, status: u16, body: &str) -> Vec<String> 
             path.starts_with("repos/") && path.split('/').count() > 3 && !path.contains("/ccr/");
         return if owned {
             vec![format!(
-                "{method} {path}: not in forge-shapes.tsv; add the call and re-record"
+                "{method} {path}: not in forge_shape/published.tsv; add the call and re-record"
             )]
         } else {
             Vec::new()

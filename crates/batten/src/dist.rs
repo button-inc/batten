@@ -43,6 +43,7 @@
 //! [`exec::piped_argv`], the placed adapter's one shared spawn, so this module
 //! adds no site to the spawn census.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -569,11 +570,11 @@ fn stage(
     }
 
     let out_dir = package.root.join(OUT_DIR);
-    std::fs::create_dir_all(&out_dir)?;
+    cache.files().create_dir_all_at(&out_dir)?;
     let archive = out_dir.join(format!("{stem}{}", archive_ext(target)));
     // A stale archive from an earlier run must not survive a failed one.
     if archive.exists() {
-        std::fs::remove_file(&archive)?;
+        cache.files().remove_file_at(&archive)?;
     }
     let argv = archiver_argv(
         target,
@@ -668,22 +669,28 @@ fn archiver_argv(
 ///   needs anyway;
 /// * the MSI template is written ([`CARGO_DIST_MSI_TEMPLATE`]).
 #[cfg(test)]
-fn dist_preflight(root: &Path, outputs: &[&Path], err: &mut dyn Write) -> Result<bool> {
+fn dist_preflight(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    outputs: &[&Path],
+    err: &mut dyn Write,
+) -> Result<bool> {
     let cache = crate::run_cache::ParseCache::off();
-    preflight_with(root, outputs, err, &|dir, argv, diagnostics| {
+    preflight_with(files, root, outputs, err, &|dir, argv, diagnostics| {
         piped(&cache, dir, argv, diagnostics)
     })
 }
 
 /// [`dist_preflight`] through `run`.
 fn preflight_with(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     outputs: &[&Path],
     err: &mut dyn Write,
     run: Runner<'_>,
 ) -> Result<bool> {
     for output in outputs {
-        match std::fs::remove_file(output) {
+        match files.remove_file_at(output) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -719,6 +726,7 @@ fn run_cargo_dist(
     let manifest = staged.join(cargo_dist_manifest(target));
     let msi = staged.join(format!("{}-{target}.msi", package.name));
     if !preflight_with(
+        cache.files(),
         &package.root,
         &[
             dist_archive.as_path(),
@@ -746,8 +754,8 @@ fn run_cargo_dist(
         writeln!(err, "dist: `dist build` printed no manifest")?;
         return Ok(ExitCode::Internal);
     }
-    std::fs::create_dir_all(&staged)?;
-    crate::durable::replace(&manifest, fragment)?;
+    cache.files().create_dir_all_at(&staged)?;
+    cache.files().replace_at(&manifest, fragment)?;
 
     for written in [&dist_archive, &checksum] {
         if !written.is_file() {
@@ -918,18 +926,39 @@ mod tests {
         std::fs::write(&left, "stale").unwrap();
         let absent = package.root.join("absent");
         let (ready, calls) = scripted(GREEN, |run| {
-            preflight_with(&package.root, &[&left, &absent], &mut Vec::new(), run).unwrap()
+            preflight_with(
+                &batten_fsio::disk::Disk,
+                &package.root,
+                &[&left, &absent],
+                &mut Vec::new(),
+                run,
+            )
+            .unwrap()
         });
         assert!(ready);
         assert!(!left.exists());
         assert_eq!(calls, vec!["cargo fetch", "dist generate"]);
         let (ready, calls) = scripted(Script { cargo: 1, ..GREEN }, |run| {
-            preflight_with(&package.root, &[], &mut Vec::new(), run).unwrap()
+            preflight_with(
+                &batten_fsio::disk::Disk,
+                &package.root,
+                &[],
+                &mut Vec::new(),
+                run,
+            )
+            .unwrap()
         });
         assert!(!ready);
         assert_eq!(calls, vec!["cargo fetch"]);
         let (refused, _) = scripted(GREEN, |run| {
-            preflight_with(&package.root, &[&package.root], &mut Vec::new(), run).is_err()
+            preflight_with(
+                &batten_fsio::disk::Disk,
+                &package.root,
+                &[&package.root],
+                &mut Vec::new(),
+                run,
+            )
+            .is_err()
         });
         assert!(refused, "a directory where an output was is not cleared");
     }
@@ -1050,8 +1079,24 @@ mod tests {
         let dir = crate::scratch::scratch("dist-preflight");
         std::fs::create_dir_all(dir.join("a-directory")).unwrap();
         let mut err = Vec::new();
-        assert!(!dist_preflight(&dir, &[dir.join("absent").as_path()], &mut err).unwrap());
-        assert!(dist_preflight(&dir, &[dir.join("a-directory").as_path()], &mut err).is_err());
+        assert!(
+            !dist_preflight(
+                &batten_fsio::disk::Disk,
+                &dir,
+                &[dir.join("absent").as_path()],
+                &mut err
+            )
+            .unwrap()
+        );
+        assert!(
+            dist_preflight(
+                &batten_fsio::disk::Disk,
+                &dir,
+                &[dir.join("a-directory").as_path()],
+                &mut err
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

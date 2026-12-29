@@ -69,6 +69,7 @@
 //! looking for `^arm=`, never by a second exit code.
 
 use crate::capture::Streamed as _;
+use crate::fsio::files::FilesAt as _;
 use crate::hook::HarnessExt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -925,7 +926,11 @@ fn sources_differ(base: Option<&str>, head: Option<&str>) -> bool {
 /// behind with no binary in it, and reading that as "built" would hand hyperfine
 /// a path it cannot execute and report the could-not-look as a measurement.
 #[must_use]
-pub fn base_arm_is_built(perf_dir: &Path, key: &str) -> bool {
+pub fn base_arm_is_built(
+    files: &dyn crate::fsio::files::Files,
+    perf_dir: &Path,
+    key: &str,
+) -> bool {
     // BUILT FOR THIS KEY, NOT MERELY PRESENT (CLOUD-2068). A warm-start seed
     // renames a sibling's directory to this key with that sibling's binary still
     // in it, and a binary's presence said nothing about which base it was built
@@ -933,7 +938,7 @@ pub fn base_arm_is_built(perf_dir: &Path, key: &str) -> bool {
     // refused `main`'s own config. The marker is written only by a build for this
     // key, so a seeded directory — or one left by a build before this check
     // existed — is rebuilt rather than trusted.
-    base_binary(perf_dir, key).is_file() && marked_for(perf_dir, key)
+    files.is_file(&base_binary(perf_dir, key)) && marked_for(perf_dir, key)
 }
 
 /// File a head arm's binary as the base arm for `key`, the head's own tree key
@@ -1098,10 +1103,14 @@ fn build_args(profile: &str, dir: &Path) -> Vec<String> {
 fn out_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<PathBuf> {
     let dir = perf_dir(cache, repo).join("pair");
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
+        cache
+            .files()
+            .remove_dir_all(&dir)
             .with_context(|| format!("perf-pair: could not clear {}", dir.display()))?;
     }
-    std::fs::create_dir_all(&dir)
+    cache
+        .files()
+        .create_dir_all_at(&dir)
         .with_context(|| format!("perf-pair: could not create {}", dir.display()))?;
     dir.canonicalize()
         .with_context(|| format!("perf-pair: could not resolve {}", dir.display()))
@@ -1159,12 +1168,12 @@ fn build(
     let marker = target_dir.map(|dir| dir.join(LAST_ARM));
     let mut cleaned = false;
     if let Some(marker) = &marker {
-        let last = crate::fsio::stream::whole_text(marker).ok();
+        let last = cache.files().source_text_at(marker).ok();
         // ONLY THE BASE ARM IS FOREIGN HERE (CLOUD-2907): mutants build in their
         // own build dir (`mutate::suite_env`), so the shared target holds HEAD's
         // workspace units and, between arms, the base's.
         if switches_arm(last.as_deref(), what) {
-            let clean = clean_args(profile, dir);
+            let clean = clean_args(cache.files(), profile, dir);
             if !run(cache, dir, Tool::Cargo, &clean, &env, None)?.success() {
                 bail!(
                     "perf-pair: could not drop the other arm's `batten` units before the {what} build. No measurement."
@@ -1179,7 +1188,9 @@ fn build(
         );
     }
     if let Some(marker) = &marker {
-        crate::durable::replace(marker, what)
+        cache
+            .files()
+            .replace_at(marker, what)
             .with_context(|| format!("perf-pair: could not record the {what} build"))?;
     }
     Ok(cleaned)
@@ -1196,8 +1207,10 @@ const LAST_ARM: &str = "perf-last-arm";
 /// resolves in the workspace cargo is asked about. `batten` is named whatever
 /// the lock says, so a tree whose lock will not read cleans no less than
 /// before. Confined by `--manifest-path`, for [`build_args`]'s reason.
-fn clean_args(profile: &str, dir: &Path) -> Vec<String> {
-    let lock = crate::fsio::stream::source_text(dir.join("Cargo.lock")).unwrap_or_default();
+fn clean_args(files: &dyn crate::fsio::files::Files, profile: &str, dir: &Path) -> Vec<String> {
+    let lock = files
+        .source_text_at(dir.join("Cargo.lock"))
+        .unwrap_or_default();
     let mut members = crate::release_state::workspace_packages(&lock);
     if !members.iter().any(|member| member == "batten") {
         members.push(String::from("batten"));
@@ -1315,7 +1328,11 @@ fn mediation_verb(env: &batten_ambient::host::HostEnv, bin: &Path) -> Result<Str
 /// invokes the binary directly while the base tree still routed through a
 /// launcher script, so a hardcoded launcher path could not measure the pair at
 /// all — and did not, which is how it was found.
-fn wired_command(tree: &Path, bin: &Path) -> Result<Invocation> {
+fn wired_command(
+    files: &dyn crate::fsio::files::Files,
+    tree: &Path,
+    bin: &Path,
+) -> Result<Invocation> {
     let harness = Harness::ClaudeCode;
     let Some(wiring) = harness.wiring() else {
         bail!(
@@ -1327,7 +1344,7 @@ fn wired_command(tree: &Path, bin: &Path) -> Result<Invocation> {
         WiringFile::Whole(path) => (path, None),
     };
     let settings = tree.join(path);
-    let text = crate::fsio::stream::source_text(&settings).with_context(|| {
+    let text = files.source_text_at(&settings).with_context(|| {
         format!(
             "perf-pair: {} wires no settings the wired pair can read. No measurement.",
             settings.display()
@@ -1558,7 +1575,7 @@ fn count(
     let mut status = None;
     for target in [&warm, &file] {
         if let Some(store) = store {
-            match std::fs::remove_dir_all(store) {
+            match cache.files().remove_dir_all(store) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                     return Err(err).with_context(|| {
                         format!("perf-pair: could not empty {}", store.display())
@@ -1567,7 +1584,7 @@ fn count(
                 _ => {}
             }
         }
-        let _ = std::fs::remove_file(target);
+        let _ = cache.files().remove_file_at(target);
         status = Some(run(
             cache,
             at,
@@ -1580,7 +1597,7 @@ fn count(
     let Some(status) = status else {
         return Ok(None);
     };
-    let Ok(mut lines) = crate::fsio::stream::lines(&file) else {
+    let Ok(mut lines) = cache.files().open(&file).map(crate::fsio::stream::lines_of) else {
         return Ok(None);
     };
     let Some(cmd) = lines.find_map(|line| Some(line.ok()?.strip_prefix("cmd:")?.to_owned())) else {
@@ -1629,7 +1646,7 @@ pub fn keep_head_as_base(
     }
     let perf = perf_dir(cache, repo);
     let head_key = base_key(cache, repo, "HEAD")?;
-    if base_arm_is_built(&perf, &head_key) {
+    if base_arm_is_built(cache.files(), &perf, &head_key) {
         return Ok(false);
     }
     keep_as_base(
@@ -1725,14 +1742,16 @@ fn measure(
         // Unguarded: a built arm has its target directory, and the seed does
         // nothing where that directory exists.
         seed_base_target_dir(&perf, &key)?;
-        if !base_arm_is_built(&perf, &key) {
+        if !base_arm_is_built(cache.files(), &perf, &key) {
             base_built_now = true;
             build(cache, &base_tree, Some(&shared), "base", PAIR_PROFILE)?;
             // A cargo that exits 0 without leaving the binary is could-not-look,
             // never a measurement: hyperfine would report the missing path as a
             // failed command and `perf-compare` would read the gap as a verdict.
             take_arm(&shared, &base_bin, "base")?;
-            crate::durable::replace(built_for(&perf, &key), &key)
+            cache
+                .files()
+                .replace_at(built_for(&perf, &key), &key)
                 .context("perf-pair: could not record which base the arm was built for")?;
         }
         (base_bin, base_tree)
@@ -1796,7 +1815,10 @@ fn measure(
         Decision::Measure => {}
     }
     if options.null {
-        std::fs::copy(&head_bin, &base_bin).context("perf-pair: could not copy the null arm")?;
+        cache
+            .files()
+            .copy(&head_bin, &base_bin)
+            .context("perf-pair: could not copy the null arm")?;
     }
 
     arms(cache, stores, repo, &out, &base_bin, &head_bin, &base_tree).map(Outcome::Measured)
@@ -1820,13 +1842,20 @@ fn measure(
 /// drift. A second corpus maintained only for the benchmark would drift from the
 /// one the tests assert on, and the published number would then describe an
 /// input nothing else uses.
-fn stage(repo: &Path, out: &Path) -> Result<(PathBuf, PathBuf)> {
+fn stage(
+    files: &dyn crate::fsio::files::Files,
+    repo: &Path,
+    out: &Path,
+) -> Result<(PathBuf, PathBuf)> {
     let fixture = repo.join("crates/batten/tests/fixtures/repos/forbid-clean");
     let hooks = repo.join("crates/batten/tests/fixtures/hooks");
     let check_repo = out.join("check-repo");
-    std::fs::create_dir_all(&check_repo).context("perf: could not stage the fixture")?;
+    files
+        .create_dir_all_at(&check_repo)
+        .context("perf: could not stage the fixture")?;
     for (from, to) in [("batten.toml.in", "batten.toml"), ("lib.rs.in", "lib.rs")] {
-        std::fs::copy(fixture.join(from), check_repo.join(to))
+        files
+            .copy(&fixture.join(from), &check_repo.join(to))
             .with_context(|| format!("perf: could not stage {to}"))?;
     }
     // ITS OWN REPOSITORY (5 Dec): staged under `target/perf`, a bare directory
@@ -1843,10 +1872,12 @@ fn stage(repo: &Path, out: &Path) -> Result<(PathBuf, PathBuf)> {
 /// payload, names the session and advises the dispatch, spawning nothing — and
 /// the arm prices that, not an early return. `check-repo` is a repository too
 /// (see [`stage`]), but declares no session-start row.
-fn stage_session(out: &Path) -> Result<PathBuf> {
+fn stage_session(files: &dyn crate::fsio::files::Files, out: &Path) -> Result<PathBuf> {
     let session = out.join("session-repo");
-    std::fs::create_dir_all(&session).context("perf: could not stage the session fixture")?;
-    crate::durable::replace(
+    files
+        .create_dir_all_at(&session)
+        .context("perf: could not stage the session fixture")?;
+    files.replace_at(
         session.join("batten.toml"),
         "version = 1\n\n[[hook.handler]]\nid = \"perf\"\non = \"session-start\"\nrun = [\"true\"]\ntimeout_ms = 1000\n",
     )
@@ -1891,11 +1922,11 @@ fn commit_toml(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Stri
         if path.contains('/') || !toml || own {
             continue;
         }
-        let Ok(meta) = std::fs::metadata(repo.join(&path)) else {
+        let Ok(meta) = cache.files().meta(&repo.join(&path)) else {
             continue;
         };
-        if best.as_ref().is_none_or(|(size, _)| meta.len() > *size) {
-            best = Some((meta.len(), path));
+        if best.as_ref().is_none_or(|(size, _)| meta.len > *size) {
+            best = Some((meta.len, path));
         }
     }
     best.map(|(_, path)| path).ok_or_else(|| {
@@ -1962,13 +1993,17 @@ fn stage_commit(
     ];
     for (path, added) in line {
         let at = commit.join(path);
-        let mut body = crate::fsio::stream::source_text(&at)
+        let mut body = cache
+            .files()
+            .source_text_at(&at)
             .with_context(|| format!("perf: the commit fixture has no {path}"))?;
         if !body.is_empty() && !body.ends_with('\n') {
             body.push('\n');
         }
         body.push_str(added);
-        crate::durable::replace(&at, body)
+        cache
+            .files()
+            .replace_at(&at, body)
             .with_context(|| format!("perf: could not edit {path}"))?;
     }
     crate::gitwrite::stage_paths(
@@ -1978,16 +2013,21 @@ fn stage_commit(
     )
     .context("perf: could not stage the commit fixture's change")?;
     let config = commit.join(".git/config");
-    let mut text = crate::fsio::stream::source_text(&config).unwrap_or_default();
+    let mut text = cache.files().source_text_at(&config).unwrap_or_default();
     text.push_str("[user]\n\tname = perf\n\temail = ");
     text.push_str(COMMIT_EMAIL);
     text.push('\n');
-    crate::durable::replace(&config, text).context("perf: could not set the fixture identity")?;
-    crate::durable::replace(
-        commit.join(COMMIT_MESSAGE),
-        "fix(perf): one staged line\n\nThe commit every commit-time hook arm judges.\n",
-    )
-    .context("perf: could not write the commit message")?;
+    cache
+        .files()
+        .replace_at(&config, text)
+        .context("perf: could not set the fixture identity")?;
+    cache
+        .files()
+        .replace_at(
+            commit.join(COMMIT_MESSAGE),
+            "fix(perf): one staged line\n\nThe commit every commit-time hook arm judges.\n",
+        )
+        .context("perf: could not write the commit message")?;
     Ok(commit)
 }
 
@@ -2167,9 +2207,11 @@ pub fn invocation(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<V
     let head_bin = release_head(cache, repo)?;
 
     let out = perf_dir(cache, repo);
-    let _ = std::fs::remove_dir_all(&out);
-    std::fs::create_dir_all(&out).context("perf: could not create the output directory")?;
-    let (check_repo, hooks) = stage(repo, &out)?;
+    let files = cache.files();
+    let _ = files.remove_dir_all(&out);
+    let made = files.create_dir_all_at(&out);
+    made.context("perf: could not create the output directory")?;
+    let (check_repo, hooks) = stage(files, repo, &out)?;
     let toml = commit_toml(cache, repo)?;
     let commit_repo = stage_commit(cache, repo, &out, &toml)?;
     let state = out.join("state");
@@ -2191,9 +2233,9 @@ pub fn invocation(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<V
     // longer has, and under match-all the file carries more than one command —
     // a positional read would publish a latency figure for a command nobody
     // waits on, which is the failure this path exists to prevent.
-    let wired = wired_command(repo, &head_bin)?.rendered();
+    let wired = wired_command(cache.files(), repo, &head_bin)?.rendered();
 
-    let session_repo = stage_session(&out)?;
+    let session_repo = stage_session(cache.files(), &out)?;
     let mut plan: Vec<(&str, Option<PathBuf>, Vec<String>, &Path)> = vec![
         (
             "noop",
@@ -2388,7 +2430,7 @@ fn arms(
     head_bin: &Path,
     base_tree: &Path,
 ) -> Result<Vec<Record>> {
-    let (check_repo, hooks) = stage(repo, out)?;
+    let (check_repo, hooks) = stage(cache.files(), repo, out)?;
 
     // A HERMETIC STATE ROOT, mandatory rather than tidy: the post-tool arm
     // writes, and this task runs the BASE and HEAD binaries against one tree, so
@@ -2413,8 +2455,8 @@ fn arms(
         ]
     };
 
-    let wired_base = wired_command(base_tree, base_bin)?.rendered();
-    let wired_head = wired_command(repo, head_bin)?.rendered();
+    let wired_base = wired_command(cache.files(), base_tree, base_bin)?.rendered();
+    let wired_head = wired_command(cache.files(), repo, head_bin)?.rendered();
 
     let plan: Vec<Arm> = vec![
         (
@@ -2493,7 +2535,7 @@ fn arms(
     // THE SESSION'S FIRST MOMENT (CLOUD-2840), in its own repository fixture:
     // the base binary runs every declared row inline there, the head starts
     // the setup task, and the pair is that difference.
-    let session_repo = stage_session(out)?;
+    let session_repo = stage_session(cache.files(), out)?;
     records.extend(hyperfine(
         cache,
         (&session_repo, out),
@@ -2777,7 +2819,9 @@ fn bench(
         bail!("perf-pair: measuring the {id} pair failed. No measurement.");
     }
 
-    let text = crate::fsio::stream::source_text(&json)
+    let text = cache
+        .files()
+        .source_text_at(&json)
         .with_context(|| format!("perf-pair: could not read the {id} pair. No measurement."))?;
     let parsed: batten_facts::json::Value = batten_facts::json::from_str(&text)
         .with_context(|| format!("perf-pair: the {id} pair did not parse. No measurement."))?;
@@ -3481,7 +3525,7 @@ pub fn acquire(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Swee
     let mut p50s = Vec::new();
     for n in &ns {
         let tree = out.join(format!("tree-{n}"));
-        sweep_fixture(&tree, *n)?;
+        sweep_fixture(cache.files(), &tree, *n)?;
         let record = measure_one(
             cache,
             "acquire",
@@ -3506,7 +3550,7 @@ pub fn acquire(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<Swee
         for side in ["a", "b"] {
             let id = format!("null{pair}-{side}");
             let tree = out.join(&id);
-            sweep_fixture(&tree, largest)?;
+            sweep_fixture(cache.files(), &tree, largest)?;
             let record = measure_one(cache, "null", &id, &tree, &out, &binary)?;
             sides.push(record.p50);
             arms.push(record);
@@ -3638,7 +3682,9 @@ pub fn config_load(cache: &crate::run_cache::ParseCache, path: &Path) -> Result<
     // Read once, up front, for two reasons: it is the `parse` arm's input, and a
     // missing or unparseable file is a could-not-look that must be reported
     // BEFORE any timing rather than as a zero.
-    let text = crate::fsio::stream::source_text(path)
+    let text = cache
+        .files()
+        .source_text_at(path)
         .with_context(|| format!("perf-config-load: could not read {source}"))?;
     crate::config::parse(cache, &text, &source)
         .with_context(|| format!("perf-config-load: {source} does not parse"))?;
@@ -3735,10 +3781,14 @@ fn acquire_out_dir(cache: &crate::run_cache::ParseCache, repo: &Path) -> Result<
         .join(env_or(cache, OUT_DIR_VAR, DEFAULT_OUT_DIR))
         .join("acquire");
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
+        cache
+            .files()
+            .remove_dir_all(&dir)
             .with_context(|| format!("perf-acquire: could not clear {}", dir.display()))?;
     }
-    std::fs::create_dir_all(&dir)
+    cache
+        .files()
+        .create_dir_all_at(&dir)
         .with_context(|| format!("perf-acquire: could not create {}", dir.display()))?;
     dir.canonicalize()
         .with_context(|| format!("perf-acquire: could not resolve {}", dir.display()))
@@ -3828,15 +3878,18 @@ fn release_binary_at(cache: &crate::run_cache::ParseCache, binary: PathBuf) -> R
 /// Any write that fails, or a `git init` that does — a fixture that did not
 /// materialise is a could-not-look, never an arm measured over whatever was
 /// there.
-pub fn sweep_fixture(root: &Path, n: usize) -> Result<()> {
-    if root.exists() {
-        std::fs::remove_dir_all(root)
+pub fn sweep_fixture(files: &dyn crate::fsio::files::Files, root: &Path, n: usize) -> Result<()> {
+    if files.exists(root) {
+        files
+            .remove_dir_all(root)
             .with_context(|| format!("perf-acquire: could not clear {}", root.display()))?;
     }
     let bundle = root.join("policy-acquisition");
-    std::fs::create_dir_all(&bundle)
+    files
+        .create_dir_all_at(&bundle)
         .with_context(|| format!("perf-acquire: could not create {}", bundle.display()))?;
-    crate::durable::replace(bundle.join("gate.rego"), SWEEP_MODULE)
+    files
+        .replace_at(bundle.join("gate.rego"), SWEEP_MODULE)
         .context("perf-acquire: could not write the sweep module")?;
 
     let paths: Vec<String> = (0..n).map(|index| format!("config{index}.toml")).collect();
@@ -3845,7 +3898,8 @@ pub fn sweep_fixture(root: &Path, n: usize) -> Result<()> {
         // — open, read, parse, cache — rather than a per-byte one, and a large
         // file would measure the parser instead. Said out loud so the fixture does
         // not grow by accretion.
-        crate::durable::replace(root.join(path), "quiet = true\n")
+        files
+            .replace_at(root.join(path), "quiet = true\n")
             .with_context(|| format!("perf-acquire: could not write {path}"))?;
     }
 
@@ -3870,7 +3924,8 @@ pub fn sweep_fixture(root: &Path, n: usize) -> Result<()> {
              severity = \"deny\"\n"
         )
     };
-    crate::durable::replace(root.join("batten.toml"), authority)
+    files
+        .replace_at(root.join("batten.toml"), authority)
         .context("perf-acquire: could not write the fixture authority")?;
 
     // A repository so the walk is a repository walk, matching every other fixture
@@ -4689,14 +4744,14 @@ mod tests {
         std::fs::create_dir_all(old.parent().unwrap_or(&perf))?;
         std::fs::write(&old, b"the previous base")?;
         std::fs::write(built_for(&perf, "old"), "old")?;
-        assert!(base_arm_is_built(&perf, "old"));
+        assert!(base_arm_is_built(&batten_fsio::disk::Disk, &perf, "old"));
         seed_base_target_dir(&perf, "new")?;
         assert!(
             base_target_dir(&perf, "new").is_dir(),
             "the seed carries the directory over"
         );
         assert!(
-            !base_arm_is_built(&perf, "new"),
+            !base_arm_is_built(&batten_fsio::disk::Disk, &perf, "new"),
             "a seeded directory must not answer as this base's build"
         );
         std::fs::remove_dir_all(&perf)?;
@@ -4716,7 +4771,7 @@ mod tests {
         std::fs::create_dir_all(&stale)?;
         keep_as_base(&perf, "headkey", &head, "livebase")?;
         assert!(
-            base_arm_is_built(&perf, "headkey"),
+            base_arm_is_built(&batten_fsio::disk::Disk, &perf, "headkey"),
             "the kept head answers as the next pair's base"
         );
         assert_eq!(
@@ -4792,7 +4847,7 @@ mod tests {
     fn the_clean_names_every_member_of_the_arm() -> Result<()> {
         let root = crate::scratch::scratch("perf-clean-args");
         two_member_tree(&root, "x")?;
-        let args = clean_args(PAIR_PROFILE, &root);
+        let args = clean_args(&batten_fsio::disk::Disk, PAIR_PROFILE, &root);
         let manifest = root.join("Cargo.toml").to_string_lossy().into_owned();
         assert_eq!(
             args[..9],
@@ -4814,7 +4869,7 @@ mod tests {
             "the pair profile is defined for the clean as for the build"
         );
         let bare = crate::scratch::scratch("perf-clean-args-bare");
-        let args = clean_args(PAIR_PROFILE, &bare);
+        let args = clean_args(&batten_fsio::disk::Disk, PAIR_PROFILE, &bare);
         assert_eq!(&args[..3], ["clean", "-p", "batten"]);
         // A LOCK THAT READS BUT NAMES NO `batten` still cleans it, after the
         // members it does name: the one input where "some member is `batten`"
@@ -4824,7 +4879,7 @@ mod tests {
             other.join("Cargo.lock"),
             "version = 4\n\n[[package]]\nname = \"facts\"\nversion = \"0.0.0\"\n",
         )?;
-        let args = clean_args(PAIR_PROFILE, &other);
+        let args = clean_args(&batten_fsio::disk::Disk, PAIR_PROFILE, &other);
         assert_eq!(&args[..5], ["clean", "-p", "facts", "-p", "batten"]);
         Ok(())
     }
@@ -5836,7 +5891,7 @@ mod tests {
         settings(&bare, "batten hook --harness claude-code")?;
         let tree = bare.to_string_lossy().into_owned();
         assert_eq!(
-            wired_command(&bare, Path::new("/arm/batten"))?.rendered(),
+            wired_command(&batten_fsio::disk::Disk, &bare, Path::new("/arm/batten"))?.rendered(),
             [
                 String::from("env"),
                 format!("-C{tree}"),
@@ -5852,9 +5907,13 @@ mod tests {
         settings(&launcher, "$CLAUDE_PROJECT_DIR/bin/batten-launch hook")?;
         let tree = launcher.to_string_lossy().into_owned();
         assert_eq!(
-            wired_command(&launcher, Path::new("/arm/batten"))?
-                .rendered()
-                .get(4..),
+            wired_command(
+                &batten_fsio::disk::Disk,
+                &launcher,
+                Path::new("/arm/batten")
+            )?
+            .rendered()
+            .get(4..),
             Some(&[format!("{tree}/bin/batten-launch"), String::from("hook")][..])
         );
         Ok(())
@@ -5869,7 +5928,7 @@ mod tests {
         std::fs::create_dir_all(&fixture)?;
         std::fs::write(fixture.join("batten.toml.in"), "authority")?;
         std::fs::write(fixture.join("lib.rs.in"), "source")?;
-        let (check, hooks) = stage(&repo, &out)?;
+        let (check, hooks) = stage(&crate::fsio::disk::Disk, &repo, &out)?;
         assert_eq!(check, out.join("check-repo"));
         assert_eq!(hooks, repo.join("crates/batten/tests/fixtures/hooks"));
         assert_eq!(
@@ -6239,7 +6298,7 @@ mod tests {
             settings.join("settings.json"),
             r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"batten hook --harness claude-code"}]}]}}"#,
         )?;
-        let wired = wired_command(&tree, Path::new("/arm/batten"))?;
+        let wired = wired_command(&batten_fsio::disk::Disk, &tree, Path::new("/arm/batten"))?;
         let argv = cachegrind_argv(out, &wired);
         assert_eq!(argv.get(3).map(String::as_str), Some("/arm/batten"));
         assert!(!argv.iter().any(|word| word == "env"), "{argv:?}");
@@ -6489,12 +6548,12 @@ mod tests {
     fn a_sweep_fixture_declares_one_document_per_point() -> Result<()> {
         let root = perf_scratch("sweep-fixture");
         let (floor, two) = (root.join("floor"), root.join("two"));
-        sweep_fixture(&floor, 0)?;
+        sweep_fixture(&batten_fsio::disk::Disk, &floor, 0)?;
         assert_eq!(
             crate::fsio::stream::source_text(floor.join("batten.toml"))?,
             "version = 1\n"
         );
-        sweep_fixture(&two, 2)?;
+        sweep_fixture(&batten_fsio::disk::Disk, &two, 2)?;
         let authority = crate::fsio::stream::source_text(two.join("batten.toml"))?;
         assert!(
             authority.contains("documents = [\"config0.toml\", \"config1.toml\"]"),

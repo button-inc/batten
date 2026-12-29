@@ -40,6 +40,7 @@
 //! re-running the work. Pointer-only per non-negotiable rule 4: counts and
 //! bytes, never a path listing.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -1023,8 +1024,10 @@ pub fn sampler(
 /// **The committed file, never a layered view.** `[prune]` is authority-only, so
 /// there is no override for this read to miss.
 #[must_use]
-pub fn declared_alone(dir: &Path) -> Option<Prune> {
-    let text = crate::fsio::stream::source_text(dir.join(crate::config_model::CONFIG_FILE)).ok()?;
+pub fn declared_alone(files: &dyn crate::fsio::files::Files, dir: &Path) -> Option<Prune> {
+    let text = files
+        .source_text_at(dir.join(crate::config_model::CONFIG_FILE))
+        .ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
     let declared = table.get("prune")?.as_table()?;
     let prune: Prune = toml::from_str(&toml::to_string(declared).ok()?).ok()?;
@@ -1289,7 +1292,7 @@ mod tests {
                 "version = 1\nkey_this_build_predates = true\n\n[prune]\nkeep = 3\nmin_free_mb = 100\nmax_free_mb = 200\n\n{RETIRED}"
             ),
         );
-        let Some(read) = declared_alone(&root) else {
+        let Some(read) = declared_alone(&batten_fsio::disk::Disk, &root) else {
             panic!("the [prune] table beside an unknown key must still be read")
         };
         assert_eq!(read.keep, 3, "it is the committed table that was read");
@@ -1305,7 +1308,7 @@ mod tests {
             &format!("version = 1\n\n[prune]\nkeep = 0\n\n{RETIRED}"),
         );
         assert!(
-            declared_alone(&root).is_none(),
+            declared_alone(&batten_fsio::disk::Disk, &root).is_none(),
             "`keep = 0` is refused alone exactly as it is refused whole"
         );
     }
@@ -1318,16 +1321,16 @@ mod tests {
             "alone-prune-key",
             &format!("version = 1\n\n[prune]\nkeep = 2\nfuture_key = 1\n\n{RETIRED}"),
         );
-        assert!(declared_alone(&root).is_none());
+        assert!(declared_alone(&batten_fsio::disk::Disk, &root).is_none());
     }
 
     /// A directory declaring no table, or no config at all, has nothing to read.
     #[test]
     fn no_table_and_no_config_read_as_nothing() {
         let bare = authority("alone-no-table", "version = 1\n");
-        assert!(declared_alone(&bare).is_none());
+        assert!(declared_alone(&batten_fsio::disk::Disk, &bare).is_none());
         let empty = build_root("alone-no-config");
-        assert!(declared_alone(&empty).is_none());
+        assert!(declared_alone(&batten_fsio::disk::Disk, &empty).is_none());
     }
 
     /// A band declared half, or with no width, is refused at load.

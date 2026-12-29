@@ -8929,6 +8929,7 @@ fn lookup_verbatim(
     path: &std::ffi::OsStr,
 ) -> Option<std::path::PathBuf> {
     lookup_on(
+        cache.files(),
         program,
         path,
         &executable_extensions(
@@ -8948,6 +8949,7 @@ fn lookup_verbatim(
 /// the next, which is the order Windows itself resolves in. Trying the bare name
 /// across all of PATH first would let a distant `hk` shadow a near `hk.exe`.
 fn lookup_on(
+    files: &dyn crate::fsio::files::Files,
     program: &str,
     path: &std::ffi::OsStr,
     extensions: &[String],
@@ -8957,7 +8959,7 @@ fn lookup_on(
     }
     for dir in std::env::split_paths(path) {
         let bare = dir.join(program);
-        if bare.is_file() {
+        if files.is_file(&bare) {
             return Some(bare);
         }
         for extension in extensions {
@@ -8968,7 +8970,7 @@ fn lookup_on(
             // filesystem matches neither unless one is chosen. Choosing the
             // lower one costs nothing on Windows and lets the case run on Linux.
             let candidate = dir.join(format!("{program}{}", extension.to_lowercase()));
-            if candidate.is_file() {
+            if files.is_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -9336,6 +9338,10 @@ fn image_unusable(error: &std::io::Error) -> bool {
     )
 }
 
+/// The disk a program is looked up on: the real one, whatever the run carries,
+/// because the file found is the one the kernel is about to start.
+const REAL: crate::fsio::disk::Disk = crate::fsio::disk::Disk;
+
 /// [`spawn_resolving_on`], plus the image that asked — the full ladder, rung -1
 /// included.
 fn spawn_resolving_on_image<T>(
@@ -9459,7 +9465,7 @@ fn spawn_resolving_on_image<T>(
     // composed — and both are the answer that caller asked for.
     if matches!(pinned, crate::facts::Look::Is(programs) if programs.contains(program))
         && path
-            .and_then(|path| lookup_on(program, path, extensions))
+            .and_then(|path| lookup_on(&REAL, program, path, extensions))
             .is_none()
     {
         return Err(pinned_off_path(env, program));
@@ -9476,7 +9482,7 @@ fn spawn_resolving_on_image<T>(
     let mut found = None;
     let mut latest = first;
     if latest.kind() == std::io::ErrorKind::NotFound
-        && let Some(path) = path.and_then(|path| lookup_on(program, path, extensions))
+        && let Some(path) = path.and_then(|path| lookup_on(&REAL, program, path, extensions))
         && let Some(as_str) = path.to_str()
     {
         match spawn(as_str, &[]) {
@@ -15186,7 +15192,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         write(&exe, "hk.exe", "MZ\u{0}");
         let exe_path = std::env::join_paths([exe.as_path()]).unwrap();
         assert_eq!(
-            lookup_on("hk", &exe_path, &windows).as_deref(),
+            lookup_on(&batten_fsio::disk::Disk, "hk", &exe_path, &windows).as_deref(),
             Some(exe.join("hk.exe").as_path()),
             "the name is `hk`; the file Windows would run is `hk.exe`"
         );
@@ -15197,7 +15203,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         write(&bare, "hk", "#!/bin/sh\nexit 0\n");
         let bare_path = std::env::join_paths([bare.as_path()]).unwrap();
         assert_eq!(
-            lookup_on("hk", &bare_path, &windows).as_deref(),
+            lookup_on(&batten_fsio::disk::Disk, "hk", &bare_path, &windows).as_deref(),
             Some(bare.join("hk").as_path())
         );
 
@@ -15205,22 +15211,30 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // which is the order Windows resolves in.
         let both = std::env::join_paths([exe.as_path(), bare.as_path()]).unwrap();
         assert_eq!(
-            lookup_on("hk", &both, &windows).as_deref(),
+            lookup_on(&batten_fsio::disk::Disk, "hk", &both, &windows).as_deref(),
             Some(exe.join("hk.exe").as_path()),
             "the first PATH entry decides, across every spelling"
         );
 
         assert_eq!(
-            lookup_on("no-such-program-anywhere", &bare_path, &windows),
+            lookup_on(
+                &batten_fsio::disk::Disk,
+                "no-such-program-anywhere",
+                &bare_path,
+                &windows
+            ),
             None
         );
         assert_eq!(
-            lookup_on("./hk", &bare_path, &windows),
+            lookup_on(&batten_fsio::disk::Disk, "./hk", &bare_path, &windows),
             None,
             "a separator means it is not a PATH lookup"
         );
         // With no extensions — the Unix case — only the bare name is tried.
-        assert_eq!(lookup_on("hk", &exe_path, &[]), None);
+        assert_eq!(
+            lookup_on(&batten_fsio::disk::Disk, "hk", &exe_path, &[]),
+            None
+        );
     }
 
     /// CLOUD-2509: `PATHEXT` is parsed on every leg, not only the one that sets

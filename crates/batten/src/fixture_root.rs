@@ -4,6 +4,8 @@
 //! case is the cwd, and the cwd of `cargo test` is the crate inside the
 //! checkout, so discovery from it reads the checkout's `.git`.
 
+use crate::fsio::disk::Disk;
+use crate::fsio::files::{Files as _, FilesAt as _};
 use std::path::PathBuf;
 
 /// A new, empty directory on tmpfs where there is one, else under the system temp
@@ -26,7 +28,7 @@ pub(crate) fn fixture_root(name: &str) -> PathBuf {
     // the suite does not declare (`scratch_hygiene`); fsync is asserted
     // directly (`durable::tests::a_replace_syncs_its_file_and_its_directory`).
     let base = std::path::Path::new("/dev/shm");
-    let base = if base.is_dir() {
+    let base = if Disk.is_dir(base) {
         base.to_path_buf()
     } else {
         std::env::temp_dir()
@@ -36,6 +38,7 @@ pub(crate) fn fixture_root(name: &str) -> PathBuf {
         std::process::id(),
         std::thread::current().id()
     ));
-    std::fs::create_dir_all(&dir).expect("create the fixture root");
+    Disk.create_dir_all_at(&dir)
+        .expect("create the fixture root");
     dir
 }

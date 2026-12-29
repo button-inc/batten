@@ -35,19 +35,11 @@
 //! over every message — including the one that matters most, that a resolved
 //! credential reaches no output on any path.
 //!
-//! # AND THE RESPONSE SIDE IS REACHED WITHOUT A SOCKET AT ALL (CLOUD-1403)
+//! # And the response side needs no socket (CLOUD-1403)
 //!
-//! "Stops at the socket" was read once as "stops at the response", and that is
-//! the sentence worth correcting rather than deleting. What needs a listener is
-//! the TRANSPORT — handshake, session header, SSE framing. What a server SAYS is
-//! a `fetch::Response`, which is `pub` with `pub` fields, so a case can build one
-//! and drive the real parsing and rendering path with no listener, no certificate
-//! and nothing fabricated except the bytes.
-//!
-//! The refusal cases below do exactly that. Reading this header as a bar on them
-//! is what sent one session looking for a loopback TLS responder for a test that
-//! never needed one — so the bound is now stated as the transport's rather than
-//! as the whole response half's.
+//! What a server says is answered by `mcp_served`, a recorded conversation
+//! proven against the live client over TLS (`mcp_contract.rs`), which a case
+//! varies by value.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -572,31 +564,34 @@ fn seed_write_response(dir: &Path, home: &Path, document: &batten_facts::json::V
 
 // --- the refusal line the server's own message reaches (CLOUD-1403) ---------
 //
-// THE INTEGRATION TIER, AND IT NEEDS NO SERVER — which is the correction worth
-// recording, because the first attempt at this row concluded the opposite and
-// went looking for a loopback TLS listener.
-//
-// `envelope` is a pure function of a `fetch::Response`, and that type is `pub`
-// with `pub` fields. This target links the library, so a case can BUILD a refusal
-// envelope and drive the real rendering path: no listener, no certificate, no
-// network, and nothing fabricated except the bytes a server would have sent.
-//
-// That is a different question from the module's own cases, which pin the
-// message-shaping function alone. These pin that the shaped message reaches the
-// line a caller actually reads, through the same branch `mcp call` takes.
+// A whole dispatch answered by the recorded server (`mcp_served`), which a case
+// varies by the error it refuses with. The module's own cases pin the
+// message-shaping function alone; these pin that the shaped message reaches the
+// line a caller reads, through the branch `mcp call` takes.
 
-/// A response carrying `body` with a 200 status, as the transport hands one over.
-fn answered(body: &str) -> batten::fetch::Response {
-    batten::fetch::Response {
-        status: 200,
-        body: body.as_bytes().to_vec(),
-        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-    }
+/// `tool` called on `served` through batten's own dispatch.
+fn dispatched(
+    served: batten::mcp_served::Served,
+    tool: &str,
+) -> anyhow::Result<batten_facts::json::Value> {
+    let wiring = batten::mcp::Wiring {
+        source: "recorded".to_owned(),
+        endpoint: "https://mcp.invalid/mcp".to_owned(),
+        headers: Vec::new(),
+        credential: None,
+    };
+    batten::mcp::dispatch(
+        &served.answering(),
+        &wiring,
+        tool,
+        &batten_facts::json::json!({}),
+    )
 }
 
-/// The rendered refusal for a JSON-RPC error envelope.
-fn refusal(body: &str) -> String {
-    batten::mcp::envelope(&answered(body), "save_issue")
+/// The rendered refusal where the server refuses with `error`.
+fn refusal(error: &batten_facts::json::Value) -> String {
+    let served = batten::mcp_served::Served::recorded().expect("the recorded server");
+    dispatched(served.refusing(error), "save_issue")
         .expect_err("a JSON-RPC error envelope is a refusal")
         .to_string()
 }
@@ -607,9 +602,10 @@ fn a_refusal_carries_the_servers_own_message_and_not_only_its_code() {
     // `save_issue` answered `-32003` with nothing else, and the identical call
     // through the connector's own tool succeeded — so the one fact that could
     // have said which path was wrong had been dropped at this branch.
-    let line = refusal(
-        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"Issue state 'Todo' is not valid for this team"}}"#,
-    );
+    let line = refusal(&batten_facts::json::json!({
+        "code": -32003,
+        "message": "Issue state 'Todo' is not valid for this team",
+    }));
     assert!(line.contains("-32003"), "the code still travels: {line}");
     assert!(
         line.contains("Issue state 'Todo' is not valid for this team"),
@@ -623,9 +619,11 @@ fn a_refusal_never_carries_the_arbitrary_data_member() {
     // as "a Primitive or Structured value" — arbitrary, unlike the one-sentence
     // `message` — so it is the payload and stays out. Without this case the
     // relay could widen to the whole error object and nothing would notice.
-    let line = refusal(
-        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"not permitted","data":{"token":"SECRETLEAK","rows":[1,2,3]}}}"#,
-    );
+    let line = refusal(&batten_facts::json::json!({
+        "code": -32003,
+        "message": "not permitted",
+        "data": {"token": "SECRETLEAK", "rows": [1, 2, 3]},
+    }));
     assert!(
         line.contains("not permitted"),
         "the message travels: {line}"
@@ -640,9 +638,10 @@ fn a_refusal_never_carries_the_arbitrary_data_member() {
 fn a_refusal_message_a_server_wrote_as_a_trace_travels_whole() {
     // CLOUD-2956: a server's error is relayed whole. Bounding what reaches a
     // context is the hooks' job, never this verb's.
-    let line = refusal(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"bad request\\n  at Foo.bar (/srv/app.js:12)\\n  at Baz\"}}",
-    );
+    let line = refusal(&batten_facts::json::json!({
+        "code": -32000,
+        "message": "bad request\n  at Foo.bar (/srv/app.js:12)\n  at Baz",
+    }));
     assert!(
         line.contains("bad request\n  at Foo.bar (/srv/app.js:12)\n  at Baz"),
         "every line travels: {line}"
@@ -655,7 +654,7 @@ fn an_error_carrying_no_message_says_so_rather_than_rendering_a_bare_code() {
     // omitting it is malformed — and the honest line says the message was absent
     // rather than trailing off, which is what the pre-change output looked like
     // for every refusal.
-    let line = refusal(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32003}}"#);
+    let line = refusal(&batten_facts::json::json!({"code": -32003}));
     assert!(line.contains("-32003"), "the code still travels: {line}");
     assert!(
         line.contains("no message"),
@@ -666,13 +665,12 @@ fn an_error_carrying_no_message_says_so_rather_than_rendering_a_bare_code() {
 #[test]
 fn a_successful_envelope_is_still_a_result_and_not_a_refusal() {
     // THE PREMISE CASE. Every assertion above is about the error branch; without
-    // one proving the success branch still returns, a `envelope` that refused
+    // one proving the success branch still returns, a dispatch that refused
     // everything would satisfy all four.
-    let value = batten::mcp::envelope(
-        &answered(r#"{"jsonrpc":"2.0","id":1,"result":{"id":"KEY-1"}}"#),
-        "get_issue",
-    )
-    .expect("a result envelope is not a refusal");
+    let served = batten::mcp_served::Served::recorded()
+        .expect("the recorded server")
+        .serving("get_issue", &batten_facts::json::json!({"id": "KEY-1"}));
+    let value = dispatched(served, "get_issue").expect("a result envelope is not a refusal");
     assert_eq!(
         value.get("id").and_then(batten_facts::json::Value::as_str),
         Some("KEY-1")
@@ -1096,13 +1094,10 @@ fn a_servers_error_is_printed_whole() {
     // A refusal longer than 200 bytes, on two lines: both lines travel, uncut.
     let first = format!("the server refused this call because {}", "x".repeat(250));
     let second = "and here is the second line of its reason";
-    let body = batten_facts::json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "error": {"code": -32000, "message": format!("{first}\n{second}")},
-    })
-    .to_string();
-    let line = refusal(&body);
+    let line = refusal(&batten_facts::json::json!({
+        "code": -32000,
+        "message": format!("{first}\n{second}"),
+    }));
     assert!(
         line.contains(&first),
         "the first line travels whole: {line}"

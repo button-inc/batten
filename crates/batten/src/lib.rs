@@ -2177,7 +2177,7 @@ fn follow_pin(
     let engine = match (pin.release.as_deref(), pin.source.as_deref()) {
         (Some(tag), None) => {
             let repository = releases_repository(cache);
-            let cache = crate::state::repo_state_dir_in(
+            let state = crate::state::repo_state_dir_in(
                 &cache.env(),
                 &crate::git::state_checkout(&cache.env(), &root),
             )?;
@@ -2192,7 +2192,7 @@ fn follow_pin(
             // decides the call and admits the one repair verb (CLOUD-2116);
             // a second fall-through here was that rule spelled twice, and it
             // made `run`'s copy unreachable by any case.
-            engine::pinned_release(answering, &cache, &repository, tag)?
+            engine::pinned_release(cache.files(), answering, &state, &repository, tag)?
         }
         // A SOURCE PIN IS FOLLOWED TO THE CHECKOUT'S OWN BUILD (CLOUD-2232),
         // as a release pin is followed to its cache: the installed binary execs
@@ -2477,7 +2477,7 @@ fn engine_update(
     // cached beside the release, which `engine gate` judges by too.
     let env = cache.env();
     let sums_dir = crate::state::repo_state_dir_in(&env, &crate::git::state_checkout(&env, &root))?;
-    let sums = || engine::pinned_sums(answering, &sums_dir, &repository, &target);
+    let sums = || engine::pinned_sums(files, answering, &sums_dir, &repository, &target);
     let synced = sync_declarations(&text, &target, &sums)?;
     let mut published = std::collections::BTreeSet::new();
     let mut stale = Vec::new();
@@ -3351,6 +3351,7 @@ fn engine_install(
     // runs it in an unpinned checkout must leave that checkout as it was
     // (CLOUD-2123) — not dirty every developer's tree with their own version.
     let bootstraps = !engine::is_installed(
+        cache.files(),
         &crate::own_image::named_image()?,
         cache
             .env()
@@ -3389,7 +3390,7 @@ fn install_wanted(
 ) -> Result<ExitCode> {
     let exe = crate::own_image::named_image()?;
     let path = cache.env().var("PATH").map(std::ffi::OsString::from);
-    let installed = engine::is_installed(&exe, path.as_deref(), root.as_deref());
+    let installed = engine::is_installed(cache.files(), &exe, path.as_deref(), root.as_deref());
     if !installed {
         return place_download(cache, answering, &exe, want, repository, out);
     }
@@ -3404,7 +3405,7 @@ fn install_wanted(
         Want::Release(tag) => {
             let bytes = release_bytes(answering, &tag, &exe, repository)?;
             let fence = root.unwrap_or_else(|| exe.with_file_name(""));
-            for target in engine::install_targets(&exe, path.as_deref(), &fence) {
+            for target in engine::install_targets(cache.files(), &exe, path.as_deref(), &fence) {
                 if crate::fsio::stream::holds(&target, &bytes) {
                     continue;
                 }
@@ -3541,6 +3542,7 @@ fn install_source(
     // returned success at once and left the copy the hook runs behind. Measured
     // on #1132: the floor's one repair ran, exited 0 and changed nothing.
     let behind: Vec<std::path::PathBuf> = engine::install_targets(
+        cache.files(),
         &binary,
         cache
             .env()
@@ -3643,11 +3645,11 @@ fn engine_path(
         return Ok(ExitCode::Usage);
     };
     let repository = releases_repository(cache);
-    let cache = crate::state::repo_state_dir_in(
+    let state = crate::state::repo_state_dir_in(
         &cache.env(),
         &crate::git::state_checkout(&cache.env(), root),
     )?;
-    let path = engine::pinned_release(answering, &cache, &repository, &tag)?;
+    let path = engine::pinned_release(cache.files(), answering, &state, &repository, &tag)?;
     writeln!(out, "{}", path.display())?;
     Ok(ExitCode::Success)
 }
@@ -4071,7 +4073,7 @@ fn engine_gate(
     // release, so a warm gate reads it without the network, and it is judged
     // before the binary is fetched, so a refused config never pays for one.
     let foreign = engine::stale_artifacts(&text, tag, &|| {
-        engine::pinned_sums(answering, &sums_dir, &repository, tag)
+        engine::pinned_sums(files, answering, &sums_dir, &repository, tag)
     })?;
     for (line, what) in &foreign {
         writeln!(
@@ -4083,7 +4085,7 @@ fn engine_gate(
     if !foreign.is_empty() {
         return Ok(ExitCode::Violation);
     }
-    let binary = engine::pinned_release(answering, &sums_dir, &repository, tag)?;
+    let binary = engine::pinned_release(files, answering, &sums_dir, &repository, tag)?;
     // The pinned engine must decide as itself: never update itself mid-gate.
     let published = [follow_guard(&binary.to_string_lossy())];
     // A non-zero child arrives as a `Passthrough` ERROR, which is the right shape
@@ -4822,7 +4824,7 @@ fn run_design_audit(
 /// id the harness gives its tool shells names the home its hook recorded.
 fn session_setup_home(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<PathBuf> {
     let dot = root;
-    (session_setup::git_dir_of(&cache.env(), dot).is_none()
+    (session_setup::git_dir_of(cache.files(), &cache.env(), dot).is_none()
         && crate::git::store_git_dir(&cache.env(), dot).is_err())
     .then(|| {
         let env = cache.env();
@@ -4848,7 +4850,7 @@ fn session_setup_home(cache: &crate::run_cache::ParseCache, root: &Path) -> Opti
 fn session_setup_owed(cache: &crate::run_cache::ParseCache, root: &Path) -> bool {
     let recorded = session_setup_home(cache, root);
     let here = recorded.as_deref().unwrap_or(root);
-    session_setup::git_dir_of(&cache.env(), here)
+    session_setup::git_dir_of(cache.files(), &cache.env(), here)
         .or_else(|| crate::git::store_git_dir(&cache.env(), here).ok())
         .is_some_and(|git_dir| session_setup::owes_task(&cache.env(), cache.files(), &git_dir))
 }
@@ -4870,7 +4872,7 @@ fn run_session_setup(
     let resolved = resolve::resolve(cache, here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
     // directory: the hook started this task where `git_dir_of` answered.
-    let git_dir = match session_setup::git_dir_of(&cache.env(), here) {
+    let git_dir = match session_setup::git_dir_of(cache.files(), &cache.env(), here) {
         Some(found) => found,
         None => crate::git::store_git_dir(&cache.env(), here)?,
     };
@@ -7312,7 +7314,7 @@ fn run_target(
     let declared = match resolve::resolve(cache, here, overrides) {
         Ok(resolved) => resolved.prune,
         Err(problem) => {
-            let Some(alone) = prune::declared_alone(here) else {
+            let Some(alone) = prune::declared_alone(cache.files(), here) else {
                 return Err(problem);
             };
             output::message(
@@ -9216,7 +9218,7 @@ fn publish_in_flight(
         )?
         .unwrap_or_default();
         let seconds = i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX);
-        let records = mutate::schema::in_flight_records(stores, reach);
+        let records = mutate::schema::in_flight_records(cache.files(), stores, reach);
         land::receipts::publish_reach_in_flight(
             cache,
             fixture,
@@ -12518,7 +12520,7 @@ fn run_wiring(
         cli::WiringCommand::Gate {
             body: Some(body), ..
         } => {
-            let linked = wiring::link_commit_gate(&cache.env(), root, body)?;
+            let linked = wiring::link_commit_gate(files, &cache.env(), root, body)?;
             output::message(
                 mode,
                 crate::surface_table::Verbosity::Normal,
@@ -16195,11 +16197,11 @@ const LAND_TASK: &str = "land";
 /// never the orphan however old: a second run in the shell that ran the first
 /// shares its group, and signalling it would end the reaper. Compared as the
 /// number the guard signals, so `+42` or `042` is the caller's `42`.
-fn reapable(entry: &task::Entry, own_group: &str) -> bool {
+fn reapable(files: &dyn crate::fsio::files::Files, entry: &task::Entry, own_group: &str) -> bool {
     entry.pgid.parse::<i32>().ok() != own_group.parse::<i32>().ok()
-        && entry
-            .last_alive()
-            .is_some_and(|alive_at| collect::group_orphaned(&entry.pgid, &entry.pid, alive_at))
+        && entry.last_alive().is_some_and(|alive_at| {
+            collect::group_orphaned(files, &entry.pgid, &entry.pid, alive_at)
+        })
 }
 
 /// What [`reap_abandoned`] did, in counts.
@@ -16231,17 +16233,17 @@ struct Reaped {
 /// group here gets no grace at all: its leader is already dead, so a survivor is
 /// not a leaf mid-exit. A GROUP TERM IS A REQUEST, NOT A FACT (CLOUD-434): the
 /// second pass is the observation that tells the two apart.
-fn reap_abandoned(git_dir: &Path) -> Reaped {
+fn reap_abandoned(files: &dyn crate::fsio::files::Files, git_dir: &Path) -> Reaped {
     let abandoned = task::abandoned(git_dir);
     let own_group = task::process_group(&std::process::id().to_string());
     let mut reaped = Reaped::default();
     for entry in &abandoned {
-        if reapable(entry, &own_group) && exec::terminate_group(&entry.pgid) {
+        if reapable(files, entry, &own_group) && exec::terminate_group(&entry.pgid) {
             reaped.terminated += 1;
         }
     }
     for entry in &abandoned {
-        if reapable(entry, &own_group) && exec::escalate_group(&entry.pgid) {
+        if reapable(files, entry, &own_group) && exec::escalate_group(&entry.pgid) {
             reaped.escalated += 1;
         }
         // Forgotten only now, so both passes read its group. ONE LOOK: waiting
@@ -16292,7 +16294,7 @@ fn run_land_singleton<'run>(
     // running lap. Liveness now compares the cmdline digest each registrant
     // recorded, so there is no root to get wrong, and `collect::group_orphaned`
     // still declines any group its registrant or leader is in.
-    let reaped = reap_abandoned(&git_dir);
+    let reaped = reap_abandoned(cache.files(), &git_dir);
     if reaped.terminated > 0 {
         // COUNTS AND NOTHING ELSE (rule 4). What was reaped is somebody's command
         // line; this reports how many groups went and how many had to be forced,
@@ -16320,11 +16322,11 @@ fn run_land_singleton<'run>(
             forget_dispatch(cache, cache.files(), root, &git_dir);
             // THE LAP COMES FIRST (CLOUD-2842): a reach seed running now is
             // ended and left owed until this lap releases the lock.
-            let _ = mutate::resume::preempt(&cache.env(), root);
+            let _ = mutate::resume::preempt(cache.files(), &cache.env(), root);
         }
         task::Claim::Reclaimed(corpse) => {
             forget_dispatch(cache, cache.files(), root, &git_dir);
-            let _ = mutate::resume::preempt(&cache.env(), root);
+            let _ = mutate::resume::preempt(cache.files(), &cache.env(), root);
             writeln!(
                 out,
                 "land: reclaimed the landing lock from {corpse}, which is gone"
@@ -24054,7 +24056,15 @@ fn run_registered_runner(
         }
         return Ok(ExitCode::Internal);
     }
-    let run = match mutate::run_registered(&cache.env(), root, registry, &changed, kind, shard) {
+    let run = match mutate::run_registered(
+        cache.files(),
+        &cache.env(),
+        root,
+        registry,
+        &changed,
+        kind,
+        shard,
+    ) {
         Ok(run) => run,
         Err(reason) => {
             writeln!(err, "::error:: mutate: {reason}")?;
@@ -24285,7 +24295,7 @@ fn run_reach_seed(
     // unless this seed IS the lap's own stage's (9 Dec, crash-only): that one
     // runs inline in the stage and is the lap's work, not a process beside it.
     if !mutate::resume::lap_stage_here(cache, &git_dir)
-        && mutate::resume::lap_live(&cache.env(), root)
+        && mutate::resume::lap_live(cache.files(), &cache.env(), root)
     {
         return Ok(ExitCode::Success);
     }
@@ -24559,7 +24569,7 @@ fn run_mutate_cargo(
         )?;
         return Ok(ExitCode::Internal);
     }
-    let floor = prune::declared_alone(root)
+    let floor = prune::declared_alone(cache.files(), root)
         .and_then(|declared| declared.free_band())
         .unwrap_or(prune::DEFAULT_FREE_BAND)
         .0;
@@ -24577,17 +24587,9 @@ fn run_mutate_cargo(
     let head = crate::git::head_commit(&env, root)?;
     let whole_range = shard.is_none() && !mutate::whole_tree(cache);
     let baseline = base.clone();
-    let base = mutate_incremental(
-        cache,
-        cache.files(),
-        root,
-        (&store, &head),
-        base,
-        whole_range,
-        out,
-    )?;
+    let base = mutate_incremental(cache, root, (&store, &head), base, whole_range, out)?;
     let Some((sources, listing)) =
-        mutate_scope(&env, root, &registry, base.as_deref(), &diff, out)?
+        mutate_scope(cache, root, &registry, base.as_deref(), &diff, out)?
     else {
         return Ok(ExitCode::Success);
     };
@@ -24722,7 +24724,6 @@ fn run_test_replay(
 /// `out` where it is not the baseline; `base` unchanged otherwise.
 fn mutate_incremental(
     cache: &crate::run_cache::ParseCache,
-    files: &dyn crate::fsio::files::Files,
     root: &Path,
     (store, head): (&Path, &str),
     base: Option<String>,
@@ -24737,7 +24738,7 @@ fn mutate_incremental(
     }
     let chosen = since::chosen(
         &cache.env(),
-        files,
+        cache.files(),
         root,
         store,
         MUTANT_CHANGED,
@@ -24762,7 +24763,7 @@ fn mutate_incremental(
 /// mutable line, and the schema re-judges only the mutants whose reaching
 /// cases moved.
 fn mutate_scope<'d>(
-    env: &batten_ambient::host::HostEnv,
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     registry: &mutate::Registry,
     base: Option<&str>,
@@ -24772,21 +24773,25 @@ fn mutate_scope<'d>(
     let Some(base) = base else {
         return Ok(Some((String::from("the whole workspace"), None)));
     };
-    let Some(sources) = mutate::write_change(env, root, registry, base, diff)? else {
+    let env = &cache.env();
+    let Some(sources) = mutate::write_change(cache.files(), env, root, registry, base, diff)?
+    else {
         writeln!(
             out,
             "mutate cargo: no source cargo-mutants owns changed since {base}"
         )?;
         return Ok(None);
     };
-    Ok(Some(if mutate::changed_tests(env, root, registry, base)? {
-        (
-            format!("{sources} changed source(s), a test among them"),
-            None,
-        )
-    } else {
-        (format!("{sources} changed source(s)"), Some(diff))
-    }))
+    Ok(Some(
+        if mutate::changed_tests(cache.files(), env, root, registry, base)? {
+            (
+                format!("{sources} changed source(s), a test among them"),
+                None,
+            )
+        } else {
+            (format!("{sources} changed source(s)"), Some(diff))
+        },
+    ))
 }
 
 /// `mutate cargo`'s counters line (CLOUD-3043 G3): which base the change was
@@ -24875,6 +24880,7 @@ pub fn after_the_sweep_in(
     out: &mut dyn Write,
 ) -> Result<usize> {
     let keyed = mutate::resume::seed_passes_in(
+        cache.files(),
         stores,
         states,
         resources,
@@ -25218,7 +25224,7 @@ fn run_declared_sweep(
     // verdict; the runner itself is resolved by the run that uses it.
     if let Some((_, changed)) = &narrowed.change {
         for kind in registry.registered() {
-            let owned = mutate::owned_changes(root, changed, registry, kind);
+            let owned = mutate::owned_changes(cache.files(), root, changed, registry, kind);
             if !owned.is_empty() {
                 let judge = if kind == mutate::RunnerKind::CargoMutants {
                     String::from("`cargo mutants --in-diff`")
@@ -25475,7 +25481,7 @@ fn semver_compare(
     // wiped target re-checked the whole dependency graph cold on both sides,
     // every lap. `semver::prepare_scratch` carries the reasoning.
     let scratch = root.join("target").join("semver-baseline");
-    semver::prepare_scratch(&scratch, package).ok()?;
+    semver::prepare_scratch(cache.files(), &scratch, package).ok()?;
     // THE HEAD SIDE IS BUILT FROM THE LOCK TOO, and this is the half the fallback
     // was missing (CLOUD-1399). The tool generates the current crate's rustdoc the
     // same way it generates the baseline's — a scratch package with no lock — so a
@@ -25492,7 +25498,7 @@ fn semver_compare(
     // no comparison. The verdict stays could-not-look either way; what changes is
     // that the run gets a chance to succeed first.
     let head_scratch = root.join("target").join("semver-current");
-    let current = semver::prepare_scratch(&head_scratch, package)
+    let current = semver::prepare_scratch(cache.files(), &head_scratch, package)
         .ok()
         .and_then(|()| {
             semver::current_rustdoc(cache, root, toolchain, package, &head_scratch).ok()
@@ -27099,7 +27105,8 @@ fn session_parent_for(
         return None;
     }
     let session = envelope.session.as_deref()?;
-    let git_dir = session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache))?;
+    let git_dir =
+        session_setup::git_dir_of(files, &cache.env(), batten_core::roots::judging(cache))?;
     let record = session_setup::parent_record(&cache.env(), files, &git_dir, session)?;
     let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
     Some(batten_facts::json::json!({ "parent": parent }))
@@ -27127,7 +27134,8 @@ fn install_pending_for(
     if envelope.event != crate::config_model::Event::PreTool || !rules.reads_pinned(envelope) {
         return None;
     }
-    let git_dir = session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache))?;
+    let git_dir =
+        session_setup::git_dir_of(files, &cache.env(), batten_core::roots::judging(cache))?;
     if !session_setup::started(&cache.env(), files, &git_dir) {
         return None;
     }
@@ -27198,7 +27206,7 @@ fn state_repo_for(
     }
     let value = cache.env().var(session::STATE_REPO_ENV)?;
     let root = batten_core::roots::judging(cache);
-    let git_dir = session_setup::git_dir_of(&cache.env(), root)?;
+    let git_dir = session_setup::git_dir_of(files, &cache.env(), root)?;
     let origin = git::remotes(&cache.env(), root)
         .unwrap_or_default()
         .into_iter()
@@ -29630,7 +29638,8 @@ fn hand_to_checkout_build(
     // build was handed the call whatever it held, so a build behind or ahead
     // of the pin judged as the pin. A build that is not the pin is not handed
     // anything; the refusal floor names the install.
-    let Some(build) = engine::stamped_engine(&digest, engine::checkout_build(root)) else {
+    let Some(build) = engine::stamped_engine(cache.files(), &digest, engine::checkout_build(root))
+    else {
         return Ok(None);
     };
     if already_ran(handoff.ran, &build) {
@@ -30999,7 +31008,7 @@ fn adopt_engine_key(
         &crate::git::state_checkout(&cache.env(), root),
     )?;
     let repository = releases_repository(cache);
-    if engine::pinned_sums(answering, &state_dir, &repository, &tag).is_err() {
+    if engine::pinned_sums(cache.files(), answering, &state_dir, &repository, &tag).is_err() {
         return Ok(None);
     }
     let Some(adopted) = engine::adopted(&text, &tag) else {
@@ -31255,7 +31264,7 @@ fn annotate_peer_messages(
         return None;
     }
     let record = envelope.session.as_deref().and_then(|session| {
-        session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache)).and_then(
+        session_setup::git_dir_of(files, &cache.env(), batten_core::roots::judging(cache)).and_then(
             |git_dir| session_setup::parent_record(&cache.env(), files, &git_dir, session),
         )
     });
@@ -31742,7 +31751,7 @@ fn prepare_session_setup(
     // task also records the session's pin and re-decides the container's
     // health, which every consumer had at `SessionStart` before the hook
     // stopped running them inline.
-    let Some(git_dir) = session_setup::git_dir_of(&cache.env(), here) else {
+    let Some(git_dir) = session_setup::git_dir_of(files, &cache.env(), here) else {
         return;
     };
     let session = envelope.session.as_deref().unwrap_or_default();
@@ -31776,7 +31785,8 @@ fn surface_session_setup(
     ) {
         return;
     }
-    let Some(git_dir) = session_setup::git_dir_of(&cache.env(), batten_core::roots::judging(cache))
+    let Some(git_dir) =
+        session_setup::git_dir_of(files, &cache.env(), batten_core::roots::judging(cache))
     else {
         return;
     };
@@ -47190,7 +47200,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&git_dir);
         std::fs::create_dir_all(&git_dir).unwrap();
         task::register(&git_dir, "land", "4194305", "verify", 100);
-        let reaped = reap_abandoned(&git_dir);
+        let reaped = reap_abandoned(&batten_fsio::disk::Disk, &git_dir);
         let left = task::abandoned(&git_dir).len();
         let _ = std::fs::remove_dir_all(&git_dir);
         let found_dead = usize::from(cfg!(unix));
@@ -47219,18 +47229,30 @@ mod tests {
             started_at: u64::MAX.to_string(),
             ..task::Entry::default()
         };
-        assert!(!reapable(&entry, &own), "the caller's own group");
+        assert!(
+            !reapable(&batten_fsio::disk::Disk, &entry, &own),
+            "the caller's own group"
+        );
         let spelled = task::Entry {
             pgid: format!("+{own}"),
             ..entry.clone()
         };
-        assert!(!reapable(&spelled, &own), "however the record spells it");
-        assert!(!reapable(&entry, "0"), "its registrant still runs in it");
+        assert!(
+            !reapable(&batten_fsio::disk::Disk, &spelled, &own),
+            "however the record spells it"
+        );
+        assert!(
+            !reapable(&batten_fsio::disk::Disk, &entry, "0"),
+            "its registrant still runs in it"
+        );
         let stampless = task::Entry {
             pgid: own,
             ..task::Entry::default()
         };
-        assert!(!reapable(&stampless, "0"), "no stamp, no proof");
+        assert!(
+            !reapable(&batten_fsio::disk::Disk, &stampless, "0"),
+            "no stamp, no proof"
+        );
     }
 
     /// CLOUD-2207: the line a reduced read leaves names every indexed field

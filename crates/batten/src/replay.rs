@@ -47,6 +47,7 @@
 //! body and the build ([`union_key`]), so a lap stopped mid-run keeps every
 //! case it passed and the next one reads those back as passes.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1107,7 +1108,15 @@ fn replay(
     if !journal.lacks_any(splices) {
         return resume(&tree, splices, &journal, &|_| None, &|_| None);
     }
-    place_tree(&cache.env(), root, &state, &tree, &head, after)?;
+    place_tree(
+        cache.files(),
+        &cache.env(),
+        root,
+        &state,
+        &tree,
+        &head,
+        after,
+    )?;
     // A REPLAYED BODY RUNS IN A REPOSITORY, AS ITS HEAD FORM DOES. A bare file
     // tree failed every test that asks git anything — `batten exec` refused "not
     // inside a git repository" — so the base body's failure measured the tree,
@@ -1126,7 +1135,9 @@ fn replay(
     let target = crate::lap_tree::cache_root(&cache.env(), root).join("replay");
     let retired = state.join("target");
     if retired.exists() {
-        std::fs::remove_dir_all(&retired)
+        cache
+            .files()
+            .remove_dir_all(&retired)
             .with_context(|| format!("test replay: retire {}", retired.display()))?;
     }
     // ITS OWN UPLIFT DIRECTORY, THE ONE BUILD ROOT'S UNITS (CLOUD-2904): the
@@ -1193,12 +1204,12 @@ fn replay(
     // as non-compiling with no error anyone could read. Every failed union
     // build is appended here, and `run` names the file.
     let kept = state.join(BUILD_LOG);
-    let _ = std::fs::remove_file(&kept);
+    let _ = cache.files().remove_file_at(&kept);
     // A RUN THAT FAILED KEEPS ITS OUTPUT TOO (CLOUD-2789). Measured on #1276:
     // 663 base bodies read as failed in the union run while a sample of them
     // passed alone in the same tree, and nothing said why.
     let ran = state.join(RUN_LOG);
-    let _ = std::fs::remove_file(&ran);
+    let _ = cache.files().remove_file_at(&ran);
     resume(
         &tree,
         splices,
@@ -1210,9 +1221,9 @@ fn replay(
             };
             if let Some((code, output)) = outcome.as_ref() {
                 if *code == BUILD_FAILED {
-                    let _ = crate::durable::append(&kept, output);
+                    let _ = cache.files().append(&kept, output);
                 } else if *code != 0 {
-                    let _ = crate::durable::append(&ran, output);
+                    let _ = cache.files().append(&ran, output);
                 }
             }
             outcome
@@ -1244,6 +1255,7 @@ const TREE_ID: &str = "tree.id";
 /// THE ID GOES FIRST AND COMES BACK LAST, so a run stopped mid-materialise
 /// leaves no tree that claims a HEAD it does not wholly hold.
 fn place_tree(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     state: &Path,
@@ -1252,15 +1264,16 @@ fn place_tree(
     after: &BTreeMap<String, String>,
 ) -> Result<()> {
     let marker = state.join(TREE_ID);
-    let recorded = crate::fsio::stream::whole_text(&marker).ok();
-    if tree.is_dir() && recorded.as_deref().map(str::trim_end) == Some(head) {
+    let recorded = files.source_text_at(&marker).ok();
+    if files.is_dir(tree) && recorded.as_deref().map(str::trim_end) == Some(head) {
         return restore(tree, after);
     }
-    if marker.exists() {
-        std::fs::remove_file(&marker)
+    if files.exists(&marker) {
+        files
+            .remove_file_at(&marker)
             .with_context(|| format!("test replay: clear {}", marker.display()))?;
     }
-    if tree.is_dir() {
+    if files.is_dir(tree) {
         // A KEPT TREE IS SYNCED TO THE NEW HEAD, NEVER CLEARED (CLOUD-2789).
         // Cleared, every file took a fresh mtime and cargo's fingerprints in
         // the persistent `target/replay` rebuilt the whole workspace for a
@@ -1269,23 +1282,27 @@ fn place_tree(
         // nothing when none did. The borrowed repository names the old HEAD,
         // so it goes, and the caller borrows it afresh.
         let fresh = state.join("tree.next");
-        if fresh.exists() {
-            std::fs::remove_dir_all(&fresh)
+        if files.exists(&fresh) {
+            files
+                .remove_dir_all(&fresh)
                 .with_context(|| format!("test replay: clear {}", fresh.display()))?;
         }
         crate::git::materialize_rev(env, root, "HEAD", &fresh)?;
         sync_tree(&fresh, tree)?;
-        std::fs::remove_dir_all(&fresh)
+        files
+            .remove_dir_all(&fresh)
             .with_context(|| format!("test replay: clear {}", fresh.display()))?;
         let borrowed = tree.join(".git");
-        if borrowed.exists() {
-            std::fs::remove_dir_all(&borrowed)
+        if files.exists(&borrowed) {
+            files
+                .remove_dir_all(&borrowed)
                 .with_context(|| format!("test replay: clear {}", borrowed.display()))?;
         }
     } else {
         crate::git::materialize_rev(env, root, "HEAD", tree)?;
     }
-    crate::durable::replace(&marker, head)
+    files
+        .replace_at(&marker, head)
         .with_context(|| format!("test replay: record {}", marker.display()))
 }
 
@@ -3671,6 +3688,7 @@ mod tests {
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "init").unwrap();
         let after = BTreeMap::new();
         place_tree(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             &state,
@@ -3682,6 +3700,7 @@ mod tests {
         assert!(tree.join("a.txt").is_file(), "materialised");
         std::fs::write(tree.join("sentinel"), "").unwrap();
         place_tree(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             &state,
@@ -3695,6 +3714,7 @@ mod tests {
             "the same head's tree is kept"
         );
         place_tree(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default(),
             &root,
             &state,

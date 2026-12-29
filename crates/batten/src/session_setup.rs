@@ -171,12 +171,16 @@ pub fn dir_of(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathB
 /// file (a linked worktree) is the one case that opens, and no `.git` at all is
 /// no setup to read.
 #[must_use]
-pub fn git_dir_of(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+pub fn git_dir_of(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Option<PathBuf> {
     let dot = root.join(".git");
-    if dot.is_dir() {
+    if files.is_dir(&dot) {
         return Some(dot);
     }
-    if dot.is_file() {
+    if files.is_file(&dot) {
         return crate::git::store_git_dir(env, root).ok();
     }
     None
@@ -789,7 +793,8 @@ mod tests {
             "GIT_CEILING_DIRECTORIES",
             top.join("a").display().to_string(),
         );
-        let git_dir_under = |env: &batten_ambient::host::HostEnv| git_dir_of(env, &lap);
+        let git_dir_under =
+            |env: &batten_ambient::host::HostEnv| git_dir_of(&batten_fsio::disk::Disk, env, &lap);
         assert!(
             git_dir_under(&open).is_some(),
             "the premise: an unfenced run finds the repository"

@@ -285,11 +285,11 @@ fn a_base_arm_from_another_merge_base_is_not_reused() {
     let stale = stage_base_arm(&repo, built);
 
     assert!(
-        base_arm_is_built(&perf_dir(&cache, &repo), built),
+        base_arm_is_built(&batten_fsio::disk::Disk, &perf_dir(&cache, &repo), built),
         "the fixture must actually stage an arm, or this case asserts nothing"
     );
     assert!(
-        !base_arm_is_built(&perf_dir(&cache, &repo), wanted),
+        !base_arm_is_built(&batten_fsio::disk::Disk, &perf_dir(&cache, &repo), wanted),
         "an arm built from {built} is not an arm built from {wanted}"
     );
     assert_ne!(
@@ -312,7 +312,11 @@ fn a_base_arm_from_this_merge_base_is_reused() {
     let sha = "3333333333333333333333333333333333333333";
     let staged = stage_base_arm(&repo, sha);
 
-    assert!(base_arm_is_built(&perf_dir(&cache, &repo), sha));
+    assert!(base_arm_is_built(
+        &batten_fsio::disk::Disk,
+        &perf_dir(&cache, &repo),
+        sha
+    ));
     assert_eq!(
         base_binary(&perf_dir(&cache, &repo), sha),
         staged,
@@ -335,7 +339,7 @@ fn a_base_directory_with_no_binary_is_not_a_built_arm() {
     std::fs::create_dir_all(base_target_dir(&perf_dir(&cache, &repo), sha).join(PAIR_PROFILE_DIR))
         .expect("stage a killed build's leftovers");
     assert!(
-        !base_arm_is_built(&perf_dir(&cache, &repo), sha),
+        !base_arm_is_built(&batten_fsio::disk::Disk, &perf_dir(&cache, &repo), sha),
         "an empty directory is not a build"
     );
 }
@@ -356,7 +360,7 @@ fn a_first_run_with_nothing_cached_builds_the_base_arm() {
         "the fixture must be cold, or this case asserts nothing"
     );
     assert!(
-        !base_arm_is_built(&perf_dir(&cache, &repo), sha),
+        !base_arm_is_built(&batten_fsio::disk::Disk, &perf_dir(&cache, &repo), sha),
         "a checkout that has never measured has no arm to reuse"
     );
 }
@@ -837,13 +841,16 @@ fn only_a_clean_head_is_kept_as_a_base() {
         !batten::perf::keep_head_as_base(&cache, &repo, &base, &head_bin, false).unwrap(),
         "a dirty head is not kept"
     );
-    assert!(!base_arm_is_built(&perf, &head_key), "nothing was filed");
+    assert!(
+        !base_arm_is_built(&batten_fsio::disk::Disk, &perf, &head_key),
+        "nothing was filed"
+    );
     assert!(
         batten::perf::keep_head_as_base(&cache, &repo, &base, &head_bin, true).unwrap(),
         "a clean head is kept"
     );
     assert!(
-        base_arm_is_built(&perf, &head_key),
+        base_arm_is_built(&batten_fsio::disk::Disk, &perf, &head_key),
         "it is filed under HEAD's key"
     );
 }

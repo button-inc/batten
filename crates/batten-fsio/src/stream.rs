@@ -262,8 +262,15 @@ pub fn read_many(files: &[(std::path::PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
 /// failed whole reads did (`None == None`); one readable and one not differ.
 #[must_use]
 pub fn same_contents(left: impl AsRef<Path>, right: impl AsRef<Path>) -> bool {
+    same_contents_of(open(left), open(right))
+}
+
+/// [`same_contents`] over two streams a caller opened itself, so a run compares
+/// files through its own filesystem.
+#[must_use]
+pub fn same_contents_of(left: io::Result<impl io::Read>, right: io::Result<impl io::Read>) -> bool {
     /// Fill `buffer` from `stream` up to its length or the end: the count.
-    fn fill(stream: &mut Stream, buffer: &mut [u8]) -> Option<usize> {
+    fn fill(stream: &mut impl io::Read, buffer: &mut [u8]) -> Option<usize> {
         let mut filled = 0;
         while filled < buffer.len() {
             match stream.read(&mut buffer[filled..]) {
@@ -274,7 +281,7 @@ pub fn same_contents(left: impl AsRef<Path>, right: impl AsRef<Path>) -> bool {
         }
         Some(filled)
     }
-    match (open(left), open(right)) {
+    match (left, right) {
         (Ok(mut left), Ok(mut right)) => {
             let (mut one, mut two) = (vec![0_u8; CHUNK], vec![0_u8; CHUNK]);
             loop {

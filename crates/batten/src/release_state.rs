@@ -10,6 +10,7 @@
 //! * `batten release land-state vX --sha S` — [`land_state`];
 //! * `batten release bump-unusable vX` — [`unusable`], then [`bump`].
 
+use crate::fsio::files::FilesAt as _;
 use crate::release::Get;
 use std::path::Path;
 
@@ -1597,9 +1598,13 @@ fn run_bake_in(
     );
     let Some((sha, branch)) = onto else {
         let root = crate::git::worktree_root(here)?;
-        crate::durable::replace(root.join(crate::install::LOCK_FILE), &locked)?;
+        cache
+            .files()
+            .replace_at(root.join(crate::install::LOCK_FILE), &locked)?;
         writeln!(out, "{}", crate::install::LOCK_FILE)?;
-        crate::durable::replace(root.join(BOOTSTRAP_FILE), &script)?;
+        cache
+            .files()
+            .replace_at(root.join(BOOTSTRAP_FILE), &script)?;
         crate::engine::make_executable(&root.join(BOOTSTRAP_FILE))?;
         writeln!(out, "{BOOTSTRAP_FILE}")?;
         return Ok(crate::ExitCode::Success);

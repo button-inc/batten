@@ -96,6 +96,7 @@
 mod ast_node;
 mod ast_walk;
 
+use crate::fsio::files::FilesAt as _;
 use crate::preset::ManifestExt as _;
 use crate::preset::PresetModuleExt as _;
 use crate::rules::RuleExt as _;
@@ -9227,11 +9228,13 @@ pub(crate) fn policy_rule_verdict(
         let copy = mutated
             .and_then(|(source, copy)| (source == relative).then_some(copy))
             .filter(|copy| copy.is_file());
-        let text = crate::fsio::stream::source_text(copy.unwrap_or(path))?;
+        let text = cache.files().source_text_at(copy.unwrap_or(path))?;
         if let Some(copy) = copy {
             let mut receipt = copy.as_os_str().to_owned();
             receipt.push(crate::preset::OVERLAY_READ);
-            let _ = crate::durable::replace(std::path::PathBuf::from(receipt), "");
+            let _ = cache
+                .files()
+                .replace_at(std::path::PathBuf::from(receipt), "");
         }
         Ok(text)
     };
@@ -9247,8 +9250,8 @@ pub(crate) fn policy_rule_verdict(
         .map(|(preset, _)| root.join(PRESET_ROOT).join(preset))
     {
         let mut sources = Vec::new();
-        for entry in std::fs::read_dir(&dir)? {
-            let path = entry?.path();
+        for name in cache.files().list(&dir)? {
+            let path = dir.join(name);
             if path.extension().is_some_and(|ext| ext == "rego") {
                 let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
                 let text = read(&path, &relative)?;
@@ -9306,7 +9309,6 @@ pub(crate) fn policy_rule_verdict(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::fsio::files::FilesAt as _;
 
     /// Fails by: an added test, or a helper only tests reach, read as a rule
     /// change; or a changed judged rule, a new judged helper, or an

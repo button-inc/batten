@@ -24,6 +24,7 @@
 //! day and can rank older than a tree touched once an hour ago.
 
 use crate::config_model::{PruneClass, PruneReader};
+use crate::fsio::files::FilesAt as _;
 use crate::prune::PruneExt as _;
 use batten_ambient::clock::Deadline;
 use std::path::{Path, PathBuf};
@@ -534,13 +535,18 @@ mod proc_stat {
 ///
 /// Where there is no `/proc` to read a group's members from, none is ever proven
 /// the orphan's and nothing is reaped. Only the read is under `cfg` (CLOUD-2509).
-pub(crate) fn group_orphaned(pgid: &str, registrant: &str, alive_at: u64) -> bool {
+pub(crate) fn group_orphaned(
+    files: &dyn crate::fsio::files::Files,
+    pgid: &str,
+    registrant: &str,
+    alive_at: u64,
+) -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let Some((boot, ticks, pids)) = proc_table() else {
             return false;
         };
-        let stats = pids.filter_map(|dir| crate::fsio::stream::source_text(dir.join("stat")).ok());
+        let stats = pids.filter_map(|dir| files.source_text_at(dir.join("stat")).ok());
         orphaned_in(stats, pgid, registrant, boot, ticks, alive_at)
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -557,8 +563,13 @@ pub(crate) fn group_orphaned(pgid: &str, registrant: &str, alive_at: u64) -> boo
 /// separate process can leave a group whose leader and registrant are gone, so
 /// only a suite that spawns one can show this ever answers `true`.
 #[must_use]
-pub fn is_orphaned_group(pgid: &str, registrant: &str, alive_at: u64) -> bool {
-    group_orphaned(pgid, registrant, alive_at)
+pub fn is_orphaned_group(
+    files: &dyn crate::fsio::files::Files,
+    pgid: &str,
+    registrant: &str,
+    alive_at: u64,
+) -> bool {
+    group_orphaned(files, pgid, registrant, alive_at)
 }
 
 /// [`group_orphaned`] over a given process table: the record's strings parsed
@@ -2687,7 +2698,12 @@ mod tests {
     fn a_group_its_registrant_runs_in_is_never_orphaned() {
         let me = std::process::id().to_string();
         let own = crate::task::process_group(&me);
-        assert!(!super::group_orphaned(&own, &me, u64::MAX));
+        assert!(!super::group_orphaned(
+            &batten_fsio::disk::Disk,
+            &own,
+            &me,
+            u64::MAX
+        ));
     }
 
     /// CLOUD-2366: at 100 Hz from boot `1_700_000_000`, a member at 100 ticks

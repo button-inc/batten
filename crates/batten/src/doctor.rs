@@ -31,6 +31,7 @@
 //! own provisioning (the bats submodule, rustup cross targets). That one is
 //! repo tooling; this is the product verb.
 
+use crate::fsio::files::FilesAt as _;
 use crate::handler::HandlerExt as _;
 use crate::hook::HarnessExt as _;
 use crate::hook::HarnessWiringExt as _;
@@ -773,12 +774,17 @@ fn rustlib_dir(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
 /// that rustup's bookkeeping disagrees with the disk.
 fn purge(cache: &crate::run_cache::ParseCache, rustlib: &Path, target: &str) {
     drop(rustup(cache, &["target", "remove", target]));
-    drop(std::fs::remove_dir_all(rustlib.join(target)));
-    drop(std::fs::remove_file(
-        rustlib.join(format!("manifest-rust-std-{target}")),
-    ));
+    drop(cache.files().remove_dir_all(&rustlib.join(target)));
+    drop(
+        cache
+            .files()
+            .remove_file_at(rustlib.join(format!("manifest-rust-std-{target}"))),
+    );
     let components = rustlib.join("components");
-    if let Ok(Ok(all)) = crate::fsio::stream::lines(&components)
+    if let Ok(Ok(all)) = cache
+        .files()
+        .open(&components)
+        .map(crate::fsio::stream::lines_of)
         .map(Iterator::collect::<std::io::Result<Vec<String>>>)
     {
         let component = format!("rust-std-{target}");
@@ -792,7 +798,7 @@ fn purge(cache: &crate::run_cache::ParseCache, rustlib: &Path, target: &str) {
         if kept.len() != all.len() {
             let mut body = kept.join("\n");
             body.push('\n');
-            drop(crate::durable::replace(&components, body));
+            drop(cache.files().replace_at(&components, body));
         }
     }
 }
@@ -971,7 +977,7 @@ pub fn run_target(
         )?;
         return Ok(ExitCode::Internal);
     };
-    drop(std::fs::create_dir_all(&rustlib));
+    drop(cache.files().create_dir_all_at(&rustlib));
 
     let want = crate::exec::Lock {
         place: crate::exec::LockPlace::Path(rustlib.join(TARGET_LOCK)),
@@ -1408,10 +1414,11 @@ pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Me
     let built = crate::engine::release_build(cache, dir);
     // STREAMED (S1): either copy unreadable is unbuilt, as the whole reads
     // answered; two readable copies compare chunk by chunk.
-    if crate::fsio::stream::open(&resolved).is_err() || crate::fsio::stream::open(&built).is_err() {
+    let copies = (cache.files().open(&resolved), cache.files().open(&built));
+    let (Ok(installed), Ok(release)) = copies else {
         return Mediator::Unbuilt;
-    }
-    if !crate::fsio::stream::same_contents(&resolved, &built) {
+    };
+    if !crate::fsio::stream::same_contents_of(Ok(installed), Ok(release)) {
         return Mediator::Stale;
     }
     // THE INSTALL MATCHES THE BUILD — WHICH SAYS NOTHING ABOUT THE SOURCE

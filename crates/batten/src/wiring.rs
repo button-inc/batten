@@ -48,6 +48,7 @@
 //! their project-level one identically, so a checkout sitting AT the home
 //! directory resolves both to one file.
 
+use crate::fsio::files::FilesAt as _;
 use crate::hook::HarnessExt as _;
 use crate::hook::HarnessWiringExt as _;
 use std::borrow::Cow;
@@ -1148,13 +1149,14 @@ pub fn disarmed(
 /// names no file in it, so a dangling link is never written; an internal error
 /// when the hooks directory cannot be created or a hook cannot be replaced.
 pub fn link_commit_gate(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     dir: &Path,
     body: &str,
 ) -> Result<usize> {
     let root = git::repo_root(dir)?;
     let source = root.join(body);
-    if !source.is_file() {
+    if !files.is_file(&source) {
         return Err(crate::error::UsageError::raise(format!(
             "wiring gate: `{body}` is no file in this repository, so there is no hook body to link"
         )));
@@ -1164,11 +1166,12 @@ pub fn link_commit_gate(
             "wiring gate: this checkout's hooks directory does not resolve".to_owned(),
         ));
     };
-    std::fs::create_dir_all(&hooks)
+    files
+        .create_dir_all_at(&hooks)
         .map_err(|error| anyhow::anyhow!("wiring gate: the hooks directory: {error}"))?;
     for name in crate::doctor::COMMIT_HOOKS {
         let link = hooks.join(name);
-        match std::fs::remove_file(&link) {
+        match files.remove_file_at(&link) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -1270,12 +1273,18 @@ pub fn link_git_hooks(
         }
     }
     if !check {
-        std::fs::create_dir_all(&hooks)
+        cache
+            .files()
+            .create_dir_all_at(&hooks)
             .map_err(|error| anyhow::anyhow!("wiring gate: the hooks directory: {error}"))?;
     }
     for &(name, _) in crate::config_model::GIT_HOOKS {
         let link = hooks.join(name);
-        if std::fs::read_link(&link).is_ok_and(|target| target == exe) {
+        if cache
+            .files()
+            .read_link(&link)
+            .is_ok_and(|target| target == exe)
+        {
             continue;
         }
         if is_foreign(&link, &exe) && !(owned && declared.contains_key(name)) {
@@ -1288,7 +1297,7 @@ pub fn link_git_hooks(
         }
         // NOTHING THERE, OR A STALE LINK, goes; a remove that fails leaves the
         // path in place, and the link below then refuses it by name.
-        let _ = std::fs::remove_file(&link);
+        let _ = cache.files().remove_file_at(&link);
         link_hook(&exe, &link).map_err(|error| {
             anyhow::anyhow!("wiring gate: the `{name}` hook will not link: {error}")
         })?;
@@ -1334,7 +1343,6 @@ fn link_hook(source: &Path, link: &Path) -> std::io::Result<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::fsio::files::FilesAt as _;
     #[cfg(test)]
     /// Build a claude-code merged surface carrying `commands` on one event.
     fn surface(commands: &[&str]) -> batten_facts::json::Value {
@@ -2027,6 +2035,7 @@ mod tests {
         std::fs::write(dir.join("gate.sh"), "#!/bin/sh\n").unwrap();
         assert_eq!(
             link_commit_gate(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &dir,
                 "gate.sh"
@@ -2047,6 +2056,7 @@ mod tests {
         std::fs::remove_file(&blocked).unwrap();
         std::fs::create_dir_all(&blocked).unwrap();
         let err = link_commit_gate(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::default().sealed(),
             &dir,
             "gate.sh",

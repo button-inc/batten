@@ -328,11 +328,17 @@ fn the_lap_publishes_its_scenario_and_rates() {
 fn a_stage_resuming_an_unfinished_run_is_killed() {
     use batten::mutate::resume::killed_before;
     let state = common::scratch("corpus-killed");
-    assert!(!killed_before(&state), "no run: nothing was killed");
+    assert!(
+        !killed_before(&batten_fsio::disk::Disk, &state),
+        "no run: nothing was killed"
+    );
     std::fs::write(state.join("run"), "tree").expect("start a run");
-    assert!(killed_before(&state), "started and never settled");
+    assert!(
+        killed_before(&batten_fsio::disk::Disk, &state),
+        "started and never settled"
+    );
     std::fs::write(state.join("finished"), "").expect("settle it");
-    assert!(!killed_before(&state), "settled");
+    assert!(!killed_before(&batten_fsio::disk::Disk, &state), "settled");
     let root = common::scratch("corpus-killed-lap");
     ratchet(&root, "t", "m3 0\n");
     std::fs::write(

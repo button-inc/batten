@@ -90,6 +90,7 @@
 //! survivor, or any per-row finding), `3` could-not-look — a gate whose declared
 //! suite cannot be resolved or run — and `1` usage.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -991,17 +992,17 @@ pub fn sources_for(cache: &crate::run_cache::ParseCache, root: &Path, name: &str
     }
     let mut found: Vec<String> = presets_dir(cache)
         .and_then(|presets| {
-            std::fs::read_dir(root.join(&presets).join(name))
+            cache
+                .files()
+                .list(&root.join(&presets).join(name))
                 .ok()
-                .map(|entries| (presets, entries))
+                .map(|files| (presets, files))
         })
-        .map_or_default(|(presets, entries)| {
-            entries
-                .filter_map(std::result::Result::ok)
-                .filter_map(|entry| {
-                    let file = entry.file_name().to_string_lossy().into_owned();
-                    has_extension(&file, "rego").then(|| format!("{presets}/{name}/{file}"))
-                })
+        .map_or_default(|(presets, files)| {
+            files
+                .iter()
+                .filter(|file| has_extension(file, "rego"))
+                .map(|file| format!("{presets}/{name}/{file}"))
                 .collect()
         });
     // Sorted so the sweep is byte-stable: a directory read has no order, and a
@@ -1366,6 +1367,7 @@ fn changed_by(
         gate.rows.iter().any(|row| {
             gate.suite_for(row).is_some_and(|suite| {
                 case_files(
+                    cache.files(),
                     cache.memo::<crate::mutate::SweepMemo>(),
                     root,
                     suite,
@@ -1403,7 +1405,10 @@ pub fn enrolled_since(
     declaring.extend(task_manifest(cache));
     let mut grown: BTreeMap<String, isize> = BTreeMap::new();
     for path in declaring.iter().filter(|path| changed.contains(*path)) {
-        let now = crate::fsio::stream::source_text(root.join(path)).unwrap_or_default();
+        let now = cache
+            .files()
+            .source_text_at(root.join(path))
+            .unwrap_or_default();
         let then = crate::git::show(&cache.env(), root, base, path).unwrap_or_default();
         for word in set_words(&now) {
             *grown.entry(word.to_owned()).or_default() += 1;
@@ -1698,6 +1703,7 @@ pub struct Registered {
 /// which has nothing left to mutate, is not one.
 #[must_use]
 pub fn owned_changes(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     changed: &std::collections::BTreeSet<String>,
     registry: &Registry,
@@ -1705,7 +1711,7 @@ pub fn owned_changes(
 ) -> Vec<String> {
     changed
         .iter()
-        .filter(|path| root.join(path).is_file())
+        .filter(|path| files.is_file(&root.join(path)))
         .filter(|path| registry.owner(path).is_ok_and(|owner| owner == kind))
         .cloned()
         .collect()
@@ -1849,6 +1855,7 @@ fn run_command(
 /// The `command` runner cannot be spawned; a `shard` that is not `k/n` with
 /// `k < n`, which [`shard_parsed`] never yields.
 pub fn run_registered(
+    files: &dyn crate::fsio::files::Files,
     host_env: &batten_ambient::host::HostEnv,
     root: &Path,
     registry: &Registry,
@@ -1873,7 +1880,7 @@ pub fn run_registered(
             });
         }
     }
-    let sources = owned_changes(root, changed, registry, kind);
+    let sources = owned_changes(files, root, changed, registry, kind);
     result.sources = sources.len();
     // ONLY THE `command` RUNNER IS RUN HERE. cargo-mutants runs as itself
     // (`cargo mutants --in-diff`), and the declared runner is the sweep.
@@ -2243,6 +2250,7 @@ impl Ran {
 /// When `root` is not a repository this binary can open, or `base` resolves to
 /// something that is not a tree.
 pub fn in_diff_patch(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     base: &str,
@@ -2255,7 +2263,7 @@ pub fn in_diff_patch(
             crate::git::BaseBlob::Found { text, .. } => text,
             _ => String::new(),
         };
-        let after = crate::fsio::stream::source_text(root.join(source)).unwrap_or_default();
+        let after = files.source_text_at(root.join(source)).unwrap_or_default();
         if before == after {
             continue;
         }
@@ -3358,7 +3366,8 @@ fn nextest_env(
     if let Some(overlay) = Overlay::declared(cache, root) {
         env.push((overlay.env, overlay.dir.to_string_lossy().into_owned()));
     }
-    if let Some(profile) = declared_profile(staged, cache.env().var("NEXTEST_PROFILE"))
+    if let Some(profile) =
+        declared_profile(cache.files(), staged, cache.env().var("NEXTEST_PROFILE"))
         && let Some((_, value)) = env.iter_mut().find(|(key, _)| key == "NEXTEST_PROFILE")
     {
         *value = profile;
@@ -3387,9 +3396,15 @@ fn trusted_staged(staged: &Path, inherited: Option<String>) -> (String, String) 
 ///
 /// READ FROM THE STAGED COPY, never the live tree, which is what the reverted
 /// 035fd4ea variant got wrong: the staged tree is the one nextest runs in.
-fn declared_profile(staged: &Path, profile: Option<String>) -> Option<String> {
+fn declared_profile(
+    files: &dyn crate::fsio::files::Files,
+    staged: &Path,
+    profile: Option<String>,
+) -> Option<String> {
     let profile = profile.filter(|name| !name.trim().is_empty())?;
-    let text = crate::fsio::stream::source_text(staged.join(".config/nextest.toml")).ok()?;
+    let text = files
+        .source_text_at(staged.join(".config/nextest.toml"))
+        .ok()?;
     let config: toml::Table = text.parse().ok()?;
     config
         .get("profile")
@@ -3711,7 +3726,7 @@ fn selection_of(
             conftest_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
         }
         Suite::Pytest { .. } => {
-            pytest_verdict(&crate::fsio::stream::source_text(junit).unwrap_or_default())
+            pytest_verdict(&cache.files().source_text_at(junit).unwrap_or_default())
         }
     };
     if ran.outcome == Outcome::TimedOut {
@@ -4526,16 +4541,17 @@ fn sed_replacement(replacement: &str) -> String {
 /// reading as enforced coverage. Measured: `board-write-record`'s
 /// `overlap-frozen-at-write-time` had done exactly that for its whole life.
 fn diff_shape(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     staged: &Staged,
     overlay: Option<&Overlay>,
     source: &str,
 ) -> (bool, usize) {
-    let before = crate::fsio::stream::source_text(root.join(source)).unwrap_or_default();
+    let before = files.source_text_at(root.join(source)).unwrap_or_default();
     let mutated = overlay
         .and_then(|overlay| overlay.path_of(source))
         .unwrap_or_else(|| staged.dir().join(source));
-    let after = crate::fsio::stream::source_text(mutated).unwrap_or_default();
+    let after = files.source_text_at(mutated).unwrap_or_default();
     if before == after {
         return (false, 0);
     }
@@ -4579,8 +4595,8 @@ fn code_lines_changed(before: &str, after: &str) -> usize {
 /// lesser defect instead. `None` where the mutation changes code, and the row
 /// goes on to be judged. The staged [`apply`] and [`diff_shape`] stay the
 /// verdict's word for the bytes the suite actually runs against.
-fn unproving(root: &Path, row: &Row) -> Option<Verdict> {
-    let Ok(before) = crate::fsio::stream::source_text(root.join(&row.source)) else {
+fn unproving(files: &dyn crate::fsio::files::Files, root: &Path, row: &Row) -> Option<Verdict> {
+    let Ok(before) = files.source_text_at(root.join(&row.source)) else {
         return Some(Verdict::UnappliableMutation);
     };
     let Some(after) = substitute(&before, &row.script) else {
@@ -4689,7 +4705,7 @@ fn judge_row(
             why: why.to_owned(),
         });
     }
-    if let Some(refused) = unproving(root, row) {
+    if let Some(refused) = unproving(cache.files(), root, row) {
         return Ok(refused);
     }
     // The previous row's subject first — it may be a DIFFERENT gate's file, and
@@ -4784,7 +4800,8 @@ fn judge_row(
     if let Some(refused) = apply(staged, overlay.as_ref(), row)? {
         return Ok(refused);
     }
-    let (changed, code_lines) = diff_shape(root, staged, overlay.as_ref(), &row.source);
+    let (changed, code_lines) =
+        diff_shape(cache.files(), root, staged, overlay.as_ref(), &row.source);
     if !changed {
         return Ok(Verdict::InertMutation);
     }
@@ -4901,7 +4918,7 @@ fn judge_by_module(
     if let Some(refused) = apply(staged, None, row)? {
         return Ok(Some(refused));
     }
-    let (changed, code_lines) = diff_shape(root, staged, None, &row.source);
+    let (changed, code_lines) = diff_shape(cache.files(), root, staged, None, &row.source);
     if !changed {
         return Ok(Some(Verdict::InertMutation));
     }
@@ -5028,6 +5045,7 @@ fn row_key(cache: &crate::run_cache::ParseCache, root: &Path, gate: &Gate, row: 
         // AND EVERY FILE ITS CASE CAN LIVE IN (#1276): a case weakened in a
         // sibling module must not keep the catch recorded against the suite.
         for path in case_files(
+            cache.files(),
             cache.memo::<crate::mutate::SweepMemo>(),
             root,
             suite,
@@ -5107,7 +5125,13 @@ pub fn naming_its_source(
 ///
 /// A function NAMED like the case is enough, so a name the filter does not in
 /// fact select (another module's path prefix) widens; it never narrows.
-fn case_files(memo: &SweepMemo, root: &Path, suite: &Suite, want: &str) -> Vec<String> {
+fn case_files(
+    files: &dyn crate::fsio::files::Files,
+    memo: &SweepMemo,
+    root: &Path,
+    suite: &Suite,
+    want: &str,
+) -> Vec<String> {
     // libtest's filter is a substring of the case's path; a `test_` rule is
     // named exactly.
     let (extension, wanted, exact) = match suite {
@@ -5132,7 +5156,7 @@ fn case_files(memo: &SweepMemo, root: &Path, suite: &Suite, want: &str) -> Vec<S
     };
     let own = suite.path();
     let dir = own.rsplit_once('/').map_or("", |(dir, _)| dir);
-    case_index(memo, root, dir, extension)
+    case_index(files, memo, root, dir, extension)
         .iter()
         .filter(|(path, names)| path != own && names.iter().any(selects))
         .map(|(path, _)| path.clone())
@@ -5143,6 +5167,7 @@ fn case_files(memo: &SweepMemo, root: &Path, suite: &Suite, want: &str) -> Vec<S
 /// per run: a sweep keys every row and a narrowing walks every gate, and
 /// both ask the same directory each time.
 fn case_index(
+    files: &dyn crate::fsio::files::Files,
     memo: &SweepMemo,
     root: &Path,
     dir: &str,
@@ -5158,15 +5183,15 @@ fn case_index(
     if let Some(found) = index.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return found;
     }
-    let mut files = Vec::new();
+    let mut found = Vec::new();
     // A suite at the root walks the root's own files alone: recursing there
     // would read the build directory and every other tree in the checkout.
-    collect_files(root, dir, extension, !dir.is_empty(), &mut files);
-    files.sort();
-    let built: Vec<(String, Vec<String>)> = files
+    collect_files(files, root, dir, extension, !dir.is_empty(), &mut found);
+    found.sort();
+    let built: Vec<(String, Vec<String>)> = found
         .into_iter()
         .filter_map(|path| {
-            let text = crate::fsio::stream::source_text(root.join(&path)).ok()?;
+            let text = files.source_text_at(root.join(&path)).ok()?;
             Some((path, case_names(&text, extension)))
         })
         .collect();
@@ -5178,23 +5203,30 @@ fn case_index(
 
 /// Every `extension` file under `dir`, repo-relative, recursing where `deep`.
 /// A hidden directory and a `target` directory are never entered.
-fn collect_files(root: &Path, dir: &str, extension: &str, deep: bool, into: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(root.join(dir)) else {
+fn collect_files(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    dir: &str,
+    extension: &str,
+    deep: bool,
+    into: &mut Vec<String>,
+) {
+    let Ok(names) = files.list(&root.join(dir)) else {
         return;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for name in names {
         let path = if dir.is_empty() {
             name.clone()
         } else {
             format!("{dir}/{name}")
         };
-        let Ok(kind) = entry.file_type() else {
+        // The entry's OWN kind, a link never followed into another tree.
+        let Ok(meta) = files.symlink_meta(&root.join(&path)) else {
             continue;
         };
-        if kind.is_dir() {
+        if meta.kind == crate::fsio::files::Kind::Dir {
             if deep && !name.starts_with('.') && name != "target" {
-                collect_files(root, &path, extension, deep, into);
+                collect_files(files, root, &path, extension, deep, into);
             }
         } else if has_extension(&path, extension) {
             into.push(path);
@@ -5290,12 +5322,15 @@ fn parsed_rows(text: &str) -> std::collections::HashMap<String, Verdict> {
 /// read once more rather than judged again. A key in both answers as the state
 /// directory has it.
 fn rows_recorded_for(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     record: &Path,
     work: &Path,
 ) -> std::collections::HashMap<String, Verdict> {
     let mut rows = parsed_rows(
-        &crate::fsio::stream::source_text(work.join(CAUGHT_RECORD)).unwrap_or_default(),
+        &files
+            .source_text_at(work.join(CAUGHT_RECORD))
+            .unwrap_or_default(),
     );
     rows.extend(recorded_rows(stores, record));
     rows
@@ -5512,15 +5547,24 @@ impl ChangeInputs {
             // Any other patch that cannot be written (a base that will not
             // open) is `None`: no record, a full run. A binary base side
             // reads as empty, so its text successor keys as a whole-file add.
-            let read = crate::fsio::stream::source_bytes(root.join(path));
+            let read = cache
+                .files()
+                .open(&root.join(path))
+                .and_then(crate::fsio::stream::whole_bytes_of);
             let absent = read
                 .as_ref()
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
             let bytes = read.unwrap_or_default();
             if std::str::from_utf8(&bytes).is_ok() {
                 put(&[u8::from(absent)]);
-                let patch =
-                    in_diff_patch(&cache.env(), root, base, std::slice::from_ref(path)).ok()?;
+                let patch = in_diff_patch(
+                    cache.files(),
+                    &cache.env(),
+                    root,
+                    base,
+                    std::slice::from_ref(path),
+                )
+                .ok()?;
                 for line in patch.lines() {
                     put(if line.starts_with("@@") { "@@" } else { line }.as_bytes());
                 }
@@ -6012,8 +6056,9 @@ fn build_if_owed(
         &overlay_features(cache, root),
         &nextest_env(cache, root, staged.dir()),
     )?;
-    crate::durable::replace(&prebuilt.binaries, &binaries).ok()?;
-    crate::durable::replace(&prebuilt.metadata, &metadata).ok()?;
+    let files = cache.files();
+    files.replace_at(&prebuilt.binaries, &binaries).ok()?;
+    files.replace_at(&prebuilt.metadata, &metadata).ok()?;
     // THE BUILD DIRECTORY, where cargo writes dep-info and build-script output
     // (#1276): `suite_env` puts intermediates in the checkout's `target`, and
     // only uplifts in `SUITE_TARGET`. Read from the uplift directory, no `.d`
@@ -6093,7 +6138,11 @@ pub fn sweep_owned(
 
 /// The gate-level finding that stops every row of `gate` before any runs, if
 /// there is one.
-fn gate_stopped(root: &Path, gate: &Gate) -> Option<Verdict> {
+fn gate_stopped(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    gate: &Gate,
+) -> Option<Verdict> {
     // EVERY suite the gate's rows run under must be declared, runnable and
     // present, not only the first: a later module's declaration naming a
     // missing file is as much a could-not-look as the first one's. Checked
@@ -6105,7 +6154,7 @@ fn gate_stopped(root: &Path, gate: &Gate) -> Option<Verdict> {
         .or_else(|| {
             gate.suites()
                 .into_iter()
-                .find(|suite| !root.join(suite.path()).is_file())
+                .find(|suite| !files.is_file(&root.join(suite.path())))
                 .map(|missing| missing.path().to_owned())
         });
     if let Some(suite) = unrunnable {
@@ -6194,6 +6243,7 @@ fn absent_runner_findings<'a>(
 /// Every row verdict recorded for `work` and in `record`, none when
 /// `bypassed`, and the keys of those recorded caught.
 fn recorded_and_caught(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     record: &Path,
     work: &Path,
@@ -6205,7 +6255,7 @@ fn recorded_and_caught(
     let recorded = if bypassed {
         std::collections::HashMap::new()
     } else {
-        rows_recorded_for(stores, record, work)
+        rows_recorded_for(files, stores, record, work)
     };
     let caught = recorded
         .iter()
@@ -6232,7 +6282,7 @@ fn gates_of_shard<'a>(
         let (verdict, owner) = match resolve(cache, root, name) {
             None => (Verdict::NoSuchGate, None),
             Some(gate) => {
-                let Some(verdict) = gate_stopped(root, &gate) else {
+                let Some(verdict) = gate_stopped(cache.files(), root, &gate) else {
                     runnable.push((name, gate));
                     continue;
                 };
@@ -6316,7 +6366,7 @@ pub fn sweep_shard(
     // is replayed and nothing is recorded, so the run judges every row itself.
     let bypassed = crate::step::bypassed(cache);
     let record = record_dir(&cache.env(), root).join(CAUGHT_RECORD);
-    let (recorded, caught) = recorded_and_caught(stores, &record, &work, bypassed);
+    let (recorded, caught) = recorded_and_caught(cache.files(), stores, &record, &work, bypassed);
     let mut staged = Staged::new(&cache.env(), root, work)?;
     let prebuilt = build_if_owed(
         (run_suite, cache),
@@ -6484,9 +6534,8 @@ pub fn subjects(
     table: Option<&crate::config_model::Mutate>,
 ) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
-    if let Ok(entries) = std::fs::read_dir(root.join("mise-tasks")) {
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let file = entry.file_name().to_string_lossy().into_owned();
+    if let Ok(files) = cache.files().list(&root.join("mise-tasks")) {
+        for file in files {
             let Some(name) = file.strip_suffix(".sh") else {
                 continue;
             };
@@ -6496,22 +6545,20 @@ pub fn subjects(
             }
         }
     }
-    if let Ok(entries) = std::fs::read_dir(root.join("policy")) {
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let file = entry.file_name().to_string_lossy().into_owned();
+    if let Ok(files) = cache.files().list(&root.join("policy")) {
+        for file in files {
             if let Some(name) = file.strip_suffix(".rego") {
                 found.insert(name.to_owned(), format!("policy/{file}"));
             }
         }
     }
     if let Some(presets) = presets_dir(cache)
-        && let Ok(entries) = std::fs::read_dir(root.join(&presets))
+        && let Ok(names) = cache.files().list(&root.join(&presets))
     {
-        for entry in entries.filter_map(std::result::Result::ok) {
-            if !entry.path().is_dir() {
+        for name in names {
+            if !cache.files().is_dir(&root.join(&presets).join(&name)) {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
             if !sources_for(cache, root, &name).is_empty() {
                 found.insert(name.clone(), format!("{presets}/{name}"));
             }
@@ -6712,7 +6759,7 @@ fn inert_rows(
     let mut found = Vec::new();
     for name in subjects.keys() {
         for source in sources_for(cache, root, name) {
-            let Ok(text) = crate::fsio::stream::source_text(root.join(&source)) else {
+            let Ok(text) = cache.files().source_text_at(root.join(&source)) else {
                 continue;
             };
             // ONE READ PER SOURCE: the declaring lines are sliced from the
@@ -6962,6 +7009,7 @@ fn cgroup_level_mb(dir: &Path, v2: bool) -> Option<u64> {
 ///
 /// No `base` to compare against, or a patch that cannot be written.
 pub fn write_change(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     registry: &Registry,
@@ -6973,16 +7021,17 @@ pub fn write_change(
     };
     let changed: std::collections::BTreeSet<String> =
         delta.added.into_iter().chain(delta.edited).collect();
-    let sources = owned_changes(root, &changed, registry, RunnerKind::CargoMutants);
+    let sources = owned_changes(files, root, &changed, registry, RunnerKind::CargoMutants);
     if sources.is_empty() {
         return Ok(None);
     }
-    let patch = in_diff_patch(env, root, base, &sources)?;
+    let patch = in_diff_patch(files, env, root, base, &sources)?;
     if let Some(dir) = diff.parent() {
         fs::create_dir_all(dir)
             .with_context(|| format!("mutate cargo: create {}", dir.display()))?;
     }
-    crate::durable::replace(diff, patch)
+    files
+        .replace_at(diff, patch)
         .with_context(|| format!("mutate cargo: write {}", diff.display()))?;
     Ok(Some(sources.len()))
 }
@@ -6997,6 +7046,7 @@ pub fn write_change(
 ///
 /// `base` does not resolve.
 pub fn changed_tests(
+    files: &dyn crate::fsio::files::Files,
     env: &batten_ambient::host::HostEnv,
     root: &Path,
     registry: &Registry,
@@ -7008,7 +7058,7 @@ pub fn changed_tests(
     let changed: std::collections::BTreeSet<String> =
         delta.added.into_iter().chain(delta.edited).collect();
     Ok(
-        owned_changes(root, &changed, registry, RunnerKind::CargoMutants)
+        owned_changes(files, root, &changed, registry, RunnerKind::CargoMutants)
             .iter()
             .any(|path| path.starts_with("tests/") || path.contains("/tests/")),
     )
@@ -8015,6 +8065,7 @@ mod tests {
         let diff = root.join("state").join("change.diff");
         assert_eq!(
             write_change(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &root,
                 &registry,
@@ -8028,6 +8079,7 @@ mod tests {
         put(&root, "src/a.rs", "fn a() { b() }\n");
         assert_eq!(
             write_change(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::default(),
                 &root,
                 &registry,
@@ -8863,13 +8915,22 @@ mod tests {
             ".config/nextest.toml",
             "[profile.ci]\nretries = 3\n\n[profile.ci.junit]\npath = \"j.xml\"\n",
         );
-        let kept = |profile: &str| declared_profile(&staged, Some(profile.to_owned()));
+        let kept = |profile: &str| {
+            declared_profile(&batten_fsio::disk::Disk, &staged, Some(profile.to_owned()))
+        };
         assert_eq!(kept("ci"), Some(String::from("ci")));
         assert_eq!(kept("narrow"), None);
         assert_eq!(kept(" "), None);
-        assert_eq!(declared_profile(&staged, None), None);
         assert_eq!(
-            declared_profile(Path::new("/no/such/tree"), Some(String::from("ci"))),
+            declared_profile(&batten_fsio::disk::Disk, &staged, None),
+            None
+        );
+        assert_eq!(
+            declared_profile(
+                &batten_fsio::disk::Disk,
+                Path::new("/no/such/tree"),
+                Some(String::from("ci"))
+            ),
             None
         );
     }
@@ -9502,7 +9563,14 @@ mod tests {
             std::fs::write(&path, "fn x() {}\n").unwrap_or_else(|e| panic!("write: {e}"));
         }
         let mut found = Vec::new();
-        collect_files(&root, "tests", "rs", true, &mut found);
+        collect_files(
+            &batten_fsio::disk::Disk,
+            &root,
+            "tests",
+            "rs",
+            true,
+            &mut found,
+        );
         found.sort();
         assert_eq!(found, ["tests/a.rs", "tests/sub/z.rs"]);
         let _ = std::fs::remove_dir_all(&root);
@@ -9840,7 +9908,13 @@ mod tests {
             path: String::from("tests/it/a.rs"),
         };
         assert_eq!(
-            case_files(&super::SweepMemo::new(), &root, &suite, "m::wanted_case"),
+            case_files(
+                &batten_fsio::disk::Disk,
+                &super::SweepMemo::new(),
+                &root,
+                &suite,
+                "m::wanted_case"
+            ),
             ["tests/it/b.rs", "tests/it/sub/d.rs"].map(String::from)
         );
     }
@@ -9859,15 +9933,37 @@ mod tests {
             path: String::from("tests/it/a.rs"),
         };
         let earlier = super::SweepMemo::new();
-        assert!(case_files(&earlier, &root, &suite, "m::wanted_case").is_empty());
+        assert!(
+            case_files(
+                &batten_fsio::disk::Disk,
+                &earlier,
+                &root,
+                &suite,
+                "m::wanted_case"
+            )
+            .is_empty()
+        );
         put(&root, "tests/it/b.rs", "fn wanted_case() {}\n");
         assert_eq!(
-            case_files(&super::SweepMemo::new(), &root, &suite, "m::wanted_case"),
+            case_files(
+                &batten_fsio::disk::Disk,
+                &super::SweepMemo::new(),
+                &root,
+                &suite,
+                "m::wanted_case"
+            ),
             [String::from("tests/it/b.rs")],
             "a later run reads the tree it runs over"
         );
         assert!(
-            case_files(&earlier, &root, &suite, "m::wanted_case").is_empty(),
+            case_files(
+                &batten_fsio::disk::Disk,
+                &earlier,
+                &root,
+                &suite,
+                "m::wanted_case"
+            )
+            .is_empty(),
             "the earlier run keeps its own reading"
         );
     }
@@ -9885,7 +9981,13 @@ mod tests {
             path: String::from("policy/a_test.rego"),
         };
         assert_eq!(
-            case_files(&super::SweepMemo::new(), &root, &suite, "deny"),
+            case_files(
+                &batten_fsio::disk::Disk,
+                &super::SweepMemo::new(),
+                &root,
+                &suite,
+                "deny"
+            ),
             [String::from("policy/b_test.rego")]
         );
     }
@@ -9906,7 +10008,7 @@ mod tests {
         }
         let walk = |deep: bool| {
             let mut files = Vec::new();
-            collect_files(&root, "", "rs", deep, &mut files);
+            collect_files(&batten_fsio::disk::Disk, &root, "", "rs", deep, &mut files);
             files.sort();
             files
         };
@@ -10633,9 +10735,15 @@ mod tests {
             fixture("diff-shape-work"),
         )
         .expect("stage");
-        assert_eq!(diff_shape(&root, &staged, None, "a.txt"), (false, 0));
+        assert_eq!(
+            diff_shape(&batten_fsio::disk::Disk, &root, &staged, None, "a.txt"),
+            (false, 0)
+        );
         put(staged.dir(), "a.txt", "one\nTWO\nTHREE\n");
-        assert_eq!(diff_shape(&root, &staged, None, "a.txt"), (true, 4));
+        assert_eq!(
+            diff_shape(&batten_fsio::disk::Disk, &root, &staged, None, "a.txt"),
+            (true, 4)
+        );
     }
 
     /// Fails by: an ordinary subdirectory skipped as though it were the build
@@ -10654,7 +10762,7 @@ mod tests {
             put(&root, path, "");
         }
         let mut files = Vec::new();
-        collect_files(&root, "d", "rs", true, &mut files);
+        collect_files(&batten_fsio::disk::Disk, &root, "d", "rs", true, &mut files);
         files.sort();
         assert_eq!(files, ["d/sub/x.rs", "d/w.rs"]);
     }
@@ -10815,6 +10923,7 @@ mod tests {
         let changed = std::collections::BTreeSet::new();
         let run = |shard| {
             run_registered(
+                &batten_fsio::disk::Disk,
                 &batten_ambient::host::HostEnv::open(),
                 &root,
                 &Registry::default(),
@@ -10837,6 +10946,7 @@ mod tests {
         put(&root, "elsewhere/x.rs", "fn f() {}\n");
         let changed = std::collections::BTreeSet::from([String::from("elsewhere/x.rs")]);
         let declared = run_registered(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::open(),
             &root,
             &Registry::default(),
@@ -10848,6 +10958,7 @@ mod tests {
         assert_eq!((declared.sources, declared.findings), (1, Vec::new()));
         let owned = Registry::parse("cargo-mutants=elsewhere/*.rs").expect("parses");
         let cargo_mutants = run_registered(
+            &batten_fsio::disk::Disk,
             &batten_ambient::host::HostEnv::open(),
             &root,
             &owned,
@@ -11748,12 +11859,22 @@ mod record_row_tests {
                 want: "ok".to_owned(),
             },
         );
-        let (recorded, caught) =
-            super::recorded_and_caught(&batten_facts::unit_store::OnDisk, &record, &dir, false);
+        let (recorded, caught) = super::recorded_and_caught(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            &dir,
+            false,
+        );
         assert_eq!(recorded.len(), 2);
         assert_eq!(caught, std::collections::HashSet::from(["k1".to_owned()]));
-        let (recorded, caught) =
-            super::recorded_and_caught(&batten_facts::unit_store::OnDisk, &record, &dir, true);
+        let (recorded, caught) = super::recorded_and_caught(
+            &batten_fsio::disk::Disk,
+            &batten_facts::unit_store::OnDisk,
+            &record,
+            &dir,
+            true,
+        );
         assert!(recorded.is_empty() && caught.is_empty());
     }
 }

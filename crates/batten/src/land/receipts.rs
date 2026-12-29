@@ -51,6 +51,7 @@
 //! `check -> land`, so no mediated call can come to reach the network through
 //! it. `receipt` gains only the validity arm and never an edge to `lease`.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -1033,7 +1034,7 @@ pub fn publish_mutate(
         || held_mutate(cache, fixture, remote, repo, name),
         (
             |theirs: &BTreeMap<String, Vec<u8>>| {
-                mutate_additions(stores, mutate, theirs, producer, seconds)
+                mutate_additions(cache.files(), stores, mutate, theirs, producer, seconds)
             },
             |union: &mut BTreeMap<String, Vec<u8>>| mutate_prune(union, producer),
         ),
@@ -3291,11 +3292,12 @@ fn chunk_within(text: &str, limit: usize) -> Vec<(String, Vec<u8>)> {
 ///
 /// A record that will not archive.
 fn sealed_archive(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     mutate: &Path,
 ) -> Result<Option<(String, Vec<u8>)>> {
     let dir = mutate.join(REACH_DIR);
-    let Ok(sealed) = crate::fsio::stream::whole_text(dir.join(SEALED)) else {
+    let Ok(sealed) = files.source_text_at(dir.join(SEALED)) else {
         return Ok(None);
     };
     let sealed = sealed.trim().to_owned();
@@ -3305,7 +3307,7 @@ fn sealed_archive(
     let archive = tarred(stores, &dir, std::slice::from_ref(&dir))?;
     // MOVED WHILE READ: a sweep that re-sealed under this read made a mixed
     // archive. Left for the next step end, which reads it whole.
-    let after = crate::fsio::stream::whole_text(dir.join(SEALED)).unwrap_or_default();
+    let after = files.source_text_at(dir.join(SEALED)).unwrap_or_default();
     Ok((after.trim() == sealed).then_some((sealed, archive)))
 }
 
@@ -3489,7 +3491,10 @@ pub fn publish_reach_in_flight(
     seconds: i64,
 ) -> Result<Moved> {
     let stores = cache.stores();
-    let tree = crate::fsio::stream::whole_text(reach.join("tree")).unwrap_or_default();
+    let tree = cache
+        .files()
+        .source_text_at(reach.join("tree"))
+        .unwrap_or_default();
     let tree = tree.trim();
     publish_with(
         (cache, fixture),
@@ -3515,6 +3520,7 @@ pub fn publish_reach_in_flight(
 ///
 /// No accountable producer, or a reach record that will not archive.
 pub fn mutate_additions(
+    files: &dyn crate::fsio::files::Files,
     stores: &dyn batten_facts::unit_store::Stores,
     mutate: &Path,
     theirs: &BTreeMap<String, Vec<u8>>,
@@ -3531,8 +3537,9 @@ pub fn mutate_additions(
     if !fresh.is_empty() {
         added.extend(chunk(&fresh));
     }
-    let sealed =
-        crate::fsio::stream::whole_text(mutate.join(REACH_DIR).join(SEALED)).unwrap_or_default();
+    let sealed = files
+        .source_text_at(mutate.join(REACH_DIR).join(SEALED))
+        .unwrap_or_default();
     let sealed = sealed.trim();
     // A WHOLE ARCHIVE ONLY (CLOUD-2994): an in-flight partial of the same
     // digest never stands for the stage's whole record.
@@ -3543,7 +3550,7 @@ pub fn mutate_additions(
     });
     if is_hex(sealed, 64)
         && !carried
-        && let Some((sealed, archive)) = sealed_archive(stores, mutate)?
+        && let Some((sealed, archive)) = sealed_archive(files, stores, mutate)?
     {
         add_archive(&mut added, (&sealed, None), &archive, seconds);
     }
@@ -3764,7 +3771,11 @@ fn merge_reach(local: &Path, pulled: &Path) -> Result<usize> {
 /// # Errors
 ///
 /// An archive that will not unpack, or a record that cannot be moved.
-fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize> {
+fn unpack_reach(
+    files: &dyn crate::fsio::files::Files,
+    set: &BTreeMap<String, Vec<u8>>,
+    mutate: &Path,
+) -> Result<usize> {
     let dir = mutate.join(REACH_DIR);
     let Some(newest) = reach_archives(set).into_iter().next() else {
         return Ok(0);
@@ -3783,24 +3794,24 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
     // unchanged store untarred all of it — 72,721 file operations, 58.1 s of
     // a 91.4 s `receipt pull` — and merged none (`reach 0`).
     let merged_mark = mutate.join(REACH_MERGED);
-    let held = crate::fsio::stream::whole_text(&merged_mark).ok();
+    let held = files.source_text_at(&merged_mark).ok();
     if already_merged(held.as_deref(), &newest.id) {
         return Ok(0);
     }
     let staging = mutate.join(format!("{REACH_DIR}.pulling"));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging)?;
+    let _ = files.remove_dir_all(&staging);
+    files.create_dir_all_at(&staging)?;
     tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).unpack(&staging)?;
     // EVERY PULL IS MERGED RECORD BY RECORD (CLOUD-2970 part 7), an empty
     // local store included: renamed in whole, a pulled archive kept its own
     // `sealed` and every record it carried, proven or not, and was resumed
     // with no per-record check.
-    std::fs::create_dir_all(&dir)?;
+    files.create_dir_all_at(&dir)?;
     let merged = merge_reach(&dir, &staging)?;
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = files.remove_dir_all(&staging);
     // Written only after the merge returned whole, so a kill mid-merge leaves
     // the mark unwritten and the next pull merges again.
-    let _ = crate::durable::replace(&merged_mark, &newest.id);
+    let _ = files.replace_at(&merged_mark, &newest.id);
     Ok(merged)
 }
 
@@ -3918,7 +3929,7 @@ pub fn pull_mutate(
             .map_err(|error| anyhow::anyhow!("mutate pull: {error}"))?;
     }
     let verdicts = count;
-    let reach = unpack_reach(&theirs.set, mutate)?;
+    let reach = unpack_reach(cache.files(), &theirs.set, mutate)?;
     let since = since_pull(mutate, &theirs.set);
     count += reach + since;
     // EACH PART COUNTED APART (8 Dec): one tip, `6a2d001`, reported 26,733
@@ -4601,7 +4612,11 @@ mod tests {
             (format!("reach/{sealed}.{id}.at"), b"1".to_vec()),
         ]
         .into();
-        assert_eq!(unpack_reach(&set, &mutate).unwrap(), 1, "the proven record");
+        assert_eq!(
+            unpack_reach(&batten_fsio::disk::Disk, &set, &mutate).unwrap(),
+            1,
+            "the proven record"
+        );
         let dir = mutate.join(REACH_DIR);
         assert!(dir.join("proven").is_dir());
         assert!(!dir.join("anon").exists(), "an unproven record is re-run");
@@ -4947,6 +4962,7 @@ mod tests {
         );
         std::fs::write(reach.join(SEALED), &tree).unwrap();
         let whole = mutate_additions(
+            &batten_fsio::disk::Disk,
             &batten_facts::unit_store::OnDisk,
             &mutate,
             &union,
@@ -5017,7 +5033,10 @@ mod tests {
         std::fs::write(mine.join(REACH_DIR).join(SEALED), "e".repeat(64)).unwrap();
         let records = reach_records(&theirs, &["c", "d", "e"]);
         let set = published(&theirs, &records, &"e".repeat(64));
-        assert_eq!(unpack_reach(&set, &mine).unwrap(), 3);
+        assert_eq!(
+            unpack_reach(&batten_fsio::disk::Disk, &set, &mine).unwrap(),
+            3
+        );
         let reach = mine.join(REACH_DIR);
         for name in ["a", "b", "c", "d", "e"] {
             let depends =
@@ -5041,7 +5060,10 @@ mod tests {
         reach_record(&theirs.join(REACH_DIR), "anon", false, "flight");
         records.push(theirs.join(REACH_DIR).join("anon"));
         let set = published(&theirs, &records, &"e".repeat(64));
-        assert_eq!(unpack_reach(&set, &mine).unwrap(), 2);
+        assert_eq!(
+            unpack_reach(&batten_fsio::disk::Disk, &set, &mine).unwrap(),
+            2
+        );
         let reach = mine.join(REACH_DIR);
         assert!(reach.join("c").is_dir() && reach.join("d").is_dir());
         assert!(!reach.join("anon").exists(), "merged, not renamed");

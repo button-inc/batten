@@ -58,6 +58,7 @@
 //! makes an interrupted fetch leave the cache byte-identical, and it is the
 //! property the obvious streaming idiom destroys silently.
 
+use crate::fsio::files::FilesAt as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1296,7 +1297,11 @@ pub fn exec_launcher(
     script: &Path,
     args: &[std::ffi::OsString],
 ) -> Result<std::convert::Infallible> {
-    let bytes = crate::fsio::stream::whole_bytes(script).with_context(|| {
+    let read = cache
+        .files()
+        .open(script)
+        .and_then(crate::fsio::stream::whole_bytes_of);
+    let bytes = read.with_context(|| {
         format!(
             "read the launcher at {} — `batten provision apply` rewrites it",
             script.display()
@@ -1371,7 +1376,7 @@ const SYSTEM_TRUST_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// operator can see, and the cost of a wrong `true` is traffic silently leaving
 /// a path they chose.
 fn trust_names(cache: &crate::run_cache::ParseCache, org: &str) -> bool {
-    let Ok(text) = crate::fsio::stream::source_text(trust_bundle(cache)) else {
+    let Ok(text) = cache.files().source_text_at(trust_bundle(cache)) else {
         return false;
     };
     bundle_names(&text, org)
@@ -1560,14 +1565,15 @@ fn credential_usable(
     let Some(receipt) = credential_receipt_path(cache, value) else {
         return false;
     };
-    if let Ok(meta) = std::fs::metadata(&receipt)
-        && let Ok(age) = meta
-            .modified()
-            .and_then(|at| at.elapsed().map_err(std::io::Error::other))
+    if let Some(at) = cache.files().modified(&receipt)
+        && let Ok(age) = at.elapsed()
         && age.as_secs() < CREDENTIAL_MAX_AGE
-        && receipt.is_file()
+        && cache.files().is_file(&receipt)
     {
-        return crate::fsio::stream::begins_with(&receipt, b"live");
+        return cache
+            .files()
+            .open(&receipt)
+            .is_ok_and(|stream| crate::fsio::stream::begins_with_of(stream, b"live"));
     }
     // ORDER IS THE WHOLE DESIGN: establish the route can REFUSE before believing
     // that it accepted. Reversed, a substituting route reports every credential
@@ -1589,12 +1595,14 @@ fn credential_usable(
     };
     let live = verdict == Verdict::Live;
     if let Some(dir) = receipt.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = cache.files().create_dir_all_at(dir);
     }
     // Best effort: a receipt we cannot write costs a probe per call, which is
     // slow rather than wrong. Failing the launch over it would be the opposite
     // of what this exists for.
-    let _ = crate::durable::replace(&receipt, if live { "live\n" } else { "unusable\n" });
+    let _ = cache
+        .files()
+        .replace_at(&receipt, if live { "live\n" } else { "unusable\n" });
     if !live {
         // LOUD, AND ON THE RE-PROVE RATHER THAN ONCE, because this is the state
         // where the session silently degrades: the fence is not applied, the

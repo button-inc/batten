@@ -34,6 +34,7 @@
 //! about one run of one command; it is not source, and a repo that accumulated
 //! them would have to gitignore its own bookkeeping.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -1390,9 +1391,9 @@ impl Spool {
         // Best effort: a spool file left behind names a run that ended, and the
         // next run with the same key truncates it. Failing the command because
         // bookkeeping could not be tidied would be the tail wagging the dog.
-        drop(std::fs::remove_file(&self.data_path));
-        drop(std::fs::remove_file(&self.watermark_path));
-        drop(std::fs::remove_file(&self.lock_path));
+        drop(cache.files().remove_file_at(&self.data_path));
+        drop(cache.files().remove_file_at(&self.watermark_path));
+        drop(cache.files().remove_file_at(&self.lock_path));
         Ok(capture)
     }
 }
@@ -1416,7 +1417,14 @@ pub fn read_live(
     from: u64,
     limit: usize,
 ) -> Result<LiveRead> {
-    read_live_in(&live_dir(cache, repo_root)?, stream, key, from, limit)
+    read_live_in(
+        cache.files(),
+        &live_dir(cache, repo_root)?,
+        stream,
+        key,
+        from,
+        limit,
+    )
 }
 
 /// [`read_live`] from a directory named outright — [`Spool::open_in`]'s seam.
@@ -1425,6 +1433,7 @@ pub fn read_live(
 ///
 /// As [`read_live`].
 pub fn read_live_in(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     stream: LiveStream,
     key: &str,
@@ -1437,7 +1446,7 @@ pub fn read_live_in(
     let data_path = dir.join(&handle);
     let watermark_path = dir.join(format!("{handle}.watermark"));
     let lock_path = dir.join(format!("{handle}.lock"));
-    if !data_path.exists() {
+    if !files.exists(&data_path) {
         return Ok(LiveRead::Absent);
     }
 
@@ -1455,7 +1464,8 @@ pub fn read_live_in(
                 .with_context(|| format!("take the spool lock {}", lock_path.display()));
         }
     }
-    let committed = crate::fsio::stream::whole_text(&watermark_path)
+    let committed = files
+        .source_text_at(&watermark_path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
@@ -1490,14 +1500,25 @@ pub fn live_watermark(
     stream: LiveStream,
     key: &str,
 ) -> Result<Option<u64>> {
-    Ok(live_watermark_in(&live_dir(cache, repo_root)?, stream, key))
+    Ok(live_watermark_in(
+        cache.files(),
+        &live_dir(cache, repo_root)?,
+        stream,
+        key,
+    ))
 }
 
 /// [`live_watermark`] in a directory named outright — [`Spool::open_in`]'s seam.
 #[must_use]
-pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u64> {
+pub fn live_watermark_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    stream: LiveStream,
+    key: &str,
+) -> Option<u64> {
     let path = dir.join(format!("{}.watermark", live_handle(stream, key)));
-    crate::fsio::stream::whole_text(&path)
+    files
+        .source_text_at(&path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
 }
@@ -5093,7 +5114,15 @@ mod tests {
         // rather than an error — losing a race to an honest writer says nothing
         // about the capture, and the next read gets it.
         assert_eq!(
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap(),
+            read_live_in(
+                &batten_fsio::disk::Disk,
+                &dir,
+                LiveStream::STDOUT,
+                "unit",
+                0,
+                4096
+            )
+            .unwrap(),
             LiveRead::Busy
         );
 
@@ -5103,9 +5132,15 @@ mod tests {
         spool.commit(b"-second").unwrap();
         drop(held);
 
-        let LiveRead::Bytes(seen) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
-        else {
+        let LiveRead::Bytes(seen) = read_live_in(
+            &batten_fsio::disk::Disk,
+            &dir,
+            LiveStream::STDOUT,
+            "unit",
+            0,
+            4096,
+        )
+        .unwrap() else {
             panic!("the lock is free again");
         };
         assert_eq!(
@@ -5115,22 +5150,35 @@ mod tests {
         // IDEMPOTENT: the same range re-read is the same bytes, which is what
         // makes "more context" a repeatable question rather than a stream to
         // parse.
-        let LiveRead::Bytes(again) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
-        else {
+        let LiveRead::Bytes(again) = read_live_in(
+            &batten_fsio::disk::Disk,
+            &dir,
+            LiveStream::STDOUT,
+            "unit",
+            0,
+            4096,
+        )
+        .unwrap() else {
             panic!("the lock is free again");
         };
         assert_eq!(again, seen);
 
         // And the next publish extends it.
         spool.commit(b"-third").unwrap();
-        let LiveRead::Bytes(all) = read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
-        else {
+        let LiveRead::Bytes(all) = read_live_in(
+            &batten_fsio::disk::Disk,
+            &dir,
+            LiveStream::STDOUT,
+            "unit",
+            0,
+            4096,
+        )
+        .unwrap() else {
             panic!("the lock is free again");
         };
         assert_eq!(all, b"first-second-third");
         assert_eq!(
-            live_watermark_in(&dir, LiveStream::STDOUT, "unit"),
+            live_watermark_in(&batten_fsio::disk::Disk, &dir, LiveStream::STDOUT, "unit"),
             Some(all.len() as u64)
         );
 
@@ -5142,9 +5190,15 @@ mod tests {
             .open(dir.join("stdout@unit"))
             .unwrap();
         std::io::Write::write_all(&mut ahead, b"-unpublished").unwrap();
-        let LiveRead::Bytes(bounded) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
-        else {
+        let LiveRead::Bytes(bounded) = read_live_in(
+            &batten_fsio::disk::Disk,
+            &dir,
+            LiveStream::STDOUT,
+            "unit",
+            0,
+            4096,
+        )
+        .unwrap() else {
             panic!("the lock is free");
         };
         assert_eq!(bounded, all, "the reader stops at the watermark");
@@ -5155,10 +5209,21 @@ mod tests {
         let dir = scratch_live("absent");
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(
-            read_live_in(&dir, LiveStream::STDOUT, "never", 0, 16).unwrap(),
+            read_live_in(
+                &batten_fsio::disk::Disk,
+                &dir,
+                LiveStream::STDOUT,
+                "never",
+                0,
+                16
+            )
+            .unwrap(),
             LiveRead::Absent
         );
-        assert_eq!(live_watermark_in(&dir, LiveStream::STDOUT, "never"), None);
+        assert_eq!(
+            live_watermark_in(&batten_fsio::disk::Disk, &dir, LiveStream::STDOUT, "never"),
+            None
+        );
     }
 
     /// Fails by: an identical record rewritten through staging and rename on
@@ -5214,13 +5279,21 @@ mod tests {
             "an unwritten spool published a watermark"
         );
         assert!(matches!(
-            read_live_in(&dir, LiveStream::STDOUT, "quiet", 0, 16).unwrap(),
+            read_live_in(
+                &batten_fsio::disk::Disk,
+                &dir,
+                LiveStream::STDOUT,
+                "quiet",
+                0,
+                16
+            )
+            .unwrap(),
             LiveRead::Absent
         ));
         drop(again);
         spool.commit(b"hi").unwrap();
         assert_eq!(
-            live_watermark_in(&dir, LiveStream::STDOUT, "quiet"),
+            live_watermark_in(&batten_fsio::disk::Disk, &dir, LiveStream::STDOUT, "quiet"),
             Some(2)
         );
     }
@@ -5236,9 +5309,15 @@ mod tests {
         spool.commit(b"kept").unwrap();
         let mut second = spool.reopen().unwrap();
         second.commit(b"-more").unwrap();
-        let LiveRead::Bytes(seen) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
-        else {
+        let LiveRead::Bytes(seen) = read_live_in(
+            &batten_fsio::disk::Disk,
+            &dir,
+            LiveStream::STDOUT,
+            "unit",
+            0,
+            4096,
+        )
+        .unwrap() else {
             panic!("nothing else holds this lock");
         };
         assert_eq!(seen, b"kept-more");
@@ -5592,14 +5671,17 @@ mod tests {
             .join("captures")
             .join("live");
         assert_eq!(
-            read_live_in(&live, stream, "k", 2, 100).unwrap(),
+            read_live_in(&batten_fsio::disk::Disk, &live, stream, "k", 2, 100).unwrap(),
             LiveRead::Bytes(b"llo".to_vec())
         );
         assert_eq!(
             live_watermark(&crate::run_cache::ParseCache::off(), &repo, stream, "k").unwrap(),
             Some(5)
         );
-        assert_eq!(live_watermark_in(&live, stream, "k"), Some(5));
+        assert_eq!(
+            live_watermark_in(&batten_fsio::disk::Disk, &live, stream, "k"),
+            Some(5)
+        );
         assert_eq!(
             live_watermark(&crate::run_cache::ParseCache::off(), &repo, stream, "other").unwrap(),
             None

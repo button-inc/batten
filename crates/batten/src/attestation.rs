@@ -46,6 +46,7 @@
 //! The binary's name and the verifier program are the CALLER's (`--binary`,
 //! `--verifier`); the record family is this verb's own name for what it writes.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -261,19 +262,14 @@ fn archive_verdicts(
             ));
         }
     }
-    let listing = std::fs::read_dir(&downloads)
+    let mut names: Vec<String> = cache
+        .files()
+        .list(&downloads)
         .map_err(|_| format!("could not list {tag}'s downloaded archives"))?;
-    let mut names: Vec<String> = Vec::new();
-    for entry in listing.flatten() {
-        if !entry.path().is_file() {
-            continue;
-        }
-        if let Some(name) = entry.file_name().to_str()
-            && ARCHIVES.iter().any(|suffix| name.ends_with(suffix))
-        {
-            names.push(name.to_owned());
-        }
-    }
+    names.retain(|name| {
+        ARCHIVES.iter().any(|suffix| name.ends_with(suffix))
+            && cache.files().is_file(&downloads.join(name))
+    });
     // Every `.tar.gz` before every `.zip`, each by name: the retired body's two
     // globs, so the record's line order is the one it wrote.
     names.sort_by_key(|name| (name.ends_with(ARCHIVES[1]), name.clone()));
@@ -282,12 +278,14 @@ fn archive_verdicts(
     for (index, name) in names.iter().enumerate() {
         let archive = downloads.join(name);
         let into = scratch.join(format!("x-{index}"));
-        std::fs::create_dir_all(&into)
+        cache
+            .files()
+            .create_dir_all_at(&into)
             .map_err(|_| format!("could not make a directory to extract {name} into"))?;
         let found = if name.ends_with(ARCHIVES[1]) {
             unzip(cache, root, &archive, &into, binary)
         } else {
-            untar(&archive, &into, binary)
+            untar(cache.files(), &archive, &into, binary)
         }
         .map_err(|()| format!("could not extract {name}, so its provenance is unread"))?;
         let verdict = match found {
@@ -328,7 +326,12 @@ fn is_binary(candidate: &str, binary: &str) -> bool {
 /// verdict. `Err` is an archive that would not unpack, which is could-not-look:
 /// the retired body discarded that status with `|| true` once, and a corrupt
 /// archive then read as `no-binary`.
-fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Option<PathBuf>, ()> {
+fn untar(
+    files: &dyn crate::fsio::files::Files,
+    archive: &Path,
+    into: &Path,
+    binary: &str,
+) -> std::result::Result<Option<PathBuf>, ()> {
     let file = std::fs::File::open(archive).map_err(|_| ())?;
     let mut unpacked = tar::Archive::new(flate2::read::GzDecoder::new(file));
     for entry in unpacked.entries().map_err(|_| ())? {
@@ -344,7 +347,7 @@ fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Optio
         entry.read_to_end(&mut bytes).map_err(|_| ())?;
         let out = into.join(name);
         // Whole or absent (CLOUD-1919): the verifier must never judge a torn copy.
-        crate::durable::replace(&out, bytes).map_err(|_| ())?;
+        files.replace_at(&out, bytes).map_err(|_| ())?;
         return Ok(Some(out));
     }
     Ok(None)
@@ -444,7 +447,9 @@ mod tests {
         );
         let into = dir.join("x");
         std::fs::create_dir_all(&into).unwrap();
-        let found = untar(&archive, &into, "tool").unwrap().expect("the binary");
+        let found = untar(&batten_fsio::disk::Disk, &archive, &into, "tool")
+            .unwrap()
+            .expect("the binary");
         assert_eq!(crate::fsio::stream::source_bytes(found).unwrap(), b"ELF");
     }
 
@@ -454,10 +459,16 @@ mod tests {
     fn no_binary_and_a_corrupt_archive_are_different_answers() {
         let dir = scratch("absent");
         let archive = tarball(&dir, &[("README", &b"read me"[..])]);
-        assert_eq!(untar(&archive, &dir, "tool"), Ok(None));
+        assert_eq!(
+            untar(&batten_fsio::disk::Disk, &archive, &dir, "tool"),
+            Ok(None)
+        );
         let corrupt = dir.join("corrupt.tar.gz");
         std::fs::write(&corrupt, b"not a gzip stream").unwrap();
-        assert_eq!(untar(&corrupt, &dir, "tool"), Err(()));
+        assert_eq!(
+            untar(&batten_fsio::disk::Disk, &corrupt, &dir, "tool"),
+            Err(())
+        );
     }
 
     /// A named verifier is used trimmed; a blank or absent one is the default.

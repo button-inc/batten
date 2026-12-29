@@ -76,6 +76,7 @@
 //!   second, and costs no new config key — which is what CLOUD-279 verdict 2
 //!   asked for.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -2146,7 +2147,9 @@ fn record_agent_context(
 
     let path = agent_path(cache, &facts.repo_root, check)?;
     let json = batten_facts::json::to_string_pretty(&statement)?;
-    crate::durable::replace(&path, format!("{json}\n"))
+    cache
+        .files()
+        .replace_at(&path, format!("{json}\n"))
         .with_context(|| format!("write the agent-context statement {}", path.display()))?;
     Ok(())
 }
@@ -2704,7 +2707,6 @@ mod tests {
         );
     }
     use super::*;
-    use crate::fsio::files::FilesAt as _;
 
     fn statement(head: &str, main: &str, git_dir: &str) -> Statement {
         Statement {

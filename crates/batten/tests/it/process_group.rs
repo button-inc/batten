@@ -934,8 +934,9 @@ fn a_group_its_leader_and_registrant_left_is_an_orphan() {
     // A stamp every live member predates, fixed rather than read off the clock:
     // 2100-01-01, so no assertion here is about the time it ran.
     let stamped = 4_102_444_800;
-    let orphaned = batten::collect::is_orphaned_group(&group, &group, stamped);
-    let predated = batten::collect::is_orphaned_group(&group, &group, 0);
+    let orphaned =
+        batten::collect::is_orphaned_group(&batten_fsio::disk::Disk, &group, &group, stamped);
+    let predated = batten::collect::is_orphaned_group(&batten_fsio::disk::Disk, &group, &group, 0);
     signal(u32::try_from(member).expect("a pid"), "KILL");
     assert_eq!(
         orphaned,
@@ -969,7 +970,11 @@ fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
         .join(batten::mutate::resume::SEED_TASK);
     common::write(&lock, "pid", &format!("{}\n", seed.id()));
     assert!(
-        batten::mutate::resume::preempt(&batten_ambient::host::HostEnv::default(), &repo),
+        batten::mutate::resume::preempt(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "a live seed is ended"
     );
     let status = seed.wait().expect("the seed is reaped");

@@ -49,6 +49,7 @@
 //! a write is an error, because a step whose outputs were lost is a step whose
 //! readers will act on nothing.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::Write;
 use std::path::Path;
 
@@ -277,7 +278,8 @@ pub fn run(
     let stderr = String::new();
 
     if let Some(ref path) = request.save {
-        crate::durable::replace(path, &stdout)
+        files
+            .replace_at(path, &stdout)
             .with_context(|| format!("ci step: --save {path}"))?;
     }
     let runner = |var: &str, text: &str| {

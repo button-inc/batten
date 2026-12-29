@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "db7f1fd2ac350a372c5b765b90cd1431fe25dc950418b73d791c041cc57789b3" }
+engine = { source = "f2a596f776eabdbc4bcdb6acbde1bfa063b6382836df4ce1ba641feaa42d29ea" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24166,3 +24166,19 @@ file = "crates/batten-codemods/recipes/install-cases-run-on-every-platform.toml"
 [[codemod]]
 name = "an-attestation-lookup-answers-a-document"
 file = "crates/batten-codemods/recipes/an-attestation-lookup-answers-a-document.toml"
+
+[[codemod]]
+name = "measure-and-release-bodies-through-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/measure-and-release-bodies-through-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "gate-and-step-bodies-through-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/gate-and-step-bodies-through-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "sweep-bodies-through-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/sweep-bodies-through-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "small-disk-readers-take-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/small-disk-readers-take-the-runs-filesystem.toml"
