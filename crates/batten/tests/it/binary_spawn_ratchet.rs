@@ -305,21 +305,44 @@ const RECORDINGS: &[(&str, &str)] = &[
     ("git_cli", "tests/fixtures/git_cli_contract.sh"),
     ("smart_http", "tests/fixtures/smart_http_contract.sh"),
     ("mcp_served", "tests/fixtures/mcp/session-toolbox.yaml"),
+    ("files", "tests/fixtures/files/initialised"),
+    (
+        "memory_host",
+        "tests/it/snapshots/it__receipt_publish__the_in_memory_store_holds_what_the_real_one_does.snap",
+    ),
+    (
+        "in_process",
+        "tests/it/common/snapshots/it__common__an_in_process_call_answers_as_the_spawn_it_replaces.snap",
+    ),
+    (
+        "host_env",
+        "tests/it/common/snapshots/it__common__a_scoped_var_answers_as_a_childs_own_environment_does.snap",
+    ),
+    (
+        "lap_env",
+        "tests/it/common/snapshots/it__common__a_runs_lap_env_answers_as_a_childs_own_environment_does.snap",
+    ),
+    (
+        "collecting_streams",
+        "tests/it/snapshots/it__land_verify_advice__an_in_process_lap_stores_what_a_spawned_one_does.snap",
+    ),
+    (
+        "kill_point",
+        "tests/it/snapshots/it__receipt_conformance__armed_stop_K3.snap",
+    ),
+    (
+        "clock_fake",
+        "../batten-ambient/src/snapshots/batten_ambient__clock__tests__the_fake_clock_answers_as_the_host_clock_does.snap",
+    ),
+    (
+        "unit_stores",
+        "../batten-facts/src/snapshots/batten_facts__unit_store__tests__the_in_memory_stores_answer_what_the_disk_stores_answer.snap",
+    ),
 ];
 
-/// The fakes still OWED a recorded base, 19 Dec (CLOUD-2904): a ratchet that
-/// only shrinks. A fake leaves this list in the commit that records its base.
-const UNRECORDED: &[&str] = &[
-    "in_process",
-    "memory_host",
-    "kill_point",
-    "collecting_streams",
-    "host_env",
-    "lap_env",
-    "clock_fake",
-    "files",
-    "unit_stores",
-];
+/// The fakes still OWED a recorded base (CLOUD-2904): a ratchet that only
+/// shrinks. A fake leaves this list in the commit that records its base.
+const UNRECORDED: &[&str] = &[];
 
 /// EVERY FAKE'S CONTRACT REPLAYS A RECORDING, or is owed one on a list that
 /// only shrinks (operator 19 Dec: "use snapshot/recorder e2e to create fixtures

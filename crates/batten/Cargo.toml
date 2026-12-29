@@ -224,6 +224,8 @@ regex-automata = { version = "0.4", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# The canned forge a case writes (AU31).
+batten-base = { path = "../batten-base", version = "=0.0.225", features = ["test-util"] }
 # The in-memory filesystem a library case hands the code under test (AU31).
 batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["test-util"] }
 gix-testtools.workspace = true

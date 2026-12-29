@@ -25902,15 +25902,12 @@ deny contains "refused by themodule" if {
     /// later stage and the script reads as opaque (CLOUD-2789).
     #[test]
     fn an_enclosed_cd_leaves_the_stages_outside_it_placed() {
-        let root = crate::scratch::scratch("hook-enclosed-cd");
-        std::fs::write(root.join("s.sh"), "git push\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("hook-enclosed-cd");
+        memory.write_at(root.join("s.sh"), "git push\n").unwrap();
         for inner in ["(cd sub)", "echo $(cd sub)"] {
             let command = format!("cd {} && {inner}; bash s.sh", root.display());
-            let reach = program_reach(
-                &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::disk::Disk,
-                &command,
-            );
+            let reach = program_reach(&batten_ambient::host::HostEnv::default(), &memory, &command);
             assert!(
                 reach.iter().any(|entry| entry["name"] == "git"),
                 "{command}: {reach:?}"
@@ -25925,15 +25922,12 @@ deny contains "refused by themodule" if {
     /// `||`), so the script reads as opaque (CLOUD-2789).
     #[test]
     fn an_enclosed_stage_before_any_enclosed_cd_stays_placed() {
-        let root = crate::scratch::scratch("hook-enclosed-placed");
-        std::fs::write(root.join("s.sh"), "git push\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("hook-enclosed-placed");
+        memory.write_at(root.join("s.sh"), "git push\n").unwrap();
         for inner in ["(bash s.sh)", "echo $(bash s.sh)"] {
             let command = format!("cd {} && {inner}", root.display());
-            let reach = program_reach(
-                &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::disk::Disk,
-                &command,
-            );
+            let reach = program_reach(&batten_ambient::host::HostEnv::default(), &memory, &command);
             assert!(
                 reach.iter().any(|entry| entry["name"] == "git"),
                 "{command}: {reach:?}"
@@ -27667,15 +27661,14 @@ deny contains "refused by themodule" if {
     /// git's own files are recorded as protected state.
     #[test]
     fn the_protected_walk_skips_every_git_directory() {
-        let root = crate::scratch::scratch("hook-protected-git-skip");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("hook-protected-git-skip");
         for file in ["a", ".git/x", "sub/b", "sub/.git/y"] {
             let path = root.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, file).unwrap();
+            memory.create_dir_all_at(path.parent().unwrap()).unwrap();
+            memory.write_at(&path, file).unwrap();
         }
-        let state =
-            protected_state_of(&crate::fsio::disk::Disk, &root, &[String::from("**")], None)
-                .unwrap();
+        let state = protected_state_of(&memory, &root, &[String::from("**")], None).unwrap();
         assert_eq!(
             state.keys().map(String::as_str).collect::<Vec<_>>(),
             ["a", "sub/b"]
@@ -27685,14 +27678,15 @@ deny contains "refused by themodule" if {
     /// Fails by: a script file exactly at the bound left unread.
     #[test]
     fn a_script_file_at_the_bound_is_read() {
-        let dir = crate::scratch::scratch("hook-script-bound");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("hook-script-bound");
         let at = dir.join("at.sh");
         let past = dir.join("past.sh");
         let size = usize::try_from(SCRIPT_FILE_MAX).unwrap();
-        std::fs::write(&at, "#".repeat(size)).unwrap();
-        std::fs::write(&past, "#".repeat(size + 1)).unwrap();
-        assert!(script_file_text(&crate::fsio::disk::Disk, &at.to_string_lossy()).is_some());
-        assert!(script_file_text(&crate::fsio::disk::Disk, &past.to_string_lossy()).is_none());
+        memory.write_at(&at, "#".repeat(size)).unwrap();
+        memory.write_at(&past, "#".repeat(size + 1)).unwrap();
+        assert!(script_file_text(&memory, &at.to_string_lossy()).is_some());
+        assert!(script_file_text(&memory, &past.to_string_lossy()).is_none());
     }
 
     /// Fails by: either name `node` answers to left out.
@@ -27831,22 +27825,22 @@ deny contains "refused by themodule" if {
     /// Fails by: a package's declared binaries passed over for its own name.
     #[test]
     fn a_packages_declared_binaries_are_its_binaries() {
-        let dir = crate::scratch::scratch("hook-package-binaries");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("hook-package-binaries");
+        memory.create_dir_all_at(dir.join("src")).unwrap();
+        memory
+            .write_at(dir.join("src/main.rs"), "fn main() {}\n")
+            .unwrap();
         let declared: toml::Table =
             toml::from_str("[package]\nname = \"pkg\"\n[[bin]]\nname = \"tool\"\n").unwrap();
         let package = declared["package"].as_table().unwrap().clone();
         assert_eq!(
-            package_binaries(&crate::fsio::disk::Disk, &declared, &package, &dir),
+            package_binaries(&memory, &declared, &package, &dir),
             ["tool"]
         );
         let plain: toml::Table = toml::from_str("[package]\nname = \"pkg\"\n").unwrap();
         let package = plain["package"].as_table().unwrap().clone();
-        assert_eq!(
-            package_binaries(&crate::fsio::disk::Disk, &plain, &package, &dir),
-            ["pkg"]
-        );
+        assert_eq!(package_binaries(&memory, &plain, &package, &dir), ["pkg"]);
     }
 
     /// Fails by: the protected walk stopping a visit early, or never.

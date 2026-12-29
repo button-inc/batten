@@ -10,13 +10,13 @@
 //! report, so a `Result` it cannot proceed without is not a reachable error path.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
 
 use batten::facts::Look;
-use batten::uses::{Origin, root_exports, use_edges};
+use batten::uses::{Origin, UseEdge, root_exports, use_edges};
 
 use crate::common;
+use crate::common::held::Root as _;
 
 use crate::tree_checks as checks;
 
@@ -25,8 +25,8 @@ use crate::tree_checks as checks;
 /// `output` names the root's foreign `Result` (the phantom class) and the
 /// workspace shim `git`, and a `#[cfg(test)]` glob sits in `output`. The same
 /// checks over this repository's tree are the `tree-gates` step (CLOUD-3129 H12).
-fn krate(name: &str) -> PathBuf {
-    let dir = common::scratch(&format!("use-graph-{name}"));
+fn krate(name: &str) -> common::Held {
+    let dir = common::held::scratch(&format!("use-graph-{name}"));
     for (path, body) in [
         (
             "src/lib.rs",
@@ -43,9 +43,15 @@ fn krate(name: &str) -> PathBuf {
         ("src/rules.rs", "pub fn f() {}\n"),
         ("src/trust_pin.rs", "use crate::UsageError;\n"),
     ] {
-        common::write(&dir, path, body);
+        common::held::put(&dir, path, body);
     }
     dir
+}
+
+/// The fixture crate's resolved edges, read through its own filesystem.
+fn resolved(dir: &common::Held) -> BTreeMap<String, Vec<UseEdge>> {
+    let (run, krate) = dir.read();
+    crate::tree_checks::resolved_tree(run.files(), krate)
 }
 
 /// The fixture's one workspace member below it.
@@ -62,23 +68,24 @@ fn members() -> BTreeSet<String> {
 #[test]
 fn the_syntactic_tier_diverges_in_two_classes() {
     let dir = krate("tier");
-    let shims = checks::workspace_shims(&dir, &members());
+    let (run, krate) = dir.read();
+    let shims = checks::workspace_shims(run.files(), krate, &members());
     assert_eq!(shims, BTreeSet::from(["git".to_owned()]));
     assert_eq!(
-        checks::tier_divergence(&checks::resolved_tree(&dir), &shims, 2),
+        checks::tier_divergence(&resolved(&dir), &shims, 2),
         Vec::<String>::new()
     );
 
     // A second foreign root name is a new divergence class.
-    common::write(
+    common::held::put(
         &dir,
         "src/lib.rs",
         "mod error;\nmod hook;\nmod output;\nmod rules;\nmod trust_pin;\n\
          pub use error::UsageError;\npub use anyhow::Result;\npub use batten_core::git;\n\
          pub use serde_json::Value;\n",
     );
-    common::write(&dir, "src/rules.rs", "use crate::Value;\n");
-    let found = checks::tier_divergence(&checks::resolved_tree(&dir), &shims, 2);
+    common::held::put(&dir, "src/rules.rs", "use crate::Value;\n");
+    let found = checks::tier_divergence(&resolved(&dir), &shims, 2);
     assert!(
         found.iter().any(|line| line.contains("rules.rs:1 Value")),
         "{found:?}"
@@ -94,11 +101,11 @@ fn the_hidden_edges_resolve_to_the_module_the_text_never_names() {
     let dir = krate("hidden");
     let files = ["trust_pin.rs", "output.rs"];
     assert_eq!(
-        checks::hidden_edges_missing(&checks::resolved_tree(&dir), &files, "error"),
+        checks::hidden_edges_missing(&resolved(&dir), &files, "error"),
         Vec::<String>::new()
     );
-    common::write(&dir, "src/trust_pin.rs", "pub fn f() {}\n");
-    let found = checks::hidden_edges_missing(&checks::resolved_tree(&dir), &files, "error");
+    common::held::put(&dir, "src/trust_pin.rs", "pub fn f() {}\n");
+    let found = checks::hidden_edges_missing(&resolved(&dir), &files, "error");
     assert!(
         found.iter().any(|line| line.starts_with("trust_pin.rs")),
         "{found:?}"
@@ -112,16 +119,13 @@ fn the_hidden_edges_resolve_to_the_module_the_text_never_names() {
 #[test]
 fn aliases_and_globs_move_no_top_level_edge() {
     let dir = krate("globs");
-    assert_eq!(
-        checks::glob_findings(&checks::resolved_tree(&dir)),
-        Vec::<String>::new()
-    );
-    common::write(
+    assert_eq!(checks::glob_findings(&resolved(&dir)), Vec::<String>::new());
+    common::held::put(
         &dir,
         "src/output.rs",
         "use crate::UsageError;\nuse crate::Result;\n",
     );
-    let found = checks::glob_findings(&checks::resolved_tree(&dir));
+    let found = checks::glob_findings(&resolved(&dir));
     assert!(
         found.iter().any(|line| line.contains("measures nothing")),
         "{found:?}"
@@ -207,7 +211,7 @@ fn a_grouped_crate_import_names_its_leaf() {
 #[test]
 fn the_edge_set_is_stable_across_runs() {
     let dir = krate("stable");
-    assert_eq!(checks::resolved_tree(&dir), checks::resolved_tree(&dir));
+    assert_eq!(resolved(&dir), resolved(&dir));
 }
 
 /// The layer table CLOUD-359 gates (`policy/module-layering.rego`), as the same
@@ -218,11 +222,11 @@ fn the_edge_set_is_stable_across_runs() {
 fn the_documented_layerings_hold_over_this_tree() {
     let dir = krate("layering");
     assert_eq!(
-        checks::layering_breaks(&checks::resolved_tree(&dir), checks::LAYERINGS),
+        checks::layering_breaks(&resolved(&dir), checks::LAYERINGS),
         Vec::<String>::new()
     );
-    common::write(&dir, "src/rules.rs", "use crate::hook::f;\n");
-    let found = checks::layering_breaks(&checks::resolved_tree(&dir), checks::LAYERINGS);
+    common::held::put(&dir, "src/rules.rs", "use crate::hook::f;\n");
+    let found = checks::layering_breaks(&resolved(&dir), checks::LAYERINGS);
     assert_eq!(found, ["rules.rs:1 rules -> hook"]);
 }
 

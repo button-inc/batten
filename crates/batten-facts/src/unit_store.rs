@@ -2004,6 +2004,9 @@ mod tests {
         let memory = store_transcript(&super::InMemory::default(), &path);
         assert_eq!(memory, disk, "the in-memory stores answer as the disk's");
         assert!(!path.exists(), "the in-memory stores made no file");
+        // THE RECORDED BASE: what redb on the disk answered, committed as
+        // `batten_facts__unit_store__tests__the_in_memory_stores_answer_what_the_disk_stores_answer.snap`.
+        insta::assert_snapshot!(disk.join("\n"));
     }
 
     /// Fails by: a full volume taking a write, losing a row it already held,

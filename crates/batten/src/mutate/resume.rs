@@ -174,14 +174,14 @@ fn took_of(text: &[u8]) -> Option<u64> {
 }
 
 #[cfg(test)]
-fn has_pass(state: &Path, key: &str) -> bool {
+fn has_pass(stores: &dyn batten_facts::unit_store::Stores, state: &Path, key: &str) -> bool {
     let held = |units: &batten_facts::unit_store::Units| {
         matches!(
             units.get(batten_facts::unit_store::TEST_CASE, key.as_bytes()),
             Ok(Some(_))
         )
     };
-    pass_store(&batten_facts::unit_store::OnDisk, state, false).is_some_and(|units| held(&units))
+    pass_store(stores, state, false).is_some_and(|units| held(&units))
 }
 
 /// `stores` keeping passes in the checkout's own unit store too, the one its
@@ -212,8 +212,8 @@ fn publishing<'a>(
 ///
 /// The store will not open or take the row.
 #[cfg(test)]
-fn put_pass(state: &Path, key: &str) -> Result<()> {
-    put_pass_took(&batten_facts::unit_store::OnDisk, state, key, b"")
+fn put_pass(stores: &dyn batten_facts::unit_store::Stores, state: &Path, key: &str) -> Result<()> {
+    put_pass_took(stores, state, key, b"")
 }
 
 /// [`put_pass`] with the row's value `took`, the case's sealed duration
@@ -1561,7 +1561,7 @@ pub fn held_census_over(
         // whole with its parts ([`schema::census_over`]).
         let (now, parts) = schema::census_over(
             cache.files(),
-            &schema::Sources::new(&cache.env(), root),
+            &schema::Sources::on(&cache.env(), cache.shared_files(), root),
             index,
             &format,
             &cases,
@@ -1705,7 +1705,7 @@ pub fn unprobed_folds(
         .iter()
         .map(|(name, _, table)| (name.as_str(), workspace_dependencies(table, &dirs)))
         .collect();
-    let lock = Lock::read(root);
+    let lock = Lock::read(files, root);
     let workspace = root_manifest(files, root);
     let manifest_digests: std::collections::BTreeMap<&str, String> = manifests
         .iter()
@@ -2187,9 +2187,10 @@ struct LockEntry {
 
 impl Lock {
     /// The lock at `root`, empty where there is none or it does not parse.
-    fn read(root: &Path) -> Self {
+    fn read(files: &dyn crate::fsio::files::Files, root: &Path) -> Self {
         let mut lock = Self::default();
-        let Some(table) = crate::fsio::stream::source_text(root.join("Cargo.lock"))
+        let Some(table) = files
+            .source_text_at(root.join("Cargo.lock"))
             .ok()
             .and_then(|text| text.parse::<toml::Table>().ok())
         else {
@@ -4095,11 +4096,19 @@ fn a_laps_own_sweep_keys_the_next_heads_selection() {
         )
     };
     assert!(
-        has_pass(&state, &key("tests::uses_alpha", "alpha-dep")),
+        has_pass(
+            &batten_facts::unit_store::OnDisk,
+            &state,
+            &key("tests::uses_alpha", "alpha-dep")
+        ),
         "keyed as the run keys it"
     );
     assert!(
-        !has_pass(&state, &key("tests::uses_beta", "beta-dep")),
+        !has_pass(
+            &batten_facts::unit_store::OnDisk,
+            &state,
+            &key("tests::uses_beta", "beta-dep")
+        ),
         "a run over another tree keys nothing"
     );
 }
@@ -4209,13 +4218,15 @@ fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[test]
 fn a_held_cases_report_time_is_its_sealed_duration() {
-    let state = crate::scratch::scratch("test-run-replayed-time");
-    std::fs::create_dir_all(state.join(REPLAYED)).unwrap();
-    std::fs::write(
-        state.join(REPLAYED).join(expect_name("slow", "batten::it")),
-        "batten::it\nslow\n1500000",
-    )
-    .unwrap();
+    let memory = batten_fsio::memory::Memory::new();
+    let state = memory.scratch("test-run-replayed-time");
+    memory.create_dir_all_at(state.join(REPLAYED)).unwrap();
+    memory
+        .write_at(
+            state.join(REPLAYED).join(expect_name("slow", "batten::it")),
+            "batten::it\nslow\n1500000",
+        )
+        .unwrap();
     let xml = concat!(
         "<testsuites><testsuite name=\"batten::it\">\n",
         "<testcase name=\"slow\" classname=\"batten::it\" time=\"0.003\"/>\n",
@@ -4223,8 +4234,7 @@ fn a_held_cases_report_time_is_its_sealed_duration() {
         "<system-out>&lt;testcase time=\"9\"</system-out></testcase>\n",
         "</testsuite></testsuites>\n",
     );
-    let rewritten = with_sealed_times(xml, &replayed_times(&batten_fsio::disk::Disk, &state))
-        .expect("rewritten");
+    let rewritten = with_sealed_times(xml, &replayed_times(&memory, &state)).expect("rewritten");
     let times: Vec<(String, String)> = roxmltree::Document::parse(&rewritten)
         .unwrap()
         .descendants()
@@ -4254,7 +4264,7 @@ fn a_seal_with_no_time_is_unknown_never_fast() {
     assert_eq!(red_of("101\n5"), Some((101, 5)));
     assert_eq!(red_of("0\n5"), None);
     let state = crate::scratch::scratch("test-run-untimed-pass");
-    put_pass(&state, "old").unwrap();
+    put_pass(&batten_facts::unit_store::OnDisk, &state, "old").unwrap();
     put_pass_took(&batten_facts::unit_store::OnDisk, &state, "new", b"12").unwrap();
     assert_eq!(
         (
@@ -4611,8 +4621,8 @@ mod tests {
     /// rerun that held a case exited 96).
     #[test]
     fn a_held_run_over_a_profileless_config_writes_one_that_parses() {
-        let cache = crate::run_cache::ParseCache::off();
-        let root = crate::scratch::scratch("resume-held-profileless");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let root = cache.scratch("resume-held-profileless");
         let skip = [(String::from("tests::held"), String::from("fix"))];
         let text = super::config_text(
             &cache,
@@ -5156,40 +5166,39 @@ mod tests {
     /// owed again, or a passed case left out (CLOUD-2961).
     #[test]
     fn the_seed_runs_for_the_passed_cases_of_a_red_run() {
-        let state = crate::scratch::scratch("test-run-red-seed");
-        std::fs::create_dir_all(state.join(RAN)).unwrap();
-        std::fs::create_dir_all(state.join(EXPECT)).unwrap();
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-red-seed");
+        cache.files().create_dir_all_at(state.join(RAN)).unwrap();
+        cache.files().create_dir_all_at(state.join(EXPECT)).unwrap();
         // N = 4: `a`, `b` and `h` passed, `f` failed and left no note; the
         // selection held `h` only.
         for name in ["a", "b", "h"] {
-            std::fs::write(
-                state.join(RAN).join(expect_name(name, "bin")),
-                format!("tree-1\n--exact\x1f{name}"),
-            )
-            .unwrap();
+            cache
+                .files()
+                .write_at(
+                    state.join(RAN).join(expect_name(name, "bin")),
+                    format!("tree-1\n--exact\x1f{name}"),
+                )
+                .unwrap();
         }
-        std::fs::write(state.join(EXPECT).join(expect_name("h", "bin")), "dep-h").unwrap();
+        cache
+            .files()
+            .write_at(state.join(EXPECT).join(expect_name("h", "bin")), "dep-h")
+            .unwrap();
         let want: std::collections::BTreeSet<String> =
             ["a", "b"].map(|name| expect_name(name, "bin")).into();
-        assert_eq!(owed(&batten_fsio::disk::Disk, &state), want);
+        assert_eq!(owed(cache.files(), &state), want);
         let sealed: std::collections::BTreeMap<(String, String), String> = ["a", "b", "h", "f"]
             .into_iter()
             .map(|name| ((name.to_owned(), "bin".to_owned()), format!("dep-{name}")))
             .collect();
         assert_eq!(
-            key_ran_passes(
-                &batten_fsio::disk::Disk,
-                &batten_facts::unit_store::OnDisk,
-                &state,
-                "tree-1",
-                &sealed
-            )
-            .unwrap(),
+            key_ran_passes(cache.files(), &cache, &state, "tree-1", &sealed).unwrap(),
             3
         );
         let failing = vec![String::new(), "--exact".to_owned(), "f".to_owned()];
         assert!(
-            !has_pass(&state, &case_key(Key::Dep("dep-f"), &failing)),
+            !has_pass(&cache, &state, &case_key(Key::Dep("dep-f"), &failing)),
             "the failing case has no record"
         );
     }
@@ -5228,14 +5237,17 @@ mod tests {
     /// directory, or the two counts swapped (CLOUD-2961).
     #[test]
     fn the_closing_line_counts_held_and_ran() {
-        let state = crate::scratch::scratch("test-run-closing");
+        let memory = batten_fsio::memory::Memory::new();
+        let state = memory.scratch("test-run-closing");
         for (dir, n) in [(HIT, 3), (SPAWNED, 2)] {
-            std::fs::create_dir_all(state.join(dir)).unwrap();
+            memory.create_dir_all_at(state.join(dir)).unwrap();
             for i in 0..n {
-                std::fs::write(state.join(dir).join(i.to_string()), "").unwrap();
+                memory
+                    .write_at(state.join(dir).join(i.to_string()), "")
+                    .unwrap();
             }
         }
-        let (held, ran) = counts(&batten_fsio::disk::Disk, &state);
+        let (held, ran) = counts(&memory, &state);
         assert_eq!(
             closing_line("test:cargo", held, ran),
             "test:cargo held 3 ran 2"
@@ -5302,21 +5314,32 @@ mod tests {
     /// none is read as the last run's verdicts.
     #[test]
     fn clearing_the_report_removes_the_last_runs_file() {
-        let cache = crate::run_cache::ParseCache::off();
-        let root = crate::scratch::scratch("test-run-clear-report");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let root = cache.scratch("test-run-clear-report");
         let config = root.join(".config");
-        std::fs::create_dir_all(&config).unwrap_or_default();
-        std::fs::write(
-            config.join("nextest.toml"),
-            "[store]\ndir = \"out\"\n\n[profile.default.junit]\npath = \"r.xml\"\n",
-        )
-        .unwrap_or_default();
+        cache.files().create_dir_all_at(&config).unwrap_or_default();
+        cache
+            .files()
+            .write_at(
+                config.join("nextest.toml"),
+                "[store]\ndir = \"out\"\n\n[profile.default.junit]\npath = \"r.xml\"\n",
+            )
+            .unwrap_or_default();
         let report = root.join("out").join(journal_profile(&cache)).join("r.xml");
-        std::fs::create_dir_all(report.parent().unwrap_or(&root)).unwrap_or_default();
-        std::fs::write(&report, "<testsuites/>").unwrap_or_default();
-        assert!(report.exists(), "the premise: a last run's report");
+        cache
+            .files()
+            .create_dir_all_at(report.parent().unwrap_or(&root))
+            .unwrap_or_default();
+        cache
+            .files()
+            .write_at(&report, "<testsuites/>")
+            .unwrap_or_default();
+        assert!(
+            cache.files().exists(&report),
+            "the premise: a last run's report"
+        );
         clear_report(&cache, &root);
-        assert!(!report.exists());
+        assert!(!cache.files().exists(&report));
     }
 
     #[cfg(test)]
@@ -5402,15 +5425,18 @@ mod tests {
     /// wrapper cannot be pinned and every case of the run is lost.
     #[test]
     fn a_wrapper_pinned_after_a_rebuild_is_the_running_image() -> Result<()> {
-        let dir = crate::scratch::scratch("pin-wrapper-deleted");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let dir = cache.scratch("pin-wrapper-deleted");
         let image = dir.join("image");
-        std::fs::write(&image, "the build this run is running")?;
+        cache
+            .files()
+            .write_at(&image, "the build this run is running")?;
         let state = dir.join("state");
-        std::fs::create_dir_all(&state)?;
+        cache.files().create_dir_all_at(&state)?;
         let gone = dir.join("batten (deleted)");
-        let pinned = pinned_wrapper(&batten_fsio::disk::Disk, &state, &gone, &image)?;
+        let pinned = pinned_wrapper(cache.files(), &state, &gone, &image)?;
         assert_eq!(
-            crate::fsio::stream::source_text(pinned)?,
+            cache.files().source_text_at(pinned)?,
             "the build this run is running"
         );
         Ok(())
@@ -5442,12 +5468,16 @@ mod tests {
     /// failure to pin rather than to retire.
     #[test]
     fn a_wrapper_that_will_not_retire_is_named_as_such() {
-        let dir = crate::scratch::scratch("pin-wrapper-unretired");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let dir = cache.scratch("pin-wrapper-unretired");
         let exe = dir.join("batten");
-        std::fs::write(&exe, "the build").unwrap();
+        cache.files().write_at(&exe, "the build").unwrap();
         let state = dir.join("state");
-        std::fs::create_dir_all(state.join("wrapper")).unwrap();
-        let err = pinned_wrapper(&batten_fsio::disk::Disk, &state, &exe, &exe).unwrap_err();
+        cache
+            .files()
+            .create_dir_all_at(state.join("wrapper"))
+            .unwrap();
+        let err = pinned_wrapper(cache.files(), &state, &exe, &exe).unwrap_err();
         assert!(
             format!("{err:#}").contains("retire the last run's wrapper"),
             "{err:#}"
@@ -5643,19 +5673,23 @@ mod tests {
     /// stood, or a pending pass outliving its run either way.
     #[test]
     fn a_pending_pass_is_promoted_only_over_a_tree_that_stood() {
-        let state = crate::scratch::scratch("test-run-promote");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-promote");
         for (stood, kept) in [(false, false), (true, true)] {
-            std::fs::create_dir_all(state.join(PENDING)).unwrap();
-            std::fs::write(state.join(PENDING).join("k"), "").unwrap();
-            let promoted = promote_pending(
-                &batten_fsio::disk::Disk,
-                &batten_facts::unit_store::OnDisk,
-                &state,
-                stood,
-            )
-            .unwrap();
-            assert_eq!((promoted == 1, has_pass(&state, "k")), (kept, kept));
-            assert!(!state.join(PENDING).exists(), "pending outlives its run");
+            cache
+                .files()
+                .create_dir_all_at(state.join(PENDING))
+                .unwrap();
+            cache
+                .files()
+                .write_at(state.join(PENDING).join("k"), "")
+                .unwrap();
+            let promoted = promote_pending(cache.files(), &cache, &state, stood).unwrap();
+            assert_eq!((promoted == 1, has_pass(&cache, &state, "k")), (kept, kept));
+            assert!(
+                !cache.files().exists(&state.join(PENDING)),
+                "pending outlives its run"
+            );
         }
     }
 
@@ -5663,24 +5697,29 @@ mod tests {
     /// as a pass, which removed it under its writer and lost the case's pass.
     #[test]
     fn a_pass_still_being_written_is_left_to_its_writer() {
-        let state = crate::scratch::scratch("test-run-promote-in-flight");
-        std::fs::create_dir_all(state.join(PENDING)).unwrap();
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-promote-in-flight");
+        cache
+            .files()
+            .create_dir_all_at(state.join(PENDING))
+            .unwrap();
         for name in ["k", ".late.7.7.7.tmp"] {
-            std::fs::write(state.join(PENDING).join(name), "1").unwrap();
+            cache
+                .files()
+                .write_at(state.join(PENDING).join(name), "1")
+                .unwrap();
         }
         let mut taken = Vec::new();
-        let promoted = promote_written(
-            &batten_fsio::disk::Disk,
-            &batten_facts::unit_store::OnDisk,
-            &state,
-            |path| {
-                taken.push(path.to_path_buf());
-                Ok(())
-            },
-        )
+        let promoted = promote_written(cache.files(), &cache, &state, |path| {
+            taken.push(path.to_path_buf());
+            Ok(())
+        })
         .unwrap();
         assert_eq!((promoted, taken), (1, vec![state.join(PENDING).join("k")]));
-        assert!(has_pass(&state, "k"), "the written pass is in the store");
+        assert!(
+            has_pass(&cache, &state, "k"),
+            "the written pass is in the store"
+        );
     }
 
     /// CLOUD-2970 part 2: a run killed before its clean end left its
@@ -5712,7 +5751,11 @@ mod tests {
                 &[],
             )
             .unwrap();
-            assert_eq!(has_pass(&state, "k"), kept, "tree {now}");
+            assert_eq!(
+                has_pass(&batten_facts::unit_store::OnDisk, &state, "k"),
+                kept,
+                "tree {now}"
+            );
             assert!(
                 !state.join(PENDING).join("k").exists(),
                 "a killed run's pass is pending again"
@@ -5725,8 +5768,9 @@ mod tests {
     /// tree or argv than [`key_ran_passes`] reads back (CLOUD-2789).
     #[test]
     fn a_passing_case_notes_the_tree_its_run_started_on() {
-        let state = crate::scratch::scratch("test-run-note-ran");
-        std::fs::write(state.join(RUN), "tree-1").unwrap();
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-note-ran");
+        cache.files().write_at(state.join(RUN), "tree-1").unwrap();
         let program = "/t/deps/batten-0123";
         let binary = super::super::cover::binary_id(program, &std::env::current_dir().unwrap());
         assert!(
@@ -5735,7 +5779,7 @@ mod tests {
         );
         let test: Vec<String> = [program, "--exact", "a"].map(str::to_owned).to_vec();
         note_ran(
-            &batten_fsio::disk::Disk,
+            cache.files(),
             &std::env::current_dir().unwrap(),
             &state,
             program,
@@ -5743,7 +5787,9 @@ mod tests {
             7,
         );
         assert_eq!(
-            crate::fsio::stream::source_text(state.join(RAN).join(expect_name("a", &binary)))
+            cache
+                .files()
+                .source_text_at(state.join(RAN).join(expect_name("a", &binary)))
                 .unwrap(),
             "tree-1\n--exact\x1fa\n7"
         );
@@ -5753,8 +5799,9 @@ mod tests {
     /// run left no note keyed, or the count of keyed passes misreported.
     #[test]
     fn a_seed_keys_and_counts_each_pass_its_tree_ran() {
-        let state = crate::scratch::scratch("test-run-seed-keys");
-        std::fs::create_dir_all(state.join(RAN)).unwrap();
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-seed-keys");
+        cache.files().create_dir_all_at(state.join(RAN)).unwrap();
         // `a` ran over this tree, `b` too with no argv, `c` over another, and
         // `d` left no note.
         let held: std::collections::BTreeMap<(String, String), String> = ["a", "b", "c", "d"]
@@ -5766,32 +5813,27 @@ mod tests {
             ("b", "tree-1", ""),
             ("c", "tree-0", "--exact\x1fc"),
         ] {
-            std::fs::write(
-                state.join(RAN).join(expect_name(name, "bin")),
-                format!("{over}\n{args}"),
-            )
-            .unwrap();
+            cache
+                .files()
+                .write_at(
+                    state.join(RAN).join(expect_name(name, "bin")),
+                    format!("{over}\n{args}"),
+                )
+                .unwrap();
         }
         assert_eq!(
-            key_ran_passes(
-                &batten_fsio::disk::Disk,
-                &batten_facts::unit_store::OnDisk,
-                &state,
-                "tree-1",
-                &held
-            )
-            .unwrap(),
+            key_ran_passes(cache.files(), &cache, &state, "tree-1", &held).unwrap(),
             2
         );
         let keyed = |name: &str, test: &[&str]| {
             let test: Vec<String> = test.iter().map(|word| (*word).to_owned()).collect();
             let dep = format!("dep-{name}");
-            has_pass(&state, &case_key(Key::Dep(&dep), &test))
+            has_pass(&cache, &state, &case_key(Key::Dep(&dep), &test))
         };
         assert!(keyed("a", &["", "--exact", "a"]));
         assert!(keyed("b", &[""]));
         assert!(!keyed("c", &["", "--exact", "c"]), "another tree");
-        let held = pass_store(&batten_facts::unit_store::OnDisk, &state, false)
+        let held = pass_store(&cache, &state, false)
             .and_then(|units| units.scan(batten_facts::unit_store::TEST_CASE).ok())
             .unwrap_or_default();
         assert_eq!(held.len(), 2);
@@ -5801,11 +5843,12 @@ mod tests {
     /// held however long nothing reads it, and the `pass/` directory is gone.
     #[test]
     fn a_pass_is_a_row_and_no_age_collects_it() {
-        let state = crate::scratch::scratch("test-run-pass-row");
-        assert!(!has_pass(&state, "k"));
-        put_pass(&state, "k").unwrap();
-        assert!(has_pass(&state, "k"));
-        assert!(!state.join(PASS).exists(), "no file per pass");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-pass-row");
+        assert!(!has_pass(&cache, &state, "k"));
+        put_pass(&cache, &state, "k").unwrap();
+        assert!(has_pass(&cache, &state, "k"));
+        assert!(!cache.files().exists(&state.join(PASS)), "no file per pass");
     }
 
     /// Fails by: an unknown tree read as one that stood, or two different
@@ -5822,15 +5865,19 @@ mod tests {
     /// of this layout's own directories, or a file, removed.
     #[test]
     fn an_earlier_layouts_journal_is_retired() {
-        let state = crate::scratch::scratch("test-run-legacy");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-legacy");
         for name in ["0123abcd", BIN, EXPECT, PASS, PENDING] {
-            std::fs::create_dir_all(state.join(name)).unwrap();
+            cache.files().create_dir_all_at(state.join(name)).unwrap();
         }
-        std::fs::write(state.join("loose"), "").unwrap();
-        retire_legacy(&batten_fsio::disk::Disk, &state).unwrap();
-        assert!(!state.join("0123abcd").exists(), "the legacy journal goes");
+        cache.files().write_at(state.join("loose"), "").unwrap();
+        retire_legacy(cache.files(), &state).unwrap();
+        assert!(
+            !cache.files().exists(&state.join("0123abcd")),
+            "the legacy journal goes"
+        );
         for name in [BIN, EXPECT, PASS, PENDING, "loose"] {
-            assert!(state.join(name).exists(), "{name} stays");
+            assert!(cache.files().exists(&state.join(name)), "{name} stays");
         }
     }
 
@@ -6204,14 +6251,17 @@ mod tests {
     /// package's source or to an unprobed package's own tests moving it.
     #[test]
     fn an_unprobed_packages_source_moves_every_key() {
-        let root = crate::scratch::scratch("test-run-unprobed");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("test-run-unprobed");
         for (path, text) in [
             ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
             ("crates/app/Cargo.toml", "[package]\nname = \"app\"\n"),
             ("crates/helper/Cargo.toml", "[package]\nname = \"helper\"\n"),
         ] {
-            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
-            std::fs::write(root.join(path), text).unwrap();
+            memory
+                .create_dir_all_at(root.join(path).parent().unwrap())
+                .unwrap();
+            memory.write_at(root.join(path), text).unwrap();
         }
         let format = schema::Format {
             probed: [String::from("crates/app/src/lib.rs")].into(),
@@ -6229,52 +6279,32 @@ mod tests {
             .map(|(path, id)| (path.to_owned(), id.to_owned()))
             .into()
         };
-        let held = unprobed_packages_digest(
-            &batten_fsio::disk::Disk,
-            &root,
-            &ids("1", "1", "1"),
-            &format,
-        );
+        let held = unprobed_packages_digest(&memory, &root, &ids("1", "1", "1"), &format);
         assert_ne!(
             held,
-            unprobed_packages_digest(
-                &batten_fsio::disk::Disk,
-                &root,
-                &ids("1", "2", "1"),
-                &format
-            )
+            unprobed_packages_digest(&memory, &root, &ids("1", "2", "1"), &format)
         );
         assert_eq!(
             held,
-            unprobed_packages_digest(
-                &batten_fsio::disk::Disk,
-                &root,
-                &ids("2", "1", "1"),
-                &format
-            )
+            unprobed_packages_digest(&memory, &root, &ids("2", "1", "1"), &format)
         );
         assert_eq!(
             held,
-            unprobed_packages_digest(
-                &batten_fsio::disk::Disk,
-                &root,
-                &ids("1", "1", "2"),
-                &format
-            )
+            unprobed_packages_digest(&memory, &root, &ids("1", "1", "2"), &format)
         );
         let mut data = ids("1", "1", "1");
         data.insert(
             String::from("crates/helper/src/table.txt"),
             String::from("1"),
         );
-        let data_held = unprobed_packages_digest(&batten_fsio::disk::Disk, &root, &data, &format);
+        let data_held = unprobed_packages_digest(&memory, &root, &data, &format);
         data.insert(
             String::from("crates/helper/src/table.txt"),
             String::from("2"),
         );
         assert_ne!(
             data_held,
-            unprobed_packages_digest(&batten_fsio::disk::Disk, &root, &data, &format),
+            unprobed_packages_digest(&memory, &root, &data, &format),
             "a non-Rust file an unprobed package includes"
         );
     }
@@ -6282,17 +6312,20 @@ mod tests {
     /// The key a sweep takes package `a`'s cases under, over `files` written
     /// fresh: its workspace-wide half and `a`'s fold.
     fn package_a_key(files: &[(&str, String)]) -> (String, String) {
-        let root = crate::scratch::scratch("resume-manifest-key");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("resume-manifest-key");
         let mut ids = std::collections::BTreeMap::new();
         for (path, text) in files {
-            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
-            std::fs::write(root.join(path), text).unwrap();
+            memory
+                .create_dir_all_at(root.join(path).parent().unwrap())
+                .unwrap();
+            memory.write_at(root.join(path), text).unwrap();
             ids.insert((*path).to_owned(), crate::tools::digest(text.as_bytes()));
         }
         let format = schema::Format::default();
         (
-            toolchain_digest(&batten_fsio::disk::Disk, &root, &ids, b"rustc 1"),
-            unprobed_folds(&batten_fsio::disk::Disk, &root, &ids, &format)
+            toolchain_digest(&memory, &root, &ids, b"rustc 1"),
+            unprobed_folds(&memory, &root, &ids, &format)
                 .remove("a")
                 .unwrap_or_default(),
         )
@@ -6434,7 +6467,8 @@ mod tests {
     /// re-keyed every case and cleared every reach record.
     #[test]
     fn an_unprobed_package_moves_only_its_dependents_fold() {
-        let root = crate::scratch::scratch("test-run-unprobed-folds");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("test-run-unprobed-folds");
         for (path, text) in [
             ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
             ("crates/app/Cargo.toml", "[package]\nname = \"app\"\n"),
@@ -6444,8 +6478,10 @@ mod tests {
             ),
             ("crates/helper/Cargo.toml", "[package]\nname = \"helper\"\n"),
         ] {
-            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
-            std::fs::write(root.join(path), text).unwrap();
+            memory
+                .create_dir_all_at(root.join(path).parent().unwrap())
+                .unwrap();
+            memory.write_at(root.join(path), text).unwrap();
         }
         let format = schema::Format {
             probed: [
@@ -6468,8 +6504,8 @@ mod tests {
             .map(|(path, id)| (path.to_owned(), id.to_owned()))
             .into()
         };
-        let held = unprobed_folds(&batten_fsio::disk::Disk, &root, &ids("1"), &format);
-        let moved = unprobed_folds(&batten_fsio::disk::Disk, &root, &ids("2"), &format);
+        let held = unprobed_folds(&memory, &root, &ids("1"), &format);
+        let moved = unprobed_folds(&memory, &root, &ids("2"), &format);
         assert_eq!(held["app"], moved["app"], "a package not depending on it");
         assert_ne!(held["user"], moved["user"], "a package depending on it");
         assert_ne!(
@@ -6482,16 +6518,20 @@ mod tests {
     /// head), or the live one removed (every pass lost).
     #[test]
     fn only_the_live_input_states_journal_is_kept() {
-        let state = crate::scratch::scratch("test-run-prune");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("test-run-prune");
         for name in ["live", "stale"] {
-            std::fs::create_dir_all(state.join(name)).unwrap();
+            cache.files().create_dir_all_at(state.join(name)).unwrap();
         }
-        std::fs::write(state.join("nextest.toml"), "").unwrap();
-        prune_others(&batten_fsio::disk::Disk, &state, &state.join("live")).unwrap();
-        assert!(state.join("live").is_dir());
-        assert!(!state.join("stale").exists());
+        cache
+            .files()
+            .write_at(state.join("nextest.toml"), "")
+            .unwrap();
+        prune_others(cache.files(), &state, &state.join("live")).unwrap();
+        assert!(cache.files().is_dir(&state.join("live")));
+        assert!(!cache.files().exists(&state.join("stale")));
         assert!(
-            state.join("nextest.toml").is_file(),
+            cache.files().is_file(&state.join("nextest.toml")),
             "a file is not a journal"
         );
     }

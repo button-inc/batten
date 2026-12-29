@@ -42,7 +42,6 @@
 use crate::config_check::rules::RuleExt as _;
 use crate::fsio::files::FilesAt as _;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4117,9 +4116,7 @@ const UNITS_FORMAT: &str = "units-v1";
 /// every run in it.
 fn units_cache(env: &batten_ambient::host::HostEnv) -> Option<std::path::PathBuf> {
     let state = crate::state::state_root_in(env).ok()?;
-    let dir = crate::cache::root_under(&state)?.join("units");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
+    Some(crate::cache::root_under(&state)?.join("units"))
 }
 
 /// One parser behind the unit seam (CLOUD-1578): text in, unit nodes out.
@@ -6766,7 +6763,7 @@ pub fn judged_at_call(rule: &Rule) -> bool {
 
 /// The cache format; bump when [`BlobCounts`], [`FileCounts`] or a key's
 /// inputs change.
-const CALL_RATCHET_FORMAT: &str = "batten-call-ratchet-4";
+const CALL_RATCHET_FORMAT: &str = "batten-call-ratchet-5";
 
 /// What a row counts, as cache-key bytes: two rows with the same counter share
 /// their counts, and a row whose counter changed reads none of its old ones.
@@ -6863,10 +6860,12 @@ impl BlobCounts {
     }
 }
 
-/// What a working file's count is keyed by: the file's identity and the stat
+/// What a working file's count is keyed by: [`Files::identity`], the stat
 /// fields any write moves, git's index heuristic. A file whose key is unchanged
 /// is not read again.
-type Stamp = (u64, u64, u64, i128);
+///
+/// [`Files::identity`]: crate::fsio::files::Files::identity
+type Stamp = String;
 
 /// Each working file's count under one counter, by path, keyed by its
 /// [`Stamp`], persisted (CLOUD-2692).
@@ -6903,10 +6902,10 @@ impl FileCounts {
     }
 
     /// The held count of `path`, when it was taken at `stamp`.
-    fn fresh(&self, path: &str, stamp: Stamp) -> Option<usize> {
+    fn fresh(&self, path: &str, stamp: &str) -> Option<usize> {
         self.counts
             .get(path)
-            .filter(|(held, _)| *held == stamp)
+            .filter(|(held, _)| held == stamp)
             .map(|(_, count)| *count)
     }
 
@@ -6922,26 +6921,6 @@ impl FileCounts {
             crate::cache::write(stores, at, key, &body);
         }
     }
-}
-
-/// A file's [`Stamp`]: device, inode, size and modification time in
-/// nanoseconds. Off unix the identity half is zero and size and time decide.
-fn stamp(meta: &fs::Metadata) -> Stamp {
-    #[cfg(unix)]
-    let (dev, ino) = {
-        use std::os::unix::fs::MetadataExt as _;
-        (meta.dev(), meta.ino())
-    };
-    #[cfg(not(unix))]
-    let (dev, ino) = (0, 0);
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| {
-            i128::try_from(since.as_nanos()).unwrap_or(i128::MAX)
-        });
-    (dev, ino, meta.len(), modified)
 }
 
 /// A count as a signed quantity, for the movement arithmetic.
@@ -6982,9 +6961,10 @@ fn signed(count: usize) -> i64 {
 ///
 /// When a row's counter does not compile, or git cannot read the repository.
 pub fn ratchets_at_call(
-    (env, stores): (
+    (env, stores, files): (
         &batten_ambient::host::HostEnv,
         &dyn batten_facts::unit_store::Stores,
+        &dyn crate::fsio::files::Files,
     ),
     rules: &[&Rule],
     root: &Path,
@@ -6999,9 +6979,9 @@ pub fn ratchets_at_call(
     }
     let mut counters = counter_states(stores, &moving, root, cache)?;
     let sets = changed_sets(env, stores, &moving, root, target, cache)?;
-    let stamps = working_stamps(&sets, root, target);
+    let stamps = working_stamps(files, &sets, root, target);
     count_base(env, &sets, &mut counters, root)?;
-    count_working(&stamps, &mut counters, root);
+    count_working(files, &stamps, &mut counters, root);
     let found = moving
         .into_iter()
         .filter_map(|row| judge(row, &sets, &counters, &stamps, target))
@@ -7116,6 +7096,7 @@ fn changed_sets<'a>(
 /// Each changed working file's stat, the target excepted (its count is the
 /// projected one).
 fn working_stamps<'s>(
+    files: &dyn crate::fsio::files::Files,
     sets: &'s BTreeMap<(&str, &str), Changed>,
     root: &Path,
     target: &str,
@@ -7126,7 +7107,7 @@ fn working_stamps<'s>(
             if path != target {
                 stamps
                     .entry(path.as_str())
-                    .or_insert_with(|| fs::metadata(root.join(path)).ok().map(|meta| stamp(&meta)));
+                    .or_insert_with(|| files.identity(&root.join(path)).map(|(id, _)| id));
             }
         }
     }
@@ -7177,6 +7158,7 @@ fn count_base(
 /// The working side: every file a counter does not hold at its stamp, read in
 /// one completion batch and counted once for every counter.
 fn count_working(
+    files: &dyn crate::fsio::files::Files,
     stamps: &BTreeMap<&str, Option<Stamp>>,
     counters: &mut BTreeMap<Vec<u8>, CounterState<'_>>,
     root: &Path,
@@ -7184,7 +7166,7 @@ fn count_working(
     let stale: Vec<&str> = stamps
         .iter()
         .filter_map(|(path, stamped)| {
-            let stamped = (*stamped)?;
+            let stamped = stamped.as_deref()?;
             counters
                 .values()
                 .any(|state| state.files.fresh(path, stamped).is_none())
@@ -7194,15 +7176,13 @@ fn count_working(
     let sized: Vec<(std::path::PathBuf, u64)> = stale
         .iter()
         .map(|path| {
-            let size = stamps
-                .get(path)
-                .copied()
-                .flatten()
-                .map_or(0, |(_, _, size, _)| size);
-            (root.join(path), size)
+            let at = root.join(path);
+            let size = files.meta(&at).map_or(0, |meta| meta.len);
+            (at, size)
         })
         .collect();
-    let texts: Vec<Option<String>> = crate::fsio::stream::read_many(&sized)
+    let texts: Vec<Option<String>> = files
+        .read_many(&sized)
         .into_iter()
         .map(|bytes| bytes.and_then(|bytes| String::from_utf8(bytes).ok()))
         .collect();
@@ -7212,7 +7192,7 @@ fn count_working(
         };
         let text = text.unwrap_or_default();
         for state in counters.values_mut() {
-            state.files.put(path, *stamped, (state.tally)(&text));
+            state.files.put(path, stamped.clone(), (state.tally)(&text));
         }
     }
 }
@@ -7243,9 +7223,9 @@ fn judge(
             } else {
                 stamps
                     .get(path.as_str())
-                    .copied()
-                    .flatten()
-                    .map_or(0, |stamped| state.files.fresh(path, stamped).unwrap_or(0))
+                    .and_then(Option::as_deref)
+                    .and_then(|stamped| state.files.fresh(path, stamped))
+                    .unwrap_or(0)
             };
             movement += signed(working) - signed(state.blobs.get(id.as_deref()));
         }
@@ -8849,10 +8829,14 @@ pub(crate) fn batches<'a>(matched: &[&'a String]) -> Vec<Vec<&'a str>> {
 /// whose first bytes merely look like text. The caller must then report the
 /// original spawn error unchanged: this may only ever turn a failure into a
 /// success, never one failure into a different one.
-pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
+pub(crate) fn shebang_interpreter(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+) -> Option<Vec<String>> {
+    use crate::fsio::reads::ReadsAt as _;
     // Two bytes of prefix, then a bounded line. A binary file is not read into
     // memory to discover it is binary.
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = files.open_at(path).ok()?;
     let mut head = [0u8; 256];
     let read = std::io::Read::read(&mut file, &mut head).ok()?;
     let head = head.get(..read)?;
@@ -9539,7 +9523,8 @@ fn spawn_resolving_on_image<T>(
             None => root.map(|root| root.join(program)),
         };
         if let Some(script) = script
-            && let Some((interpreter, leading)) = shebang_interpreter(&script)
+            // The host's own disk: the file the host just refused to run.
+            && let Some((interpreter, leading)) = shebang_interpreter(&crate::fsio::disk::Disk, &script)
                 .as_deref()
                 .and_then(<[String]>::split_first)
             && let Some(script) = script.to_str()
@@ -15156,9 +15141,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
 
     /// Write a program file and ask what interpreter, if any, it names.
     fn interpreter_of(name: &str, contents: &str) -> Option<Vec<String>> {
-        let dir = temp_dir(&format!("shebang-{name}"));
-        write(&dir, "prog", contents);
-        shebang_interpreter(&dir.join("prog"))
+        use crate::fsio::files::FilesAt as _;
+        let memory = crate::fsio::memory::Memory::new();
+        let program = memory.scratch(name).join("prog");
+        memory.write_at(&program, contents).expect("the program");
+        shebang_interpreter(&memory, &program)
     }
 
     #[test]
@@ -15212,7 +15199,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         assert_eq!(interpreter_of("env-alone", "#!/usr/bin/env\n"), None);
         // A PE image's first bytes are `MZ`, not `#!`.
         assert_eq!(interpreter_of("binary", "MZ\u{0}\u{0}\u{1}"), None);
-        assert!(shebang_interpreter(Path::new("no/such/program")).is_none());
+        let memory = crate::fsio::memory::Memory::new();
+        assert!(shebang_interpreter(&memory, Path::new("no/such/program")).is_none());
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub trait ReadsAt: Files {
     ///
     /// As [`Files::open`], or the read's error.
     fn source_bytes_at(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-        crate::stream::whole_bytes_of(self.open(path.as_ref())?)
+        self.source_bytes(path.as_ref())
     }
 
     /// [`crate::stream::lines`] over this filesystem.

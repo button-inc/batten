@@ -17,6 +17,11 @@ authors.workspace = true
 # re-exports each module under its old name, so `crate::exit::…` resolves
 # unchanged there.
 
+[features]
+# What a test needs and a release never compiles: the canned forge a case
+# writes, held in the in-memory filesystem (CLOUD-2904 AU31).
+test-util = ["batten-fsio/test-util"]
+
 [dependencies]
 batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 anyhow.workspace = true

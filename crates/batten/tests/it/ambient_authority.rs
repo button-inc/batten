@@ -21,7 +21,7 @@ use crate::common;
 use std::path::PathBuf;
 
 use batten::facts::{Format, Look, Node};
-use common::{Fixture, at_root, rust_sources, stderr};
+use common::{at_root, rust_sources, stderr};
 
 // BOUND TWO LIVES IN `deny-shipped.toml`, judged by the `deny-shipped` step
 // (CLOUD-2904): cargo-deny over the RESOLVED graph of what ships. The case that
@@ -61,7 +61,7 @@ fn bound_three_an_allow_row_cannot_override_a_deny() {
     // one allows, and the run still fails.
     //
     // Fails by: letting an `allow` row suppress another row's finding.
-    let dir = Fixture::new("authority-monotone")
+    let dir = crate::common::Held::named("authority-monotone")
         .config(
             "version = 1\n\
              [[rule]]\n\
@@ -94,7 +94,7 @@ fn the_monotonicity_case_discriminates_on_severity() {
     // the fixture could have produced the other one. The same tree with BOTH rows
     // switched off exits 0 — so the `2` above is the denial surviving, not the
     // fixture failing for some unrelated reason.
-    let dir = Fixture::new("authority-monotone-off")
+    let dir = crate::common::Held::named("authority-monotone-off")
         .config(
             "version = 1\n\
              [[rule]]\n\

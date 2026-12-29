@@ -74,7 +74,8 @@ fn main() -> std::process::ExitCode {
         findings.extend(found.into_iter().map(|line| (gate, line)));
     };
 
-    let graph = checks::module_graph(&krate.join("src"));
+    let disk = &batten::fsio::disk::Disk;
+    let graph = checks::module_graph(disk, &krate.join("src"));
     let elsewhere = |module: &str| {
         checks::workspace_members(krate).iter().any(|member| {
             let src = crates.join(member.replace('_', "-")).join("src");
@@ -92,15 +93,15 @@ fn main() -> std::process::ExitCode {
     add("module-closure root", checks::root_over(&graph, &BOUNDS));
     add("module-closure gap", checks::gap_findings(&graph, &BOUNDS));
 
-    let tree = checks::resolved_tree(krate);
-    let shims = checks::workspace_shims(krate, &checks::workspace_members(krate));
+    let tree = checks::resolved_tree(disk, krate);
+    let shims = checks::workspace_shims(disk, krate, &checks::workspace_members(krate));
     add("use-graph tier", checks::tier_divergence(&tree, &shims, 2));
     add(
         "use-graph hidden",
         checks::hidden_edges_missing(&tree, &["trust_pin.rs", "output.rs"], "error"),
     );
     add("use-graph globs", checks::glob_findings(&tree));
-    if tree != checks::resolved_tree(krate) {
+    if tree != checks::resolved_tree(disk, krate) {
         add(
             "use-graph stable",
             vec!["two reads of identical bytes differ".to_owned()],

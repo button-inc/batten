@@ -3096,6 +3096,7 @@ mod tests {
     /// body charged too, or the charged one unjudged.
     #[test]
     fn a_body_that_will_not_compile_is_charged_and_the_rest_rebuilt_without_it() {
+        let memory = batten_fsio::memory::Memory::new();
         let base = BASE.replace(
             "assert_eq!(1, 1);",
             "assert_eq!(1, 1);\n        assert_eq!(2, 2);",
@@ -3115,8 +3116,8 @@ mod tests {
             .position(|line| line.contains("super::helper(), 1"))
             .expect("the base body is spliced")
             + 1;
-        let tree = crate::scratch::scratch("replay-judge");
-        std::fs::create_dir_all(tree.join("src")).unwrap();
+        let tree = memory.scratch("replay-judge");
+        memory.create_dir_all_at(tree.join("src")).unwrap();
         let mut splices = BTreeMap::new();
         splices.insert(String::from("src/x.rs"), (head, changed.modified));
         let runs = std::cell::Cell::new(0);
@@ -3146,7 +3147,7 @@ mod tests {
             ))
         };
         let findings = judge(
-            &batten_fsio::disk::Disk,
+            &memory,
             &tree,
             &splices,
             &journal("replay-judge-journal"),

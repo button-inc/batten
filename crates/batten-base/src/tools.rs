@@ -75,14 +75,18 @@ pub fn digest(bytes: &[u8]) -> String {
     truncated_hex(&sha2::Sha256::digest(bytes))
 }
 
-/// [`digest`] of the file at `path`, streamed into the hasher chunk by chunk
-/// (S1): the same digest, without the whole file in memory.
+/// [`digest`] of the file at `path` in the run's `files`, streamed into the
+/// hasher chunk by chunk (S1): the same digest, without the whole file in memory.
 ///
 /// # Errors
 ///
 /// The file cannot be opened or read.
-pub fn digest_file(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
-    digest_of(crate::fsio::stream::open(path)?)
+pub fn digest_file(
+    files: &dyn crate::fsio::files::Files,
+    path: impl AsRef<std::path::Path>,
+) -> std::io::Result<String> {
+    use crate::fsio::reads::ReadsAt as _;
+    digest_of(files.open_at(path)?)
 }
 
 /// [`digest`] of any byte source, streamed into the hasher chunk by chunk.
@@ -204,6 +208,12 @@ mod tests {
         // Several chunks' worth, so a hasher fed only the first chunk differs.
         let bytes: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
         assert_eq!(digest_of(bytes.as_slice()).unwrap(), digest(&bytes));
+        // The file form reads the run's files, where the host's disk has none.
+        let files = crate::fsio::memory::Memory::new();
+        let subject = std::path::Path::new("/subject");
+        crate::fsio::files::Files::replace(&files, subject, &bytes).unwrap();
+        assert_eq!(digest_file(&files, subject).unwrap(), digest(&bytes));
+        assert!(digest_file(&files, "/absent").is_err());
     }
 
     #[test]

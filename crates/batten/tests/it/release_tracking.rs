@@ -69,11 +69,9 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
-use batten::rules;
 
 const RELEASE: &str = ".github/workflows/release-land.yml";
 const BACKFILL: &str = ".github/workflows/linear-release-backfill.yml";
@@ -291,27 +289,27 @@ fn patterns() -> Vec<batten::pattern::NamedPattern> {
 
 /// A tree carrying the two workflows (either may be absent) and the committed
 /// module. A sibling workflow is always present so the glob always matches.
-fn tree(name: &str, release: Option<&str>, backfill: Option<&str>) -> PathBuf {
-    let root = common::scratch_repo(&format!("release-tracking-{name}"));
-    common::write(&root, ".github/workflows/ci.yml", "jobs:\n  ci:\n");
+fn tree(name: &str, release: Option<&str>, backfill: Option<&str>) -> Held {
+    let root = held::scratch(&format!("release-tracking-{name}"));
+    held::put(&root, ".github/workflows/ci.yml", "jobs:\n  ci:\n");
     if let Some(body) = release {
-        common::write(&root, RELEASE, body);
+        held::put(&root, RELEASE, body);
     }
     if let Some(body) = backfill {
-        common::write(&root, BACKFILL, body);
+        held::put(&root, BACKFILL, body);
     }
     let source = common::at_root("policy/release-tracking.rego");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/release-tracking.rego")).expect("install committed module");
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/release-tracking.rego"))
+        .expect("install committed module");
     root
 }
 
 /// Every pointer, rendered as `check` prints it minus the rule id.
-fn pointers(root: &Path) -> Vec<String> {
-    let verdicts = common::verdicts_in(root);
+fn pointers(root: &Held) -> Vec<String> {
+    let verdicts = held::verdicts_in(root);
     let patterns = patterns();
-    let scan = rules::run_static_over(
-        &batten::run_cache::ParseCache::off(),
+    let scan = held::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -744,7 +742,7 @@ fn an_absent_workflow_is_unread_never_clean() {
     let found = pointers(&tree("no-backfill", Some(CLEAN_RELEASE), None));
     assert_eq!(found, vec![BACKFILL.to_owned()]);
     let root = tree("dir-release", None, Some(CLEAN_BACKFILL));
-    fs::create_dir_all(root.join(RELEASE)).expect("a directory where the workflow should be");
+    held::create_dir_all(root.join(RELEASE)).expect("a directory where the workflow should be");
     assert_eq!(pointers(&root), vec![RELEASE.to_owned()]);
 }
 

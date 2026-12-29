@@ -163,7 +163,7 @@ fn a_directory_that_is_not_a_repository_still_checks() {
     // The fallback the anchor keeps: a directory carrying a `batten.toml` and no
     // git history is a legitimate thing to check, and making git a precondition
     // would refuse a case that worked before this change.
-    let dir = Fixture::new("walker-no-git")
+    let dir = crate::common::Held::named("walker-no-git")
         .config(&rust_config(BANNED))
         .file("src/lib.rs", "BANNED\n")
         .build();

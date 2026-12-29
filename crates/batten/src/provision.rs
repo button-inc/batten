@@ -4466,29 +4466,21 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
     /// A launcher is a file whose `#!` line ends in the launcher verb.
     #[test]
     fn a_launcher_is_known_by_the_verb_its_shebang_ends_in() {
-        let dir = crate::scratch::scratch("provision-is-launcher");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("provision-is-launcher");
         let file = |name: &str, body: &str| {
             let path = dir.join(name);
-            fs::write(&path, body).unwrap();
+            memory.write_at(&path, body).unwrap();
             path
         };
         let verb = format!("#!/opt/batten {LAUNCHER_VERB}\nexec tool\n");
-        assert!(is_a_launcher(
-            &batten_fsio::disk::Disk,
-            &file("launcher", &verb)
-        ));
+        assert!(is_a_launcher(&memory, &file("launcher", &verb)));
         assert!(!is_a_launcher(
-            &batten_fsio::disk::Disk,
+            &memory,
             &file("other", "#!/opt/batten other\n")
         ));
-        assert!(!is_a_launcher(
-            &batten_fsio::disk::Disk,
-            &file("shell", "#!/bin/sh\n")
-        ));
-        assert!(!is_a_launcher(
-            &batten_fsio::disk::Disk,
-            &dir.join("missing")
-        ));
+        assert!(!is_a_launcher(&memory, &file("shell", "#!/bin/sh\n")));
+        assert!(!is_a_launcher(&memory, &dir.join("missing")));
     }
 
     /// A `bin` is a relative path with no `..`: blank, absolute or climbing

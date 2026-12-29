@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use batten::fsio::files::Files as _;
+use batten::fsio::files::{Files as _, FilesAt as _};
 use batten::fsio::memory::Memory;
 
 /// The committed recording of an initialised repository.
@@ -46,6 +46,70 @@ fn record_an_initialised_repository() {
         "the starter and at least one surface were recorded"
     );
     let _ = std::fs::remove_dir_all(&produced);
+}
+
+/// What `files` answers about the tree under `root`: every path, what it is
+/// and, for a file, its length and text.
+fn walked(files: &dyn batten::fsio::files::Files, root: &Path) -> Vec<String> {
+    let (mut said, mut left) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = left.pop() {
+        for entry in files.read_dir_at(&dir).expect("a recorded directory") {
+            let path = entry.expect("a recorded entry").path();
+            let meta = files.meta(&path).expect("a recorded path");
+            let name = path.strip_prefix(root).expect("under the root");
+            said.push(if meta.kind.is_dir() {
+                format!("{} {:?}", name.display(), meta.kind)
+            } else {
+                let text = files.source_text_at(&path).expect("a recorded text");
+                format!("{} {meta:?} {text}", name.display())
+            });
+            if meta.kind.is_dir() {
+                left.push(path);
+            }
+        }
+    }
+    said.sort();
+    said
+}
+
+/// What a case's own rewrite, new file and removals over that tree answer.
+fn overridden(files: &dyn batten::fsio::files::Files, root: &Path) -> Vec<String> {
+    let removed = root.join(".codex");
+    [
+        files.replace_at(root.join("batten.toml"), "version = 1\n"),
+        files.write_at(root.join(".github/own"), "own"),
+        files.remove_dir_all_at(&removed),
+        files.remove_file_at(removed.join("x")),
+        files.write_at(removed.join("x"), ""),
+    ]
+    .into_iter()
+    .map(|result| format!("{:?}", result.map_err(|why| why.kind())))
+    .collect()
+}
+
+// CONTRACT: files
+/// THE IN-MEMORY FILESYSTEM OVER THE RECORDING ANSWERS WHAT THE DISK HOLDING IT
+/// DOES (CLOUD-2904 AU31): the same walk of `files/initialised`, and the same
+/// rewrite, new file and removals over it, compared; the recording is left as
+/// it was committed.
+///
+/// Fails by: the overlay hiding, renaming or resizing a recorded file, a
+/// removed one still listed, a different error kind, or a case's write landing
+/// in the committed recording.
+#[test]
+fn the_recorded_tree_reads_alike_in_memory_and_on_the_disk() {
+    use batten::fsio::disk::Disk;
+    let committed = walked(&Disk, &recording());
+    let copy =
+        crate::common::outside_tmp().join(format!("batten-files-contract-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    Memory::record(&recording(), &copy).expect("a copy the real side may change");
+    let (memory, root) = (Memory::seeded(&recording()), Path::new("/"));
+    assert_eq!(walked(&memory, root), committed);
+    assert_eq!(overridden(&memory, root), overridden(&Disk, &copy));
+    assert_eq!(walked(&memory, root), walked(&Disk, &copy));
+    assert_eq!(walked(&Disk, &recording()), committed);
+    let _ = std::fs::remove_dir_all(&copy);
 }
 
 /// An initialised repository owes no wiring: `init` wired every host's

@@ -840,25 +840,22 @@ mod tests {
     /// The wrappers over the forge, through the fixture seam (CLOUD-2509).
     #[test]
     fn the_open_pull_request_and_the_last_refusal_are_read_off_the_forge() {
-        let dir = crate::rest::routed(
-            "fast-forward-forge",
-            &[
-                ("head=o:b&state=open", 200, r#"[{"number": 12}]"#),
-                ("head=o:none&state=open", 200, "[]"),
-                (
-                    "issues/12/comments",
-                    200,
-                    r#"[{"body":"Refusing to fast-forward #12: first."},
+        let dir = crate::rest::routed(&[
+            ("head=o:b&state=open", 200, r#"[{"number": 12}]"#),
+            ("head=o:none&state=open", 200, "[]"),
+            (
+                "issues/12/comments",
+                200,
+                r#"[{"body":"Refusing to fast-forward #12: first."},
                         {"body":"Refusing to fast-forward #12: second.\nremedy"},
                         {"body":"/fast-forward abc123"}]"#,
-                ),
-                (
-                    "issues/13/comments",
-                    200,
-                    r#"[{"body":"/fast-forward abc123"}]"#,
-                ),
-            ],
-        );
+            ),
+            (
+                "issues/13/comments",
+                200,
+                r#"[{"body":"/fast-forward abc123"}]"#,
+            ),
+        ]);
         {
             let fixture = crate::rest::RunForge::at(&dir);
             assert_eq!(

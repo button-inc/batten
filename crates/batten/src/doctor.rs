@@ -45,7 +45,6 @@ use anyhow::Result;
 
 use crate::config_model::Rule;
 use crate::exit::ExitCode;
-use crate::fsio::same_file;
 use crate::loader::{config, resolve};
 use crate::wiring::{committed_events, entries_under};
 use crate::{git, hook, wiring};
@@ -2526,13 +2525,14 @@ const FILE_UNREADABLE: &str = "hook-wiring-file-unreadable";
 /// silence.
 #[cfg(test)]
 fn diagnose_harness(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     harness: crate::config_model::Harness,
     exclusive: bool,
 ) -> Option<HarnessWiring> {
     let cache = crate::run_cache::ParseCache::off();
     diagnose_harness_in(
-        &crate::fsio::disk::Disk,
+        files,
         dir,
         harness,
         exclusive,
@@ -2911,6 +2911,7 @@ fn diagnose_merged(
 /// look" from reading as three other zeroes.
 #[cfg(test)]
 fn merged_from(
+    files: &dyn crate::fsio::files::Files,
     home: Option<&Path>,
     dir: &Path,
     harness: crate::config_model::Harness,
@@ -2918,15 +2919,9 @@ fn merged_from(
     exclusive: bool,
 ) -> MergedTally {
     let cache = crate::run_cache::ParseCache::off();
-    merged_from_in(
-        &crate::fsio::disk::Disk,
-        home,
-        dir,
-        harness,
-        command,
-        exclusive,
-        &|key| cache.env().var_os(key),
-    )
+    merged_from_in(files, home, dir, harness, command, exclusive, &|key| {
+        cache.env().var_os(key)
+    })
 }
 
 /// [`merged_from`] over an injected environment.
@@ -2960,6 +2955,7 @@ fn merged_from_in(
 /// drives this seam.
 #[cfg(test)]
 fn merged_under(
+    files: &dyn crate::fsio::files::Files,
     home: &Path,
     dir: &Path,
     harness: crate::config_model::Harness,
@@ -2967,15 +2963,9 @@ fn merged_under(
     exclusive: bool,
 ) -> MergedTally {
     let cache = crate::run_cache::ParseCache::off();
-    merged_under_in(
-        &crate::fsio::disk::Disk,
-        home,
-        dir,
-        harness,
-        command,
-        exclusive,
-        &|key| cache.env().var_os(key),
-    )
+    merged_under_in(files, home, dir, harness, command, exclusive, &|key| {
+        cache.env().var_os(key)
+    })
 }
 
 /// [`merged_under`] over an injected environment.
@@ -3003,7 +2993,7 @@ fn merged_under_in(
         // deduplicated surface rendered as `read: 0` — byte-identical to one
         // that is absent, and to one that is unreadable, and to a host with no
         // resolvable home. Four answers, one number.
-        if same_file(&path, &dir.join(surface)) {
+        if files.same_file(&path, &dir.join(surface)) {
             tally.deduplicated += 1;
             continue;
         }
@@ -4111,12 +4101,14 @@ mod tests {
 
     /// Write `wiring` where Claude Code's surface lives, and diagnose that row.
     fn claude_row(name: &str, wiring: &batten_facts::json::Value) -> HarnessWiring {
+        let cache = crate::run_cache::ParseCache::in_memory();
         let dir = write_surface(
+            &cache,
             name,
             crate::config_model::Harness::ClaudeCode,
             &batten_facts::json::to_string_pretty(wiring).unwrap(),
         );
-        diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir)
+        diagnose_hooks(&cache, &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -4125,16 +4117,17 @@ mod tests {
 
     /// A scratch directory carrying `body` at `harness`'s declared surface.
     fn write_surface(
+        cache: &crate::run_cache::ParseCache,
         name: &str,
         harness: crate::config_model::Harness,
         body: &str,
     ) -> std::path::PathBuf {
-        let dir = scratch(name);
+        let dir = cache.scratch(name);
         let path = dir.join(surface_of(harness));
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+            cache.files().create_dir_all_at(parent).unwrap();
         }
-        fs::write(path, body).unwrap();
+        cache.files().write_at(path, body).unwrap();
         dir
     }
 
@@ -4238,6 +4231,7 @@ mod tests {
 
     #[test]
     fn a_wiring_on_every_derived_event_is_green_on_each_host() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // CLOUD-2695: each non-Claude host's documented events, typed literally
         // from its docs so a truncated table cannot follow its own test, in the
         // entry shape the host reads (CLOUD-2694). Findings only, never `ok`, so
@@ -4259,11 +4253,12 @@ mod tests {
             }
             let body = batten_facts::json::json!({ "version": 1, "hooks": events });
             let dir = write_surface(
+                &cache,
                 &format!("hooks-every-derived-{}", harness.as_str()),
                 harness,
                 &batten_facts::json::to_string_pretty(&body).unwrap(),
             );
-            let row = diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir)
+            let row = diagnose_hooks(&cache, &dir)
                 .harnesses
                 .into_iter()
                 .find(|row| row.harness == harness.as_str())
@@ -4495,11 +4490,12 @@ mod tests {
 
     #[test]
     fn an_absent_wiring_file_is_a_finding_never_a_pass() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // "Nothing to compare" read as "nothing wrong" is the shape this gate
         // keeps re-meeting. A harness that declares a surface and has no file on
         // it is unwired.
-        let dir = scratch("hooks-absent");
-        let report = diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir);
+        let dir = cache.scratch("hooks-absent");
+        let report = diagnose_hooks(&cache, &dir);
         assert!(!report.ok);
         for harness in &report.harnesses {
             assert_eq!(reasons(harness), vec![FILE_MISSING], "{}", harness.harness);
@@ -4508,13 +4504,15 @@ mod tests {
 
     #[test]
     fn an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // Two different remedies — write one, or fix one.
         let dir = write_surface(
+            &cache,
             "hooks-unparseable",
             crate::config_model::Harness::ClaudeCode,
             "not json at all\n",
         );
-        let row = diagnose_hooks(&crate::run_cache::ParseCache::off(), &dir)
+        let row = diagnose_hooks(&cache, &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -4524,14 +4522,12 @@ mod tests {
 
     #[test]
     fn every_harness_the_core_knows_is_diagnosed_or_declares_no_surface() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // Ranged over `Harness::ALL`, so a seventh adapter is diagnosed the day
         // it lands rather than silently omitted — the question a hand-kept table
         // answers "no" to. `exit-code` is the one exemption and it is structural:
         // it declares no wiring surface at all.
-        let report = diagnose_hooks(
-            &crate::run_cache::ParseCache::off(),
-            &scratch("hooks-census"),
-        );
+        let report = diagnose_hooks(&cache, &cache.scratch("hooks-census"));
         let diagnosed: Vec<&str> = report.harnesses.iter().map(|row| row.harness).collect();
         for harness in crate::config_model::Harness::ALL {
             let expected = harness.wiring().is_some();
@@ -4624,6 +4620,7 @@ mod tests {
     /// Fails by: moving the increment back above the `committed_events` call.
     #[test]
     fn a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty() {
+        let memory = crate::fsio::memory::Memory::new();
         let file = hook::WiringFile::Key {
             path: "wherever",
             key: "hooks",
@@ -4642,20 +4639,21 @@ mod tests {
         );
 
         // And the counter itself, over a home directory this suite owns.
-        let home = scratch("merged-counter-home");
-        let project = scratch("merged-counter-project");
+        let home = memory.scratch("merged-counter-home");
+        let project = memory.scratch("merged-counter-project");
         // Derived from the harness table rather than typed here: a host's own
         // file layout is the adapter's fact, and spelling one in this crate is
         // what `no_artifact_name_reaches_the_core` refuses (rule 1).
         let surface = home.join(crate::config_model::Harness::ClaudeCode.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
 
         let declared = crate::config_model::Harness::ClaudeCode
             .merge_surfaces()
             .len();
 
-        fs::write(&surface, wrong_shape.to_string()).unwrap();
+        memory.write_at(&surface, wrong_shape.to_string()).unwrap();
         let tally = merged_under(
+            &memory,
             &home,
             &project,
             crate::config_model::Harness::ClaudeCode,
@@ -4679,8 +4677,9 @@ mod tests {
             "every declared surface accounted for exactly once: {tally:?}"
         );
 
-        fs::write(&surface, empty.to_string()).unwrap();
+        memory.write_at(&surface, empty.to_string()).unwrap();
         let tally = merged_under(
+            &memory,
             &home,
             &project,
             crate::config_model::Harness::ClaudeCode,
@@ -4708,29 +4707,31 @@ mod tests {
     /// `continue`.
     #[test]
     fn every_merged_surface_lands_in_exactly_one_disposition() {
+        let memory = crate::fsio::memory::Memory::new();
         let harness = crate::config_model::Harness::ClaudeCode;
         let declared = harness.merge_surfaces().len();
         assert!(declared > 1, "this host declares more than one surface");
 
         // All absent: the ordinary developer's box.
-        let home = scratch("merged-partition-absent");
-        let project = scratch("merged-partition-absent-project");
-        let tally = merged_under(&home, &project, harness, "batten hook", false);
+        let home = memory.scratch("merged-partition-absent");
+        let project = memory.scratch("merged-partition-absent-project");
+        let tally = merged_under(&memory, &home, &project, harness, "batten hook", false);
         assert_eq!(tally.absent, declared);
         assert_eq!(tally.read, 0);
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Deduplicated: a checkout sitting AT the home directory resolves the
         // user-level surface and the project-level one to one file.
-        let shared = scratch("merged-partition-dedup");
+        let shared = memory.scratch("merged-partition-dedup");
         let surface = shared.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(
-            &surface,
-            batten_facts::json::json!({ "hooks": {} }).to_string(),
-        )
-        .unwrap();
-        let tally = merged_under(&shared, &shared, harness, "batten hook", false);
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
+        memory
+            .write_at(
+                &surface,
+                batten_facts::json::json!({ "hooks": {} }).to_string(),
+            )
+            .unwrap();
+        let tally = merged_under(&memory, &shared, &shared, harness, "batten hook", false);
         assert_eq!(
             tally.deduplicated, 1,
             "the same file is not a second surface"
@@ -4738,26 +4739,28 @@ mod tests {
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Unreadable: present, and not JSON at all.
-        let home = scratch("merged-partition-unreadable");
-        let project = scratch("merged-partition-unreadable-project");
+        let home = memory.scratch("merged-partition-unreadable");
+        let project = memory.scratch("merged-partition-unreadable-project");
         let surface = home.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(&surface, "{ not json").unwrap();
-        let tally = merged_under(&home, &project, harness, "batten hook", false);
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
+        memory.write_at(&surface, "{ not json").unwrap();
+        let tally = merged_under(&memory, &home, &project, harness, "batten hook", false);
         assert_eq!(tally.unreadable, 1);
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Unreadable: present, and not a file at all — the read itself fails,
         // even as root, over a path that exists. Not absent.
-        let home = scratch("merged-partition-directory");
-        let project = scratch("merged-partition-directory-project");
-        fs::create_dir_all(home.join(harness.merge_surfaces()[0])).unwrap();
-        let tally = merged_under(&home, &project, harness, "batten hook", false);
+        let home = memory.scratch("merged-partition-directory");
+        let project = memory.scratch("merged-partition-directory-project");
+        memory
+            .create_dir_all_at(home.join(harness.merge_surfaces()[0]))
+            .unwrap();
+        let tally = merged_under(&memory, &home, &project, harness, "batten hook", false);
         assert_eq!((tally.unreadable, tally.absent), (1, declared - 1));
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Unresolvable: no home at all, every surface in its own counter.
-        let tally = merged_from(None, &project, harness, "batten hook", false);
+        let tally = merged_from(&memory, None, &project, harness, "batten hook", false);
         assert_eq!(tally.unresolvable, declared);
         assert!(tally.partitions(declared), "{tally:?}");
     }
@@ -4808,13 +4811,14 @@ mod tests {
     /// Fails by: incrementing `commands` alone and leaving `siblings` at zero.
     #[test]
     fn a_merged_sibling_is_counted_apart_from_battens_own() {
+        let memory = crate::fsio::memory::Memory::new();
         let harness = crate::config_model::Harness::ClaudeCode;
-        let home = scratch("merged-sibling-home");
-        let project = scratch("merged-sibling-project");
+        let home = memory.scratch("merged-sibling-home");
+        let project = memory.scratch("merged-sibling-project");
         let surface = home.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
         let command = hook::wiring_command(harness);
-        fs::write(
+        memory.write_at(
             &surface,
             batten_facts::json::json!({
                 "hooks": {
@@ -4831,7 +4835,7 @@ mod tests {
         )
         .unwrap();
 
-        let tally = merged_under(&home, &project, harness, &command, false);
+        let tally = merged_under(&memory, &home, &project, harness, &command, false);
         assert_eq!(tally.commands, 3, "every command is on the surface");
         assert_eq!(tally.siblings, 1, "exactly one of them is not batten's");
         assert_eq!(
@@ -4860,6 +4864,7 @@ mod tests {
     /// Fails by: dropping either `if exclusive` guard, or hard-coding it true.
     #[test]
     fn a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         let harness = crate::config_model::Harness::ClaudeCode;
         let mut wiring = complete_wiring();
         wiring["hooks"]["Stop"] = batten_facts::json::json!([
@@ -4867,13 +4872,14 @@ mod tests {
             { "hooks": [{ "type": "command", "command": "/home/someone/mise-tasks/stop-guard.sh" }] },
         ]);
         let dir = write_surface(
+            &cache,
             "hooks-exclusive",
             harness,
             &batten_facts::json::to_string_pretty(&wiring).unwrap(),
         );
 
-        let permissive =
-            diagnose_harness(&dir, harness, false).expect("claude-code declares a wiring surface");
+        let permissive = diagnose_harness(cache.files(), &dir, harness, false)
+            .expect("claude-code declares a wiring surface");
         assert!(
             permissive.ok,
             "undeclared: a sibling stays a count, not a failure — {:?}",
@@ -4881,16 +4887,11 @@ mod tests {
         );
         assert_eq!(permissive.siblings, 1);
 
-        let declared =
-            diagnose_harness(&dir, harness, true).expect("claude-code declares a wiring surface");
+        let declared = diagnose_harness(cache.files(), &dir, harness, true)
+            .expect("claude-code declares a wiring surface");
         assert!(!declared.ok, "declared: a sibling is a finding");
-        // CONTAINMENT, NOT EQUALITY, and the reason is worth stating rather than
-        // working around: `diagnose_harness` reads the MACHINE's `$HOME` for the
-        // merged surfaces, so on a box whose launcher provisions hooks this list
-        // also carries `MERGED_SIBLING` — which is the engine working, not noise.
-        // Asserting equality here would make the case pass or fail on whose
-        // container it ran in. The merged half has its own case, driven through
-        // `merged_under`'s injected home, which is the seam that IS deterministic.
+        // Only the committed half here: the merged one has its own case, through
+        // `merged_under`'s injected home.
         let committed: Vec<&str> = declared
             .findings
             .iter()
@@ -4923,25 +4924,27 @@ mod tests {
     /// Fails by: dropping the `if exclusive` guard in `merged_under`.
     #[test]
     fn a_merged_sibling_refuses_only_under_the_declaration_too() {
+        let memory = crate::fsio::memory::Memory::new();
         let harness = crate::config_model::Harness::ClaudeCode;
-        let home = scratch("merged-exclusive-home");
-        let project = scratch("merged-exclusive-project");
+        let home = memory.scratch("merged-exclusive-home");
+        let project = memory.scratch("merged-exclusive-project");
         let surface = home.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(
-            &surface,
-            batten_facts::json::json!({
-                "hooks": {
-                    "Stop": [{ "hooks": [{ "type": "command",
-                                           "command": "~/.claude/stop-hook-git-check.sh" }] }]
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
+        memory
+            .write_at(
+                &surface,
+                batten_facts::json::json!({
+                    "hooks": {
+                        "Stop": [{ "hooks": [{ "type": "command",
+                                               "command": "~/.claude/stop-hook-git-check.sh" }] }]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
         let command = hook::wiring_command(harness);
 
-        let permissive = merged_under(&home, &project, harness, &command, false);
+        let permissive = merged_under(&memory, &home, &project, harness, &command, false);
         assert_eq!(permissive.siblings, 1);
         assert!(
             permissive.findings.is_empty(),
@@ -4949,7 +4952,7 @@ mod tests {
             permissive.findings
         );
 
-        let declared = merged_under(&home, &project, harness, &command, true);
+        let declared = merged_under(&memory, &home, &project, harness, &command, true);
         assert_eq!(declared.siblings, 1);
         assert_eq!(
             declared

@@ -1,0 +1,16 @@
+---
+source: crates/batten-facts/src/unit_store.rs
+expression: "disk.join(\"\\n\")"
+---
+held before open false
+held after open true
+Some([111, 110, 101, 32, 97, 103, 97, 105, 110])
+None
+[Row { key: [97], value: [111, 110, 101, 32, 97, 103, 97, 105, 110], commit: "c3", sealed: false, exported: false, step: "-", branch: "-", minter: "-" }, Row { key: [98], value: [116, 119, 111], commit: "c1", sealed: false, exported: false, step: "-", branch: "-", minter: "-" }]
+shared true
+[Row { key: [97], value: [111, 110, 101, 32, 97, 103, 97, 105, 110], commit: "c3", sealed: false, exported: false, step: "-", branch: "-", minter: "-" }]
+[Row { key: [97], value: [111, 116, 104, 101, 114, 32, 116, 97, 98, 108, 101], commit: "c2", sealed: false, exported: false, step: "-", branch: "-", minter: "-" }]
+held after removal false
+[]
+[]
+[Row { key: [99], value: [116, 104, 114, 101, 101], commit: "c4", sealed: false, exported: false, step: "-", branch: "-", minter: "-" }]

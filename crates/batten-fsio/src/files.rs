@@ -128,7 +128,22 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// # Errors
     ///
     /// `NotFound` when the directory is missing; any other write error.
-    fn append(&self, path: &Path, text: &str) -> io::Result<()>;
+    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.append_as(path, text, crate::durable::Persist::Synced)
+    }
+
+    /// [`Files::append`] at a chosen [`crate::durable::Persist`] tier: a line a
+    /// lost machine makes useless waits for no disk.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::append`].
+    fn append_as(
+        &self,
+        path: &Path,
+        text: &str,
+        persist: crate::durable::Persist,
+    ) -> io::Result<()>;
 
     /// [`Files::append`] for a file with ONE sequential writer, a torn last
     /// line dropped first: what follows the last newline is truncated, so a
@@ -323,6 +338,25 @@ pub trait Files: Send + Sync + std::fmt::Debug {
         self.meta(path).is_ok_and(|meta| meta.kind == Kind::Dir)
     }
 
+    /// Whether two paths name the same file.
+    ///
+    /// Compared by CANONICAL path rather than by string: a checkout reached
+    /// through a symlink, or spelled with a `.`, is still the same file, and a
+    /// string comparison would miss it and report the committed wiring as a
+    /// merged second authority. A path that does not canonicalize does not
+    /// exist, and a file that does not exist collides with nothing.
+    ///
+    /// The collision is real rather than theoretical: several hosts spell their
+    /// user-level surface and their project-level one identically, differing
+    /// only in which directory they are resolved against, so a checkout that
+    /// sits AT the home directory resolves both to one file.
+    fn same_file(&self, one: &Path, two: &Path) -> bool {
+        match (self.canonicalize(one), self.canonicalize(two)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => false,
+        }
+    }
+
     /// Whether paths here name the host's own filesystem, so a caller may
     /// answer through a host-only accelerator (the `ignore` walker and its
     /// memo) in place of the generic walk over this seam. Only an accelerator
@@ -332,6 +366,18 @@ pub trait Files: Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// The whole file, for a consumer that takes every byte at once:
+    /// [`Files::open`] read to its end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::open`], or the read's error.
+    fn source_bytes(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut self.open(path)?, &mut bytes)?;
+        Ok(bytes)
+    }
+
     /// A source a parser reads whole, as UTF-8 text: [`Files::open`] read to
     /// its end, as [`crate::stream::source_text`] reads the disk.
     ///
@@ -339,9 +385,19 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     ///
     /// As [`Files::open`]; `InvalidData` when the bytes are not UTF-8.
     fn source_text(&self, path: &Path) -> io::Result<String> {
-        let mut bytes = Vec::new();
-        io::Read::read_to_end(&mut self.open(path)?, &mut bytes)?;
-        String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        String::from_utf8(self.source_bytes(path)?)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    /// The bytes of every one of `files`, each given with its size where the
+    /// caller already knows it; `None` for one that cannot be read. The disk
+    /// puts every read in flight before any completes
+    /// ([`crate::stream::read_many`]).
+    fn read_many(&self, files: &[(PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
+        files
+            .iter()
+            .map(|(path, _)| self.source_bytes(path).ok())
+            .collect()
     }
 
     /// The file's change identity: git's stat tuple rendered for a key, and
@@ -809,6 +865,22 @@ mod tests {
         )
     }
 
+    /// READ TOGETHER, each file answers at its own place: the bytes, and `None`
+    /// for one that is missing, whatever order the reads finished in.
+    fn many_answers(files: &dyn Files, file: &Path, missing: &Path) -> String {
+        let size = files.meta(file).map_or(0, |meta| meta.len);
+        let read = files.read_many(&[
+            (missing.to_path_buf(), 1),
+            (file.to_path_buf(), size),
+            (missing.to_path_buf(), 0),
+        ]);
+        let text: Vec<_> = read
+            .into_iter()
+            .map(|bytes| bytes.map(String::from_utf8))
+            .collect();
+        format!("many {text:?}")
+    }
+
     /// THE UNSYNCED WHOLE-LINES APPEND answers as the synced one does: a torn
     /// tail dropped before the line lands, and a missing directory refused,
     /// not created.
@@ -821,10 +893,22 @@ mod tests {
             .append_whole_lines_as(at, "wait 2", atomic)
             .map_err(|error| error.kind());
         let text = files.source_text(at).map_err(|error| error.kind());
+        // THE PLAIN APPEND KEEPS A TORN TAIL: it has many writers, so it never
+        // truncates what another is still writing.
+        let kept = files
+            .replace(at, b"at 1\nwai")
+            .and_then(|()| files.append_as(at, "wait 3", atomic))
+            .and_then(|()| files.source_text(at))
+            .map_err(|error| error.kind());
+        let absent = files
+            .append_as(missing, "x", atomic)
+            .map_err(|error| error.kind());
         let missing = files
             .append_whole_lines_as(missing, "x", atomic)
             .map_err(|error| error.kind());
-        format!("unsynced append {torn:?} {appended:?} {text:?} missing {missing:?}")
+        format!(
+            "unsynced append {torn:?} {appended:?} {text:?} kept {kept:?} missing {missing:?} {absent:?}"
+        )
     }
 
     /// A file's identity and modification time, over an existing `file` and a
@@ -885,6 +969,18 @@ mod tests {
             carried.is_some() && carried == fresh,
             files.file_id(&file).is_some(),
             files.file_id(&dir).is_some()
+        )
+    }
+
+    /// Two spellings of one file, two files, and one that is not there, over
+    /// the script's `a/b/f`.
+    fn same_file_answers(files: &dyn Files, root: &Path) -> String {
+        let at = |path: &str| root.join(path);
+        format!(
+            "same file {} other {} missing {}",
+            files.same_file(&at("a/b/f"), &at("a/./b/f")),
+            files.same_file(&at("a/b/f"), &at("a/b")),
+            files.same_file(&at("a/nowhere"), &at("a/nowhere"))
         )
     }
 
@@ -955,6 +1051,7 @@ mod tests {
             under_a_file(files, &at("a/b/f/under")),
             kind(files.replace(&at("a/b/f"), b"two")),
             read(&at("a/b/f")),
+            same_file_answers(files, root),
             unsynced_replace_answers(files, &at("a/r"), &at("nowhere/r")),
             resumed_answers(files, &at("a/b/f"), &at("a/b"), &at("a/nowhere")),
             file_id_answers(files, root),
@@ -983,6 +1080,7 @@ mod tests {
             kind(files.replace(&at("a/h"), b"old")),
             kind(files.rename(&at("a/g"), &at("a/h"))),
             read(&at("a/h")),
+            many_answers(files, &at("a/h"), &at("a/gone")),
             format!("{}", files.exists(&at("a/g"))),
             kind(files.rename(&at("a/gone"), &at("a/h"))),
             read(&at("a/nowhere")),

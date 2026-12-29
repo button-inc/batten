@@ -454,16 +454,37 @@ fn named_debuginfo(deps: &Path, owner: &str) -> std::collections::BTreeSet<Strin
         if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
             continue;
         }
-        if let Ok(contents) = crate::fsio::stream::source_bytes(&path) {
-            named.extend(
-                pattern
-                    .find_iter(&contents)
-                    .filter_map(|found| std::str::from_utf8(found.as_bytes()).ok())
-                    .map(str::to_owned),
-            );
+        if let Ok(artifact) = crate::fsio::stream::open(&path) {
+            names_in(artifact, &pattern, &mut named);
         }
     }
     named
+}
+
+/// The longest file name a name search has to hold: `NAME_MAX`.
+const LONGEST_NAME: usize = 255;
+
+/// Add to `named` every file name `pattern` finds in `artifact`, read a chunk
+/// at a time (S1): an `rlib` is tens of megabytes and only its names are
+/// wanted. The last [`LONGEST_NAME`] bytes stay in the window, so a name split
+/// by a chunk's end is found whole in the next one. A read that fails keeps
+/// what it had found: a name kept is a file not deleted.
+fn names_in(
+    artifact: impl std::io::Read,
+    pattern: &regex::bytes::Regex,
+    named: &mut std::collections::BTreeSet<String>,
+) {
+    let mut window: Vec<u8> = Vec::new();
+    let _ = crate::fsio::stream::each_chunk_of(artifact, |chunk| {
+        window.extend_from_slice(chunk);
+        named.extend(
+            pattern
+                .find_iter(&window)
+                .filter_map(|found| std::str::from_utf8(found.as_bytes()).ok())
+                .map(str::to_owned),
+        );
+        drop(window.drain(..window.len().saturating_sub(LONGEST_NAME)));
+    });
 }
 
 /// The owning unit's hash of a split-debuginfo file: `batten-<hash>.<cgu>.rcgu.dwo`
@@ -1212,6 +1233,42 @@ const fn mebibytes(bytes: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A NAME IS FOUND WHEREVER THE CHUNKS FALL (S1): the longest a file can
+    /// have, whole in one chunk, split by a chunk's end at its first, middle
+    /// and last byte, and in the last short chunk.
+    ///
+    /// Fails by: the window keeping fewer bytes than a name, so a split name
+    /// is missed and its file is deleted as nobody's; or keeping everything.
+    #[test]
+    fn a_name_split_between_two_chunks_is_found() {
+        let (owner, end) = ("batten-74d53bfe8b80e4a5.", ".rcgu.dwo");
+        let long = format!(
+            "{owner}{}{end}",
+            "c".repeat(LONGEST_NAME - owner.len() - end.len())
+        );
+        assert_eq!(long.len(), LONGEST_NAME);
+        let Ok(pattern) = regex::bytes::Regex::new(r"batten-74d53bfe8b80e4a5\.[a-z.]+?\.rcgu\.dwo")
+        else {
+            panic!("the pattern parses");
+        };
+        let chunk = crate::fsio::stream::CHUNK;
+        for before in [
+            0,
+            chunk - 1,
+            chunk - LONGEST_NAME / 2,
+            chunk - LONGEST_NAME + 1,
+            chunk - LONGEST_NAME,
+            3 * chunk + 7,
+        ] {
+            let mut artifact = vec![0; before];
+            artifact.extend_from_slice(long.as_bytes());
+            artifact.extend_from_slice(&[0; 9]);
+            let mut named = std::collections::BTreeSet::new();
+            names_in(artifact.as_slice(), &pattern, &mut named);
+            assert_eq!(named, [long.clone()].into(), "{before} bytes before it");
+        }
+    }
 
     /// A walk ends only on a flag that is set: no flag and an unset one never
     /// stop it.

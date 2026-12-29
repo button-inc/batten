@@ -16,31 +16,29 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
-use batten::rules;
 
 /// The module's own rule id, which is what a finding carries.
 const RAW: &str = "path write unsafe";
 
-fn repo(name: &str, source: &[&str]) -> PathBuf {
+fn repo(name: &str, source: &[&str]) -> Held {
     repo_at(name, "crates/batten/src/subject.rs", source)
 }
 
-fn repo_at(name: &str, path: &str, source: &[&str]) -> PathBuf {
-    let root = common::scratch_repo(name);
+fn repo_at(name: &str, path: &str, source: &[&str]) -> Held {
+    let root = held::scratch(name);
     let subject = root.join(path);
-    fs::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
+    held::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
     let mut text = source.join("\n");
     text.push('\n');
-    fs::write(&subject, text).expect("write the subject");
+    held::write(&subject, text).expect("write the subject");
     let module = common::at_root("policy/durable-write.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(module, root.join("policy/durable-write.rego")).expect("install committed module");
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(module, root.join("policy/durable-write.rego")).expect("install committed module");
     root
 }
 
@@ -60,10 +58,9 @@ fn row() -> Rule {
     .expect("the loader accepts the committed row's shape")
 }
 
-fn findings(root: &Path) -> Vec<String> {
-    let verdicts = common::verdicts_in(root);
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+fn findings(root: &Held) -> Vec<String> {
+    let verdicts = held::verdicts_in(root);
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {

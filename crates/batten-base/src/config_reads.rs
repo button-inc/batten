@@ -12,11 +12,12 @@
 //! one step append to the same file, and the reader takes the union.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use batten_ambient::host::HostEnv;
+
+use crate::fsio::files::Files;
 
 /// The variable naming the file a step's run appends its config reads to. Set
 /// by the step engine on a traced miss; unset, nothing is recorded.
@@ -30,6 +31,7 @@ pub struct Reads(Option<Arc<Recorder>>);
 /// The reads file, and the parts this run has already written to it.
 #[derive(Debug)]
 struct Recorder {
+    files: Arc<dyn Files>,
     path: PathBuf,
     seen: Mutex<BTreeSet<&'static str>>,
 }
@@ -44,11 +46,13 @@ impl PartialEq for Reads {
 impl Eq for Reads {}
 
 impl Reads {
-    /// The recorder the run of `env` was handed under [`VAR`], if any.
+    /// The recorder the run of `env` was handed under [`VAR`], if any, writing
+    /// to `files`.
     #[must_use]
-    pub fn declared(env: &HostEnv) -> Self {
+    pub fn declared(env: &HostEnv, files: Arc<dyn Files>) -> Self {
         Self(env.var(VAR).map(|path| {
             Arc::new(Recorder {
+                files,
                 path: PathBuf::from(path),
                 seen: Mutex::new(BTreeSet::new()),
             })
@@ -68,24 +72,22 @@ impl Reads {
         if !first {
             return;
         }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true) // stream: committed by the step's recorded key, read after exit
-            .open(&recorder.path)
-        {
-            // One line per part, written in one call so concurrent appenders
-            // never interleave within a line.
-            let _ = file.write_all(format!("{part}\n").as_bytes());
-        }
+        // One line per part, written in one call so concurrent appenders never
+        // interleave within a line.
+        // UNSYNCED: the step's recorded key commits it, and a lost machine
+        // loses the step with it.
+        let _ =
+            recorder
+                .files
+                .append_as(&recorder.path, part, crate::fsio::durable::Persist::Atomic);
     }
 }
 
 /// The parts a reads file names, or `None` where it is absent: a run that
 /// recorded nothing is no evidence that it read nothing.
 #[must_use]
-pub fn read(path: &Path) -> Option<BTreeSet<String>> {
-    let lines = crate::fsio::stream::lines(path).ok()?;
-    lines
+pub fn read(files: &dyn Files, path: &Path) -> Option<BTreeSet<String>> {
+    crate::fsio::stream::lines_of(files.open(path).ok()?)
         .filter_map(|line| match line {
             Ok(line) => {
                 let trimmed = line.trim();
@@ -100,23 +102,26 @@ pub fn read(path: &Path) -> Option<BTreeSet<String>> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
     use batten_ambient::host::HostEnv;
 
     use super::{Reads, VAR, read};
+    use crate::fsio::files::Files as _;
+    use crate::fsio::memory::Memory;
 
     #[test]
     fn a_missing_file_is_no_evidence() {
-        assert_eq!(read(Path::new("/nonexistent/reads")), None);
+        assert_eq!(read(&Memory::new(), Path::new("/nonexistent/reads")), None);
     }
 
     #[test]
     fn the_file_is_read_as_a_set() {
-        let dir = crate::scratch::scratch("config-reads-set");
-        let path = dir.join("reads");
-        assert!(std::fs::write(&path, "step\nrule\nstep\n\n").is_ok());
+        let files = Memory::new();
+        let path = Path::new("/reads");
+        assert!(files.replace(path, b"step\nrule\nstep\n\n").is_ok());
         assert_eq!(
-            read(&path).map(|parts| parts.into_iter().collect::<Vec<_>>()),
+            read(&files, path).map(|parts| parts.into_iter().collect::<Vec<_>>()),
             Some(vec![String::from("rule"), String::from("step")])
         );
     }
@@ -126,14 +131,13 @@ mod tests {
     /// twice written twice.
     #[test]
     fn each_run_records_its_own_reads_once() {
-        let dir = crate::scratch::scratch("config-reads-runs");
-        let recorded = ["one", "two"].map(|run| {
-            let path = dir.join(run);
-            let env = HostEnv::default().set(VAR, path.display().to_string());
-            let reads = Reads::declared(&env);
+        let files = Arc::new(Memory::new());
+        let recorded = ["/one", "/two"].map(|run| {
+            let env = HostEnv::default().set(VAR, run);
+            let reads = Reads::declared(&env, files.clone());
             reads.mark("rule");
             reads.clone().mark("rule");
-            batten_fsio::stream::whole_text(&path).unwrap_or_default()
+            files.source_text(Path::new(run)).unwrap_or_default()
         });
         assert_eq!(recorded, ["rule\n", "rule\n"]);
     }

@@ -1,0 +1,36 @@
+requires = "^1.24"
+summary = "The checksums suite's checkout and canned forge are in-memory trees (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/checksums.rs"]
+steps = [
+  { primitive = "rewrite-paths", from = "Path", to = "Held" },
+  { primitive = "redirect-calls", from = [
+    "batten::fsio::stream::source_text",
+  ], to = "read_to_string", within = [
+    "sums",
+    "requests",
+    "sums_hold",
+    "a_draft_release_is_read_from_the_release_list",
+    "a_tag_neither_read_nor_listed_is_could_not_look",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+fn sums(dir: &Path) -> String {
+    let said = "batten::fsio::stream::source_text(dir)";
+    batten::fsio::stream::source_text(dir.join("routes"))
+}
+fn a_committed_file(dir: &Path) -> String {
+    batten::fsio::stream::source_text(dir.join("routes"))
+}
+'''
+after = '''
+fn sums(dir: &Held) -> String {
+    let said = "batten::fsio::stream::source_text(dir)";
+    read_to_string(dir.join("routes"))
+}
+fn a_committed_file(dir: &Held) -> String {
+    batten::fsio::stream::source_text(dir.join("routes"))
+}
+'''

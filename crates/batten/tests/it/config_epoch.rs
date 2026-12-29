@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, StateHome, batten};
+use common::{Fixture, Held, Stands, StateHome, batten};
 
 /// A scratch repository containing `batten.toml` plus any extra files.
 fn repo(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -37,8 +37,14 @@ fn repo(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
     .build()
 }
 
-fn epoch(dir: &Path) -> Output {
-    common::run(dir, &["config", "epoch"])
+/// The same in memory, for a case about the epoch and not about its cache or
+/// the ref it was read at.
+fn tree(name: &str, config: &str, files: &[(&str, &str)]) -> Held {
+    Held::named(name).config(config).files(files)
+}
+
+fn epoch(dir: impl Stands) -> Output {
+    common::run_in_output(dir, ["config", "epoch"]).expect("run batten config epoch")
 }
 
 fn value(output: &Output) -> String {
@@ -49,7 +55,7 @@ fn value(output: &Output) -> String {
 
 #[test]
 fn the_epoch_is_stable_across_runs_on_an_unchanged_tree() {
-    let dir = repo("epoch-stable", "version = 1\n", &[]);
+    let dir = tree("epoch-stable", "version = 1\n", &[]);
     let first = epoch(&dir);
     let second = epoch(&dir);
     assert_eq!(first.status.code(), Some(0));
@@ -65,11 +71,11 @@ fn editing_any_tracked_file_changes_the_epoch() {
     let config =
         "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"guide.md\", \"hooks.conf\"]\n";
     let files = [("guide.md", "guidance\n"), ("hooks.conf", "config\n")];
-    let dir = repo("epoch-moves", config, &files);
+    let dir = tree("epoch-moves", config, &files);
     let before = value(&epoch(&dir));
 
     for (path, _) in files {
-        fs::write(dir.join(path), "edited\n").expect("edit tracked file");
+        dir.write(path, "edited\n");
         assert_ne!(
             before,
             value(&epoch(&dir)),
@@ -77,7 +83,7 @@ fn editing_any_tracked_file_changes_the_epoch() {
         );
         // Restore, so each file is tested against the same baseline.
         let original = files.iter().find(|(p, _)| *p == path).expect("file").1;
-        fs::write(dir.join(path), original).expect("restore");
+        dir.write(path, original);
     }
     assert_eq!(
         before,
@@ -90,13 +96,9 @@ fn editing_any_tracked_file_changes_the_epoch() {
 fn editing_the_config_itself_changes_the_epoch() {
     // The default tracked set is `batten.toml`, so a policy edit always moves
     // the epoch even in a repository that declares no `[epoch]` table.
-    let dir = repo("epoch-config-edit", "version = 1\n", &[]);
+    let dir = tree("epoch-config-edit", "version = 1\n", &[]);
     let before = value(&epoch(&dir));
-    fs::write(
-        dir.join("batten.toml"),
-        "version = 1\nstrictness = \"strict\"\n",
-    )
-    .expect("edit config");
+    dir.write("batten.toml", "version = 1\nstrictness = \"strict\"\n");
     assert_ne!(before, value(&epoch(&dir)));
 }
 
@@ -104,13 +106,13 @@ fn editing_the_config_itself_changes_the_epoch() {
 fn an_untracked_file_does_not_move_the_epoch() {
     // The epoch attributes *policy*, not the working tree. If every file moved
     // it, it would change on every commit and attribute nothing.
-    let dir = repo(
+    let dir = tree(
         "epoch-untracked",
         "version = 1\n",
         &[("src.rs", "fn main() {}\n")],
     );
     let before = value(&epoch(&dir));
-    fs::write(dir.join("src.rs"), "fn main() { todo!() }\n").expect("edit untracked file");
+    dir.write("src.rs", "fn main() { todo!() }\n");
     assert_eq!(before, value(&epoch(&dir)));
 }
 
@@ -119,12 +121,12 @@ fn authoring_order_does_not_reach_the_value() {
     // Two configs governing the same surface must attribute identically, or the
     // epoch would distinguish records that were produced under the same rules.
     let files = [("a", "one\n"), ("b", "two\n")];
-    let forward = repo(
+    let forward = tree(
         "epoch-order-forward",
         "version = 1\n\n[epoch]\ntracked = [\"a\", \"b\"]\n",
         &files,
     );
-    let reverse = repo(
+    let reverse = tree(
         "epoch-order-reverse",
         "version = 1\n\n[epoch]\ntracked = [\"b\", \"a\"]\n",
         &files,
@@ -140,8 +142,8 @@ fn tracking_one_more_file_changes_the_epoch_even_when_it_is_empty() {
     // bytes. Without that, adding an empty file to the tracked set would be
     // invisible — and so would starting to govern by it.
     let files = [("extra", "")];
-    let one = repo("epoch-set-one", "version = 1\n", &files);
-    let two = repo(
+    let one = tree("epoch-set-one", "version = 1\n", &files);
+    let two = tree(
         "epoch-set-two",
         "version = 1\n\n[epoch]\ntracked = [\"extra\"]\n",
         &files,
@@ -159,7 +161,7 @@ fn a_missing_tracked_path_is_refused_by_name_rather_than_forging_a_stable_epoch(
     // `3` stays for an I/O failure not attributable to the config. Same shape as
     // config_trust's unreadable-ref case, which also names what it could not
     // read: a refusal the reader cannot act on is barely better than a skip.
-    let dir = repo(
+    let dir = tree(
         "epoch-missing-path",
         "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"gone.md\"]\n",
         &[],
@@ -180,7 +182,7 @@ fn a_missing_tracked_path_is_refused_by_name_rather_than_forging_a_stable_epoch(
 fn a_tracked_directory_is_a_failure_not_a_skip() {
     // A directory reads as an error rather than as empty bytes; treating it as
     // empty would hash a surface nobody declared.
-    let dir = repo(
+    let dir = tree(
         "epoch-tracked-dir",
         "version = 1\n\n[epoch]\ntracked = [\"batten.toml\", \"adir\"]\n",
         &[("adir/inner", "x\n")],
@@ -192,7 +194,7 @@ fn a_tracked_directory_is_a_failure_not_a_skip() {
 fn an_absolute_tracked_path_is_a_usage_error() {
     // An epoch that depended on a checkout location would differ between two
     // clones of the same commit. That is bad *input*, so exit 1, not 3.
-    let dir = repo(
+    let dir = tree(
         "epoch-absolute",
         "version = 1\n\n[epoch]\ntracked = [\"/etc/hostname\"]\n",
         &[],
@@ -202,12 +204,7 @@ fn an_absolute_tracked_path_is_a_usage_error() {
 
 #[test]
 fn a_missing_config_is_a_usage_error() {
-    let dir = crate::common::outside_tmp()
-        .join("batten-epoch-e2e")
-        .join("no-config");
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create dir");
-    assert_eq!(epoch(&dir).status.code(), Some(1));
+    assert_eq!(epoch(Held::new()).status.code(), Some(1));
 }
 
 // --- the epoch follows the authority that governed the run -------------------
@@ -288,7 +285,7 @@ fn doctor_json_carries_the_same_epoch_the_verb_prints() {
     // The join CLOUD-133 will key guard records on: two surfaces reporting the
     // epoch must report the *same* one, or a record could not be matched to a
     // diagnosis.
-    let dir = repo("epoch-doctor-join", "version = 1\n", &[]);
+    let dir = tree("epoch-doctor-join", "version = 1\n", &[]);
     let printed = value(&epoch(&dir));
     let output =
         crate::common::run_in_output(&dir, ["doctor", "--json"]).expect("run batten doctor");
@@ -303,13 +300,8 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
     // over an unknown surface, the exact thing the epoch exists to prevent.
     // `doctor` still exits 1 rather than 3 — it stays the config-or-usage-only
     // verb §7 needs it to be, and its `config` check already names the cause.
-    let dir = crate::common::outside_tmp()
-        .join("batten-epoch-e2e")
-        .join("doctor-no-epoch");
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create dir");
     let output =
-        crate::common::run_in_output(&dir, ["doctor", "--json"]).expect("run batten doctor");
+        crate::common::run_in_output(Held::new(), ["doctor", "--json"]).expect("run batten doctor");
     assert_eq!(output.status.code(), Some(1));
     let report: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");

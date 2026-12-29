@@ -8,9 +8,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
-
-use crate::common::Fixture;
+use crate::common::Held;
+use crate::common::held::Root as _;
 
 /// A mediated shape rule, the module rule's row and module, and one pattern.
 const CONFIG: &str = r#"version = 1
@@ -38,20 +37,21 @@ regex = 'one'
 
 const MODULE: &str = "package fixture\n";
 
-fn repo(name: &str, config: &str, module: &str) -> PathBuf {
-    Fixture::at(
-        crate::common::outside_tmp()
-            .join("batten-epoch-rule")
-            .join(name),
-    )
-    .config(config)
-    .files(&[("policy/fixture.rego", module)])
-    .build()
+fn repo(name: &str, config: &str, module: &str) -> Held {
+    Held::named(name)
+        .config(config)
+        .file("policy/fixture.rego", module)
 }
 
-fn epoch(dir: &Path, rule: &str) -> String {
-    batten::epoch::for_rule(&batten::run_cache::ParseCache::off(), dir, None, rule, rule)
-        .expect("the rule's epoch resolves")
+fn epoch(dir: &Held, rule: &str) -> String {
+    let (run, dir) = dir.read();
+    batten::epoch::for_rule(&run, dir, None, rule, rule).expect("the rule's epoch resolves")
+}
+
+/// The whole surface's epoch, no one rule's.
+fn whole(dir: &Held) -> String {
+    let (run, dir) = dir.read();
+    batten::epoch::compute(&run, dir, None).expect("the surface's epoch resolves")
 }
 
 /// Fails by: a row no part of `shape-refuses` reads moving its epoch, which is
@@ -66,10 +66,7 @@ fn an_unrelated_pattern_leaves_a_rules_epoch_unchanged() {
         epoch(&after, "shape-refuses")
     );
     // ...while the whole surface's epoch, the one admissions used to bind, moves.
-    assert_ne!(
-        batten::epoch::compute(&batten::run_cache::ParseCache::off(), &before, None).unwrap(),
-        batten::epoch::compute(&batten::run_cache::ParseCache::off(), &after, None).unwrap()
-    );
+    assert_ne!(whole(&before), whole(&after));
     // A comment is no rule's either.
     let commented = repo("unrelated-comment", &format!("# a note\n{CONFIG}"), MODULE);
     assert_eq!(

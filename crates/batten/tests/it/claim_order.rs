@@ -34,11 +34,9 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
-use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
@@ -73,13 +71,13 @@ const SOUND_RULES: &str = "\
 ";
 
 /// A scratch tree carrying the two instruction files, plus the committed module.
-fn tree(name: &str, index: Option<&str>, rules_doc: Option<&str>) -> PathBuf {
-    let root = common::scratch_repo(&format!("claim-order-{name}"));
+fn tree(name: &str, index: Option<&str>, rules_doc: Option<&str>) -> Held {
+    let root = held::scratch(&format!("claim-order-{name}"));
     if let Some(body) = index {
-        common::write(&root, "AGENTS.md", body);
+        held::put(&root, "AGENTS.md", body);
     }
     if let Some(body) = rules_doc {
-        common::write(&root, "rules/toolchain.md", body);
+        held::put(&root, "rules/toolchain.md", body);
     }
     install_module(&root);
     root
@@ -87,12 +85,12 @@ fn tree(name: &str, index: Option<&str>, rules_doc: Option<&str>) -> PathBuf {
 
 /// The COMMITTED module, copied in rather than restated: an inline copy would
 /// drift from the shipped one and pass while the real gate was broken.
-fn install_module(root: &Path) {
+fn install_module(root: &Held) {
     let source = common::at_root("policy/claim-order-is-stated.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/claim-order-is-stated.rego"))
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/claim-order-is-stated.rego"))
         .expect("install committed module");
 }
 
@@ -101,7 +99,7 @@ fn install_module(root: &Path) {
 /// **An EMPTY pattern vocabulary, deliberately.** A harness that declared pattern
 /// ids would be supplying input no consumer supplies, and the deny cases would
 /// then pass for the wrong reason (`rules/policy-modules.md`).
-fn findings(root: &Path) -> Vec<String> {
+fn findings(root: &Held) -> Vec<String> {
     // A fixture holds this module and no other, so its own tree is the honest
     // vocabulary.
     findings_declared_by(root, root)
@@ -112,10 +110,9 @@ fn findings(root: &Path) -> Vec<String> {
 /// The real checkout cannot supply its own: `verdicts_in` would collect every
 /// module's tokens while only this row is loaded, and registry equality runs in
 /// BOTH directions — the load is refused for every token nothing here emits.
-fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
-    let verdicts = common::verdicts_in(vocabulary_root);
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+fn findings_declared_by(root: &impl held::Root, vocabulary_root: &Held) -> Vec<String> {
+    let verdicts = held::verdicts_in(vocabulary_root);
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -236,7 +233,7 @@ fn this_repository_states_the_order_today() {
     // reason `findings_declared_by` states; the scratch name is this case's own,
     // because nextest runs each case in its own process and a shared name is a
     // wipe under another process's read.
-    let only = common::scratch_repo("claim-order-vocabulary-real-tree");
+    let only = held::scratch("claim-order-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(

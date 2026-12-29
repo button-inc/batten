@@ -308,7 +308,12 @@ impl Files for Memory {
         Ok(Box::new(at.create_file().map_err(io_error)?))
     }
 
-    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
+    fn append_as(
+        &self,
+        path: &Path,
+        text: &str,
+        _persist: crate::durable::Persist,
+    ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
         let mut line = String::with_capacity(text.len() + 1);

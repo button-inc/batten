@@ -1,0 +1,5 @@
+---
+source: crates/batten/tests/it/receipt_conformance.rs
+expression: recorded
+---
+not reached by one step

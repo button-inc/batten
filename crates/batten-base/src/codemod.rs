@@ -358,6 +358,150 @@ pub fn method_to_call(
     Ok(edited)
 }
 
+/// [`method_to_call`] for the calls inside a macro's arguments (schema 1.29):
+/// `assert!(!p.exists())` becomes `assert!(!files.exists(&p))`. The parser
+/// keeps those as tokens, so the receiver is read back from the method's dot:
+/// names, paths, field and method chains, calls, indexing, `?` and a
+/// parenthesised group, up to the operator, comma or keyword before it. A
+/// receiver holding anything else is left.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn method_to_call_in_macros(
+    source: &str,
+    edition: Edition,
+    (methods, to): (&[&str], &str),
+    within: &[&str],
+) -> Result<String, CouldNotLook> {
+    use ra_ap_syntax::SyntaxKind;
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let inside = |node: &ra_ap_syntax::SyntaxNode| {
+        within.is_empty()
+            || node
+                .ancestors()
+                .find_map(ast::Fn::cast)
+                .and_then(|function| ast::HasName::name(&function))
+                .is_some_and(|function| within.contains(&function.text().to_string().as_str()))
+    };
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for tree in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::TokenTree::cast)
+        .filter(|tree| inside(tree.syntax()))
+    {
+        let items: Vec<ra_ap_syntax::SyntaxElement> = tree
+            .syntax()
+            .children_with_tokens()
+            .filter(|item| item.kind() != SyntaxKind::WHITESPACE)
+            .collect();
+        for (at, window) in items.windows(3).enumerate() {
+            let [dot, name, arguments] = window else {
+                continue;
+            };
+            let method = name.to_string();
+            if dot.kind() != SyntaxKind::DOT
+                || !methods.contains(&method.as_str())
+                || !takes_no_argument(arguments)
+            {
+                continue;
+            }
+            let Some(first) = receiver_in_tokens(&items, at) else {
+                continue;
+            };
+            let start = usize::from(items[first].text_range().start());
+            let receiver = &source[start..usize::from(dot.text_range().start())];
+            // `(&p).is_dir()` passes `&p`, as outside a macro.
+            let receiver = receiver
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .filter(|inner| inner.starts_with('&') && first + 1 == at)
+                .map_or_else(|| format!("&{}", receiver.trim_end()), str::to_owned);
+            edits.push((
+                start..usize::from(arguments.text_range().end()),
+                format!("{to}{method}({receiver})"),
+            ));
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    let mut from = source.len();
+    for (range, text) in edits {
+        // A call held by one already cut is part of its text.
+        if range.end <= from {
+            from = range.start;
+            edited.replace_range(range, &text);
+        }
+    }
+    Ok(edited)
+}
+
+/// Whether `arguments`, a macro's token group, is an empty pair of
+/// parentheses.
+fn takes_no_argument(arguments: &ra_ap_syntax::SyntaxElement) -> bool {
+    use ra_ap_syntax::SyntaxKind;
+    arguments.as_node().is_some_and(|group| {
+        group
+            .children_with_tokens()
+            .map(|token| token.kind())
+            .eq([SyntaxKind::L_PAREN, SyntaxKind::R_PAREN])
+    })
+}
+
+/// Where the receiver of the method whose dot is `items[dot]` starts, among a
+/// macro's tokens; `None` when it is not a chain this reads.
+fn receiver_in_tokens(items: &[ra_ap_syntax::SyntaxElement], dot: usize) -> Option<usize> {
+    use ra_ap_syntax::SyntaxKind;
+    let names = |at: usize| {
+        matches!(
+            items[at].kind(),
+            SyntaxKind::IDENT | SyntaxKind::SELF_KW | SyntaxKind::CRATE_KW | SyntaxKind::SUPER_KW
+        )
+    };
+    let mut at = dot;
+    loop {
+        // One operand, read back over its call, index and `?` suffixes.
+        at = at.checked_sub(1)?;
+        while items[at].kind() == SyntaxKind::QUESTION {
+            at = at.checked_sub(1)?;
+        }
+        while items[at].kind() == SyntaxKind::TOKEN_TREE {
+            let called = at
+                .checked_sub(1)
+                .filter(|before| names(*before) || items[*before].kind() == SyntaxKind::TOKEN_TREE);
+            match called {
+                Some(before) => at = before,
+                // A parenthesised group starts the chain itself.
+                None => return items[at].to_string().starts_with('(').then_some(at),
+            }
+        }
+        if !names(at) {
+            return None;
+        }
+        match at
+            .checked_sub(1)
+            .map(|before| (before, items[before].kind()))
+        {
+            Some((before, SyntaxKind::DOT | SyntaxKind::COLON2)) => at = before,
+            // `a::b` as the lexer splits it inside a macro.
+            Some((before, SyntaxKind::COLON))
+                if before > 0 && items[before - 1].kind() == SyntaxKind::COLON =>
+            {
+                at = before - 1;
+            }
+            _ => return Some(at),
+        }
+    }
+}
+
 /// Give the free function `function` a new leading parameter `param` and pass
 /// `arg` first at every call of it in `source` (#1276): a value threaded down a
 /// call chain, as a verb's `&mut Input` is, one function per step, bottom-up.

@@ -35,11 +35,9 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
-use batten::rules;
 
 /// The rows as `batten.toml` declares them, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so these go through
@@ -70,24 +68,23 @@ fn skill_row() -> Rule {
 
 /// The COMMITTED module, copied in rather than restated: an inline copy would
 /// drift from the shipped one and pass while the real gate was broken.
-fn install_module(root: &Path, module: &str) {
+fn install_module(root: &Held, module: &str) {
     let source = common::at_root(module)
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join(module)).expect("install committed module");
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join(module)).expect("install committed module");
 }
 
-fn scratch_for(name: &str, module: &str) -> PathBuf {
-    let root = common::scratch_repo(&format!("frontmatter-gates-{name}"));
+fn scratch_for(name: &str, module: &str) -> Held {
+    let root = held::scratch(&format!("frontmatter-gates-{name}"));
     install_module(&root, module);
     root
 }
 
-fn findings_for(root: &Path, row: Rule, vocabulary_root: &Path) -> Vec<String> {
-    let verdicts = common::verdicts_in(vocabulary_root);
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+fn findings_for(root: &impl held::Root, row: Rule, vocabulary_root: &Held) -> Vec<String> {
+    let verdicts = held::verdicts_in(vocabulary_root);
+    held::run_static(
         &[row],
         &[],
         batten::policy::Vocabulary {
@@ -113,7 +110,7 @@ fn findings_for(root: &Path, row: Rule, vocabulary_root: &Path) -> Vec<String> {
 /// The scratch tree's own vocabulary: registry equality runs in BOTH directions,
 /// so collecting the real checkout's verdicts would refuse the load for every
 /// token these two rows never emit.
-fn findings(root: &Path, row: Rule) -> Vec<String> {
+fn findings(root: &Held, row: Rule) -> Vec<String> {
     findings_for(root, row, root)
 }
 
@@ -130,7 +127,7 @@ fn a_rules_stub_with_a_paths_trigger_is_clean() {
     // Fails by: `Format::for_path` answering `None` for `.md` again, which puts
     // the path in `missing` under `unknown-format` and reddens this case.
     let root = scratch_for("stub-clean", "policy/rules-paths-trigger.rego");
-    common::write(
+    held::put(
         &root,
         ".claude/rules/rust.md",
         &format!("---\npaths:\n  - \"crates/**/*.rs\"\n---\n\n{HOSTILE_BODY}"),
@@ -152,7 +149,7 @@ fn a_rules_stub_without_a_paths_trigger_is_refused() {
     // as could-not-look and reports under the other verdict), or to an empty
     // document (which would satisfy nothing and deny nothing).
     let root = scratch_for("stub-no-fence", "policy/rules-paths-trigger.rego");
-    common::write(
+    held::put(
         &root,
         ".claude/rules/policy-modules.md",
         "# Moved to `rules/policy-modules.md`\n\nthe frontmatter above is the trigger.\n",
@@ -165,7 +162,7 @@ fn a_rules_stub_without_a_paths_trigger_is_refused() {
     // AND A FENCE THAT NAMES NO PATHS: a document is read, so the no-document
     // arm abstains, and only the trigger arm can refuse it.
     let root = scratch_for("stub-fence-no-paths", "policy/rules-paths-trigger.rego");
-    common::write(
+    held::put(
         &root,
         ".claude/rules/policy-modules.md",
         "---\ndescription: a stub\n---\n# Moved to `rules/policy-modules.md`\n",
@@ -182,7 +179,7 @@ fn a_rules_stub_with_an_empty_trigger_is_refused() {
     // Present-and-empty reaches the module as a DOCUMENT rather than through
     // `missing`, which is the distinction the empty-fence arm exists for.
     let root = scratch_for("stub-empty", "policy/rules-paths-trigger.rego");
-    common::write(&root, ".claude/rules/x.md", "---\npaths: []\n---\n\nbody\n");
+    held::put(&root, ".claude/rules/x.md", "---\npaths: []\n---\n\nbody\n");
     assert_eq!(
         findings(&root, stub_row()),
         vec![".claude/rules/x.md".to_owned()],
@@ -212,7 +209,7 @@ fn a_stub_carries_its_trigger_in_whatever_dialect_the_author_wrote() {
             &format!("stub-dialect-{seen}"),
             "policy/rules-paths-trigger.rego",
         );
-        common::write(
+        held::put(
             &root,
             ".claude/rules/rust.md",
             &format!("{fence}\n{HOSTILE_BODY}"),
@@ -247,7 +244,7 @@ fn an_empty_trigger_is_refused_in_whatever_dialect_the_author_wrote() {
             &format!("stub-dialect-empty-{seen}"),
             "policy/rules-paths-trigger.rego",
         );
-        common::write(&root, ".claude/rules/x.md", &format!("{fence}\nbody\n"));
+        held::put(&root, ".claude/rules/x.md", &format!("{fence}\nbody\n"));
         assert_eq!(
             findings(&root, stub_row()),
             vec![".claude/rules/x.md".to_owned()],
@@ -261,7 +258,7 @@ fn an_empty_trigger_is_refused_in_whatever_dialect_the_author_wrote() {
 #[test]
 fn a_skill_missing_a_declared_field_is_refused() {
     let root = scratch_for("skill-missing", "policy/skill-frontmatter-complete.rego");
-    common::write(
+    held::put(
         &root,
         "skills/batten/SKILL.md",
         &format!("---\nname: batten\n---\n\n{HOSTILE_BODY}"),
@@ -276,7 +273,7 @@ fn a_skill_missing_a_declared_field_is_refused() {
 #[test]
 fn a_complete_skill_is_clean_and_its_body_is_not_read() {
     let root = scratch_for("skill-clean", "policy/skill-frontmatter-complete.rego");
-    common::write(
+    held::put(
         &root,
         "skills/batten/SKILL.md",
         &format!("---\nname: batten\ndescription: what it does\n---\n\n{HOSTILE_BODY}"),
@@ -291,7 +288,7 @@ fn a_complete_skill_is_clean_and_its_body_is_not_read() {
 #[test]
 fn a_skill_whose_name_disagrees_with_its_directory_is_refused() {
     let root = scratch_for("skill-misplaced", "policy/skill-frontmatter-complete.rego");
-    common::write(
+    held::put(
         &root,
         "skills/batten/SKILL.md",
         "---\nname: serena\ndescription: d\n---\n\nbody\n",
@@ -323,7 +320,7 @@ fn this_repository_is_clean_today() {
         (skill_row(), "policy/skill-frontmatter-complete.rego"),
     ] {
         let id = row.id.clone();
-        let only = common::scratch_repo(&format!("frontmatter-gates-vocabulary-{id}"));
+        let only = held::scratch(&format!("frontmatter-gates-vocabulary-{id}"));
         install_module(&only, module);
         assert_eq!(
             findings_for(&root, row, &only),

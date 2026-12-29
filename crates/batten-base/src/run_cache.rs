@@ -132,6 +132,37 @@ impl ParseCache {
         }
     }
 
+    /// A case's own run: a fresh in-memory filesystem and unit stores, its
+    /// parse cache off, so nothing it writes reaches the disk or another case.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self::off()
+            .with_files(Arc::new(batten_fsio::memory::Memory::new()))
+            .with_stores(Arc::new(batten_facts::unit_store::InMemory::default()))
+    }
+
+    /// A fresh directory `/name` in this run's filesystem, for a case of an
+    /// [`Self::in_memory`] run.
+    ///
+    /// # Panics
+    ///
+    /// When the directory cannot be made, which an in-memory filesystem never
+    /// refuses.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a case's own empty filesystem refusing a directory is a broken test"
+    )]
+    pub fn scratch(&self, name: &str) -> PathBuf {
+        let dir = Path::new("/").join(name);
+        self.files()
+            .create_dir_all(&dir)
+            .expect("a fresh in-memory directory");
+        dir
+    }
+
     /// This run as the one its process exists for: the binary's own. Only such
     /// a run moves its process into a cgroup or ends it with its starter. Runs
     /// sharing a process never do: one lap's end would kill the children of

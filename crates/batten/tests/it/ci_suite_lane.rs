@@ -59,11 +59,9 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
-use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
@@ -81,24 +79,24 @@ fn row() -> Rule {
 }
 
 /// A scratch tree carrying one workflow and the committed module.
-fn tree(name: &str, workflow: &str) -> PathBuf {
-    let root = common::scratch_repo(&format!("ci-suite-lane-{name}"));
-    common::write(&root, ".github/workflows/ci.yml", workflow);
+fn tree(name: &str, workflow: &str) -> Held {
+    let root = held::scratch(&format!("ci-suite-lane-{name}"));
+    held::put(&root, ".github/workflows/ci.yml", workflow);
     install_module(&root);
     root
 }
 
 /// The COMMITTED module, copied in rather than restated: an inline copy would
 /// drift from the shipped one and pass while the real gate was broken.
-fn install_module(root: &Path) {
+fn install_module(root: &Held) {
     let source = common::at_root("policy/ci-suite-lane.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/ci-suite-lane.rego")).expect("install committed module");
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/ci-suite-lane.rego")).expect("install committed module");
 }
 
-fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
+fn findings(root: &Held) -> Vec<(String, Option<usize>)> {
     // A fixture holds this module and no other, so its own tree is the honest
     // vocabulary. The real checkout is not: `verdicts_in` would collect every
     // module's tokens while only this row is loaded, and registry equality runs
@@ -106,10 +104,12 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
     findings_declared_by(root, root)
 }
 
-fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Option<usize>)> {
-    let verdicts = common::verdicts_in(vocabulary_root);
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+fn findings_declared_by(
+    root: &impl held::Root,
+    vocabulary_root: &Held,
+) -> Vec<(String, Option<usize>)> {
+    let verdicts = held::verdicts_in(vocabulary_root);
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -172,7 +172,7 @@ fn this_repository_is_clean_today() {
     // reason `findings` states; the scratch name is this case's own, because
     // nextest runs each case in its own process and a shared name is a wipe
     // under another process's read.
-    let only = common::scratch_repo("ci-suite-lane-vocabulary-real-tree");
+    let only = held::scratch("ci-suite-lane-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(

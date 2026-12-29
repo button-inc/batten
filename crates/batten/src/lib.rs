@@ -6541,7 +6541,7 @@ pub fn mcp_spawn_with(
         .unwrap_or_else(|| command.to_vec());
     let failed = become_launch(&launch).map(|never| match never {});
     if let Some(record) = record {
-        record.exec_failed();
+        record.exec_failed(cache.files());
     }
     failed
 }
@@ -32991,7 +32991,7 @@ fn ratcheted_for(
     // Every selected row in one pass, so they share the merge base, HEAD and
     // every git read.
     match rules::ratchets_at_call(
-        (env, stores),
+        (env, stores, files),
         &rows,
         root,
         target,
@@ -45153,22 +45153,19 @@ mod tests {
     /// stop (CLOUD-2789).
     #[test]
     fn a_cancelled_run_is_observed_only_once_its_reading_concludes() {
-        let dir = crate::rest::routed(
-            "cancel-observed",
-            &[
-                (
-                    "actions/runs/1",
-                    200,
-                    r#"{"status":"completed","conclusion":"cancelled"}"#,
-                ),
-                (
-                    "actions/runs/2",
-                    200,
-                    r#"{"status":"in_progress","conclusion":null}"#,
-                ),
-                ("actions/runs/3", 403, r#"{"message":"Forbidden"}"#),
-            ],
-        );
+        let dir = crate::rest::routed(&[
+            (
+                "actions/runs/1",
+                200,
+                r#"{"status":"completed","conclusion":"cancelled"}"#,
+            ),
+            (
+                "actions/runs/2",
+                200,
+                r#"{"status":"in_progress","conclusion":null}"#,
+            ),
+            ("actions/runs/3", 403, r#"{"message":"Forbidden"}"#),
+        ]);
         let fixture = crate::rest::RunForge::at(&dir);
         assert_eq!(super::cancel_observed(&fixture, "o/r", "1"), Some(true));
         assert_eq!(super::cancel_observed(&fixture, "o/r", " 2 "), Some(false));
@@ -45186,14 +45183,11 @@ mod tests {
             answered: vec![String::from("success"), String::from("failure")],
             fanin: None,
         };
-        let dir = crate::rest::routed(
-            "ready-verdict",
-            &[(
-                "commits/s/check-runs",
-                200,
-                r#"{"check_runs":[{"status":"completed","conclusion":"success","name":"ci","id":1}]}"#,
-            )],
-        );
+        let dir = crate::rest::routed(&[(
+            "commits/s/check-runs",
+            200,
+            r#"{"check_runs":[{"status":"completed","conclusion":"success","name":"ci","id":1}]}"#,
+        )]);
         let read = {
             let fixture = crate::rest::RunForge::at(&dir);
             super::verdict_reading(&fixture, "o/r", "s", &roster)
@@ -45245,7 +45239,7 @@ mod tests {
             .find(|row| row.precheck == Some(crate::pipeline::Precheck::BetSettled))
             .expect("the shipped composition settles a bet");
         // No forge is reachable: every read the settle makes finds no answer.
-        let forge = crate::rest::routed("bet-settled-row-forge", &[]);
+        let forge = crate::rest::routed(&[]);
         let fixture = crate::rest::RunForge::at(&forge);
         let cache = crate::run_cache::ParseCache::off();
         let home = batten_ambient::host::HostEnv::default().set("HOME", root.to_string_lossy());
@@ -48288,19 +48282,14 @@ mod tests {
     fn a_head_no_gate_passed_is_never_readied() {
         let root = crate::scratch::scratch("spend-unverified");
         let head = "1111111111111111111111111111111111111111";
-        let forge = crate::rest::routed(
-            "spend-unverified-forge",
-            &[
-                ("pulls?head=", 200, r#"[{"number": 7}]"#),
-                (
-                    "/pulls/7",
-                    200,
-                    &format!(
-                        r#"{{"draft": true, "node_id": "PR_7", "head": {{"sha": "{head}"}}}}"#
-                    ),
-                ),
-            ],
-        );
+        let forge = crate::rest::routed(&[
+            ("pulls?head=", 200, r#"[{"number": 7}]"#),
+            (
+                "/pulls/7",
+                200,
+                &format!(r#"{{"draft": true, "node_id": "PR_7", "head": {{"sha": "{head}"}}}}"#),
+            ),
+        ]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut ledger = land::Ledger::default();
         let code = {
@@ -48344,7 +48333,7 @@ mod tests {
             node: "PR_7",
             branch: "work",
         };
-        let lap = |forge: &Path| {
+        let lap = |forge: &crate::rest::Canned| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let mut ledger = land::Ledger::default();
             let code = {
@@ -48360,7 +48349,7 @@ mod tests {
             (code, said)
         };
 
-        let took = crate::rest::routed("refire-took-forge", &[("graphql", 200, r#"{"data": {}}"#)]);
+        let took = crate::rest::routed(&[("graphql", 200, r#"{"data": {}}"#)]);
         let (code, said) = lap(&took);
         assert_eq!(code, ExitCode::Success, "{said}");
         assert!(said.contains("re-firing its ready"), "{said}");
@@ -48371,10 +48360,8 @@ mod tests {
             "a draft, then a ready"
         );
 
-        let refused = crate::rest::routed(
-            "refire-refused-forge",
-            &[("graphql", 200, r#"{"errors": [{"message": "no"}]}"#)],
-        );
+        let refused =
+            crate::rest::routed(&[("graphql", 200, r#"{"errors": [{"message": "no"}]}"#)]);
         let (code, said) = lap(&refused);
         assert_eq!(code, ExitCode::Internal, "{said}");
         assert!(said.contains("would not go back to draft"), "{said}");

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "28dcccefdcf9eb82bd22ed5486505bbb281c0822183498c474ea7d8aa8c3a295" }
+engine = { source = "b30f1ed5ab204bf7d264abcebe87afcfea1615190db2ec30ba176343b7dd6c1c" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -24182,6 +24182,74 @@ file = "crates/batten-codemods/recipes/sweep-bodies-through-the-runs-filesystem.
 [[codemod]]
 name = "small-disk-readers-take-the-runs-filesystem"
 file = "crates/batten-codemods/recipes/small-disk-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "graph-cases-own-an-in-memory-crate"
+file = "crates/batten-codemods/recipes/graph-cases-own-an-in-memory-crate.toml"
+
+[[codemod]]
+name = "a-canned-forge-lives-in-memory"
+file = "crates/batten-codemods/recipes/a-canned-forge-lives-in-memory.toml"
+
+[[codemod]]
+name = "cases-hand-the-seam-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/cases-hand-the-seam-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "census-suites-count-over-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/census-suites-count-over-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "checksums-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/checksums-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "cli-file-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/cli-file-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "config-epoch-and-show-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/config-epoch-and-show-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "config-forward-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/config-forward-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "config-lint-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/config-lint-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "connector-and-churn-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/connector-and-churn-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "doctor-wiring-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/doctor-wiring-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "landed-check-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/landed-check-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "plain-fixture-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/plain-fixture-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "policy-suites-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/policy-suites-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "sweep-digest-cases-own-an-in-memory-tree"
+file = "crates/batten-codemods/recipes/sweep-digest-cases-own-an-in-memory-tree.toml"
+
+[[codemod]]
+name = "sweep-pass-cases-own-an-in-memory-run"
+file = "crates/batten-codemods/recipes/sweep-pass-cases-own-an-in-memory-run.toml"
+
+[[codemod]]
+name = "sweep-record-cases-own-an-in-memory-run"
+file = "crates/batten-codemods/recipes/sweep-record-cases-own-an-in-memory-run.toml"
 
 [[codemod]]
 name = "lap-counts-take-the-runs-filesystem"

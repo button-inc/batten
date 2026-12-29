@@ -18,10 +18,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common;
-
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{self, Held, held};
 
 use batten::config_model::Rule;
 use batten::rules;
@@ -42,9 +39,9 @@ use batten::rules;
 /// Leaked, and stated: [`batten::policy::Vocabulary`] borrows, and the
 /// alternative is naming a `Vec` at every load site. A test binary is a
 /// short-lived process and the table is tens of entries.
-fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
+fn fixtures(root: &Held) -> batten::policy::Vocabulary<'static> {
     let table: &'static [batten::config_model::DeclaredVerdict] =
-        Box::leak(common::verdicts_in(root).into_boxed_slice());
+        Box::leak(root.verdicts().into_boxed_slice());
     batten::policy::Vocabulary {
         patterns: &[],
         verdicts: table,
@@ -68,11 +65,9 @@ fn tree_row(id: &str, bundle: &str, documents: &[&str]) -> Rule {
     .expect("a tree-scoped policy row the loader accepts")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir =
-        crate::common::outside_tmp().join(format!("batten-tree-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("policy")).expect("scratch");
+fn scratch(name: &str) -> Held {
+    let dir = Held::named(name);
+    held::create_dir_all(dir.join("policy")).expect("scratch");
     dir
 }
 
@@ -90,19 +85,12 @@ violation contains {"rule": "no-stray-key", "verdict": "stray key probe"} if {
 }
 "#;
 
-fn write_bundle(root: &Path, source: &str) {
-    fs::write(root.join("policy").join("gate.rego"), source).expect("write module");
+fn write_bundle(root: &Held, source: &str) {
+    held::write(root.join("policy").join("gate.rego"), source).expect("write module");
 }
 
-fn scan(root: &Path, rules: &[Rule]) -> rules::Scan {
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
-        rules,
-        &[],
-        fixtures(root),
-        root,
-    )
-    .expect("the read surface runs a policy row")
+fn scan(root: &Held, rules: &[Rule]) -> rules::Scan {
+    held::run_static(rules, &[], fixtures(root), root).expect("the read surface runs a policy row")
 }
 
 /// (a) A tree-scoped bundle denies on a fixture that violates.
@@ -110,7 +98,7 @@ fn scan(root: &Path, rules: &[Rule]) -> rules::Scan {
 fn a_tree_scoped_bundle_denies_by_predicate_id() {
     let root = scratch("denies");
     write_bundle(&root, NO_STRAY);
-    fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    held::write(root.join("config.toml"), "stray = true\n").expect("fixture");
 
     let scan = scan(
         &root,
@@ -134,7 +122,7 @@ fn a_tree_scoped_bundle_denies_by_predicate_id() {
 fn the_same_bundle_is_green_on_a_fixture_that_does_not_violate() {
     let root = scratch("clean");
     write_bundle(&root, NO_STRAY);
-    fs::write(root.join("config.toml"), "tidy = true\n").expect("fixture");
+    held::write(root.join("config.toml"), "tidy = true\n").expect("fixture");
 
     let scan = scan(
         &root,
@@ -188,7 +176,7 @@ fn a_declared_document_the_tree_lacks_is_could_not_look_and_never_a_pass() {
 fn a_declared_document_that_will_not_parse_is_could_not_look() {
     let root = scratch("unparseable");
     write_bundle(&root, NO_STRAY);
-    fs::write(root.join("config.toml"), "this = = not toml\n").expect("fixture");
+    held::write(root.join("config.toml"), "this = = not toml\n").expect("fixture");
 
     let scan = scan(
         &root,
@@ -237,7 +225,7 @@ violation contains {"rule": "by-cause", "verdict": "stray key probe"} if {
 
     let unreadable = scratch("cause-unparsed");
     write_bundle(&unreadable, BY_CAUSE);
-    fs::write(unreadable.join("config.toml"), "this = = not toml\n").expect("fixture");
+    held::write(unreadable.join("config.toml"), "this = = not toml\n").expect("fixture");
     let unparsed = scan(
         &unreadable,
         &[tree_row("repo-policy", "policy/", &["config.toml"])],
@@ -291,14 +279,8 @@ fn check_still_refuses_a_spawning_kind() {
     // declares no class either. Handing it the bundle's vocabulary would make
     // every token dead — registry equality runs in both directions — and the
     // refusal under test would arrive from the wrong gate.
-    let err = rules::run_static(
-        &batten::run_cache::ParseCache::off(),
-        &[command],
-        &[],
-        batten::policy::Vocabulary::EMPTY,
-        &root,
-    )
-    .expect_err("a read-effect verb will not run a configured command");
+    let err = held::run_static(&[command], &[], batten::policy::Vocabulary::EMPTY, &root)
+        .expect_err("a read-effect verb will not run a configured command");
     let text = format!("{err}");
     assert!(
         text.contains(rules::SPAWNING_VERB),
@@ -328,8 +310,8 @@ violation contains {"rule": "saw-undeclared", "verdict": "saw undeclared probe"}
 }
 "#;
     write_bundle(&root, source);
-    fs::write(root.join("config.toml"), "tidy = true\n").expect("declared");
-    fs::write(root.join("undeclared.toml"), "stray = true\n").expect("undeclared");
+    held::write(root.join("config.toml"), "tidy = true\n").expect("declared");
+    held::write(root.join("undeclared.toml"), "stray = true\n").expect("undeclared");
 
     let scan = scan(
         &root,
@@ -350,8 +332,7 @@ violation contains {"rule": "saw-undeclared", "verdict": "saw undeclared probe"}
 #[test]
 fn an_empty_bundle_root_is_refused_at_load() {
     let root = scratch("empty-bundle");
-    let err = rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    let err = held::run_static(
         &[tree_row("repo-policy", "policy/", &["config.toml"])],
         &[],
         fixtures(&root),
@@ -369,17 +350,17 @@ fn an_empty_bundle_root_is_refused_at_load() {
 #[test]
 fn every_module_under_the_bundle_root_is_enabled() {
     let root = scratch("many-modules");
-    fs::write(
+    held::write(
         root.join("policy").join("a.rego"),
         "package batten.a\nimport rego.v1\nrules contains \"from-a\"\nviolation contains {\"rule\": \"from-a\", \"verdict\": \"from a probe\"} if { input.tree.documents[\"config.toml\"].stray }\n",
     )
     .expect("module a");
-    fs::write(
+    held::write(
         root.join("policy").join("b.rego"),
         "package batten.b\nimport rego.v1\nrules contains \"from-b\"\nviolation contains {\"rule\": \"from-b\", \"verdict\": \"from b probe\"} if { input.tree.documents[\"config.toml\"].stray }\n",
     )
     .expect("module b");
-    fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    held::write(root.join("config.toml"), "stray = true\n").expect("fixture");
 
     let scan = scan(
         &root,
@@ -424,7 +405,7 @@ violation contains {"rule": "no-stray-artifact", "verdict": "stray artifact prob
 fn the_doc_shaped_module_denies_over_a_tracked_artifact() {
     let root = scratch("tracked-denies");
     write_bundle(&root, READS_TRACKED);
-    fs::write(root.join("stray.o"), "ELF-ish\n").expect("the tracked artifact");
+    held::write(root.join("stray.o"), "ELF-ish\n").expect("the tracked artifact");
 
     let scan = scan(&root, &[tree_row("repo-policy", "policy/", &[])]);
     assert_eq!(
@@ -453,7 +434,7 @@ fn the_doc_shaped_module_denies_over_a_tracked_artifact() {
 fn the_same_module_is_green_when_no_artifact_is_tracked() {
     let root = scratch("tracked-clean");
     write_bundle(&root, READS_TRACKED);
-    fs::write(root.join("kept.txt"), "not an object file\n").expect("fixture");
+    held::write(root.join("kept.txt"), "not an object file\n").expect("fixture");
 
     let scan = scan(&root, &[tree_row("repo-policy", "policy/", &[])]);
     assert!(
@@ -494,13 +475,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
 "#,
     );
 
-    let err = batten::policy::load(
-        (
-            &batten_ambient::host::HostEnv::default(),
-            &std::sync::Arc::default(),
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-        ),
+    let err = held::load(
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -553,13 +528,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture z probe"} if 
 "#,
     );
 
-    batten::policy::load(
-        (
-            &batten_ambient::host::HostEnv::default(),
-            &std::sync::Arc::default(),
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-        ),
+    held::load(
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -595,10 +564,9 @@ fn a_document_with_no_parser_is_refused_rather_than_skipped() {
     // not the tree, so this cannot pass by accident as an absent-file report.
     // The absent half is asserted by its own case below, because the two are
     // different claims and only together do they pin the precedence.
-    fs::write(root.join("suite.bats"), "@test \"x\" { true; }\n").expect("fixture");
+    held::write(root.join("suite.bats"), "@test \"x\" { true; }\n").expect("fixture");
 
-    let err = rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    let err = held::run_static(
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -627,7 +595,7 @@ fn a_document_with_no_parser_is_refused_rather_than_skipped() {
 fn a_document_with_a_parser_still_evaluates() {
     let root = scratch("has-parser");
     write_bundle(&root, NO_STRAY);
-    fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    held::write(root.join("config.toml"), "stray = true\n").expect("fixture");
 
     let scan = scan(
         &root,
@@ -655,8 +623,7 @@ fn an_absent_unsupported_document_is_still_a_parser_fault() {
     write_bundle(&root, NO_STRAY);
     // `suite.bats` is deliberately NOT created.
 
-    let err = rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    let err = held::run_static(
         &[tree_row("repo-policy", "policy/", &["suite.bats"])],
         &[],
         fixtures(&root),
@@ -702,13 +669,7 @@ violation contains {"rule": "reads-a-ghost", "verdict": "fixture x probe"} if {
 "#,
     );
 
-    let err = batten::policy::load(
-        (
-            &batten_ambient::host::HostEnv::default(),
-            &std::sync::Arc::default(),
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-        ),
+    let err = held::load(
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -744,13 +705,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
 "#,
     );
 
-    batten::policy::load(
-        (
-            &batten_ambient::host::HostEnv::default(),
-            &std::sync::Arc::default(),
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-        ),
+    held::load(
         &root,
         &[tree_row("repo-policy", "policy/", &[])],
         fixtures(&root),
@@ -796,7 +751,7 @@ violation contains {"rule": "no-focused-case", "verdict": "focused case probe"} 
 }
 "#,
     );
-    fs::write(
+    held::write(
         root.join("suite.bats"),
         "#!/usr/bin/env bats\n@focus\n@test \"a case\" {\n  true\n}\n",
     )
@@ -835,7 +790,7 @@ violation contains {"rule": "no-focused-case", "verdict": "focused case probe"} 
 }
 "#,
     );
-    fs::write(
+    held::write(
         root.join("suite.bats"),
         "#!/usr/bin/env bats\n@test \"a case\" {\n  true\n}\n",
     )
@@ -931,7 +886,7 @@ violation contains {"rule": "closes-a-key", "verdict": "closes no key"} if {
 }
 "#,
     );
-    fs::write(
+    held::write(
         root.join("PULL_REQUEST_BODY.md"),
         "# A change\n\nSome prose about it.\n",
     )
@@ -974,7 +929,7 @@ violation contains {"rule": "closes-a-key", "verdict": "closes no key"} if {
 }
 "#,
     );
-    fs::write(
+    held::write(
         root.join("PULL_REQUEST_BODY.md"),
         "# A change\n\nSome prose about it.\n\nRefs: CLOUD-846\n",
     )

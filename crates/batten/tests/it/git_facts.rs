@@ -334,7 +334,7 @@ fn a_run_whose_rules_declare_no_git_fact_reads_no_git_at_all() {
     // nothing at this scale. So the observable is different: a rule set that
     // declares no git fact decides identically OUTSIDE A REPOSITORY, which it
     // could not do if the family were acquired ambiently.
-    let dir = Fixture::new("git-undeclared-no-read")
+    let dir = crate::common::Held::named("git-undeclared-no-read")
         .config(
             "version = 1\n\
              \n\

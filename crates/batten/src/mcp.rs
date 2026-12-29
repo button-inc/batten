@@ -1631,9 +1631,9 @@ impl SpawnRecord {
     /// stderr. The launch's own fields carry its stamp, so a provisioning fetch
     /// between the two cannot move the failure out of the attempt's window.
     /// Silent for [`record_spawn`]'s reason: stdout is still the transport.
-    pub fn exec_failed(self) {
+    pub fn exec_failed(self, files: &dyn crate::fsio::files::Files) {
         let failed = format!("{}\t{EXEC_FAILED}\n", self.line.trim_end_matches('\n'));
-        drop(crate::durable::append(&self.ledger, &failed));
+        drop(files.append(&self.ledger, &failed));
     }
 }
 
@@ -1992,6 +1992,34 @@ mod tests {
         assert_eq!(fields[1], "serena");
         assert_eq!(fields[2], "4242");
         assert!(fields[4].parse::<u64>().is_ok(), "{fields:?}");
+    }
+
+    /// A launch and its failure to exec land in one ledger, the run's own.
+    ///
+    /// Fails by: the failure record written anywhere but the filesystem the
+    /// launch was recorded in, or not reading as a failure.
+    #[test]
+    fn a_failed_launch_is_recorded_beside_the_launch() {
+        let files = crate::fsio::memory::Memory::new();
+        let root = ledger_bench(&files, "mcp-exec-failed", "");
+        record_spawn(
+            (
+                &batten_ambient::host::HostEnv::default(),
+                &batten_ambient::clock::Clock::fake_at(std::time::UNIX_EPOCH),
+            ),
+            &files,
+            &root,
+            "serena",
+        )
+        .expect("a record")
+        .exec_failed(&files);
+        let ledger = root.join(".git").join(SPAWN_LEDGER);
+        let text = files.source_text_at(&ledger).expect("the ledger");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(!is_exec_failure(lines[0]), "{text}");
+        assert!(is_exec_failure(lines[1]), "{text}");
+        assert!(!ledger.exists(), "nothing reaches the host's disk");
     }
 
     /// Fails by: an entry inside the window not counting as a sibling, or a

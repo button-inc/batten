@@ -240,7 +240,7 @@ fn both_forms_stay_byte_stable_with_the_class_emitted() {
     // §6, re-asserted over the widened document: the class is read off one
     // ordered set, so nothing about the resolver's own traversal can reach the
     // bytes.
-    let dir = Fixture::new("config-provenance-stable")
+    let dir = crate::common::Held::named("config-provenance-stable")
         .config("version = 1\nstrictness = \"strict\"\nprotected = [\"a/**\"]\n")
         .file("batten.local.toml", "version = 1\nfail_on_warning = true\n")
         .build();

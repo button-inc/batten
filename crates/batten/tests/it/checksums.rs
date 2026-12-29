@@ -32,10 +32,10 @@ use crate::common;
 
 use std::fmt::Write as _;
 
-use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{scratch, stderr, stdout, write};
+use common::held::{put as write, read_to_string, scratch};
+use common::{Held, stderr, stdout};
 
 /// The repository a case names — deliberately not this one.
 const REPO: &str = "acme/widgets";
@@ -48,7 +48,7 @@ fn manifest_name() -> String {
 /// A fixture forge serving one release: its metadata by tag or as the latest,
 /// and each asset's bytes by id. Ids start at 10 so no route's needle is a
 /// prefix of another's.
-fn serve(forge: &Path, tag: &str, assets: &[(String, String)]) {
+fn serve(forge: &Held, tag: &str, assets: &[(String, String)]) {
     let listing: Vec<batten_facts::json::Value> = assets
         .iter()
         .enumerate()
@@ -75,8 +75,8 @@ fn serve(forge: &Path, tag: &str, assets: &[(String, String)]) {
 }
 
 /// A working directory and a fixture forge serving `assets` on `v9.9.9`.
-fn bench(name: &str, assets: &[&str]) -> (PathBuf, PathBuf) {
-    let dir = common::scratch_repo(&format!("checksums-{name}"));
+fn bench(name: &str, assets: &[&str]) -> (Held, Held) {
+    let dir = scratch(&format!("checksums-{name}"));
     let forge = scratch(&format!("checksums-{name}-forge"));
     let served: Vec<(String, String)> = assets
         .iter()
@@ -87,9 +87,9 @@ fn bench(name: &str, assets: &[&str]) -> (PathBuf, PathBuf) {
 }
 
 /// `batten release sums [tag] --manifest <name> --out-dir out` in `dir`.
-fn run_sums(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
+fn run_sums(dir: &Held, forge: &Held, extra: &[&str]) -> Output {
     let manifest = manifest_name();
-    let out = dir.join("out");
+    let out = dir.path("out");
     let mut args = vec!["release", "sums"];
     args.extend_from_slice(extra);
     args.extend(["--manifest", manifest.as_str(), "--out-dir"]);
@@ -97,18 +97,18 @@ fn run_sums(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
         .args(&args)
         .arg(&out)
         .env("GH_REPO", REPO)
-        .env("BATTEN_REST_FIXTURE", forge)
+        .forge(&forge.forge())
         .current_dir(dir)
         .streamed_output()
         .expect("the compiled binary runs")
 }
 
-fn sums(dir: &Path) -> String {
-    batten::fsio::stream::source_text(dir.join("out").join(manifest_name())).unwrap_or_default()
+fn sums(dir: &Held) -> String {
+    read_to_string(dir.join("out").join(manifest_name())).unwrap_or_default()
 }
 
-fn requests(forge: &Path) -> String {
-    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
+fn requests(forge: &Held) -> String {
+    read_to_string(forge.join("args")).unwrap_or_default()
 }
 
 const RELEASE: &[&str] = &[
@@ -167,15 +167,11 @@ fn the_manifest_covers_every_asset_never_itself_and_is_byte_stable() {
 fn sha256sum_accepts_the_manifest_and_a_corrupted_asset_fails_it() {
     let (dir, forge) = bench("verify", RELEASE);
     assert_eq!(run_sums(&dir, &forge, &["v9.9.9"]).status.code(), Some(0));
-    let release = dir.join("release");
+    let release = scratch("checksums-verify-release");
     for asset in RELEASE {
         write(&release, asset, &format!("bytes of {asset}\n"));
     }
-    std::fs::copy(
-        dir.join("out").join(manifest_name()),
-        release.join(manifest_name()),
-    )
-    .expect("copy");
+    write(&release, &manifest_name(), &sums(&dir));
     assert!(sums_hold(&release), "every line verifies as written");
     write(&release, RELEASE[0], "tampered\n");
     assert!(!sums_hold(&release), "one corrupt byte fails the check");
@@ -183,15 +179,14 @@ fn sha256sum_accepts_the_manifest_and_a_corrupted_asset_fails_it() {
 
 /// What `sha256sum -c` decides, in-process: every line is `<64 hex>  <name>`
 /// and the hex is the named file's digest.
-fn sums_hold(release: &Path) -> bool {
+fn sums_hold(release: &Held) -> bool {
     use sha2::Digest as _;
-    let manifest =
-        batten::fsio::stream::source_text(release.join(manifest_name())).expect("the manifest");
+    let manifest = read_to_string(release.join(manifest_name())).expect("the manifest");
     manifest.lines().all(|line| {
         let Some((hex, name)) = line.split_once("  ") else {
             return false;
         };
-        let Ok(bytes) = batten::fsio::stream::source_bytes(release.join(name)) else {
+        let Ok(bytes) = read_to_string(release.join(name)) else {
             return false;
         };
         let digest: String =
@@ -272,7 +267,7 @@ fn a_draft_release_is_read_from_the_release_list() {
         "list",
         &format!("HTTP/2 200\ncontent-type: application/json\n\n{list}\n"),
     );
-    let routes = batten::fsio::stream::source_text(forge.join("routes")).expect("the routes exist");
+    let routes = read_to_string(forge.join("routes")).expect("the routes exist");
     write(&forge, "routes", &format!("/releases?\tlist\n{routes}"));
     let out = run_sums(&dir, &forge, &["v9.9.9"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -296,7 +291,7 @@ fn a_tag_neither_read_nor_listed_is_could_not_look() {
         "list",
         "HTTP/2 200\ncontent-type: application/json\n\n[{\"tag_name\": \"v9.9.8\", \"assets\": []}]\n",
     );
-    let routes = batten::fsio::stream::source_text(forge.join("routes")).expect("the routes exist");
+    let routes = read_to_string(forge.join("routes")).expect("the routes exist");
     write(&forge, "routes", &format!("/releases?\tlist\n{routes}"));
     let out = run_sums(&dir, &forge, &["v9.9.9"]);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));

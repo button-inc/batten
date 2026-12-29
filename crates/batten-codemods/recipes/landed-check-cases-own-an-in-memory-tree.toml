@@ -1,0 +1,30 @@
+requires = "^1.24"
+summary = "The landed suite's evidence files are in an in-memory tree (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/landed_check.rs"]
+steps = [
+  { primitive = "rewrite-paths", from = "std::path::PathBuf", to = "common::Held" },
+  { primitive = "redirect-calls", from = ["common::scratch_repo"], to = "common::held::scratch" },
+  { primitive = "redirect-calls", from = ["common::write"], to = "common::held::put" },
+  { primitive = "redirect-calls", from = ["std::fs::write"], to = "common::held::write" },
+]
+
+[[fixtures]]
+before = '''
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = common::scratch_repo(name);
+    common::write(&dir, "batten.toml", "version = 1");
+    std::fs::write(dir.join("merged.tsv"), "").expect("evidence is writable");
+    let said = "std::fs::write(x)";
+    dir
+}
+'''
+after = '''
+fn scratch(name: &str) -> common::Held {
+    let dir = common::held::scratch(name);
+    common::held::put(&dir, "batten.toml", "version = 1");
+    common::held::write(dir.join("merged.tsv"), "").expect("evidence is writable");
+    let said = "std::fs::write(x)";
+    dir
+}
+'''

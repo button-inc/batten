@@ -28,16 +28,13 @@
 use crate::common;
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
 use batten::config_model::Rule;
 use batten::findings::Finding;
 use batten::identity::{self, CountChange, Fingerprint};
-use batten::rules;
 use batten::{Config, loader::config};
 
-use common::Fixture;
+use common::{Held, held};
 
 /// The one ruleset these fixtures scan with: a `forbid` row, which is the only
 /// kind that locates a code span today. `glob` and `pattern` are both required
@@ -82,10 +79,9 @@ impl Scan {
     /// are unchanged across that deletion, and that is the point: they were
     /// written against the whole matched line, and they still pass, so the
     /// engine demonstrably picks the same span the test used to.
-    fn of(root: &Path, rules: &[Rule]) -> Self {
-        let verdicts = common::verdicts_in(root);
-        let findings = rules::run_static(
-            &batten::run_cache::ParseCache::off(),
+    fn of(root: &Held, rules: &[Rule]) -> Self {
+        let verdicts = held::verdicts_in(root);
+        let findings = held::run_static(
             rules,
             &[],
             batten::policy::Vocabulary {
@@ -146,7 +142,7 @@ fn a_rename_re_mints_the_identity_and_resolves_the_old_one() {
     // The path is in the code tuple, so a rename is not a move of one identity —
     // it is a new identity plus a resolve of the old. A store that treated it as
     // a move would carry a disposition across a path the reviewer never saw.
-    let root = Fixture::new("identity-churn/rename")
+    let root = common::Held::named("identity-churn/rename")
         .file("src/a.rs", "fine\nTODO fix this\n")
         .build();
     let rules = rules_of(FORBID_TODO);
@@ -154,7 +150,12 @@ fn a_rename_re_mints_the_identity_and_resolves_the_old_one() {
     let before = Scan::of(&root, &rules);
     let (old, anchor) = before.sole_identity();
 
-    fs::rename(root.join("src/a.rs"), root.join("src/b.rs")).unwrap();
+    held::write(
+        root.join("src/b.rs"),
+        held::read_to_string(root.join("src/a.rs")).unwrap(),
+    )
+    .unwrap();
+    held::remove_file(root.join("src/a.rs")).unwrap();
     let after = Scan::of(&root, &rules);
 
     let (new, count) = after.sole_identity();
@@ -181,7 +182,7 @@ fn a_file_split_re_partitions_the_multiset() {
     // is the multiset re-partitioning: the grouped identity resolves and two
     // singletons take its place. Counting per repo instead of per (identity ×
     // context) would make this look like nothing happened.
-    let root = Fixture::new("identity-churn/split")
+    let root = common::Held::named("identity-churn/split")
         .file("src/a.rs", "TODO fix this\nmiddle\nTODO fix this\n")
         .build();
     let rules = rules_of(FORBID_TODO);
@@ -193,9 +194,9 @@ fn a_file_split_re_partitions_the_multiset() {
         "identical spans in one file are one identity + count"
     );
 
-    fs::remove_file(root.join("src/a.rs")).unwrap();
-    common::write(&root, "src/one.rs", "TODO fix this\n");
-    common::write(&root, "src/two.rs", "TODO fix this\n");
+    held::remove_file(root.join("src/a.rs")).unwrap();
+    common::held::put(&root, "src/one.rs", "TODO fix this\n");
+    common::held::put(&root, "src/two.rs", "TODO fix this\n");
     let after = Scan::of(&root, &rules);
 
     assert_eq!(after.count(grouped), 0, "the grouped identity is gone");
@@ -216,7 +217,7 @@ fn neighbor_edits_preserve_identity() {
     // nothing else. This is the fixture that pins position out of the tuple: the
     // `file:line` key it replaces would have re-fired every finding below an
     // inserted line.
-    let root = Fixture::new("identity-churn/neighbors")
+    let root = common::Held::named("identity-churn/neighbors")
         .file("src/a.rs", "leading\nTODO fix this\ntrailing\n")
         .build();
     let rules = rules_of(FORBID_TODO);
@@ -225,7 +226,7 @@ fn neighbor_edits_preserve_identity() {
     assert_eq!(before.sole_line(), 2);
 
     // Two lines added above, the trailing neighbour deleted.
-    common::write(&root, "src/a.rs", "added\nadded\nleading\nTODO fix this\n");
+    common::held::put(&root, "src/a.rs", "added\nadded\nleading\nTODO fix this\n");
     let after = Scan::of(&root, &rules);
 
     assert_eq!(
@@ -245,7 +246,7 @@ fn regeneration_churns_only_the_spans_whose_content_changed() {
     // identity tracked the file rather than the span, every regeneration would
     // re-raise every finding in it — unbounded churn from a no-op.
     const FIRST: &str = "// @generated\nTODO regenerate me\nstable line\n";
-    let root = Fixture::new("identity-churn/generated")
+    let root = common::Held::named("identity-churn/generated")
         .file("src/gen.rs", FIRST)
         .build();
     let rules = rules_of(FORBID_TODO);
@@ -254,7 +255,7 @@ fn regeneration_churns_only_the_spans_whose_content_changed() {
     let (identity, anchor) = first.sole_identity();
 
     // A byte-identical regeneration is not an edit at all.
-    common::write(&root, "src/gen.rs", FIRST);
+    common::held::put(&root, "src/gen.rs", FIRST);
     let rerun = Scan::of(&root, &rules);
     assert_eq!(
         first.identities, rerun.identities,
@@ -264,7 +265,7 @@ fn regeneration_churns_only_the_spans_whose_content_changed() {
     // A regeneration that rewrites an *unmatched* line leaves the matched span
     // alone: churn is bounded by the spans whose content changed, never by the
     // size of the diff.
-    common::write(
+    common::held::put(
         &root,
         "src/gen.rs",
         "// @generated\nTODO regenerate me\nrewritten line\n",

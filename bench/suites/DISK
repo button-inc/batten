@@ -1,9 +1,7 @@
 crates/batten-ambient/src/lock_wait.rs 2
 crates/batten-ambient/src/stop.rs 4
-crates/batten-base/src/config_reads.rs 2
-crates/batten-base/src/rest.rs 8
+crates/batten-base/src/rest.rs 1
 crates/batten-base/src/task.rs 3
-crates/batten-base/src/tools.rs 1
 crates/batten-core/src/git.rs 59
 crates/batten-core/src/gitwrite.rs 50
 crates/batten-core/src/lease.rs 1
@@ -20,13 +18,12 @@ crates/batten/src/doctor.rs 2
 crates/batten/src/engine.rs 2
 crates/batten/src/exec.rs 33
 crates/batten/src/hook.rs 3
-crates/batten/src/install.rs 1
 crates/batten/src/land/receipts.rs 2
 crates/batten/src/lib.rs 4
 crates/batten/src/mutate.rs 21
 crates/batten/src/mutate/cover.rs 2
-crates/batten/src/mutate/resume.rs 3
-crates/batten/src/mutate/schema.rs 29
+crates/batten/src/mutate/resume.rs 2
+crates/batten/src/mutate/schema.rs 18
 crates/batten/src/mutate/shown.rs 6
 crates/batten/src/mutate/trace.rs 7
 crates/batten/src/own_image.rs 1
@@ -38,7 +35,7 @@ crates/batten/src/prune.rs 38
 crates/batten/src/reclaim.rs 1
 crates/batten/src/record.rs 1
 crates/batten/src/replay.rs 7
-crates/batten/src/rules.rs 5
+crates/batten/src/rules.rs 1
 crates/batten/src/secrets.rs 1
 crates/batten/src/step.rs 5
 crates/batten/src/step_state.rs 4

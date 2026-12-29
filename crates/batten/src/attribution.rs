@@ -1344,7 +1344,7 @@ mod tests {
         let owner = batten_ambient::host::HostEnv::default()
             .sealed()
             .set("CLAUDE_CODE_USER_EMAIL", "o@example.test");
-        let forge = crate::rest::routed("attribution-half-forge", &[("/user", 401, "{}")]);
+        let forge = crate::rest::routed(&[("/user", 401, "{}")]);
         assert_eq!(
             set_identity(&crate::rest::RunForge::at(&forge), &dir, &policy(), &owner).unwrap(),
             Outcome::Written {

@@ -1041,12 +1041,13 @@ mod tests {
         reason = "a fixture that cannot be written is a broken test"
     )]
     fn an_absent_member_never_collides_with_a_present_one() {
-        let dir = crate::scratch::scratch("pinned-key");
-        std::fs::write(dir.join("a.cfg"), "A").expect("a");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-key");
+        memory.write_at(dir.join("a.cfg"), "A").expect("a");
         let configs = vec![dir.join("a.cfg"), dir.join("b.cfg")];
-        let absent = key(&batten_fsio::disk::Disk, &configs);
-        std::fs::write(dir.join("b.cfg"), "-").expect("b");
-        let present = key(&batten_fsio::disk::Disk, &configs);
+        let absent = key(&memory, &configs);
+        memory.write_at(dir.join("b.cfg"), "-").expect("b");
+        let present = key(&memory, &configs);
         assert!(
             absent.is_some() && present.is_some(),
             "one member present keys"
@@ -1529,16 +1530,18 @@ mod tests {
     #[test]
     fn each_run_is_judged_against_its_own_toolchain() {
         use batten_ambient::host::HostEnv;
-        let dir = crate::scratch::scratch("pinned-outside-per-run");
-        std::fs::write(
-            dir.join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"1.100.1\"\n",
-        )
-        .expect("write the pin");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-outside-per-run");
+        memory
+            .write_at(
+                dir.join("rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"1.100.1\"\n",
+            )
+            .expect("write the pin");
         // THE TOOLCHAIN IS THE ONE THE ENVIRONMENT HANDED IN NAMES (AU30).
         let under = |toolchain: &str| {
             outside(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &HostEnv::default()
                     .sealed()
                     .set("RUSTUP_TOOLCHAIN", toolchain),
@@ -1556,18 +1559,20 @@ mod tests {
     /// toolchain it named before.
     #[test]
     fn an_edited_pin_is_asked_again() {
-        let dir = crate::scratch::scratch("pinned-memo-edited");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-memo-edited");
         let pin = |channel: &str| {
-            std::fs::write(
-                dir.join("rust-toolchain.toml"),
-                format!("[toolchain]\nchannel = \"{channel}\"\n"),
-            )
-            .expect("write the pin");
+            memory
+                .write_at(
+                    dir.join("rust-toolchain.toml"),
+                    format!("[toolchain]\nchannel = \"{channel}\"\n"),
+                )
+                .expect("write the pin");
         };
         let memo = std::sync::Mutex::default();
         let answered = |name: &str| {
             memoised(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &memo,
                 &dir,

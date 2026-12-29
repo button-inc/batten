@@ -294,7 +294,7 @@ pub(crate) fn store_tool(
     // over bytes this producer never read would be a verdict about a file nobody
     // can identify, which is the one thing the digest in the key exists to make
     // impossible.
-    let Ok(digested) = crate::tools::digest_file(&subject) else {
+    let Ok(digested) = crate::tools::digest_file(cache.files(), &subject) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
             row.input
@@ -355,7 +355,7 @@ pub fn run_validate(
         )));
     }
     let root = git::repo_root(root)?;
-    let Ok(digested) = crate::tools::digest_file(root.join(&row.input)) else {
+    let Ok(digested) = crate::tools::digest_file(cache.files(), root.join(&row.input)) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
             row.input

@@ -143,9 +143,8 @@ use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
-use common::{Fixture, Ran, Said, batten};
+use common::{Fixture, Held, Ran, Said, Stands};
 
 /// The answer channel, from a spawned process or an in-process [`Ran`].
 fn stdout(output: &impl Said) -> String {
@@ -157,9 +156,10 @@ fn stderr(output: &impl Said) -> String {
     output.channels().1
 }
 
-/// Create a temp repo containing a `batten.toml` with `contents`.
-fn repo_with_config(name: &str, contents: &str) -> PathBuf {
-    Fixture::new(name).config(contents).build()
+/// A case's own tree in memory whose `batten.toml` is `contents`: no history,
+/// so nothing arms a base and the lint reads files alone.
+fn authority(contents: &str) -> Held {
+    Held::new().file("batten.toml", contents)
 }
 
 /// A pull-request-shaped fixture: `base` pinned as `origin/main`, `working` in
@@ -175,10 +175,10 @@ fn pr_fixture(name: &str, base: &str, working: &str) -> PathBuf {
         .build()
 }
 
-fn lint(dir: &Path, extra: &[&str]) -> Ran {
+fn lint(dir: &(impl Stands + ?Sized), extra: &[&str]) -> Ran {
     let mut args = vec!["config", "lint"];
     args.extend_from_slice(extra);
-    common::run_in(dir, &args)
+    dir.ran(&args)
 }
 
 /// A pull request that WEAKENS policy, whose work commit carries `trailer` as a
@@ -605,10 +605,10 @@ fn rule(id: &str, severity: &str) -> String {
 fn a_clean_config_exits_zero_and_still_states_its_count() {
     // Stating zero matters: silence would be indistinguishable from "the lint
     // did not run", which is how a skipped gate reads as a passing one.
-    let dir = repo_with_config(
-        "lint-clean",
-        &format!("version = 1\nprotected = [\"a\"]\n{}", rule("r", "deny")),
-    );
+    let dir = authority(&format!(
+        "version = 1\nprotected = [\"a\"]\n{}",
+        rule("r", "deny")
+    ));
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(0));
     assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
@@ -618,7 +618,7 @@ fn a_clean_config_exits_zero_and_still_states_its_count() {
 fn an_empty_protected_set_is_a_violation_with_a_pointer() {
     // CLOUD-87's headline acceptance. Exit 2 — a smell is a verdict about the
     // config, the same class as a rule finding.
-    let dir = repo_with_config("lint-empty-protected", "version = 1\nprotected = []\n");
+    let dir = authority("version = 1\nprotected = []\n");
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
@@ -629,10 +629,7 @@ fn an_empty_protected_set_is_a_violation_with_a_pointer() {
 
 #[test]
 fn the_pointer_names_the_line_the_key_is_written_on() {
-    let dir = repo_with_config(
-        "lint-line-number",
-        "version = 1\n\n# a comment\n\nprotected = []\n",
-    );
+    let dir = authority("version = 1\n\n# a comment\n\nprotected = []\n");
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(2));
     assert!(
@@ -647,7 +644,7 @@ fn an_absent_set_is_not_a_smell() {
     // Absent means "this repository does not use the feature"; flagging it would
     // fire on every minimal config, which is how a lint teaches people to
     // ignore it. Deletion of a populated set is caught by the base-ref class.
-    let dir = repo_with_config("lint-absent-set", "version = 1\n");
+    let dir = authority("version = 1\n");
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(0));
     assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
@@ -656,10 +653,7 @@ fn an_absent_set_is_not_a_smell() {
 #[test]
 fn a_rule_switched_off_is_a_smell() {
     // `severity = "allow"` reads as a gate in the file and is not one.
-    let dir = repo_with_config(
-        "lint-rule-disabled",
-        &format!("version = 1\n{}", rule("no-todo", "allow")),
-    );
+    let dir = authority(&format!("version = 1\n{}", rule("no-todo", "allow")));
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(2));
     assert!(
@@ -686,10 +680,9 @@ fn a_pin_below_another_key_is_invalid_and_still_loads() {
             .or_else(|| batten::engine::built_digest().map(str::to_owned))
             .expect("the engine under test answers a source pin")
     );
-    let dir = repo_with_config(
-        "lint-pin-buried",
-        &format!("version = 1\nunlanded = [\"x\"]\n{pin}"),
-    );
+    let dir = Fixture::new("lint-pin-buried")
+        .config(&format!("version = 1\nunlanded = [\"x\"]\n{pin}"))
+        .build();
     // THE SPAWNED BINARY, not `run_in`: the pin is `enter`'s to read and follow,
     // and an in-process run starts past it (`Entry::in_process`).
     let output = common::run(&dir, &["config", "lint"]);
@@ -704,10 +697,7 @@ fn a_pin_below_another_key_is_invalid_and_still_loads() {
         "a buried pin still loads: {}",
         stdout(&show)
     );
-    let headed = repo_with_config(
-        "lint-pin-headed",
-        &format!("version = 1\n{pin}unlanded = [\"x\"]\n"),
-    );
+    let headed = authority(&format!("version = 1\n{pin}unlanded = [\"x\"]\n"));
     assert!(
         !stdout(&lint(&headed, &[])).contains("engine-pin-out-of-order"),
         "a pin under `version` is in order"
@@ -716,10 +706,7 @@ fn a_pin_below_another_key_is_invalid_and_still_loads() {
 
 #[test]
 fn every_empty_set_is_reported_and_the_output_is_byte_stable() {
-    let dir = repo_with_config(
-        "lint-all-empty",
-        "version = 1\nunlanded = []\nscope = []\nprotected = []\n",
-    );
+    let dir = authority("version = 1\nunlanded = []\nscope = []\nprotected = []\n");
     let first = lint(&dir, &[]);
     assert_eq!(Some(first.exit()), Some(2));
     assert_eq!(
@@ -736,10 +723,7 @@ fn every_empty_set_is_reported_and_the_output_is_byte_stable() {
 #[test]
 fn the_output_never_carries_the_config_bytes() {
     // Non-negotiable rule 4: a location and a stable id, never the content.
-    let dir = repo_with_config(
-        "lint-pointer-only",
-        "version = 1\n# a very distinctive comment\nprotected = []\n",
-    );
+    let dir = authority("version = 1\n# a very distinctive comment\nprotected = []\n");
     let text = stdout(&lint(&dir, &[]));
     assert!(!text.contains("very distinctive comment"), "got: {text}");
     assert!(!text.contains("version = 1"), "got: {text}");
@@ -751,8 +735,7 @@ fn the_output_never_carries_the_config_bytes() {
 /// silently decide a verdict again.
 #[test]
 fn a_config_with_a_waiver_row_is_refused_at_load() {
-    let dir = repo_with_config(
-        "lint-waiver-refused",
+    let dir = authority(
         "version = 1\n\n[[waiver]]\nrule = \"r\"\nreason = \"x\"\nexpires = \"2099-01-01\"\n",
     );
     let output = lint(&dir, &[]);
@@ -765,8 +748,7 @@ fn a_config_with_a_waiver_row_is_refused_at_load() {
 /// bar until a date again.
 #[test]
 fn a_config_with_a_perf_exemption_is_refused_at_load() {
-    let dir = repo_with_config(
-        "lint-perf-exempt-refused",
+    let dir = authority(
         "version = 1\n\n[[perf.exempt]]\npath = \"x\"\nratio = \"2\"\nexpires = \"2099-01-01\"\nreason = \"r\"\n",
     );
     let output = lint(&dir, &[]);
@@ -1023,16 +1005,13 @@ fn the_reverse_edit_of_those_keys_is_clean() {
 /// dropping the dropped-row finding (the first half exits 0).
 #[test]
 fn the_unresolved_flag_judges_only_dropped_rows() {
-    let dropped = repo_with_config(
-        "lint-unresolved-dropped",
-        concat!(
-            "version = 1\n",
-            "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
-            "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-            "\n[[redirect]]\nglob = \"x/**\"\nmutation = \"m\"\n",
-            "from_a_newer_schema = true\n",
-        ),
-    );
+    let dropped = authority(concat!(
+        "version = 1\n",
+        "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
+        "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
+        "\n[[redirect]]\nglob = \"x/**\"\nmutation = \"m\"\n",
+        "from_a_newer_schema = true\n",
+    ));
     let output = lint(&dropped, &["--unresolved"]);
     let said = stdout(&output);
     assert_eq!(
@@ -1062,7 +1041,7 @@ fn the_unresolved_flag_judges_only_dropped_rows() {
 fn a_malformed_config_is_a_usage_error() {
     // Exit 1, not 2: "I cannot read this" is a statement about the invocation.
     // A harness reading 2 would report a policy denial that never happened (§7).
-    let dir = repo_with_config("lint-malformed", "version = 1\nthis is not toml\n");
+    let dir = authority("version = 1\nthis is not toml\n");
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(1));
     assert!(output.out.is_empty(), "stdout stays the answer channel");
@@ -1216,7 +1195,7 @@ fn a_judge_over_a_protected_set_needs_no_answer_because_the_engine_gives_one() {
     // it asked about: protected content now refuses the whole invocation, so
     // there is no question for a config to leave unanswered, and a smell over a
     // decision the engine makes structurally could never fire.
-    let dir = repo_with_config("judge-unstated", &judge_config(""));
+    let dir = authority(&judge_config(""));
     let output = lint(&dir, &[]);
     assert_eq!(
         Some(output.exit()),
@@ -1247,10 +1226,7 @@ fn the_removed_protected_egress_key_is_refused_rather_than_ignored() {
     // this one cannot be named there today; whoever retires the next sub-key
     // should widen that census rather than rely on the loader's granularity.
     for answer in ["pointer", "raw"] {
-        let dir = repo_with_config(
-            &format!("judge-removed-{answer}"),
-            &judge_config(&format!("over_protected = \"{answer}\"\n")),
-        );
+        let dir = authority(&judge_config(&format!("over_protected = \"{answer}\"\n")));
         let output = lint(&dir, &[]);
         assert_eq!(
             Some(output.exit()),
@@ -1270,20 +1246,14 @@ fn a_judge_with_no_protected_set_owes_no_answer() {
     // Absent is not empty, the rule this whole module runs on: a config with
     // nothing marked protected has no protected content to decide about, and
     // firing there would make the smell noise on every minimal config.
-    let dir = repo_with_config(
-        "judge-no-protected",
-        "version = 1\n\n[judge]\nraw = [\"span_text\"]\n",
-    );
+    let dir = authority("version = 1\n\n[judge]\nraw = [\"span_text\"]\n");
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
 }
 
 #[test]
 fn a_protected_set_with_no_judge_owes_no_answer_either() {
-    let dir = repo_with_config(
-        "judge-absent",
-        "version = 1\nprotected = [\"secrets/**\"]\n",
-    );
+    let dir = authority("version = 1\nprotected = [\"secrets/**\"]\n");
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
 }
@@ -1299,27 +1269,25 @@ fn ci_config(extra: &str) -> String {
     format!("version = 1\n\n[ci]\nrequired_checks = [\"final\"]\n{extra}")
 }
 
-/// One of the committed rules-API fixtures, by file stem.
-fn rules_fixture(stem: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+/// One of the committed rules-API recordings, by file stem.
+fn recorded_rules(stem: &str) -> String {
+    let at = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/ci")
-        .join(format!("{stem}.json"))
+        .join(format!("{stem}.json"));
+    batten::fsio::stream::source_text(at).expect("a committed recording")
 }
 
-/// `config lint --host-rules <fixture>` in `dir`.
-fn lint_against(dir: &Path, stem: &str) -> Ran {
-    lint(
-        dir,
-        &[
-            "--host-rules",
-            rules_fixture(stem).to_str().expect("fixture path is UTF-8"),
-        ],
+/// `config lint --host-rules -` in `dir`, over the recording `stem`.
+fn lint_against(dir: &Held, stem: &str) -> Ran {
+    dir.piped(
+        &["config", "lint", "--host-rules", "-"],
+        &recorded_rules(stem),
     )
 }
 
 #[test]
 fn a_projection_matching_the_host_is_silent_and_clean() {
-    let dir = repo_with_config("ci-agrees", &ci_config(""));
+    let dir = authority(&ci_config(""));
     let output = lint_against(&dir, "rules-required-checks");
     assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
     assert!(
@@ -1335,10 +1303,7 @@ fn a_projection_matching_the_host_is_silent_and_clean() {
 /// (the case above), and `land linear` reads it as the stricter answer.
 #[test]
 fn a_linear_history_rule_the_config_denies_is_drift() {
-    let dir = repo_with_config(
-        "ci-denies-linear",
-        &ci_config("required_linear_history = false\n"),
-    );
+    let dir = authority(&ci_config("required_linear_history = false\n"));
     let output = lint_against(&dir, "rules-required-checks");
     assert_eq!(Some(output.exit()), Some(2), "{}", stdout(&output));
     let text = stdout(&output);
@@ -1352,10 +1317,7 @@ fn a_linear_history_rule_the_config_denies_is_drift() {
 
 #[test]
 fn a_check_the_host_requires_and_the_config_lacks_is_drift() {
-    let dir = repo_with_config(
-        "ci-missing-check",
-        "version = 1\n\n[ci]\nrequired_checks = [\"other\"]\n",
-    );
+    let dir = authority("version = 1\n\n[ci]\nrequired_checks = [\"other\"]\n");
     let output = lint_against(&dir, "rules-required-checks");
     assert_eq!(Some(output.exit()), Some(2), "drift is a policy verdict");
     let text = stdout(&output);
@@ -1377,10 +1339,7 @@ fn a_check_the_host_requires_and_the_config_lacks_is_drift() {
 fn a_check_the_config_claims_and_the_host_does_not_require_is_drift_too() {
     // Not harmless: a stale name in the projection is exactly what a downstream
     // reader would wait on forever.
-    let dir = repo_with_config(
-        "ci-stale-check",
-        "version = 1\n\n[ci]\nrequired_checks = [\"final\", \"ghost\"]\n",
-    );
+    let dir = authority("version = 1\n\n[ci]\nrequired_checks = [\"final\", \"ghost\"]\n");
     let output = lint_against(&dir, "rules-required-checks");
     assert_eq!(Some(output.exit()), Some(2));
     assert!(stdout(&output).contains("-ghost"));
@@ -1400,7 +1359,7 @@ fn a_host_ruleset_that_cannot_be_read_is_could_not_look_never_agreement() {
     // exact class, `retires_with` conserving files rather than logic, and it was
     // caught by re-reading the arm rather than by any gate: nothing checks that a
     // named successor actually covers what it claims.
-    let dir = repo_with_config("ci-unreadable-rules", &ci_config(""));
+    let dir = authority(&ci_config(""));
     let output = lint(&dir, &["--host-rules", "/nonexistent-ruleset.json"]);
     assert_eq!(
         Some(output.exit()),
@@ -1425,10 +1384,8 @@ fn a_payload_that_is_not_a_ruleset_is_could_not_look_too() {
     // not routed to the `[host]` arm and gets this arm's refusal exactly as
     // before. Routing on a recognised KEY rather than on being an object is what
     // preserves that.
-    let dir = repo_with_config("ci-not-a-ruleset", &ci_config(""));
-    let payload = dir.join("not-a-ruleset.json");
-    std::fs::write(&payload, "{}").expect("write payload");
-    let output = lint(&dir, &["--host-rules", payload.to_str().unwrap()]);
+    let dir = authority(&ci_config("")).file("host.json", "{}");
+    let output = lint(&dir, &["--host-rules", &dir.path("host.json")]);
     assert_eq!(
         Some(output.exit()),
         Some(1),
@@ -1455,8 +1412,7 @@ fn a_deferral_whose_condition_now_holds_is_reported_and_one_still_waiting_is_sil
 
     // CLOUD-647's measured instance: deferred on `rust-version = 1.88.0` against
     // a 1.85.0 pin, and the pin is now 1.98 — fully discharged and still carried.
-    let reached = repo_with_config("deferral-reached", &row("CLOUD-647", "1.88.0"));
-    std::fs::write(reached.join("Cargo.toml"), manifest).expect("write manifest");
+    let reached = authority(&row("CLOUD-647", "1.88.0")).file("Cargo.toml", manifest);
     let output = lint(&reached, &[]);
     assert_eq!(Some(output.exit()), Some(2), "{}", stdout(&output));
     assert!(
@@ -1474,8 +1430,7 @@ fn a_deferral_whose_condition_now_holds_is_reported_and_one_still_waiting_is_sil
 
     // The half that makes the first one mean something: a condition the tree
     // cannot yet show is silent, not reported.
-    let waiting = repo_with_config("deferral-waiting", &row("CLOUD-999", "1.99.0"));
-    std::fs::write(waiting.join("Cargo.toml"), manifest).expect("write manifest");
+    let waiting = authority(&row("CLOUD-999", "1.99.0")).file("Cargo.toml", manifest);
     let output = lint(&waiting, &[]);
     assert_eq!(
         Some(output.exit()),
@@ -1492,8 +1447,7 @@ fn a_deferral_whose_condition_now_holds_is_reported_and_one_still_waiting_is_sil
 /// would refuse every deferral on a checkout whose manifest moved.
 #[test]
 fn a_deferral_over_an_unreadable_manifest_is_silent_rather_than_reported() {
-    let dir = repo_with_config(
-        "deferral-no-manifest",
+    let dir = authority(
         "version = 1\n\n[[deferral]]\nissue = \"CLOUD-647\"\nfact = \"rust-version\"\n\
          reaches = \"1.0.0\"\nreason = \"why it waits\"\n",
     );
@@ -1514,14 +1468,10 @@ fn a_deferral_over_an_unreadable_manifest_is_silent_rather_than_reported() {
 /// that never happened, which is the one answer this comparison must not give.
 #[test]
 fn a_forge_error_object_is_refused_rather_than_compared_as_agreement() {
-    let dir = repo_with_config(
-        "host-error-payload",
-        "version = 1\n\n[host]\ndelete_branch_on_merge = true\n",
-    );
-    let path = dir.join("error.json");
-    fs::write(&path, r#"{"message":"Not Found","status":"404"}"#).expect("write payload");
+    let dir = authority("version = 1\n\n[host]\ndelete_branch_on_merge = true\n")
+        .file("host.json", r#"{"message":"Not Found","status":"404"}"#);
 
-    let output = lint(&dir, &["--host-rules", path.to_str().unwrap()]);
+    let output = lint(&dir, &["--host-rules", &dir.path("host.json")]);
     assert_ne!(
         Some(output.exit()),
         Some(0),
@@ -1544,18 +1494,16 @@ fn a_forge_error_object_is_refused_rather_than_compared_as_agreement() {
 /// it said, and naming the key is what separates the two.
 #[test]
 fn a_host_setting_the_tree_disagrees_with_is_refused_and_names_the_key() {
-    let dir = repo_with_config(
-        "host-drift",
+    let dir = authority(
         "version = 1
 
 [host]
 delete_branch_on_merge = true
 ",
-    );
-    let payload = dir.join("repo.json");
-    std::fs::write(&payload, r#"{"delete_branch_on_merge": false}"#).expect("write payload");
+    )
+    .file("host.json", r#"{"delete_branch_on_merge": false}"#);
 
-    let output = lint(&dir, &["--host-rules", payload.to_str().unwrap()]);
+    let output = lint(&dir, &["--host-rules", &dir.path("host.json")]);
     assert_eq!(Some(output.exit()), Some(2), "drift is a policy verdict");
     assert!(
         stdout(&output).contains("host.delete_branch_on_merge"),
@@ -1578,23 +1526,20 @@ delete_branch_on_merge = true
 /// case above passes over a comparison that reports every absent key as drift.
 #[test]
 fn a_host_setting_the_tree_agrees_with_is_clean_and_an_unclaimed_one_is_silent() {
-    let dir = repo_with_config(
-        "host-agree",
+    let dir = authority(
         "version = 1
 
 [host]
 delete_branch_on_merge = true
 ",
-    );
-    let payload = dir.join("repo.json");
-    std::fs::write(
-        &payload,
+    )
+    .file(
+        "host.json",
         r#"{"delete_branch_on_merge": true, "web_commit_signoff_required": false,
             "security_and_analysis": {"secret_scanning_push_protection": {"status": "disabled"}}}"#,
-    )
-    .expect("write payload");
+    );
 
-    let output = lint(&dir, &["--host-rules", payload.to_str().unwrap()]);
+    let output = lint(&dir, &["--host-rules", &dir.path("host.json")]);
     assert_eq!(
         Some(output.exit()),
         Some(0),
@@ -1607,7 +1552,7 @@ delete_branch_on_merge = true
 fn a_host_that_constrains_merge_methods_while_the_config_omits_them_is_drift() {
     // The dangerous direction: the projection silently claims freedom the host
     // does not grant.
-    let dir = repo_with_config("ci-omits-methods", &ci_config(""));
+    let dir = authority(&ci_config(""));
     let output = lint_against(&dir, "rules-merge-methods");
     assert_eq!(Some(output.exit()), Some(2));
     let text = stdout(&output);
@@ -1617,10 +1562,9 @@ fn a_host_that_constrains_merge_methods_while_the_config_omits_them_is_drift() {
 
 #[test]
 fn a_config_claiming_a_method_the_host_does_not_allow_is_drift() {
-    let dir = repo_with_config(
-        "ci-extra-method",
-        &ci_config("allowed_merge_methods = [\"merge\", \"squash\"]\n"),
-    );
+    let dir = authority(&ci_config(
+        "allowed_merge_methods = [\"merge\", \"squash\"]\n",
+    ));
     let output = lint_against(&dir, "rules-merge-methods");
     assert_eq!(Some(output.exit()), Some(2));
     assert!(stdout(&output).contains("-merge"));
@@ -1630,10 +1574,7 @@ fn a_config_claiming_a_method_the_host_does_not_allow_is_drift() {
 fn a_legacy_payload_is_clean_on_the_method_half_and_still_compares_checks() {
     // No `pull_request` rule at all — the shape legacy branch protection
     // produces. A config that omits the key agrees with it.
-    let dir = repo_with_config(
-        "ci-legacy",
-        "version = 1\n\n[ci]\nrequired_checks = [\"build\", \"test\"]\n",
-    );
+    let dir = authority("version = 1\n\n[ci]\nrequired_checks = [\"build\", \"test\"]\n");
     assert_eq!(
         lint_against(&dir, "rules-legacy").exit_code(),
         Some(0),
@@ -1641,10 +1582,7 @@ fn a_legacy_payload_is_clean_on_the_method_half_and_still_compares_checks() {
     );
 
     // The check half is still compared, so a legacy payload is not a free pass.
-    let wrong = repo_with_config(
-        "ci-legacy-wrong",
-        "version = 1\n\n[ci]\nrequired_checks = [\"build\"]\n",
-    );
+    let wrong = authority("version = 1\n\n[ci]\nrequired_checks = [\"build\"]\n");
     let output = lint_against(&wrong, "rules-legacy");
     assert_eq!(Some(output.exit()), Some(2));
     assert!(stdout(&output).contains("+test"));
@@ -1652,10 +1590,8 @@ fn a_legacy_payload_is_clean_on_the_method_half_and_still_compares_checks() {
 
 #[test]
 fn a_payload_that_is_not_a_rules_array_is_a_usage_error() {
-    let dir = repo_with_config("ci-bad-payload", &ci_config(""));
-    let path = dir.join("not-rules.json");
-    fs::write(&path, "{\"message\":\"Not Found\"}").expect("write payload");
-    let output = lint(&dir, &["--host-rules", path.to_str().unwrap()]);
+    let dir = authority(&ci_config("")).file("host.json", "{\"message\":\"Not Found\"}");
+    let output = lint(&dir, &["--host-rules", &dir.path("host.json")]);
     assert_eq!(
         Some(output.exit()),
         Some(1),
@@ -1670,7 +1606,7 @@ fn asking_for_a_comparison_the_config_cannot_join_is_a_usage_error() {
     // `--host-rules` with no committed `[ci]`: the caller asked for a comparison
     // one side cannot participate in, and answering "no drift" would be a pass
     // over nothing.
-    let dir = repo_with_config("ci-absent", "version = 1\n");
+    let dir = authority("version = 1\n");
     let output = lint_against(&dir, "rules-required-checks");
     assert_eq!(Some(output.exit()), Some(1));
     assert!(stderr(&output).contains("[ci]"));
@@ -1689,7 +1625,7 @@ fn a_malformed_ci_table_is_refused_at_parse() {
             "[ci]\nrequired_checks = [\"a\"]\nallowed_merge_methods = [\"fast-forward\"]\n",
         ),
     ] {
-        let dir = repo_with_config(name, &format!("version = 1\n\n{table}"));
+        let dir = authority(&format!("version = 1\n\n{table}"));
         let output = lint(&dir, &[]);
         assert_eq!(
             Some(output.exit()),
@@ -1713,10 +1649,7 @@ fn a_malformed_ci_table_is_refused_at_parse() {
 /// bad VALUE is a schema it knows and rejects.
 #[test]
 fn an_unknown_ci_key_is_named_without_killing_the_file() {
-    let dir = repo_with_config(
-        "ci-unknown-key",
-        "version = 1\n\n[ci]\nrequired_checks = [\"a\"]\nbogus = 1\n",
-    );
+    let dir = authority("version = 1\n\n[ci]\nrequired_checks = [\"a\"]\nbogus = 1\n");
     let output = lint(&dir, &[]);
     assert_eq!(
         Some(output.exit()),
@@ -1732,35 +1665,21 @@ fn an_unknown_ci_key_is_named_without_killing_the_file() {
 
 #[test]
 fn the_drift_report_is_byte_stable_and_reads_stdin() {
-    let dir = repo_with_config(
-        "ci-stable",
-        "version = 1\n\n[ci]\nrequired_checks = [\"other\"]\n",
-    );
-    let payload =
-        batten::fsio::stream::source_text(rules_fixture("rules-required-checks")).expect("fixture");
+    let dir = authority("version = 1\n\n[ci]\nrequired_checks = [\"other\"]\n");
+    let payload = recorded_rules("rules-required-checks");
 
     // `-` is stdin, which is how the CI task pipes a live fetch in.
-    let piped = |args: &[&str]| -> Output {
-        let mut command = batten();
-        command
-            .current_dir(&dir)
-            .args(["config", "lint", "--host-rules", "-"])
-            .args(args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        command.output_with_stdin(&payload).expect("run batten")
-    };
+    let piped = || dir.piped(&["config", "lint", "--host-rules", "-", "-J"], &payload);
 
-    let first = piped(&["-J"]);
-    let second = piped(&["-J"]);
+    let first = piped();
+    let second = piped();
     assert_eq!(Some(first.exit()), Some(2));
     assert_eq!(
-        first.stdout, second.stdout,
+        first.out, second.out,
         "identical input must produce identical bytes"
     );
     assert!(
-        String::from_utf8_lossy(&first.stdout).contains("ci-required-checks-drift"),
+        first.out.contains("ci-required-checks-drift"),
         "the machine channel carries the smell too"
     );
 }
@@ -1769,7 +1688,7 @@ fn the_drift_report_is_byte_stable_and_reads_stdin() {
 fn lint_without_the_flag_is_unchanged() {
     // The drift half is additive: a run that does not ask for it must behave
     // exactly as it did before this landed.
-    let dir = repo_with_config("ci-no-flag", &ci_config(""));
+    let dir = authority(&ci_config(""));
     let output = lint(&dir, &[]);
     assert_eq!(Some(output.exit()), Some(0));
     assert!(!stdout(&output).contains("ci-"), "no drift smell appears");
@@ -1935,7 +1854,7 @@ fn a_module_this_engine_cannot_evaluate_is_refused_not_dropped() {
              violation contains {{\"rule\": \"m\", \"verdict\": \"call name refused\"}} if {{\n\t{body}\n}}\n"
         )
     };
-    let dir = Fixture::new("config-lint-unevaluable")
+    let dir = crate::common::Held::named("config-lint-unevaluable")
         .config(rule)
         .file(
             "policy/m.rego",
@@ -1949,7 +1868,7 @@ fn a_module_this_engine_cannot_evaluate_is_refused_not_dropped() {
         said.contains("policy/m.rego") && said.contains("data.batten.nothing.here"),
         "the refusal names the module and the call it cannot evaluate: {output:?}"
     );
-    let dir = Fixture::new("config-lint-evaluable")
+    let dir = crate::common::Held::named("config-lint-evaluable")
         .config(rule)
         .file("policy/m.rego", &module("input.call.go"))
         .build();
@@ -2058,7 +1977,7 @@ fn a_claimed_branch_adding_an_evaluable_module_passes() {
 /// other rule, so an unevaluable module beside it passes.
 #[test]
 fn one_absent_module_never_disarms_the_load_check() {
-    let dir = Fixture::new("config-lint-one-absent")
+    let dir = crate::common::Held::named("config-lint-one-absent")
         .config(&format!(
             "version = 1\n\n{}{}",
             module_rule("m"),
@@ -2198,7 +2117,7 @@ fn an_empty_bundle_root_is_refused_not_unloaded() {
                   no_fix_reason = \"class 3 (a call rewrite): nothing persists to repair\"\n\
                   kind = \"policy\"\nscope = \"mediated_call\"\nbundle = \"policy/b/\"\n\
                   severity = \"deny\"\n";
-    let dir = Fixture::new("config-lint-empty-bundle")
+    let dir = crate::common::Held::named("config-lint-empty-bundle")
         .config(config)
         .file("policy/b/README.md", "no module here\n")
         .build();

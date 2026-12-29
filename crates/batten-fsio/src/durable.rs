@@ -145,6 +145,15 @@ impl Waits<'_> {
 ///
 /// Returns the I/O error when the file cannot be opened, written, or synced.
 pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
+    append_as(path, text, Persist::Synced)
+}
+
+/// [`append`] at a chosen [`Persist`] tier.
+///
+/// # Errors
+///
+/// As [`append`].
+pub fn append_as(path: &Path, text: &str, persist: Persist) -> std::io::Result<()> {
     let mut buffer = String::with_capacity(text.len() + 1);
     buffer.push_str(text);
     if !buffer.ends_with('\n') {
@@ -155,7 +164,7 @@ pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
         .append(true)
         .open(path)?;
     file.write_all(buffer.as_bytes())?;
-    file.sync_all()
+    persist.sync(&file)
 }
 
 /// [`append`] to a LINE store, first dropping a torn tail the file ends with.

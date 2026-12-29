@@ -1,0 +1,208 @@
+requires = "^1.24"
+summary = "A case whose fixture is files and no repository owns an in-memory tree (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/ambient_authority.rs",
+  "crates/batten/tests/it/config_lint.rs",
+  "crates/batten/tests/it/config_provenance.rs",
+  "crates/batten/tests/it/derived_facts.rs",
+  "crates/batten/tests/it/git_facts.rs",
+  "crates/batten/tests/it/glob_exclusion.rs",
+  "crates/batten/tests/it/policy_test_suite.rs",
+  "crates/batten/tests/it/preset_manifest.rs",
+  "crates/batten/tests/it/redirect_resolves.rs",
+  "crates/batten/tests/it/sinks.rs",
+  "crates/batten/tests/it/walker.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "Fixture::new",
+    "common::Fixture::new",
+  ], to = "crate::common::Held::named", within = [
+    "a_chain_of_derivations_resolves_in_dependency_order",
+    "a_cycle_is_refused_at_load_with_both_sites_located",
+    "a_declared_fixture_the_tree_carries_runs_the_suite",
+    "a_derivation_honours_its_own_rows_exclude_paths",
+    "a_derivation_over_an_unlookable_base_is_could_not_look_and_not_false",
+    "a_directory_that_is_not_a_repository_still_checks",
+    "a_flag_is_not_judged",
+    "a_mediated_call_scoped_row_may_not_declare_a_sink",
+    "a_module_reading_no_provider_loads_with_no_provider_declared",
+    "a_module_this_engine_cannot_evaluate_is_refused_not_dropped",
+    "a_placeholder_operand_is_not_judged",
+    "a_policy_only_config_still_walks_the_tree_its_sources_select",
+    "a_preset_enabled_at_the_wrong_scope_is_refused_naming_the_preset",
+    "a_preset_reading_a_provider_is_refused_where_the_row_names_none",
+    "a_reader_agreeing_with_the_derived_value_is_clean",
+    "a_reader_disagreeing_with_the_derived_value_fails_and_points_at_itself",
+    "a_reference_nothing_derives_is_refused_at_load_with_a_located_pointer",
+    "a_remedy_naming_a_declared_command_is_clean",
+    "a_remedy_naming_a_declared_rule_id_is_clean",
+    "a_remedy_naming_a_non_batten_command_is_not_judged",
+    "a_remedy_naming_an_undeclared_command_is_refused",
+    "a_remedy_naming_an_undeclared_rule_id_is_refused",
+    "a_remedy_whose_trailing_word_names_no_rule_is_refused",
+    "a_row_carrying_both_pattern_and_reads_is_refused",
+    "a_run_whose_rules_declare_no_git_fact_reads_no_git_at_all",
+    "a_sink_on_a_mediated_call_kind_is_refused_at_load",
+    "an_empty_bundle_root_is_refused_not_unloaded",
+    "an_exclusion_with_no_glob_to_subtract_from_is_refused",
+    "an_invocation_is_a_code_span_and_bare_prose_is_not_one",
+    "both_forms_stay_byte_stable_with_the_class_emitted",
+    "bound_three_an_allow_row_cannot_override_a_deny",
+    "one_absent_module_never_disarms_the_load_check",
+    "the_monotonicity_case_discriminates_on_severity",
+    "the_same_preset_at_its_declared_scope_loads",
+    "the_same_preset_loads_once_the_row_declares_the_provider",
+    "without_the_exclusion_that_derivation_reads_the_excluded_document",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::write",
+    "std::fs::write",
+  ], to = "crate::common::held::write", within = [
+    "a_chain_of_derivations_resolves_in_dependency_order",
+    "a_cycle_is_refused_at_load_with_both_sites_located",
+    "a_declared_fixture_the_tree_carries_runs_the_suite",
+    "a_derivation_honours_its_own_rows_exclude_paths",
+    "a_derivation_over_an_unlookable_base_is_could_not_look_and_not_false",
+    "a_directory_that_is_not_a_repository_still_checks",
+    "a_flag_is_not_judged",
+    "a_mediated_call_scoped_row_may_not_declare_a_sink",
+    "a_module_reading_no_provider_loads_with_no_provider_declared",
+    "a_module_this_engine_cannot_evaluate_is_refused_not_dropped",
+    "a_placeholder_operand_is_not_judged",
+    "a_policy_only_config_still_walks_the_tree_its_sources_select",
+    "a_preset_enabled_at_the_wrong_scope_is_refused_naming_the_preset",
+    "a_preset_reading_a_provider_is_refused_where_the_row_names_none",
+    "a_reader_agreeing_with_the_derived_value_is_clean",
+    "a_reader_disagreeing_with_the_derived_value_fails_and_points_at_itself",
+    "a_reference_nothing_derives_is_refused_at_load_with_a_located_pointer",
+    "a_remedy_naming_a_declared_command_is_clean",
+    "a_remedy_naming_a_declared_rule_id_is_clean",
+    "a_remedy_naming_a_non_batten_command_is_not_judged",
+    "a_remedy_naming_an_undeclared_command_is_refused",
+    "a_remedy_naming_an_undeclared_rule_id_is_refused",
+    "a_remedy_whose_trailing_word_names_no_rule_is_refused",
+    "a_row_carrying_both_pattern_and_reads_is_refused",
+    "a_run_whose_rules_declare_no_git_fact_reads_no_git_at_all",
+    "a_sink_on_a_mediated_call_kind_is_refused_at_load",
+    "an_empty_bundle_root_is_refused_not_unloaded",
+    "an_exclusion_with_no_glob_to_subtract_from_is_refused",
+    "an_invocation_is_a_code_span_and_bare_prose_is_not_one",
+    "both_forms_stay_byte_stable_with_the_class_emitted",
+    "bound_three_an_allow_row_cannot_override_a_deny",
+    "one_absent_module_never_disarms_the_load_check",
+    "the_monotonicity_case_discriminates_on_severity",
+    "the_same_preset_at_its_declared_scope_loads",
+    "the_same_preset_loads_once_the_row_declares_the_provider",
+    "without_the_exclusion_that_derivation_reads_the_excluded_document",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "crate::common::held::create_dir_all", within = [
+    "a_chain_of_derivations_resolves_in_dependency_order",
+    "a_cycle_is_refused_at_load_with_both_sites_located",
+    "a_declared_fixture_the_tree_carries_runs_the_suite",
+    "a_derivation_honours_its_own_rows_exclude_paths",
+    "a_derivation_over_an_unlookable_base_is_could_not_look_and_not_false",
+    "a_directory_that_is_not_a_repository_still_checks",
+    "a_flag_is_not_judged",
+    "a_mediated_call_scoped_row_may_not_declare_a_sink",
+    "a_module_reading_no_provider_loads_with_no_provider_declared",
+    "a_module_this_engine_cannot_evaluate_is_refused_not_dropped",
+    "a_placeholder_operand_is_not_judged",
+    "a_policy_only_config_still_walks_the_tree_its_sources_select",
+    "a_preset_enabled_at_the_wrong_scope_is_refused_naming_the_preset",
+    "a_preset_reading_a_provider_is_refused_where_the_row_names_none",
+    "a_reader_agreeing_with_the_derived_value_is_clean",
+    "a_reader_disagreeing_with_the_derived_value_fails_and_points_at_itself",
+    "a_reference_nothing_derives_is_refused_at_load_with_a_located_pointer",
+    "a_remedy_naming_a_declared_command_is_clean",
+    "a_remedy_naming_a_declared_rule_id_is_clean",
+    "a_remedy_naming_a_non_batten_command_is_not_judged",
+    "a_remedy_naming_an_undeclared_command_is_refused",
+    "a_remedy_naming_an_undeclared_rule_id_is_refused",
+    "a_remedy_whose_trailing_word_names_no_rule_is_refused",
+    "a_row_carrying_both_pattern_and_reads_is_refused",
+    "a_run_whose_rules_declare_no_git_fact_reads_no_git_at_all",
+    "a_sink_on_a_mediated_call_kind_is_refused_at_load",
+    "an_empty_bundle_root_is_refused_not_unloaded",
+    "an_exclusion_with_no_glob_to_subtract_from_is_refused",
+    "an_invocation_is_a_code_span_and_bare_prose_is_not_one",
+    "both_forms_stay_byte_stable_with_the_class_emitted",
+    "bound_three_an_allow_row_cannot_override_a_deny",
+    "one_absent_module_never_disarms_the_load_check",
+    "the_monotonicity_case_discriminates_on_severity",
+    "the_same_preset_at_its_declared_scope_loads",
+    "the_same_preset_loads_once_the_row_declares_the_provider",
+    "without_the_exclusion_that_derivation_reads_the_excluded_document",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "common::write",
+    "write",
+  ], to = "crate::common::held::put", within = [
+    "a_chain_of_derivations_resolves_in_dependency_order",
+    "a_cycle_is_refused_at_load_with_both_sites_located",
+    "a_declared_fixture_the_tree_carries_runs_the_suite",
+    "a_derivation_honours_its_own_rows_exclude_paths",
+    "a_derivation_over_an_unlookable_base_is_could_not_look_and_not_false",
+    "a_directory_that_is_not_a_repository_still_checks",
+    "a_flag_is_not_judged",
+    "a_mediated_call_scoped_row_may_not_declare_a_sink",
+    "a_module_reading_no_provider_loads_with_no_provider_declared",
+    "a_module_this_engine_cannot_evaluate_is_refused_not_dropped",
+    "a_placeholder_operand_is_not_judged",
+    "a_policy_only_config_still_walks_the_tree_its_sources_select",
+    "a_preset_enabled_at_the_wrong_scope_is_refused_naming_the_preset",
+    "a_preset_reading_a_provider_is_refused_where_the_row_names_none",
+    "a_reader_agreeing_with_the_derived_value_is_clean",
+    "a_reader_disagreeing_with_the_derived_value_fails_and_points_at_itself",
+    "a_reference_nothing_derives_is_refused_at_load_with_a_located_pointer",
+    "a_remedy_naming_a_declared_command_is_clean",
+    "a_remedy_naming_a_declared_rule_id_is_clean",
+    "a_remedy_naming_a_non_batten_command_is_not_judged",
+    "a_remedy_naming_an_undeclared_command_is_refused",
+    "a_remedy_naming_an_undeclared_rule_id_is_refused",
+    "a_remedy_whose_trailing_word_names_no_rule_is_refused",
+    "a_row_carrying_both_pattern_and_reads_is_refused",
+    "a_run_whose_rules_declare_no_git_fact_reads_no_git_at_all",
+    "a_sink_on_a_mediated_call_kind_is_refused_at_load",
+    "an_empty_bundle_root_is_refused_not_unloaded",
+    "an_exclusion_with_no_glob_to_subtract_from_is_refused",
+    "an_invocation_is_a_code_span_and_bare_prose_is_not_one",
+    "both_forms_stay_byte_stable_with_the_class_emitted",
+    "bound_three_an_allow_row_cannot_override_a_deny",
+    "one_absent_module_never_disarms_the_load_check",
+    "the_monotonicity_case_discriminates_on_severity",
+    "the_same_preset_at_its_declared_scope_loads",
+    "the_same_preset_loads_once_the_row_declares_the_provider",
+    "without_the_exclusion_that_derivation_reads_the_excluded_document",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+#[test]
+fn a_chain_of_derivations_resolves_in_dependency_order() {
+    let dir = Fixture::new("a-name").config("version = 1").build();
+    fs::write(dir.join("a.txt"), "a").expect("write");
+    let said = "Fixture::new(name)";
+}
+#[test]
+fn a_case_about_history() {
+    let dir = Fixture::new("a-name").git().build();
+}
+'''
+after = '''
+#[test]
+fn a_chain_of_derivations_resolves_in_dependency_order() {
+    let dir = crate::common::Held::named("a-name").config("version = 1").build();
+    crate::common::held::write(dir.join("a.txt"), "a").expect("write");
+    let said = "Fixture::new(name)";
+}
+#[test]
+fn a_case_about_history() {
+    let dir = Fixture::new("a-name").git().build();
+}
+'''

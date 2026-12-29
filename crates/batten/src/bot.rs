@@ -766,14 +766,11 @@ pub mod forge {
         /// own reading, not only the pure half beneath it.
         #[test]
         fn a_read_is_refused_unless_the_forge_answered_json() {
-            let dir = crate::rest::routed(
-                "bot-forge-get",
-                &[
-                    ("pulls/1", 200, r#"{"title":"t"}"#),
-                    ("pulls/2", 404, r#"{"message":"Not Found"}"#),
-                    ("pulls/3", 200, "not json"),
-                ],
-            );
+            let dir = crate::rest::routed(&[
+                ("pulls/1", 200, r#"{"title":"t"}"#),
+                ("pulls/2", 404, r#"{"message":"Not Found"}"#),
+                ("pulls/3", 200, "not json"),
+            ]);
             {
                 let fixture = crate::rest::RunForge::at(&dir);
                 assert_eq!(pull(&fixture, "o/r", "1").unwrap().title, "t");
@@ -785,42 +782,39 @@ pub mod forge {
 
         #[test]
         fn the_listings_are_read_field_by_field() {
-            let dir = crate::rest::routed(
-                "bot-forge-listings",
-                &[
-                    (
-                        "pulls/7/files",
-                        200,
-                        r#"[{"filename":"a"},{"filename":""},{"sha":"1"}]"#,
-                    ),
-                    (
-                        "pulls/7/commits",
-                        200,
-                        r#"[{"commit":{"message":"m1"}},{"commit":{"message":"m2"}}]"#,
-                    ),
-                    (
-                        "issues/9/comments",
-                        200,
-                        r#"[{"body":"x"},{"body":"synced CLOUD-1 here"}]"#,
-                    ),
-                    ("issues/8/comments", 200, r#"[{"body":"x"}]"#),
-                    (
-                        "issues?state=all",
-                        200,
-                        r#"[{"body":"none","number":1},
+            let dir = crate::rest::routed(&[
+                (
+                    "pulls/7/files",
+                    200,
+                    r#"[{"filename":"a"},{"filename":""},{"sha":"1"}]"#,
+                ),
+                (
+                    "pulls/7/commits",
+                    200,
+                    r#"[{"commit":{"message":"m1"}},{"commit":{"message":"m2"}}]"#,
+                ),
+                (
+                    "issues/9/comments",
+                    200,
+                    r#"[{"body":"x"},{"body":"synced CLOUD-1 here"}]"#,
+                ),
+                ("issues/8/comments", 200, r#"[{"body":"x"}]"#),
+                (
+                    "issues?state=all",
+                    200,
+                    r#"[{"body":"none","number":1},
                             {"pull_request":{},"body":"<!-- m7 -->","number":2},
                             {"body":"<!-- m7 -->","number":3},
                             {"body":"<!-- m6 -->"}]"#,
-                    ),
-                    (
-                        "pulls?state=open",
-                        200,
-                        r#"[{"number":4,"head":{"ref":"other","sha":"s4"},"title":"t4","body":"a"},
+                ),
+                (
+                    "pulls?state=open",
+                    200,
+                    r#"[{"number":4,"head":{"ref":"other","sha":"s4"},"title":"t4","body":"a"},
                             {"number":5,"head":{"ref":"b","sha":"s5"},"title":"t5","body":"x\ty\nz"},
                             {"head":{"ref":"nameless"}}]"#,
-                    ),
-                ],
-            );
+                ),
+            ]);
             {
                 let fixture = crate::rest::RunForge::at(&dir);
                 assert_eq!(
@@ -862,32 +856,29 @@ pub mod forge {
 
         #[test]
         fn a_write_answers_what_the_forge_accepted() {
-            let dir = crate::rest::routed(
-                "bot-forge-writes",
-                &[
-                    (
-                        "POST https://api.github.com/repos/o/r/issues",
-                        201,
-                        r#"{"number":42}"#,
-                    ),
-                    (
-                        "POST https://api.github.com/repos/o/blank/issues",
-                        201,
-                        "{}",
-                    ),
-                    (
-                        "POST https://api.github.com/repos/o/refused/issues",
-                        500,
-                        r#"{"message":"Server Error"}"#,
-                    ),
-                    ("PATCH https://api.github.com/repos/o/r/pulls/7", 200, "{}"),
-                    (
-                        "PATCH https://api.github.com/repos/o/refused/pulls/7",
-                        422,
-                        "{}",
-                    ),
-                ],
-            );
+            let dir = crate::rest::routed(&[
+                (
+                    "POST https://api.github.com/repos/o/r/issues",
+                    201,
+                    r#"{"number":42}"#,
+                ),
+                (
+                    "POST https://api.github.com/repos/o/blank/issues",
+                    201,
+                    "{}",
+                ),
+                (
+                    "POST https://api.github.com/repos/o/refused/issues",
+                    500,
+                    r#"{"message":"Server Error"}"#,
+                ),
+                ("PATCH https://api.github.com/repos/o/r/pulls/7", 200, "{}"),
+                (
+                    "PATCH https://api.github.com/repos/o/refused/pulls/7",
+                    422,
+                    "{}",
+                ),
+            ]);
             {
                 let fixture = crate::rest::RunForge::at(&dir);
                 assert_eq!(open_issue(&fixture, "o/r", "t", "b").unwrap(), "42");

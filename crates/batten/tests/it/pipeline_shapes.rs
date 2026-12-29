@@ -364,7 +364,7 @@ fn the_refusal_states_the_principle_rather_than_naming_one_command() {
     // survive the move: `explain` prints the principle in full rather than the
     // narrower wording an agent complied with literally and then re-broke on the
     // next command (CLOUD-199).
-    let explained = run(&root(), &["policy", "explain", "verdict guard missing"]);
+    let explained = run(root(), &["policy", "explain", "verdict guard missing"]);
     assert_eq!(explained.status.code(), Some(0), "the row resolves");
     assert!(
         String::from_utf8_lossy(&explained.stdout).contains("run_in_background"),

@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use batten::facts::Look;
+use batten::fsio::files::Files;
 use batten::uses::{Origin, RootExports, UseEdge, resolve, root_exports, use_edges};
 
 // ---------------------------------------------------------------------------
@@ -42,10 +43,11 @@ pub(crate) struct Closure<'a> {
     pub(crate) middle: &'a [&'a str],
 }
 
-/// The module graph of the source root `src`, as `module_graph::read` reads it.
+/// The module graph of the source root `src`, as `module_graph::read` reads it
+/// through `files`.
 #[must_use]
-pub(crate) fn module_graph(src: &Path) -> ModuleGraph {
-    batten::module_graph::read(&batten::fsio::disk::Disk, src)
+pub(crate) fn module_graph(files: &dyn Files, src: &Path) -> ModuleGraph {
+    batten::module_graph::read(files, src)
         .expect("the library parses")
         .edges
 }
@@ -239,8 +241,9 @@ pub(crate) fn distribution_lines(graph: &ModuleGraph) -> Vec<String> {
 
 /// The crate root's export table, read from `src/lib.rs` under `krate`.
 #[must_use]
-pub(crate) fn root_table(krate: &Path) -> RootExports {
-    let source = batten::fsio::stream::source_text(krate.join("src/lib.rs"))
+pub(crate) fn root_table(files: &dyn Files, krate: &Path) -> RootExports {
+    let source = files
+        .source_text(&krate.join("src/lib.rs"))
         .expect("the crate root is readable");
     match root_exports(&source) {
         Look::Is(table) => table,
@@ -250,8 +253,13 @@ pub(crate) fn root_table(krate: &Path) -> RootExports {
 
 /// Every root name the crate root re-exports from one of `members`.
 #[must_use]
-pub(crate) fn workspace_shims(krate: &Path, members: &BTreeSet<String>) -> BTreeSet<String> {
-    let source = batten::fsio::stream::source_text(krate.join("src/lib.rs"))
+pub(crate) fn workspace_shims(
+    files: &dyn Files,
+    krate: &Path,
+    members: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let source = files
+        .source_text(&krate.join("src/lib.rs"))
         .expect("the crate root is readable");
     let Look::Is(edges) = use_edges(&source) else {
         panic!("the crate root must parse");
@@ -281,20 +289,16 @@ pub(crate) fn workspace_members(krate: &Path) -> BTreeSet<String> {
 
 /// Every top-level file's resolved edges under `krate/src`, keyed by file name.
 #[must_use]
-pub(crate) fn resolved_tree(krate: &Path) -> BTreeMap<String, Vec<UseEdge>> {
-    let root = root_table(krate);
+pub(crate) fn resolved_tree(files: &dyn Files, krate: &Path) -> BTreeMap<String, Vec<UseEdge>> {
+    let root = root_table(files, krate);
+    let src = krate.join("src");
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(krate.join("src")).expect("the source directory is readable") {
-        let path = entry.expect("a readable entry").path();
+    for name in files.list(&src).expect("the source directory is readable") {
+        let path = src.join(&name);
         if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
             continue;
         }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("utf-8")
-            .to_owned();
-        let source = batten::fsio::stream::source_text(&path).expect("a readable source file");
+        let source = files.source_text(&path).expect("a readable source file");
         let Look::Is(mut edges) = use_edges(&source) else {
             panic!("{name} must parse");
         };

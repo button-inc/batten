@@ -36,5 +36,9 @@ nix = { workspace = true, features = ["event"] }
 [target.'cfg(windows)'.dependencies]
 sysinfo = { workspace = true }
 
+[dev-dependencies]
+# The clock's recorded base, a committed snapshot (AU31).
+insta.workspace = true
+
 [lints]
 workspace = true

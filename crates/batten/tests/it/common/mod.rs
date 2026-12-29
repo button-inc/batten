@@ -36,6 +36,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod git;
+pub(crate) mod held;
 pub(crate) mod smart_http;
 pub(crate) mod state_host;
 
@@ -2895,12 +2896,12 @@ pub(crate) fn state_roots(command: &Command) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Run `batten` with `args` in `dir`.
+/// Run `batten` with `args` in `place`, under the environment [`batten`] gives.
 #[must_use]
-pub(crate) fn run(dir: &Path, args: &[&str]) -> Output {
-    batten()
+pub(crate) fn run(place: impl Stands, args: &[&str]) -> Output {
+    place
+        .start(in_process())
         .args(args)
-        .current_dir(dir)
         .streamed_output()
         .expect("run batten")
 }
@@ -4360,7 +4361,6 @@ fn parse_committed_patterns() -> Vec<batten::pattern::NamedPattern> {
 /// before.
 #[must_use]
 pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerdict> {
-    let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // An absent root declares nothing, as the `read_dir` walk it replaces did; an
     // unreadable PRESENT one is loud, since an empty registry would pass a case
     // asserting that some token is declared nowhere.
@@ -4379,18 +4379,21 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
         plain_files(root, root, &mut found);
         found
     };
-    for relative in files {
-        if Path::new(&relative)
-            .extension()
-            .is_none_or(|ext| ext != "rego")
-        {
-            continue;
-        }
-        let Ok(text) = batten::fsio::stream::source_text(root.join(&relative)) else {
-            continue;
-        };
-        found.extend(tokens_in(&text));
-    }
+    verdicts_raised_in(
+        files
+            .iter()
+            .filter(|path| Path::new(path).extension().is_some_and(|ext| ext == "rego"))
+            .filter_map(|path| batten::fsio::stream::source_text(root.join(path)).ok()),
+    )
+}
+
+/// The registry the module `texts` need: every verdict token they raise that
+/// this binary does not already vendor.
+fn verdicts_raised_in(
+    texts: impl Iterator<Item = String>,
+) -> Vec<batten::config_model::DeclaredVerdict> {
+    let found: std::collections::BTreeSet<String> =
+        texts.flat_map(|text| tokens_in(&text)).collect();
     // A token this BINARY vendors is already in the registry, so declaring it
     // again is the collision `check` refuses (CLOUD-2089) — the binary's
     // definition is the one that renders, so the row would be dead. A fixture module raising a vendored class is a legitimate thing to
@@ -6860,7 +6863,7 @@ pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
     clippy::unnecessary_wraps,
     reason = "the spawn it replaces returned io::Result, so every converted site keeps its `.expect`"
 )]
-pub(crate) fn run_in_output<I>(dir: impl AsRef<Path>, args: I) -> std::io::Result<Output>
+pub(crate) fn run_in_output<I>(place: impl Stands, args: I) -> std::io::Result<Output>
 where
     I: IntoIterator,
     I::Item: AsRef<std::ffi::OsStr>,
@@ -6870,7 +6873,7 @@ where
         .map(|arg| arg.as_ref().to_string_lossy().into_owned())
         .collect();
     let borrowed: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let ran = run_in(dir.as_ref(), &borrowed);
+    let ran = place.ran(&borrowed);
     Ok(Output {
         status: exit_status(ran.code),
         stdout: ran.out.into_bytes(),
@@ -6894,6 +6897,8 @@ pub(crate) struct InProcess {
     forge: Option<batten::rest::RunForge>,
     /// Where the run keeps its unit stores ([`Self::stores`]); disk where none.
     stores: Option<std::sync::Arc<dyn batten_facts::unit_store::Stores>>,
+    /// The in-memory run it reads through ([`Held`]); the disk where none.
+    run: Option<batten::run_cache::ParseCache>,
 }
 
 /// A builder for one in-process call ([`InProcess`]), its scope starting as
@@ -6991,6 +6996,7 @@ pub(crate) fn in_process() -> InProcess {
         stdin: None,
         forge: None,
         stores: None,
+        run: None,
     }
 }
 
@@ -7068,10 +7074,10 @@ impl InProcess {
             .env("LOCALAPPDATA", dir.join("cache"))
     }
 
-    /// The directory the verb runs in.
-    pub(crate) fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
-        self.dir = Some(dir.as_ref().to_path_buf());
-        self
+    /// The place the verb runs in: a directory, or a [`Held`] tree, over its
+    /// own filesystem and stores.
+    pub(crate) fn current_dir(self, place: impl Stands) -> Self {
+        place.start(self)
     }
 
     /// The verb's answer, as the spawn's `streamed_output()` gave it.
@@ -7138,7 +7144,13 @@ impl InProcess {
             entry = entry.with_forge(forge);
         }
         // THE CASE'S ENVIRONMENT ON ITS RUN (AU30), where every reader reads it.
-        let mut cache = run_under(self.env);
+        let mut cache = match self.run {
+            Some(run) => {
+                entry = entry.with_files(run.shared_files());
+                std::sync::Arc::new(run.with_host_env(self.env))
+            }
+            None => run_under(self.env),
+        };
         if let Some(stores) = self.stores {
             cache = std::sync::Arc::new(cache.as_ref().clone().with_stores(stores));
         }
@@ -7265,6 +7277,13 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
         stderr(&in_process)
     );
     assert_eq!(stdout(&in_process), stdout(&spawned));
+    // THE RECORDED BASE: the spawned engine's own answer, committed as
+    // `it__common__an_in_process_call_answers_as_the_spawn_it_replaces.snap`.
+    insta::assert_snapshot!(format!(
+        "adjudicate a read-only call: exit {:?}\n{}",
+        spawned.status.code(),
+        stdout(&spawned)
+    ));
     // MAIN'S TAIL, for a verb that arms the drainer, is held in
     // `receipt_publish::the_door_prints_what_main_prints_after_its_verb`.
 }
@@ -7280,6 +7299,212 @@ fn exit_status(code: i32) -> std::process::ExitStatus {
     {
         use std::os::windows::process::ExitStatusExt as _;
         std::process::ExitStatus::from_raw(u32::try_from(code).unwrap_or(1))
+    }
+}
+
+/// A place an in-process verb runs in: a directory on the disk, or a [`Held`]
+/// one, so one helper serves the case about git and the case about a file.
+pub(crate) trait Stands {
+    /// `batten <args>` run there.
+    fn ran(&self, args: &[&str]) -> Ran;
+
+    /// `batten <args>` run there with `input` on its stdin.
+    fn piped(&self, args: &[&str], input: &str) -> Ran;
+
+    /// `batten <args>` run there with `input` on its stdin, under `env` and no
+    /// other variables.
+    fn ran_under(&self, args: &[&str], env: batten_ambient::host::HostEnv, input: &str) -> Ran;
+
+    /// `call` made to start there.
+    fn start(&self, call: InProcess) -> InProcess;
+}
+
+impl Stands for Path {
+    fn ran(&self, args: &[&str]) -> Ran {
+        run_in(self, args)
+    }
+
+    fn piped(&self, args: &[&str], input: &str) -> Ran {
+        run_in_entry(self, args, batten::Entry::in_process().with_stdin(input))
+    }
+
+    fn ran_under(&self, args: &[&str], env: batten_ambient::host::HostEnv, input: &str) -> Ran {
+        let entry = batten::Entry::in_process()
+            .with_stdin(input)
+            .with_parse_cache(run_under(env));
+        run_in_entry(self, args, entry)
+    }
+
+    fn start(&self, mut call: InProcess) -> InProcess {
+        call.dir = Some(self.to_path_buf());
+        call
+    }
+}
+
+impl Stands for PathBuf {
+    fn ran(&self, args: &[&str]) -> Ran {
+        self.as_path().ran(args)
+    }
+
+    fn piped(&self, args: &[&str], input: &str) -> Ran {
+        self.as_path().piped(args, input)
+    }
+
+    fn ran_under(&self, args: &[&str], env: batten_ambient::host::HostEnv, input: &str) -> Ran {
+        self.as_path().ran_under(args, env, input)
+    }
+
+    fn start(&self, call: InProcess) -> InProcess {
+        self.as_path().start(call)
+    }
+}
+
+impl Stands for str {
+    fn ran(&self, args: &[&str]) -> Ran {
+        Path::new(self).ran(args)
+    }
+
+    fn piped(&self, args: &[&str], input: &str) -> Ran {
+        Path::new(self).piped(args, input)
+    }
+
+    fn ran_under(&self, args: &[&str], env: batten_ambient::host::HostEnv, input: &str) -> Ran {
+        Path::new(self).ran_under(args, env, input)
+    }
+
+    fn start(&self, call: InProcess) -> InProcess {
+        Path::new(self).start(call)
+    }
+}
+
+impl<T: Stands + ?Sized> Stands for &T {
+    fn ran(&self, args: &[&str]) -> Ran {
+        (**self).ran(args)
+    }
+
+    fn piped(&self, args: &[&str], input: &str) -> Ran {
+        (**self).piped(args, input)
+    }
+
+    fn ran_under(&self, args: &[&str], env: batten_ambient::host::HostEnv, input: &str) -> Ran {
+        (**self).ran_under(args, env, input)
+    }
+
+    fn start(&self, call: InProcess) -> InProcess {
+        (**self).start(call)
+    }
+}
+
+/// A tree of a case's own IN MEMORY, and the run that reads it (CLOUD-2904
+/// AU31): the public entry over the filesystem's contract-proven double, for a
+/// case whose subject is what a verb makes of files. It is no git repository;
+/// a case about history keeps [`Fixture`].
+///
+/// It gives its paths out by name ([`Held::path`]) and never as a [`Path`] it
+/// dereferences to, so a `std::fs` write into it does not compile.
+pub(crate) struct Held {
+    run: batten::run_cache::ParseCache,
+    dir: PathBuf,
+}
+
+impl Held {
+    /// An empty tree.
+    pub(crate) fn new() -> Self {
+        Self::named("held")
+    }
+
+    /// An empty tree at `/name`, as [`Fixture::new`] names its directory.
+    pub(crate) fn named(name: &str) -> Self {
+        let run = batten::run_cache::ParseCache::in_memory();
+        let dir = run.scratch(name);
+        Self { run, dir }
+    }
+
+    /// The finished tree, as [`Fixture::build`].
+    pub(crate) fn build(self) -> Self {
+        self
+    }
+
+    /// The tree with `text` as its `batten.toml`, as [`Fixture::config`].
+    pub(crate) fn config(self, text: &str) -> Self {
+        self.file("batten.toml", text)
+    }
+
+    /// The tree with every one of `files`, as [`Fixture::files`].
+    pub(crate) fn files(self, files: &[(&str, &str)]) -> Self {
+        files
+            .iter()
+            .fold(self, |tree, (path, text)| tree.file(path, text))
+    }
+
+    /// The tree with `text` at `relative`, over what was there.
+    pub(crate) fn file(self, relative: &str, text: &str) -> Self {
+        self.write(relative, text);
+        self
+    }
+
+    /// Put `text` at `relative`, over what was there.
+    pub(crate) fn write(&self, relative: &str, text: &str) {
+        use batten::fsio::files::FilesAt as _;
+        let at = self.dir.join(relative);
+        let files = self.run.files();
+        if let Some(parent) = at.parent() {
+            files
+                .create_dir_all(parent)
+                .expect("a directory of the case's own tree");
+        }
+        files
+            .write_at(&at, text.as_bytes())
+            .expect("a file of the case's own tree");
+    }
+
+    /// The forge whose canned answers this tree holds.
+    pub(crate) fn forge(&self) -> batten::rest::RunForge {
+        batten::rest::RunForge::at((self.dir.clone(), self.run.shared_files()))
+    }
+
+    /// Whether the tree holds anything at `relative`.
+    pub(crate) fn has(&self, relative: &str) -> bool {
+        self.run.files().exists(&self.dir.join(relative))
+    }
+
+    /// The path `relative` has in the tree, as an argument names it.
+    pub(crate) fn path(&self, relative: &str) -> String {
+        self.dir.join(relative).to_string_lossy().into_owned()
+    }
+
+    /// A run of its own over the tree: none of an earlier run's memos, so a
+    /// file edited between two runs is read again.
+    fn entry(&self) -> batten::Entry {
+        batten::Entry::in_process()
+            .with_files(self.run.shared_files())
+            .with_parse_cache(std::sync::Arc::new(self.run.for_one_run()))
+    }
+}
+
+impl Stands for Held {
+    fn ran(&self, args: &[&str]) -> Ran {
+        run_in_entry(&self.dir, args, self.entry())
+    }
+
+    fn piped(&self, args: &[&str], input: &str) -> Ran {
+        run_in_entry(&self.dir, args, self.entry().with_stdin(input))
+    }
+
+    fn ran_under(&self, args: &[&str], env: batten_ambient::host::HostEnv, input: &str) -> Ran {
+        let run = self.run.for_one_run().with_host_env(env);
+        let entry = batten::Entry::in_process()
+            .with_files(self.run.shared_files())
+            .with_stdin(input)
+            .with_parse_cache(std::sync::Arc::new(run));
+        run_in_entry(&self.dir, args, entry)
+    }
+
+    /// The call reads the tree's filesystem and stores.
+    fn start(&self, mut call: InProcess) -> InProcess {
+        call.dir = Some(self.dir.clone());
+        call.run = Some(self.run.for_one_run());
+        call
     }
 }
 
@@ -7461,8 +7686,8 @@ pub(crate) fn run_in_with_suite(
     run_in_entry(dir, args, batten::Entry::in_process().with_suite(suite))
 }
 
-pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
-    run_in_entry(dir, args, batten::Entry::in_process().with_stdin(stdin))
+pub(crate) fn run_in_with_stdin(place: impl Stands, args: &[&str], stdin: &str) -> Ran {
+    place.piped(args, stdin)
 }
 
 /// [`run_in`] with the container's boot time answering `boot`, as
@@ -7671,9 +7896,15 @@ fn a_scoped_var_answers_as_a_childs_own_environment_does() {
         };
         scope.var(name).unwrap_or_else(|| "<unset>".to_owned())
     };
+    let mut recorded = Vec::new();
     for set in [Some("from the environment"), None] {
-        assert_eq!(scoped_says(set), child_says(set), "{set:?}");
+        let real = child_says(set);
+        assert_eq!(scoped_says(set), real, "{set:?}");
+        recorded.push(format!("{set:?}: {real}"));
     }
+    // THE RECORDED BASE: what a real child read, committed as
+    // `it__common__a_scoped_var_answers_as_a_childs_own_environment_does.snap`.
+    insta::assert_snapshot!(recorded.join("\n"));
 }
 
 /// Every setting a lap reads through `lap_env`, by name.
@@ -7757,9 +7988,15 @@ fn a_runs_lap_env_answers_as_a_childs_own_environment_does() {
         };
         lap_settings_said(Some(&scope))
     };
+    let mut recorded = Vec::new();
     for set in [true, false] {
-        assert_eq!(scoped_says(set), child_says(set), "all set: {set}");
+        let real = child_says(set);
+        assert_eq!(scoped_says(set), real, "all set: {set}");
+        recorded.push(format!("all set: {set}\n{real}"));
     }
+    // THE RECORDED BASE: what a real child read, committed as
+    // `it__common__a_runs_lap_env_answers_as_a_childs_own_environment_does.snap`.
+    insta::assert_snapshot!(recorded.join("\n"));
 }
 
 pub(crate) fn helper_child(name: &str) -> std::process::Command {

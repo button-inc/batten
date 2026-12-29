@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 28, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 29, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -360,6 +360,10 @@ pub enum Step {
         /// Only inside functions of these names; every function when empty.
         #[serde(default)]
         within: Vec<String>,
+        /// Whether a call inside a macro's arguments (`assert!(p.exists())`)
+        /// is one too (schema 1.29); absent, it is left.
+        #[serde(default)]
+        macros: bool,
     },
     /// Each statement `f(ARGS);` calling one of `functions` binds its value:
     /// `let <bind> = f(ARGS);` (schema 1.13).
@@ -987,7 +991,15 @@ fn item_step(
             methods,
             to,
             within,
-        } => crate::codemod::method_to_call(text, edition, (&strs(methods), to), &strs(within)),
+            macros,
+        } => {
+            let (methods, within) = (strs(methods), strs(within));
+            let moved = crate::codemod::method_to_call(text, edition, (&methods, to), &within)?;
+            if !macros {
+                return Ok(moved);
+            }
+            crate::codemod::method_to_call_in_macros(&moved, edition, (&methods, to), &within)
+        }
         Step::AddMethodArgument {
             method,
             param,

@@ -88,8 +88,13 @@ impl Files for Disk {
         Ok(Box::new(io::BufWriter::new(std::fs::File::create(path)?)))
     }
 
-    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
-        crate::durable::append(path, text)
+    fn append_as(
+        &self,
+        path: &Path,
+        text: &str,
+        persist: crate::durable::Persist,
+    ) -> io::Result<()> {
+        crate::durable::append_as(path, text, persist)
     }
 
     fn append_whole_lines_as(
@@ -205,6 +210,10 @@ impl Files for Disk {
             let _ = meta;
             None
         }
+    }
+
+    fn read_many(&self, files: &[(PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
+        crate::stream::read_many(files)
     }
 
     fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {

@@ -1834,53 +1834,38 @@ mod tests {
 
     /// A draft `v1` (id 5), its release deleted with `release` and its tag
     /// with `tag`.
-    fn discarding(case: &str, release: u16, tag: u16) -> std::path::PathBuf {
-        crate::rest::routed(
-            case,
-            &[
-                ("releases/tags/v1", 404, "{}"),
-                (
-                    "releases?per_page",
-                    200,
-                    r#"[{"tag_name":"v0","draft":true,"id":4},{"tag_name":"v1","draft":true,"id":5}]"#,
-                ),
-                ("/releases/5", release, ""),
-                ("/git/refs/tags/v1", tag, ""),
-            ],
-        )
+    fn discarding(release: u16, tag: u16) -> crate::rest::Canned {
+        crate::rest::routed(&[
+            ("releases/tags/v1", 404, "{}"),
+            (
+                "releases?per_page",
+                200,
+                r#"[{"tag_name":"v0","draft":true,"id":4},{"tag_name":"v1","draft":true,"id":5}]"#,
+            ),
+            ("/releases/5", release, ""),
+            ("/git/refs/tags/v1", tag, ""),
+        ])
     }
 
     #[test]
     fn a_discard_deletes_the_draft_and_tolerates_only_a_tag_already_gone() {
-        let over = |case: &str, release: u16, tag: u16| {
-            let fixture = crate::rest::RunForge::at(discarding(case, release, tag));
+        let over = |release: u16, tag: u16| {
+            let fixture = crate::rest::RunForge::at(discarding(release, tag));
             perform_discard(&fixture, "o/r", "v1", &rest_get(&fixture))
         };
-        assert_eq!(over("discard-gone-tag", 204, 422), Discarded::Deleted);
-        assert_eq!(over("discard-404-tag", 200, 404), Discarded::Deleted);
+        assert_eq!(over(204, 422), Discarded::Deleted);
+        assert_eq!(over(200, 404), Discarded::Deleted);
         let undeleted = |found: Discarded| match found {
             Discarded::Undeleted(path, status) => Some((path.contains("/tags/"), status)),
             _ => None,
         };
-        assert_eq!(
-            undeleted(over("discard-gone-release", 404, 204)),
-            Some((false, Some(404)))
-        );
-        assert_eq!(
-            undeleted(over("discard-refused-release", 500, 204)),
-            Some((false, Some(500)))
-        );
-        assert_eq!(
-            undeleted(over("discard-refused-tag", 204, 500)),
-            Some((true, Some(500)))
-        );
-        let absent = crate::rest::routed(
-            "discard-absent",
-            &[
-                ("releases/tags/v1", 404, "{}"),
-                ("releases?per_page", 200, "[]"),
-            ],
-        );
+        assert_eq!(undeleted(over(404, 204)), Some((false, Some(404))));
+        assert_eq!(undeleted(over(500, 204)), Some((false, Some(500))));
+        assert_eq!(undeleted(over(204, 500)), Some((true, Some(500))));
+        let absent = crate::rest::routed(&[
+            ("releases/tags/v1", 404, "{}"),
+            ("releases?per_page", 200, "[]"),
+        ]);
         assert_eq!(
             {
                 let fixture = crate::rest::RunForge::at(&absent);
@@ -1888,8 +1873,7 @@ mod tests {
             },
             Discarded::Nothing
         );
-        let published =
-            crate::rest::routed("discard-published", &[("releases/tags/v1", 200, "{}")]);
+        let published = crate::rest::routed(&[("releases/tags/v1", 200, "{}")]);
         assert!(matches!(
             {
                 let fixture = crate::rest::RunForge::at(&published);
@@ -1903,7 +1887,7 @@ mod tests {
     fn the_discard_verb_reports_each_outcome() {
         let cache = crate::run_cache::ParseCache::off();
         let (dir, _) = clone_of("release-discard-clone", &[&[("a", "1")]], 0);
-        let run = |fixture: &std::path::Path| {
+        let run = |fixture: &crate::rest::Canned| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = {
                 let fixture = crate::rest::RunForge::at(fixture);
@@ -1915,7 +1899,7 @@ mod tests {
                 String::from_utf8(err).unwrap(),
             )
         };
-        let (code, out, _) = run(&discarding("discard-verb-draft", 204, 204));
+        let (code, out, _) = run(&discarding(204, 204));
         assert_eq!(
             (code, out.as_str()),
             (
@@ -1923,20 +1907,16 @@ mod tests {
                 "release discard: deleted the draft v1 and its tag\n"
             )
         );
-        let absent = crate::rest::routed(
-            "discard-verb-absent",
-            &[
-                ("releases/tags/v1", 404, "{}"),
-                ("releases?per_page", 200, "[]"),
-            ],
-        );
+        let absent = crate::rest::routed(&[
+            ("releases/tags/v1", 404, "{}"),
+            ("releases?per_page", 200, "[]"),
+        ]);
         let (code, out, _) = run(&absent);
         assert_eq!(code, crate::ExitCode::Success);
         assert!(out.contains("nothing deleted"), "{out}");
-        let published =
-            crate::rest::routed("discard-verb-published", &[("releases/tags/v1", 200, "{}")]);
+        let published = crate::rest::routed(&[("releases/tags/v1", 200, "{}")]);
         assert_eq!(run(&published).0, crate::ExitCode::Violation);
-        let (code, _, err) = run(&discarding("discard-verb-refused", 500, 204));
+        let (code, _, err) = run(&discarding(500, 204));
         assert_eq!(code, crate::ExitCode::Internal);
         assert!(
             err.starts_with("batten: release discard: could not delete repos/"),
@@ -1985,17 +1965,14 @@ mod tests {
             1,
         );
         let (a, b) = (shas[0].as_str(), shas[1].as_str());
-        let published = crate::rest::routed(
-            "land-facts-published",
-            &[
-                ("releases/tags/v1", 200, r#"{"tag_name":"v1"}"#),
-                (
-                    "git/ref/tags/v1",
-                    200,
-                    &format!(r#"{{"object":{{"sha":"{a}","type":"commit"}}}}"#),
-                ),
-            ],
-        );
+        let published = crate::rest::routed(&[
+            ("releases/tags/v1", 200, r#"{"tag_name":"v1"}"#),
+            (
+                "git/ref/tags/v1",
+                200,
+                &format!(r#"{{"object":{{"sha":"{a}","type":"commit"}}}}"#),
+            ),
+        ]);
         let facts = {
             let fixture = crate::rest::RunForge::at(&published);
             land_facts(
@@ -2014,14 +1991,11 @@ mod tests {
             r#"[{{"tag_name":"v1","draft":true,"id":5,"target_commitish":"{a}",
                  "assets":[{{"id":6,"name":"other"}},{{"id":7,"name":"SHA256SUMS"}}]}}]"#
         );
-        let draft = crate::rest::routed(
-            "land-facts-draft",
-            &[
-                ("releases/tags/v1", 404, "{}"),
-                ("releases?per_page", 200, &listing),
-                ("releases/assets/7", 200, "sums"),
-            ],
-        );
+        let draft = crate::rest::routed(&[
+            ("releases/tags/v1", 404, "{}"),
+            ("releases?per_page", 200, &listing),
+            ("releases/assets/7", 200, "sums"),
+        ]);
         let moved = {
             let fixture = crate::rest::RunForge::at(&draft);
             land_facts(
@@ -2059,15 +2033,12 @@ mod tests {
             &[&[("a", "1")], &[("a", "2")], &[("a", "3")]],
             1,
         );
-        let judged = |case: &str, commit: &str| {
+        let judged = |commit: &str| {
             let tagged = format!(r#"{{"object":{{"sha":"{commit}","type":"commit"}}}}"#);
-            let fixture = crate::rest::routed(
-                case,
-                &[
-                    ("releases/tags/v1", 200, "{}"),
-                    ("git/ref/tags/v1", 200, &tagged),
-                ],
-            );
+            let fixture = crate::rest::routed(&[
+                ("releases/tags/v1", 200, "{}"),
+                ("git/ref/tags/v1", 200, &tagged),
+            ]);
             {
                 let fixture = crate::rest::RunForge::at(&fixture);
                 judge_unusable(
@@ -2079,33 +2050,30 @@ mod tests {
                 )
             }
         };
-        assert_eq!(judged("judge-reached", &shas[0]), Ok(None));
-        assert_eq!(judged("judge-burned", &shas[2]), Ok(Some(Unusable::Burned)));
+        assert_eq!(judged(&shas[0]), Ok(None));
+        assert_eq!(judged(&shas[2]), Ok(Some(Unusable::Burned)));
     }
 
     /// The forge's git-data API accepting every write onto `head`.
-    fn writing(case: &str, head: &str, moved: u16) -> std::path::PathBuf {
-        crate::rest::routed(
-            case,
-            &[
-                (
-                    &format!("git/commits/{head}"),
-                    200,
-                    r#"{"tree":{"sha":"t"}}"#,
-                ),
-                ("git/blobs", 201, r#"{"sha":"b"}"#),
-                ("git/trees", 201, r#"{"sha":"t2"}"#),
-                ("git/commits", 201, r#"{"sha":"c"}"#),
-                ("git/refs/heads/", moved, "{}"),
-            ],
-        )
+    fn writing(head: &str, moved: u16) -> crate::rest::Canned {
+        crate::rest::routed(&[
+            (
+                &format!("git/commits/{head}"),
+                200,
+                r#"{"tree":{"sha":"t"}}"#,
+            ),
+            ("git/blobs", 201, r#"{"sha":"b"}"#),
+            ("git/trees", 201, r#"{"sha":"t2"}"#),
+            ("git/commits", 201, r#"{"sha":"c"}"#),
+            ("git/refs/heads/", moved, "{}"),
+        ])
     }
 
     #[test]
     fn a_commit_onto_a_branch_answers_the_commit_the_forge_made() {
         let files = [("x", "text", "100644")];
-        let made = |case: &str, moved: u16| {
-            let fixture = crate::rest::RunForge::at(writing(case, "h", moved));
+        let made = |moved: u16| {
+            let fixture = crate::rest::RunForge::at(writing("h", moved));
             commit_onto(
                 &fixture,
                 "o/r",
@@ -2115,8 +2083,8 @@ mod tests {
                 &rest_get(&fixture),
             )
         };
-        assert_eq!(made("commit-onto", 200), Ok(String::from("c")));
-        assert!(made("commit-onto-refused", 422).is_err());
+        assert_eq!(made(200), Ok(String::from("c")));
+        assert!(made(422).is_err());
     }
 
     #[test]
@@ -2126,20 +2094,17 @@ mod tests {
             &[&[("CHANGELOG.md", "## [1.0.0]\nnotes\n## [0.9.0]\nold\n")]],
             0,
         );
-        let cut = |case: &str, dispatched: u16| {
-            let fixture = crate::rest::routed(
-                case,
-                &[
-                    ("releases/tags/v1.0.0", 404, "{}"),
-                    ("releases?per_page", 200, "[]"),
-                    ("actions/workflows/ra.yml/dispatches", dispatched, ""),
-                    (
-                        "POST https://api.github.com/repos/",
-                        201,
-                        r#"{"tag_name":"v1.0.0"}"#,
-                    ),
-                ],
-            );
+        let cut = |dispatched: u16| {
+            let fixture = crate::rest::routed(&[
+                ("releases/tags/v1.0.0", 404, "{}"),
+                ("releases?per_page", 200, "[]"),
+                ("actions/workflows/ra.yml/dispatches", dispatched, ""),
+                (
+                    "POST https://api.github.com/repos/",
+                    201,
+                    r#"{"tag_name":"v1.0.0"}"#,
+                ),
+            ]);
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let code = {
                 let fixture = crate::rest::RunForge::at(&fixture);
@@ -2156,15 +2121,15 @@ mod tests {
             };
             (code, String::from_utf8(out).unwrap(), fixture)
         };
-        let (code, out, fixture) = cut("cut-dispatched", 204);
+        let (code, out, fixture) = cut(204);
         assert_eq!(code, crate::ExitCode::Success, "{out}");
         assert!(out.contains("v1.0.0 drafted at"), "{out}");
-        let drafted = crate::fsio::stream::source_text(fixture.join("route.3.request")).unwrap();
+        let drafted = crate::rest::stored(&fixture, 3);
         assert!(
             drafted.contains("notes") && !drafted.contains("old"),
             "{drafted}"
         );
-        assert_eq!(cut("cut-refused", 500).0, crate::ExitCode::Internal);
+        assert_eq!(cut(500).0, crate::ExitCode::Internal);
     }
 
     /// A release whose `SHA256SUMS` lists every bootstrap archive of `tag`.
@@ -2205,15 +2170,12 @@ mod tests {
                  "assets":[{{"id":7,"name":"SHA256SUMS"}}]}}]"#,
             shas[0]
         );
-        let fixture = crate::rest::routed(
-            "cut-bake",
-            &[
-                ("releases/tags/v1.0.0", 404, "{}"),
-                ("releases?per_page", 200, &listing),
-                ("releases/assets/7", 200, &sums),
-                ("actions/workflows/rl.yml/dispatches", 204, ""),
-            ],
-        );
+        let fixture = crate::rest::routed(&[
+            ("releases/tags/v1.0.0", 404, "{}"),
+            ("releases?per_page", 200, &listing),
+            ("releases/assets/7", 200, &sums),
+            ("actions/workflows/rl.yml/dispatches", 204, ""),
+        ]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
             let fixture = crate::rest::RunForge::at(&fixture);
@@ -2234,7 +2196,7 @@ mod tests {
     }
 
     /// A published `v1.0.0` carrying `SHA256SUMS` for every bootstrap archive.
-    fn published_with_sums(case: &str, extra: &[(&str, u16, &str)]) -> std::path::PathBuf {
+    fn published_with_sums(extra: &[(&str, u16, &str)]) -> crate::rest::Canned {
         let sums = sums_of("v1.0.0");
         let mut routes = vec![
             (
@@ -2245,14 +2207,14 @@ mod tests {
             ("releases/download/v1.0.0/SHA256SUMS", 200, sums.as_str()),
         ];
         routes.extend_from_slice(extra);
-        crate::rest::routed(case, &routes)
+        crate::rest::routed(&routes)
     }
 
     #[test]
     fn a_bake_writes_the_lock_and_an_executable_bootstrap_or_commits_them() {
         let cache = crate::run_cache::ParseCache::off();
         let (dir, shas) = clone_of("release-bake", &[&[("a", "1")]], 0);
-        let fixture = published_with_sums("bake-write", &[]);
+        let fixture = published_with_sums(&[]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
             let fixture = crate::rest::RunForge::at(&fixture);
@@ -2280,16 +2242,13 @@ mod tests {
         assert!(dir.join(BOOTSTRAP_FILE).is_file());
         let head = shas[0].as_str();
         let commits = format!("git/commits/{head}");
-        let fixture = published_with_sums(
-            "bake-commit",
-            &[
-                (&commits, 200, r#"{"tree":{"sha":"t"}}"#),
-                ("git/blobs", 201, r#"{"sha":"b"}"#),
-                ("git/trees", 201, r#"{"sha":"t2"}"#),
-                ("git/commits", 201, r#"{"sha":"c"}"#),
-                ("git/refs/heads/rel", 200, "{}"),
-            ],
-        );
+        let fixture = published_with_sums(&[
+            (&commits, 200, r#"{"tree":{"sha":"t"}}"#),
+            ("git/blobs", 201, r#"{"sha":"b"}"#),
+            ("git/trees", 201, r#"{"sha":"t2"}"#),
+            ("git/commits", 201, r#"{"sha":"c"}"#),
+            ("git/refs/heads/rel", 200, "{}"),
+        ]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = {
             let fixture = crate::rest::RunForge::at(&fixture);

@@ -565,7 +565,7 @@ fn the_session_owner_is_read_from_the_runs_environment() {
     let dir = fixture("attribution-identity-run-env");
     git_in(&dir, &["config", "user.name", "Vendorbot"]);
     git_in(&dir, &["config", "user.email", "bot@no-reply.example"]);
-    let forge = batten::rest::routed("attribution-identity-run-env-forge", &[OWNER_USER]);
+    let forge = batten::rest::routed(&[OWNER_USER]);
     let env = batten_ambient::host::HostEnv::default()
         .set(OWNER.0, "run-owner@example.test")
         .set("GIT_CONFIG_GLOBAL", "/dev/null")

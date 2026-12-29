@@ -74,9 +74,9 @@ use crate::common;
 /// `common::declared_board`'s reason: this repository's columns have one
 /// authority, and a fixture holding a second copy drifts the day the board is
 /// renamed.
-fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = common::scratch_repo(name);
-    common::write(
+fn scratch(name: &str) -> common::Held {
+    let dir = common::held::scratch(name);
+    common::held::put(
         &dir,
         "batten.toml",
         &format!("version = 1\n{}", common::declared_board()),
@@ -93,16 +93,16 @@ fn evidence(
     merged: &[(&str, &str)],
     declined: &[&str],
     asserted: &[(&str, &str)],
-) -> std::path::PathBuf {
+) -> common::Held {
     let dir = scratch(name);
-    std::fs::write(dir.join("merged.tsv"), tsv(merged)).expect("write merged evidence");
+    common::held::write(dir.join("merged.tsv"), tsv(merged)).expect("write merged evidence");
     let declined_body = declined.iter().fold(String::new(), |mut acc, key| {
         acc.push_str(key);
         acc.push('\n');
         acc
     });
-    std::fs::write(dir.join("declined.tsv"), declined_body).expect("write declined evidence");
-    std::fs::write(dir.join("asserted.tsv"), tsv(asserted)).expect("write asserted evidence");
+    common::held::write(dir.join("declined.tsv"), declined_body).expect("write declined evidence");
+    common::held::write(dir.join("asserted.tsv"), tsv(asserted)).expect("write asserted evidence");
     dir
 }
 
@@ -219,59 +219,29 @@ fn a_row_closed_in_the_body_and_merged_is_left_alone() {
 }
 
 /// THE EVIDENCE IS READ THROUGH THE RUN'S FILESYSTEM (CLOUD-2904 AU31): files
-/// only the run's in-memory store holds decide the sweep through the public
-/// entry, and the disk under the same paths holds none of them.
+/// only the run's in-memory store holds, named by their whole paths, decide the
+/// sweep through the public entry.
 ///
 /// Fails by: an evidence file read from the disk past the run's filesystem,
 /// which here cannot be opened and refuses the run as a caller problem.
 #[test]
 fn evidence_held_only_by_the_runs_filesystem_decides_the_sweep() {
-    use batten::fsio::files::FilesAt as _;
-
-    let dir = scratch("landed-in-memory");
-    let files = batten::fsio::memory::Memory::new();
-    files
-        .create_dir_all_at(&dir)
-        .expect("the fixture directory is in the store");
-    let config =
-        batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the fixture config");
-    // The run reads its authority at the relative `./batten.toml` (task 58:
-    // the root is not yet a value), which the store holds under its root.
-    for at in [
-        dir.join("batten.toml"),
-        std::path::PathBuf::from("batten.toml"),
-    ] {
-        files
-            .replace_at(at, &config)
-            .expect("the config is in the store");
-    }
-    let merged = dir.join("held-merged.tsv");
-    let declined = dir.join("held-declined.tsv");
-    files
-        .replace_at(&merged, tsv(&[("CLOUD-1119", "726")]))
-        .expect("merged evidence is in the store");
-    files
-        .replace_at(&declined, "CLOUD-1110\n")
-        .expect("declined evidence is in the store");
-    let ran = common::run_in_entry(
+    let dir = scratch("landed-in-memory")
+        .file("held-merged.tsv", &tsv(&[("CLOUD-1119", "726")]))
+        .file("held-declined.tsv", "CLOUD-1110\n");
+    let ran = common::run_in_with_stdin(
         &dir,
         &[
             "landed",
             "check",
             "--merged-prs",
-            merged.to_str().expect("a UTF-8 path"),
+            &dir.path("held-merged.tsv"),
             "--declined",
-            declined.to_str().expect("a UTF-8 path"),
+            &dir.path("held-declined.tsv"),
         ],
-        batten::Entry::in_process()
-            .with_stdin(&board(&[("CLOUD-1110", "In Review")]))
-            .with_files(std::sync::Arc::new(files.clone())),
+        &board(&[("CLOUD-1110", "In Review")]),
     );
 
-    assert!(
-        !merged.exists() && !declined.exists(),
-        "nothing reached the disk"
-    );
     assert_eq!(Some(ran.code), Some(2), "{}", ran.err);
     assert!(ran.err.contains("CLOUD-1110"), "{}", ran.err);
     assert!(ran.err.contains("declined-but-advanced"), "{}", ran.err);
@@ -401,7 +371,7 @@ fn a_payload_missing_status_is_could_not_look() {
 #[test]
 fn a_header_line_in_the_evidence_does_not_stop_the_sweep() {
     let dir = scratch("landed-header");
-    std::fs::write(dir.join("merged.tsv"), "issue\tpr\nCLOUD-1120\t726\n")
+    common::held::write(dir.join("merged.tsv"), "issue\tpr\nCLOUD-1120\t726\n")
         .expect("write evidence with a header");
     let out = common::run_in_with_stdin(
         &dir,
@@ -431,8 +401,8 @@ fn a_header_line_in_the_evidence_does_not_stop_the_sweep() {
 #[test]
 fn a_key_closed_by_a_commit_on_main_is_behind_git() {
     let dir = scratch("landed-claimed");
-    std::fs::write(dir.join("merged.tsv"), "CLOUD-999\t1\n").expect("write merged evidence");
-    std::fs::write(dir.join("claimed.tsv"), "CLOUD-1120\n").expect("write claimed evidence");
+    common::held::write(dir.join("merged.tsv"), "CLOUD-999\t1\n").expect("write merged evidence");
+    common::held::write(dir.join("claimed.tsv"), "CLOUD-1120\n").expect("write claimed evidence");
     let out = common::run_in_with_stdin(
         &dir,
         &[
@@ -464,7 +434,7 @@ fn a_key_closed_by_a_commit_on_main_is_behind_git() {
 #[test]
 fn the_same_row_is_clean_when_the_claimed_evidence_is_withheld() {
     let dir = scratch("landed-claimed-null");
-    std::fs::write(dir.join("merged.tsv"), "CLOUD-999\t1\n").expect("write merged evidence");
+    common::held::write(dir.join("merged.tsv"), "CLOUD-999\t1\n").expect("write merged evidence");
     let out = common::run_in_with_stdin(
         &dir,
         &["landed", "check", "--merged-prs", "merged.tsv"],
@@ -510,8 +480,9 @@ fn a_sweep_without_the_claimed_arm_says_the_arm_is_unsupplied() {
 #[test]
 fn a_sweep_with_the_claimed_arm_is_quiet_about_it() {
     let dir = scratch("landed-claimed-said");
-    std::fs::write(dir.join("merged.tsv"), "CLOUD-1120\t726\n").expect("write merged evidence");
-    std::fs::write(dir.join("claimed.tsv"), "CLOUD-903\n").expect("write claimed evidence");
+    common::held::write(dir.join("merged.tsv"), "CLOUD-1120\t726\n")
+        .expect("write merged evidence");
+    common::held::write(dir.join("claimed.tsv"), "CLOUD-903\n").expect("write claimed evidence");
     let out = common::run_in_with_stdin(
         &dir,
         &[
@@ -649,7 +620,7 @@ fn dated_board(id: &str, updated: &str, attachment: Option<&str>, branch: &str) 
 /// Run the arm against a scratch dir carrying empty merged-PR evidence.
 fn abandoned_run(name: &str, extra: &[&str], payload: &str) -> common::Ran {
     let dir = scratch(name);
-    std::fs::write(dir.join("merged.tsv"), "").expect("evidence is writable");
+    common::held::write(dir.join("merged.tsv"), "").expect("evidence is writable");
     let mut args = vec![
         "landed",
         "abandoned",
@@ -729,8 +700,8 @@ fn a_claim_a_pull_request_is_serving_is_left_alone() {
 #[test]
 fn a_branch_named_in_the_refs_evidence_rescues_a_claim() {
     let dir = scratch("abandoned-refs-evidence");
-    std::fs::write(dir.join("merged.tsv"), "").expect("evidence is writable");
-    std::fs::write(
+    common::held::write(dir.join("merged.tsv"), "").expect("evidence is writable");
+    common::held::write(
         dir.join("refs.txt"),
         "feat/live
 ",
@@ -847,8 +818,8 @@ fn an_abandonment_sweep_without_the_claimed_arm_says_so() {
 #[test]
 fn an_abandonment_sweep_with_the_claimed_arm_is_quiet_about_it() {
     let dir = scratch("abandoned-claimed-supplied");
-    std::fs::write(dir.join("merged.tsv"), "").expect("evidence is writable");
-    std::fs::write(dir.join("claimed.tsv"), "CLOUD-9\n").expect("evidence is writable");
+    common::held::write(dir.join("merged.tsv"), "").expect("evidence is writable");
+    common::held::write(dir.join("claimed.tsv"), "CLOUD-9\n").expect("evidence is writable");
     let out = common::run_in_with_stdin(
         &dir,
         &[

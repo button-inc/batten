@@ -117,7 +117,7 @@ fn repo_with_gh_policy(name: &str) -> PathBuf {
 /// policy and allows everything. `run_hook` itself keeps the old signature and
 /// points at `crates/batten/`, which has no `batten.toml` — that is the
 /// no-authority case, which several tests want.
-fn run_hook_in(dir: &std::path::Path, harness: &str, payload: &str) -> Output {
+fn run_hook_in(dir: impl common::Stands, harness: &str, payload: &str) -> Output {
     run_hook_in_promoted(dir, harness, payload, false)
 }
 
@@ -131,7 +131,7 @@ fn run_hook_in(dir: &std::path::Path, harness: &str, payload: &str) -> Output {
 ///
 /// The flag is GLOBAL, so it leads the argv ahead of the subcommand.
 fn run_hook_in_promoted(
-    dir: &std::path::Path,
+    dir: impl common::Stands,
     harness: &str,
     payload: &str,
     promoted: bool,
@@ -148,13 +148,7 @@ fn run_hook_in_promoted(
     }
     args.extend(["adjudicate", "--harness", harness]);
     let hosted = batten_ambient::host::HostEnv::default().unset("BATTEN_GH_GUARD_BYPASS");
-    let ran = common::run_in_entry(
-        dir,
-        &args,
-        batten::Entry::in_process()
-            .with_stdin(payload)
-            .with_parse_cache(common::run_under(hosted)),
-    );
+    let ran = dir.ran_under(&args, hosted, payload);
     Output {
         #[cfg(unix)]
         status: std::process::ExitStatus::from_raw(ran.code << 8),
@@ -235,6 +229,17 @@ fn claude_spawn_payload(tool: &str, prompt: &str) -> String {
 
 /// Create a fresh temp directory under the test target dir containing a
 /// `batten.toml` with `contents`, and return its path so a command can run there.
+/// [`repo_with_gh_policy`] in memory.
+fn held_with_gh_policy(name: &str) -> common::Held {
+    held_with_config(name, GH_POLICY_CONFIG)
+}
+
+/// [`repo_with_config`] in memory, for a case about a verb and its files that
+/// needs no repository.
+fn held_with_config(name: &str, contents: &str) -> common::Held {
+    common::Held::named(name).config(contents)
+}
+
 fn repo_with_config(name: &str, contents: &str) -> PathBuf {
     // Wiping first is `Fixture`'s unconditional behaviour (CLOUD-63). This copy
     // used not to wipe, which is why byte-exact assertions below had to clear
@@ -422,7 +427,7 @@ fn assert_exit_codes(label: &str, cases: &[Case]) {
 /// and name the class a reader looks up, rather than a bare `error:` line.
 #[test]
 fn every_cli_failure_renders_its_verdict_label() {
-    let dir = repo_with_config("cli-failure-label", "version = 1\n");
+    let dir = held_with_config("cli-failure-label", "version = 1\n");
     let cases: [(&[&str], &str); 2] = [
         (&["check", "--no-such-flag"], "input parse refused"),
         (
@@ -440,7 +445,7 @@ fn every_cli_failure_renders_its_verdict_label() {
         ),
     ];
     for (args, class) in cases {
-        let output = run(&dir, args);
+        let output = common::run_in_output(&dir, args).expect("run batten");
         let err = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {err}");
         assert!(
@@ -460,7 +465,7 @@ fn every_cli_failure_renders_its_verdict_label() {
 /// this build, so the `fix` arm is `refusal`'s unit case.)
 #[test]
 fn a_gate_run_prints_each_rules_remedy_once() {
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "check-remedies",
         "version = 1\n\n\
          [[rule]]\nid = \"banned\"\nkind = \"forbid\"\nglob = \"src/**/*.rs\"\n\
@@ -469,10 +474,10 @@ fn a_gate_run_prints_each_rules_remedy_once() {
          pattern = \"FROWNED\"\nseverity = \"deny\"\n\
          no_fix_reason = \"rename the symbol by hand\"\n",
     );
-    fs::create_dir_all(dir.join("src")).expect("create fixture src");
-    fs::write(dir.join("src/a.rs"), "// BANNED FROWNED\n").expect("write a.rs");
-    fs::write(dir.join("src/b.rs"), "// BANNED\n").expect("write b.rs");
-    let output = run(&dir, &["check"]);
+    common::held::create_dir_all(dir.join("src")).expect("create fixture src");
+    common::held::write(dir.join("src/a.rs"), "// BANNED FROWNED\n").expect("write a.rs");
+    common::held::write(dir.join("src/b.rs"), "// BANNED\n").expect("write b.rs");
+    let output = common::run_in_output(&dir, ["check"]).expect("run batten check");
     let err = stderr(&output);
     let out = stdout(&output);
     assert_eq!(output.status.code(), Some(2), "{err}");
@@ -1161,11 +1166,11 @@ fn the_ladder_never_changes_an_exit_code() {
 
 #[test]
 fn check_clean_repo_exits_success() {
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "check-clean",
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
-    fs::write(dir.join("lib.rs"), "all clear\n").expect("write source");
+    common::held::write(dir.join("lib.rs"), "all clear\n").expect("write source");
     let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
@@ -1189,11 +1194,11 @@ fn check_clean_repo_exits_success() {
 /// stdout would pass over exactly the regression this guards.
 #[test]
 fn a_clean_check_says_nothing_at_all_when_its_channels_are_piped() {
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "check-clean-piped",
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
-    fs::write(dir.join("lib.rs"), "all clear\n").expect("write source");
+    common::held::write(dir.join("lib.rs"), "all clear\n").expect("write source");
 
     let output = crate::common::in_process()
         .arg("check")
@@ -1216,11 +1221,11 @@ fn a_clean_check_says_nothing_at_all_when_its_channels_are_piped() {
 
 #[test]
 fn check_violation_exits_two_with_pointer_only_output() {
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "check-violation",
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
-    fs::write(dir.join("lib.rs"), "fine\nTODO fix this\n").expect("write source");
+    common::held::write(dir.join("lib.rs"), "fine\nTODO fix this\n").expect("write source");
     let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
@@ -1238,12 +1243,12 @@ fn check_violation_exits_two_with_pointer_only_output() {
 
 #[test]
 fn check_output_is_byte_stable_across_runs() {
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "check-stable",
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
-    fs::write(dir.join("b.rs"), "TODO\n").expect("write b");
-    fs::write(dir.join("a.rs"), "TODO\n").expect("write a");
+    common::held::write(dir.join("b.rs"), "TODO\n").expect("write b");
+    common::held::write(dir.join("a.rs"), "TODO\n").expect("write a");
     let first = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
@@ -1500,7 +1505,7 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
     // pass against a build that ignores unknown keys entirely: `check` runs,
     // and `doctor` refuses because a dropped row is a declared gate that is
     // NOT running.
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "check-bad-rule",
         "version = 1\n\n[[rule]]\nid = \"x\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"y\"\nseverity = \"deny\"\nbogus = true\n",
     );
@@ -1642,7 +1647,7 @@ fn spec_default_format_matches_explicit_json() {
 
 #[test]
 fn config_show_prints_the_effective_config() {
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "config-show-ok",
         "version = 1\nmin_batten_version = \"0.0.0\"\n",
     );
@@ -1967,7 +1972,7 @@ const MATRIX: &[Row] = &[
 
 #[test]
 fn the_decision_channel_matrix_holds_for_every_harness() {
-    let dir = repo_with_gh_policy("matrix-policy");
+    let dir = held_with_gh_policy("matrix-policy");
     for row in MATRIX {
         let output = run_hook_in(&dir, row.harness, &claude_payload(row.command));
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2141,7 +2146,7 @@ fn the_in_band_hosts_carry_the_decision_in_their_document() {
     // this file's projection is still one function rather than one per host is
     // exactly what this case pins, and it pins it on the shorter line just as
     // well.
-    let dir = repo_with_gh_policy("refusal-in-band");
+    let dir = held_with_gh_policy("refusal-in-band");
     for (harness, pointer) in [
         (
             "claude-code",
@@ -2193,7 +2198,7 @@ fn a_deny_with_no_consumer_remedy_falls_back_to_the_declared_class() {
     // The explicit-absence half is still asserted, on the path where it is still
     // reachable: `refusal::tests::a_refusal_from_consumer_prose_still_declares_an_
     // absent_fix_rather_than_omitting_it`.
-    let dir = repo_with_config("refusal-no-remedy", NO_REMEDY_CONFIG);
+    let dir = held_with_config("refusal-no-remedy", NO_REMEDY_CONFIG);
     let output = run_hook_in(
         &dir,
         "exit-code",
@@ -2743,7 +2748,7 @@ fn payload_at(spelling: &str, command: &str) -> String {
 
 #[test]
 fn every_normalized_event_resolves_to_its_golden_decision() {
-    let dir = repo_with_gh_policy("event-census");
+    let dir = held_with_gh_policy("event-census");
     for row in EVENTS {
         assert_eq!(
             batten::config_model::Event::normalize(row.spelling),
@@ -2851,7 +2856,7 @@ fn a_host_only_event_passes_through_undecided() {
     // Each row normalizes on its own host, and a banned command in its payload
     // is neither denied nor answered with a decision document: no rule selects
     // for these moments yet.
-    let dir = repo_with_gh_policy("host-event-census");
+    let dir = held_with_gh_policy("host-event-census");
     for (harness, event, spelling) in HOST_EVENTS {
         assert_eq!(
             batten::hook::normalize_event(*harness, spelling),
@@ -2961,7 +2966,7 @@ fn the_census_covers_every_normalized_event() {
 fn the_deny_document_echoes_the_hosts_own_spelling_not_ours() {
     // The host reads its own vocabulary. Normalizing inward must not leak our
     // token back out, or the document names an event the host never emitted.
-    let dir = repo_with_gh_policy("event-echo");
+    let dir = held_with_gh_policy("event-echo");
     let output = run_hook_in(
         &dir,
         "claude-code",
@@ -2985,8 +2990,8 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
     // first firing is the full arm, and a session-less payload is the full arm
     // on every firing, so the two documents match exactly when each named
     // session is new to the store.
-    let dir = repo_with_gh_policy("session-absent");
-    let twin = repo_with_gh_policy("session-absent-twin");
+    let dir = held_with_gh_policy("session-absent");
+    let twin = held_with_gh_policy("session-absent-twin");
     let without = payload_at("PreToolUse", "gh pr merge 42");
     for harness in harnesses() {
         let with = batten_facts::json::json!({
@@ -3035,7 +3040,7 @@ fn an_undecodable_payload_fails_open_loudly_and_never_denies() {
     // SILENCE is the false green — byte-identical to a clean allow, in the one
     // place nobody looks. Prefixed, because this is a statement about Batten
     // rather than a verdict.
-    let dir = repo_with_gh_policy("undecodable");
+    let dir = held_with_gh_policy("undecodable");
     for harness in harnesses() {
         let output = run_hook_in(&dir, harness, "{not json at all");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3260,7 +3265,7 @@ fn hook_refuses_the_call_over_an_invalid_severity() {
     // on a protected write. A config this build cannot load judges nothing, so
     // the call is refused: `2` where the number is the channel, `3` beside the
     // decision document where the document is. Never `1`.
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "shape-bad-severity",
         "version = 1\n\n[[rule]]\nid = \"s\"\nkind = \"shape\"\n\
          scope = \"mediated_call\"\nseverity = \"nope\"\n\
@@ -3558,7 +3563,7 @@ fn hook_fails_closed_and_loud_on_a_malformed_protected_list() {
     // key. That was a usage error at exit 1, the harness's non-blocking error,
     // so a malformed protected list switched the protected gate OFF. Since
     // CLOUD-1917 an unloadable config refuses the call.
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "protected-malformed",
         "version = 1\nprotected = [\"!nope\"]\n\n[[verb]]\nverb = \"rm\"\n\
          effect = \"destructive\"\n",
@@ -5053,7 +5058,7 @@ fn hook_denies_a_blocked_shape_in_the_harness_channel() {
     // exit 0 — the channel the production shell guards already use. The
     // wrapper form is the load-bearing case: judging the wrapper token instead
     // of the effective program is the bug class CLOUD-181 hardened against.
-    let dir = repo_with_gh_policy("deny-claude-channel");
+    let dir = held_with_gh_policy("deny-claude-channel");
     let output = run_hook_in(
         &dir,
         "claude-code",
@@ -5267,7 +5272,7 @@ fn a_read_of_a_protected_path_is_not_refused_on_any_harness() {
     // `file_path`, and what keeps them apart is each host's own `write_tools`
     // table. A gate keyed on "the payload names a protected path" would refuse
     // reading the policy file everywhere at once.
-    let dir = repo_with_config("protected-read-matrix", PROTECTED_WRITE_CONFIG);
+    let dir = held_with_config("protected-read-matrix", PROTECTED_WRITE_CONFIG);
     for harness in ["claude-code", "cursor", "gemini-cli", "codex-cli"] {
         let output = run_hook_in(
             &dir,
@@ -5360,7 +5365,7 @@ fn an_event_a_host_does_not_declare_degrades_cleanly() {
 fn a_payload_that_fits_no_host_fails_open_on_every_host() {
     // §7(c): a payload no adapter can read is an allow, never an error and never
     // a deny — a guard must not be the reason a session cannot proceed.
-    let dir = repo_with_gh_policy("host-junk");
+    let dir = held_with_gh_policy("host-junk");
     for harness in [
         "claude-code",
         "cursor",
@@ -5401,7 +5406,7 @@ fn hook_exit_code_harness_denies_with_exit_2() {
     // The one contract, unmodified: 2 is the policy verdict, so a deny needs
     // no translation. The reason goes to stderr — the neutral channel for a
     // host whose only decision vocabulary is an exit status.
-    let dir = repo_with_gh_policy("deny-exit-code-channel");
+    let dir = held_with_gh_policy("deny-exit-code-channel");
     let output = run_hook_in(&dir, "exit-code", &claude_payload("gh pr merge 42"));
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -5432,7 +5437,7 @@ fn no_failure_path_can_deny_a_mediated_call() {
     ];
     // One fixture for the whole matrix: `Fixture::new` wipes, so building it
     // inside the loops would be 24 rebuilds of the same two bytes.
-    let dir = repo_with_config("no-failure-path-denies", "version = 1\n");
+    let dir = held_with_config("no-failure-path-denies", "version = 1\n");
     for harness in harnesses() {
         for (name, payload) in cases {
             let output = run_hook_in(&dir, harness, payload);
@@ -10595,7 +10600,7 @@ fn an_unconfigured_transcript_reports_nothing_at_all() {
     // Absent is not empty (`lint.rs`'s principle): a repository that never named
     // a transcript is not missing one, and reporting on it would fire on every
     // minimal config — which is how a report teaches people to ignore it.
-    let dir = repo_with_config("transcript-unconfigured", "version = 1\n");
+    let dir = held_with_config("transcript-unconfigured", "version = 1\n");
     let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
@@ -11279,7 +11284,7 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
     // file loads, AND the drop is reported by id. A build that dropped the key
     // quietly satisfies the first and fails the second, which is exactly the
     // reading (d) exists to refuse.
-    let dir = repo_with_config(
+    let dir = held_with_config(
         "action-unknown-key",
         "version = 1\n\n[[hook.action]]\nid = \"probe\"\non = \"stop\"\nrun = [\"true\"]\nwhen = \"always\"\n",
     );
@@ -11311,7 +11316,7 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
 fn a_repository_declaring_no_actions_spawns_nothing_and_is_unaffected() {
     // Absent is not empty, and it is certainly not an error: the overwhelming
     // majority of directories a registered hook runs in declare no actions.
-    let dir = repo_with_config("action-absent", "version = 1\n");
+    let dir = held_with_config("action-absent", "version = 1\n");
     let output = run_hook_in(
         &dir,
         "claude-code",
@@ -14262,10 +14267,10 @@ const FORBID_CONFIG: &str = "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \
 /// `decidability_of` with the fold directly.
 #[test]
 fn a_deciding_kind_over_the_same_tree_does_block() {
-    let dir = repo_with_config("decidability-deciding", FORBID_CONFIG);
-    fs::write(dir.join("lib.rs"), "TODO fix\n").expect("write source");
+    let dir = held_with_config("decidability-deciding", FORBID_CONFIG);
+    common::held::write(dir.join("lib.rs"), "TODO fix\n").expect("write source");
 
-    let output = run(&dir, &["check"]);
+    let output = common::run_in_output(&dir, ["check"]).expect("run batten check");
     assert_eq!(
         output.status.code(),
         Some(2),
@@ -14608,7 +14613,7 @@ fn a_rule_selection_accepts_every_spelling_of_a_declared_id() {
 /// declares a vocabulary.
 #[test]
 fn a_stored_kebab_id_is_selectable_in_a_tree_with_no_vocabulary() {
-    let repo = repo_with_config(
+    let repo = held_with_config(
         "kebab-id-no-vocabulary",
         r#"version = 1
 

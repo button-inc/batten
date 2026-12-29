@@ -23,12 +23,11 @@
 use crate::common;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::process::Output;
 
 use batten_facts::json::Value;
 
-use common::Fixture;
+use common::Held;
 
 /// The source classes `resolve::Origin` declares (CLOUD-332).
 ///
@@ -96,14 +95,14 @@ empty_poll_giveup = 2
 
 "#;
 
-fn show(dir: &Path, extra: &[&str]) -> Output {
+fn show(dir: &Held, extra: &[&str]) -> Output {
     let mut args = vec!["config", "show"];
     args.extend_from_slice(extra);
-    common::run(dir, &args)
+    common::run_in_output(dir, args).expect("run batten config show")
 }
 
 /// The `--json` document, parsed.
-fn document(dir: &Path) -> BTreeMap<String, Value> {
+fn document(dir: &Held) -> BTreeMap<String, Value> {
     let output = show(dir, &["--json"]);
     assert_eq!(
         output.status.code(),
@@ -120,7 +119,7 @@ fn document(dir: &Path) -> BTreeMap<String, Value> {
 fn every_key_in_the_document_carries_a_value_and_a_source() {
     // Over the parsed document, never a key list: a key the resolver starts
     // emitting without attribution fails here without this file being touched.
-    let dir = Fixture::new("config-show-total").config(EVERY_KEY).build();
+    let dir = Held::named("config-show-total").config(EVERY_KEY).build();
     let document = document(&dir);
     assert!(
         !document.is_empty(),
@@ -153,7 +152,7 @@ fn a_config_that_sets_every_key_surfaces_every_key() {
     // The fixture sets every `config::Config` key. Each must appear in the
     // document with the value it was given — so a resolver that silently
     // dropped a key fails here rather than printing a confident partial answer.
-    let dir = Fixture::new("config-show-every-key")
+    let dir = Held::named("config-show-every-key")
         .config(EVERY_KEY)
         .build();
     let document = document(&dir);
@@ -191,19 +190,19 @@ fn a_config_that_sets_every_key_surfaces_every_key() {
 #[test]
 fn each_layer_is_named_by_its_token_when_it_wins() {
     // `default` — a key no layer speaks to.
-    let bare = Fixture::new("config-show-default")
+    let bare = Held::named("config-show-default")
         .config("version = 1\n")
         .build();
     assert_eq!(document(&bare)["strictness"]["source"], "default");
 
     // `repo-config` — the committed authority.
-    let committed = Fixture::new("config-show-repo")
+    let committed = Held::named("config-show-repo")
         .config("version = 1\nstrictness = \"strict\"\n")
         .build();
     assert_eq!(document(&committed)["strictness"]["source"], "repo-config");
 
     // `local-file` — the git-ignored override, raising.
-    let local = Fixture::new("config-show-local")
+    let local = Held::named("config-show-local")
         .config("version = 1\n")
         .file(
             "batten.local.toml",
@@ -234,7 +233,7 @@ fn each_layer_is_named_by_its_token_when_it_wins() {
 
 /// The `--json` document from a run with `BATTEN_STRICTNESS` exported, as raw
 /// bytes and parsed — the byte-stability half needs the bytes themselves.
-fn document_with_strictness_env(dir: &Path, value: &str) -> (Vec<u8>, BTreeMap<String, Value>) {
+fn document_with_strictness_env(dir: &Held, value: &str) -> (Vec<u8>, BTreeMap<String, Value>) {
     let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(dir)
@@ -257,7 +256,7 @@ fn every_key_carries_its_contributors_ending_in_the_layer_that_won() {
     // Over the parsed document rather than a key list, for section (a)'s reason:
     // a key that starts being emitted without contributors fails here without
     // this file being touched.
-    let dir = Fixture::new("config-show-contributors")
+    let dir = Held::named("config-show-contributors")
         .config(EVERY_KEY)
         .build();
     let document = document(&dir);
@@ -326,7 +325,7 @@ fn a_contested_key_names_the_committed_layer_beside_the_override() {
     // `strictness` is being raised in a shell. `source` alone reads `env` here
     // and reads `env` for a repository that never set the key at all, which is
     // the diagnostic gap this closes.
-    let committed = Fixture::new("config-show-contested")
+    let committed = Held::named("config-show-contested")
         .config("version = 1\nstrictness = \"standard\"\n")
         .build();
     let (bytes, document) = document_with_strictness_env(&committed, "strict");
@@ -348,7 +347,7 @@ fn a_contested_key_names_the_committed_layer_beside_the_override() {
     assert_eq!(bytes, again, "identical input must produce identical bytes");
 
     // The same winner with nothing underneath it — one contributor, not two.
-    let bare = Fixture::new("config-show-uncontested")
+    let bare = Held::named("config-show-uncontested")
         .config("version = 1\n")
         .build();
     let (_, document) = document_with_strictness_env(&bare, "strict");
@@ -370,7 +369,7 @@ fn a_contested_key_names_the_committed_layer_beside_the_override() {
 
 #[test]
 fn both_forms_are_byte_stable_across_runs() {
-    let dir = Fixture::new("config-show-stable").config(EVERY_KEY).build();
+    let dir = Held::named("config-show-stable").config(EVERY_KEY).build();
     for extra in [&[][..], &["--json"][..]] {
         let first = show(&dir, extra);
         let second = show(&dir, extra);
@@ -388,7 +387,7 @@ fn the_unflagged_form_is_pointer_lines_and_never_a_rule_body() {
     // Non-negotiable rule 4: the default channel points at policy, it does not
     // carry it. The fixture's rule bans the literal `TODO`, so that literal
     // appearing on stdout would be a rule body reaching the pointer channel.
-    let dir = Fixture::new("config-show-pointers")
+    let dir = Held::named("config-show-pointers")
         .config(EVERY_KEY)
         .build();
     let output = show(&dir, &[]);
@@ -503,7 +502,7 @@ fn config_show_reaches_a_policy_verdict_only_for_an_authority_violation() {
     ];
 
     for case in cases {
-        let mut fixture = Fixture::new(&format!("config-show-exit-{}", case.expected));
+        let mut fixture = Held::named(&format!("config-show-exit-{}", case.expected));
         if let Some(text) = case.config {
             fixture = fixture.config(text);
         }

@@ -1,0 +1,137 @@
+requires = "^1.24"
+summary = "The policy suites' file cases own an in-memory tree: the same calls, over a held tree (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/policy_tree.rs",
+  "crates/batten/tests/it/ci_cache_declared.rs",
+  "crates/batten/tests/it/ci_suite_lane.rs",
+  "crates/batten/tests/it/claim_order.rs",
+  "crates/batten/tests/it/durable_write.rs",
+  "crates/batten/tests/it/frontmatter_gates.rs",
+  "crates/batten/tests/it/landing_roster.rs",
+  "crates/batten/tests/it/nextest_slow.rs",
+  "crates/batten/tests/it/release_provision_parity.rs",
+  "crates/batten/tests/it/release_tracking.rs",
+  "crates/batten/tests/it/remedy_authorship.rs",
+  "crates/batten/tests/it/suite_subjects.rs",
+]
+steps = [
+  { primitive = "rewrite-token-paths", from = "use std::fs; use std::path::{Path, PathBuf", to = "use crate::common::{Held, held" },
+  { primitive = "rewrite-paths", from = "PathBuf", to = "Held" },
+  { primitive = "rewrite-paths", from = "Path", to = "Held" },
+  { primitive = "rewrite-token-paths", from = "root: &Held, vocabulary_root", to = "root: &impl held::Root, vocabulary_root" },
+  { primitive = "rewrite-token-paths", from = "root: &Held, row: Rule, vocabulary_root", to = "root: &impl held::Root, row: Rule, vocabulary_root" },
+  { primitive = "redirect-calls", from = [
+    "fs::copy",
+  ], to = "held::copy" },
+  { primitive = "redirect-calls", from = [
+    "common::scratch_repo",
+    "common::scratch",
+  ], to = "held::scratch" },
+  { primitive = "redirect-calls", from = [
+    "common::verdicts_in",
+  ], to = "held::verdicts_in" },
+  { primitive = "redirect-calls", from = [
+    "common::write",
+  ], to = "held::put" },
+  { primitive = "redirect-calls", from = [
+    "fs::write",
+    "std::fs::write",
+  ], to = "held::write" },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "held::create_dir_all" },
+  { primitive = "redirect-calls", from = [
+    "fs::read_to_string",
+    "std::fs::read_to_string",
+  ], to = "held::read_to_string" },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "held::remove_file" },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+    "std::fs::remove_dir_all",
+  ], to = "held::remove_dir_all" },
+  { primitive = "drop-leading-argument", functions = [
+    "rules::run_static",
+    "batten::rules::run_static",
+    "rules::run_static_over",
+  ], only = [
+    "&batten::run_cache::ParseCache::off()",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "rules::run_static_over",
+  ], to = "held::run_static_over" },
+  { primitive = "redirect-calls", from = [
+    "rules::run_static",
+    "batten::rules::run_static",
+  ], to = "held::run_static" },
+  { primitive = "drop-leading-argument", functions = [
+    "batten::policy::load",
+    "policy::load",
+  ], only = [
+    '''(
+            &batten_ambient::host::HostEnv::default(),
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::disk::Disk,
+        )''',
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten::policy::load",
+    "policy::load",
+  ], to = "held::load" },
+]
+
+[[fixtures]]
+before = '''
+use std::fs;
+use std::path::{Path, PathBuf};
+fn seed(root: &Path) -> PathBuf {
+    let said = "use std::fs;";
+    root.clone()
+}
+#[test]
+fn a_case() {
+    let root = scratch("denies");
+    fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    let said = "fs::write(root.join(x), y)";
+    let scan = rules::run_static(&batten::run_cache::ParseCache::off(), &rows, &[], fixtures(&root), &root);
+    let loaded = batten::policy::load(
+        (
+            &batten_ambient::host::HostEnv::default(),
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::disk::Disk,
+        ),
+        &root,
+        &rows,
+        fixtures(&root),
+        ModuleChecks::Run,
+        None,
+    );
+}
+'''
+after = '''
+use crate::common::{Held, held};
+fn seed(root: &Held) -> Held {
+    let said = "use std::fs;";
+    root.clone()
+}
+#[test]
+fn a_case() {
+    let root = scratch("denies");
+    held::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    let said = "fs::write(root.join(x), y)";
+    let scan = held::run_static(&rows, &[], fixtures(&root), &root);
+    let loaded = held::load(
+        &root,
+        &rows,
+        fixtures(&root),
+        ModuleChecks::Run,
+        None,
+    );
+}
+'''

@@ -1,0 +1,25 @@
+---
+source: crates/batten/tests/it/common/mod.rs
+expression: "recorded.join(\"\\n\")"
+---
+all set: true
+LAND_VERIFY=value-0
+LAND_WORKFLOW=value-1
+GH_REPO=value-2
+LAND_ENTRY_GATES=value-3
+LAND_BODY_GATES=value-4
+LAND_BODY_SOURCE=value-5
+LAND_VERIFY_RECEIPT=value-6
+LEASE_BEAT_NOTE=value-7
+LEASE_STOP_NOTE=value-8
+
+all set: false
+LAND_VERIFY=<unset>
+LAND_WORKFLOW=<unset>
+GH_REPO=<unset>
+LAND_ENTRY_GATES=<unset>
+LAND_BODY_GATES=<unset>
+LAND_BODY_SOURCE=<unset>
+LAND_VERIFY_RECEIPT=<unset>
+LEASE_BEAT_NOTE=<unset>
+LEASE_STOP_NOTE=<unset>

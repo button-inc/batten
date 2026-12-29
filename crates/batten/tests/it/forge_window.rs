@@ -16,7 +16,8 @@
 //! `Whole`, because a `window` that answered `Truncated` unconditionally would
 //! also pass the first.
 
-use std::path::{Path, PathBuf};
+use crate::common::Held;
+use crate::common::held::{Root as _, scratch};
 
 use batten::forge::{Shape, Window};
 
@@ -65,18 +66,11 @@ impl Canned {
     }
 }
 
-/// A scratch git directory for the validator store.
-fn scratch(name: &str) -> PathBuf {
-    let dir = crate::common::outside_tmp().join(format!("batten-forge-window-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("git dir");
-    dir
-}
-
-/// Run one walk over canned pages.
-fn windowed(git_dir: &Path, canned: &Canned, path: &str, shape: Shape, max_pages: u32) -> Window {
+/// Run one walk over canned pages, its validator store the case's own tree.
+fn windowed(store: &Held, canned: &Canned, path: &str, shape: Shape, max_pages: u32) -> Window {
+    let (run, git_dir) = store.read();
     batten::forge::window_over(
-        &batten::fsio::disk::Disk,
+        run.files(),
         git_dir,
         path,
         &[("per_page", "2")],
@@ -305,13 +299,14 @@ fn a_full_last_page_with_no_total_is_truncated_rather_than_whole() {
 
 /// Run one walk with a stop predicate over canned pages.
 fn stopping(
-    store: &Path,
+    store: &Held,
     canned: &Canned,
     max_pages: u32,
     stop: Option<batten::forge::Stop<'_>>,
 ) -> Window {
+    let (run, git_dir) = store.read();
     batten::forge::window_until(
-        (&batten::fsio::disk::Disk, store),
+        (run.files(), git_dir),
         "repos/o/r/actions/runs",
         &[("per_page", "2")],
         Shape::Wrapped("workflow_runs"),

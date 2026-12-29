@@ -3278,35 +3278,67 @@ fn lap_stopped_by(
 /// record the kill left open).
 // CONTRACT: kill_point
 #[cfg(target_os = "linux")]
-#[test]
-fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
-    // A0b's `receipt-close`, and the second unit's K18 (`f-b`'s unit alive,
-    // `f-a` finished): the moment the held-unit, held-after, A6, X5 and T8
-    // cases stop a lap at.
-    // AND RETENTION'S: R1 (T9's hold, a budget committed) and K14 (X8, between
-    // the groups a one-byte budget removes).
-    // AND THE COUNTED WRITE'S: N1 at the second store write (X14's stops).
-    let points: [LapPoint; 6] = [
-        (("N1", Some(2)), |_, _| {}),
-        (("receipt-close", None), green_then_edit),
-        (("K18", Some(2)), |_, _| {}),
-        (("R1", None), |dir, _| {
+fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves(
+    point: (&str, Option<u64>),
+    setup: fn(&Path, &str),
+) {
+    assert_eq!(
+        lap_stopped_by(point, setup, StopBy::Armed),
+        lap_stopped_by(point, setup, StopBy::Killed),
+        "{point:?}: the armed lap stop leaves what a lap kill there leaves"
+    );
+}
+
+/// The lap-side contract at each point a converted case stops a lap at, one
+/// test per point.
+#[cfg(target_os = "linux")]
+mod armed_lap_stop {
+    use super::{
+        an_armed_lap_stop_leaves_what_a_lap_kill_leaves as held_to_a_kill, budget_committed,
+        commit_file, green_then_edit, journaled_into, three_branches_then_one_byte,
+    };
+
+    /// The counted write, at the second store write: X14's stops.
+    #[test]
+    fn n1() {
+        held_to_a_kill(("N1", Some(2)), |_, _| {});
+    }
+
+    /// A0b's stop.
+    #[test]
+    fn receipt_close() {
+        held_to_a_kill(("receipt-close", None), green_then_edit);
+    }
+
+    /// The second unit's (`f-b`'s unit alive, `f-a` finished): where the
+    /// held-unit, held-after, A6, X5 and T8 cases stop a lap.
+    #[test]
+    fn k18() {
+        held_to_a_kill(("K18", Some(2)), |_, _| {});
+    }
+
+    /// Retention's entry, a budget committed: T9's hold.
+    #[test]
+    fn r1() {
+        held_to_a_kill(("R1", None), |dir, _| {
             budget_committed(dir, 1_099_511_627_776);
-        }),
-        (("K14", None), three_branches_then_one_byte),
-        // T9's fold: a one-unit journaled nextest step, stopped as it folds.
-        (("F1", None), |dir, _| {
+        });
+    }
+
+    /// Between the groups a one-byte budget removes: X8's stop.
+    #[test]
+    fn k14() {
+        held_to_a_kill(("K14", None), three_branches_then_one_byte);
+    }
+
+    /// T9's fold: a one-unit journaled nextest step, stopped as it folds.
+    #[test]
+    fn f1() {
+        held_to_a_kill(("F1", None), |dir, _| {
             commit_file(dir, ".gitignore", "units/target/\n");
             let ledger = dir.parent().expect("the fixture's root").join("ledger");
             journaled_into(dir, &ledger, 1);
-        }),
-    ];
-    for (point, setup) in points {
-        assert_eq!(
-            lap_stopped_by(point, setup, StopBy::Armed),
-            lap_stopped_by(point, setup, StopBy::Killed),
-            "{point:?}: the armed lap stop leaves what a lap kill there leaves"
-        );
+        });
     }
 }
 
@@ -3390,30 +3422,46 @@ fn wired_lap_stopped_by(point: &str, args: &[&str], how: StopBy) -> (Option<i32>
 /// than a wired lap killed there leaves (WT1, K17).
 // CONTRACT: kill_point
 #[cfg(target_os = "linux")]
-#[test]
-fn an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves() {
-    // K6 AND K15 (18 Dec, audit AU4): the wired cases stop there in process
-    // (Pool::stopped_share, stopped_publish), so each is held to a real kill
-    // at the same point. K15 sits on the publish, which `land verify` makes
-    // and a held lap never does. K9 ("during a receipt push") is no stop
-    // point: it is a held receive-pack, held to a kill by the memory_host
-    // contract's `push-held` scenario.
-    for (point, args) in [
-        ("WT1", LAP_HELD),
-        ("K17", LAP_HELD),
-        ("K6", LAP_HELD),
-        ("K15", VERIFY),
-    ] {
-        assert_eq!(
-            wired_lap_stopped_by(point, args, StopBy::Armed),
-            wired_lap_stopped_by(point, args, StopBy::Killed),
-            "{point}: the armed wired lap stop leaves what a wired lap kill leaves"
-        );
-    }
+fn an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves(point: &str, args: &[&str]) {
+    assert_eq!(
+        wired_lap_stopped_by(point, args, StopBy::Armed),
+        wired_lap_stopped_by(point, args, StopBy::Killed),
+        "{point}: the armed wired lap stop leaves what a wired lap kill leaves"
+    );
 }
 
-/// One lap-side contract point: the point and its count, and its setup.
-type LapPoint = ((&'static str, Option<u64>), fn(&Path, &str));
+/// The wired contract at each point a wired case stops in process
+/// (`Pool::stopped_share`, `stopped_publish`), one test per point. K9 ("during
+/// a receipt push") is no stop point: it is a held receive-pack, held to a kill
+/// by the `memory_host` contract's `push-held` scenario.
+#[cfg(target_os = "linux")]
+mod armed_wired_lap_stop {
+    use super::{
+        LAP_HELD, VERIFY,
+        an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves as held_to_a_kill,
+    };
+
+    #[test]
+    fn wt1() {
+        held_to_a_kill("WT1", LAP_HELD);
+    }
+
+    #[test]
+    fn k17() {
+        held_to_a_kill("K17", LAP_HELD);
+    }
+
+    #[test]
+    fn k6() {
+        held_to_a_kill("K6", LAP_HELD);
+    }
+
+    /// On the publish, which `land verify` makes and a held lap never does.
+    #[test]
+    fn k15() {
+        held_to_a_kill("K15", VERIFY);
+    }
+}
 
 /// A held lap's other inputs: its record file, its wiring, its variables.
 type HeldRest<'a> = (
@@ -8079,10 +8127,15 @@ fn node_step(dir: &Path, step: &str, stops: &Stops) -> bool {
 // the `s` a start-up takes, completes within ceil(work / (n - s)) + 1 runs,
 // `work` the writes of an uninterrupted cold lap.
 fn case_x14(case: &Case) -> Outcome {
+    merged((1..=4).map(|above| x14_at(case, above)))
+}
+
+/// X14 at `n` = `s` + `above`.
+fn x14_at(case: &Case, above: u64) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let (probe, _) = fixture(&own(case, "-probe"));
+    let (probe, _) = fixture(&own(case, &format!("-probe{above}")));
     let work = writes_of(&probe);
     let start = writes_of(&probe);
     let mut outcome = measured(&[("work", &work.to_string()), ("s", &start.to_string())]);
@@ -8090,21 +8143,40 @@ fn case_x14(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("scenario"));
         return outcome;
     }
-    let counted: Vec<(u64, u64, u64)> = (start + 1..=start + 4)
-        .map(|n| {
-            let bound = work.div_ceil(n - start) + 1;
-            (n, bound, runs_until_done(case, n, bound))
-        })
-        .collect();
-    for (n, bound, runs) in counted {
-        outcome
-            .counters
-            .insert(format!("runs_n{n}"), runs.to_string());
-        if runs > bound {
-            outcome.broken.insert(String::from("behaviour"));
-        }
+    let bound = work.div_ceil(above) + 1;
+    let runs = runs_until_done(case, start + above, bound);
+    outcome
+        .counters
+        .insert(format!("runs_s_plus_{above}"), runs.to_string());
+    if runs > bound {
+        outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// X14 at each `n` above the start-up's `s`, judged as the whole case is.
+mod case_x14 {
+    use super::{judge_run, x14_at};
+
+    #[test]
+    fn one_above_the_start() {
+        judge_run("X14", |case| x14_at(case, 1));
+    }
+
+    #[test]
+    fn two_above_the_start() {
+        judge_run("X14", |case| x14_at(case, 2));
+    }
+
+    #[test]
+    fn three_above_the_start() {
+        judge_run("X14", |case| x14_at(case, 3));
+    }
+
+    #[test]
+    fn four_above_the_start() {
+        judge_run("X14", |case| x14_at(case, 4));
+    }
 }
 
 /// X14's runs at `n`: each stopped after exactly `n` recorded operations,
@@ -8217,43 +8289,113 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
 }
 
 /// X1: every engine stop point, killed there and re-invoked in the same
-/// container, unwired and wired, each cell its own fixture and in parallel.
+/// container, unwired and wired, each cell its own fixture and its own test.
 /// A cell asserts the recovery is green, leaves no process, and runs no unit
 /// that had already run; a point no lap reaches measures nothing, so the case
 /// fails unless both K3 cells (a store write every cold lap makes) fired.
 fn case_x1(_case: &Case) -> Outcome {
+    merged(
+        batten_ambient::stop::POINTS
+            .iter()
+            .flat_map(|(point, _)| [x1_at(point), x1_wired_at(point)]),
+    )
+}
+
+/// X1 at `point`, unwired.
+fn x1_at(point: &str) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let pairs: Vec<(&str, bool)> = batten_ambient::stop::POINTS
-        .iter()
-        .flat_map(|&(point, _)| [(point, false), (point, true)])
-        .collect();
-    let cells: Vec<(String, bool)> = every(
-        &pairs,
-        &|&(point, wired)| {
-            let reached = if wired {
-                x1_wired_cell(point)
-            } else {
-                x1_cell(point)
-            };
-            (
-                format!("{point}{}", if wired { "w" } else { "" }),
-                reached.is_some(),
-            )
-        },
-        "an X1 cell held its invariants",
-    );
-    let reached: Vec<&str> = cells
-        .iter()
-        .filter(|(_, reached)| *reached)
-        .map(|(cell, _)| cell.as_str())
-        .collect();
-    let mut outcome = measured(&[("reached", &reached.len().to_string())]);
-    if !reached.contains(&"K3") || !reached.contains(&"K3w") {
+    reached_at(point, x1_cell(point).is_some())
+}
+
+/// X1 at `point`, in a wired container.
+fn x1_wired_at(point: &str) -> Outcome {
+    if !cfg!(target_os = "linux") {
+        return measured(&[]);
+    }
+    reached_at(point, x1_wired_cell(point).is_some())
+}
+
+/// Whether a lap reached `point`, broken where it did not reach K3, the store
+/// write every cold lap makes: a case whose stops never fire measures nothing.
+fn reached_at(point: &str, reached: bool) -> Outcome {
+    let mut outcome = measured(&[(point, if reached { "reached" } else { "not reached" })]);
+    if point == "K3" && !reached {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
+}
+
+/// The whole of a case judged in parts: every part's counters, and broken where
+/// any part is.
+fn merged(parts: impl IntoIterator<Item = Outcome>) -> Outcome {
+    parts.into_iter().fold(measured(&[]), |mut whole, part| {
+        whole.counters.extend(part.counters);
+        whole.broken.extend(part.broken);
+        whole
+    })
+}
+
+/// `$run` over every stop point the engine declares, one test per point, and
+/// one that refuses a declared point this list does not name.
+macro_rules! at_every_stop_point {
+    ($run:path) => {
+        at_every_stop_point! {
+            $run;
+            w1 => "W1",
+            r1 => "R1",
+            k2 => "K2",
+            k6 => "K6",
+            k3 => "K3",
+            k13 => "K13",
+            k14 => "K14",
+            k18 => "K18",
+            k15 => "K15",
+            f1 => "F1",
+            wt1 => "WT1",
+            k17 => "K17",
+            p1 => "P1",
+            n1 => "N1",
+            g1 => "G1",
+            receipt_close => "receipt-close",
+            u1 => "U1",
+        }
+    };
+    ($run:path; $($test:ident => $point:literal,)*) => {
+        $(
+            #[test]
+            fn $test() {
+                $run($point);
+            }
+        )*
+
+        /// Fails by: a stop point declared and given no test here.
+        #[test]
+        fn every_declared_point_has_a_test() {
+            let declared: Vec<&str> = batten_ambient::stop::POINTS
+                .iter()
+                .map(|(point, _)| *point)
+                .collect();
+            assert_eq!([$($point),*].as_slice(), declared);
+        }
+    };
+}
+
+/// X1 at each stop point, judged as the whole case is.
+mod case_x1 {
+    fn at(point: &str) {
+        super::judge_run("X1", |_| super::x1_at(point));
+    }
+    at_every_stop_point!(at);
+}
+
+/// X1 at each stop point of a wired container, judged as the whole case is.
+mod case_x1_wired {
+    fn at(point: &str) {
+        super::judge_run("X1", |_| super::x1_wired_at(point));
+    }
+    at_every_stop_point!(at);
 }
 
 /// One X2 cell at `point`: a wired lap killed there, its container DESTROYED
@@ -8415,27 +8557,30 @@ fn case_x4(case: &Case) -> Outcome {
 }
 
 /// X2: every engine stop point, killed in a wired container that is then
-/// destroyed, and recovered in a fresh one ([`x2_cell`]), all in parallel. The
+/// destroyed, and recovered in a fresh one ([`x2_cell`]), one test each. The
 /// case fails unless the K3 cell fired.
 fn case_x2(_case: &Case) -> Outcome {
+    merged(
+        batten_ambient::stop::POINTS
+            .iter()
+            .map(|(point, _)| x2_at(point)),
+    )
+}
+
+/// X2 at `point`.
+fn x2_at(point: &str) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let cells: Vec<(&str, bool)> = every(
-        batten_ambient::stop::POINTS,
-        &|&(point, _)| (point, x2_cell(point).is_some()),
-        "an X2 cell held its invariants",
-    );
-    let reached: Vec<&str> = cells
-        .iter()
-        .filter(|(_, reached)| *reached)
-        .map(|(point, _)| *point)
-        .collect();
-    let mut outcome = measured(&[("reached", &reached.len().to_string())]);
-    if !reached.contains(&"K3") {
-        outcome.broken.insert(String::from("behaviour"));
+    reached_at(point, x2_cell(point).is_some())
+}
+
+/// X2 at each stop point, judged as the whole case is.
+mod case_x2 {
+    fn at(point: &str) {
+        super::judge_run("X2", |_| super::x2_at(point));
     }
-    outcome
+    at_every_stop_point!(at);
 }
 
 /// One X3 cell at `point`: a lap killed there, and each recovery killed there
@@ -8496,34 +8641,38 @@ fn x3_cell(point: &str) -> Option<(usize, String)> {
 }
 
 /// X3: every engine stop point, its recoveries stopped at that point again to
-/// depth 3 ([`x3_cell`]), all in parallel. Ruled 6 Dec (lander): "every point
+/// depth 3 ([`x3_cell`]), one test each. Ruled 6 Dec (lander): "every point
 /// during the recovery" is the same point at each depth; the full 14^3
 /// cross-product is 2,744 fixtures and X1 already covers every point once. The
 /// case fails unless the K3 chain reached depth 3.
 fn case_x3(_case: &Case) -> Outcome {
+    merged(
+        batten_ambient::stop::POINTS
+            .iter()
+            .map(|(point, _)| x3_at(point)),
+    )
+}
+
+/// X3 at `point`: the depth its chain of stops reached, broken where K3's did
+/// not reach 3.
+fn x3_at(point: &str) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let cells: Vec<(&str, Option<(usize, String)>)> = every(
-        batten_ambient::stop::POINTS,
-        &|&(point, _)| (point, x3_cell(point)),
-        "an X3 cell held its invariants",
-    );
-    let reached = cells.iter().filter(|(_, depth)| depth.is_some()).count();
-    let mut outcome = measured(&[("reached", &reached.to_string())]);
-    let (depth, ended) = cells
-        .into_iter()
-        .find(|(point, _)| *point == "K3")
-        .and_then(|(_, chain)| chain)
-        .unwrap_or_default();
-    outcome
-        .counters
-        .insert(String::from("k3_depth"), depth.to_string());
-    if depth != 3 {
+    let (depth, ended) = x3_cell(point).unwrap_or_default();
+    let mut outcome = measured(&[(point, &format!("depth {depth} {ended}"))]);
+    if point == "K3" && depth != 3 {
         outcome.broken.insert(String::from("behaviour"));
-        outcome.counters.insert(String::from("k3_ended"), ended);
     }
     outcome
+}
+
+/// X3 at each stop point, judged as the whole case is.
+mod case_x3 {
+    fn at(point: &str) {
+        super::judge_run("X3", |_| super::x3_at(point));
+    }
+    at_every_stop_point!(at);
 }
 
 /// K9, held at a store call: a `receipt publish` whose receive-pack the host
@@ -8917,11 +9066,17 @@ fn next_account(
     }
 }
 
+/// The `kill_point` fake's contract at every point: X1 stops at each, so the
+/// fake is held to a kill at each.
+#[cfg(unix)]
+mod armed_stop {
+    at_every_stop_point!(super::an_armed_stop_leaves_what_a_kill_there_leaves);
+}
+
 /// The `kill_point` fake's contract case: the armed stop leaves what a SIGKILL at the same
 /// point leaves: the same records open, the same next run, the same run after.
 #[cfg(unix)]
-#[test]
-fn an_armed_stop_leaves_what_a_kill_there_leaves() {
+fn an_armed_stop_leaves_what_a_kill_there_leaves(point: &str) {
     // CONTRACT: kill_point
     let case = cases()
         .case
@@ -8945,39 +9100,27 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
         };
         (keep(&next), keep(&after), open)
     };
-    // EVERY POINT THE CONVERTED CASES STOP AT (17 Dec): K2 alone held the fake
-    // to a kill where no publisher state was left; K3 (a unit-store put
-    // mid-transaction) and K6 (a start record written, its unit not run) are
-    // where a run's own state and store handles outlive an unwind.
-    // K18 (17 Dec): the step's unit alive, where the held-lap cases killed
-    // the lap; the in-process form of each stops here.
-    // EVERY K POINT THE ENGINE DECLARES (17 Dec): X1 stops at each, so the
-    // fake is held to a kill at each before X1 stops in process.
-    // A POINT ONE STEP NEVER REACHES (a store publish point, unwired) stops
-    // nothing on either side, and X1's cell reads it as not reached; only a
-    // reached point has a kill to be held to. The armed side says which.
-    // EVERY STOP POINT, not only the K ones: A0b stops at `receipt-close`.
-    // `N1` is counted, never armed at its first visit:
-    // `an_armed_lap_stop_leaves_what_a_lap_kill_leaves` holds it.
-    let points = batten_ambient::stop::POINTS
-        .iter()
-        .map(|(point, _)| *point)
-        .filter(|point| *point != "N1");
-    let mut held = Vec::new();
-    for point in points {
-        let Some(armed) = stopped_by(&case, point, StopBy::Armed) else {
-            continue;
-        };
+    let recorded = if point == "N1" {
+        String::from("counted, never armed at its first visit: held by `armed_lap_stop::n1`")
+    } else if let Some(armed) = stopped_by(&case, point, StopBy::Armed) {
         let killed = stopped_by(&case, point, StopBy::Killed)
             .unwrap_or_else(|| panic!("{point}: the killed side always answers"));
+        let open = killed.2;
         assert_eq!(
             shape(armed),
             shape(killed),
             "{point}: the armed stop leaves what a kill there leaves"
         );
-        held.push(point);
-    }
-    assert!(held.contains(&"K3"), "the fake fired nowhere: {held:?}");
+        format!("records left open {open}")
+    } else {
+        // A POINT ONE STEP NEVER REACHES (a store publish point, unwired) stops
+        // nothing on either side, so there is no kill to hold the stop to. It
+        // is recorded, so a point that stops being reached is a red case.
+        String::from("not reached by one step")
+    };
+    // THE RECORDED BASE: what a real kill at each point left, one file per
+    // point, as `it__receipt_conformance__armed_stop_K3.snap`.
+    insta::assert_snapshot!(format!("armed_stop_{point}"), recorded);
 }
 
 /// X6b at K4 (the record written locally, never pushed: the first lap runs
@@ -10895,15 +11038,11 @@ cases! {
     x6b => "X6b", case_x6b;
     x7 => "X7", case_x7;
     x7b => "X7b", case_x7b;
-    x1 => "X1", case_x1;
-    x2 => "X2", case_x2;
-    x3 => "X3", case_x3;
     x4 => "X4", case_x4;
     c7 => "C7", case_c7;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
     x15 => "X15", case_x15;
-    x14 => "X14", case_x14;
     x12 => "X12", case_x12;
     c6 => "C6", case_c6;
     b16 => "B16", case_b16;
@@ -10976,6 +11115,10 @@ cases! {
     "X8", case_x8;
     "P4", case_p4;
     "X5", case_x5;
+    "X1", case_x1;
+    "X2", case_x2;
+    "X3", case_x3;
+    "X14", case_x14;
 }
 
 /// P4's two halves, each judged as the whole case is (CLOUD-2904).

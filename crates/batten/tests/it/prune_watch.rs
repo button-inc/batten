@@ -480,6 +480,75 @@ fn a_test_binary_a_live_run_built_is_never_collected() {
     assert!(pass.held.live, "and the pass says a live run kept it");
 }
 
+/// One unit as cargo 1.100 lays it out, `build/<name>/<hash>/`, its fingerprint
+/// read `age` seconds ago and `linked` the file its build linked. Returns that
+/// file's path.
+fn unit_in_its_own_directory(
+    profile: &Path,
+    name: &str,
+    hash: &str,
+    age: u64,
+    linked: &str,
+) -> PathBuf {
+    let own = profile.join("build").join(name).join(hash);
+    let file = own.join("fingerprint").join(format!("test-{name}"));
+    let linked = own.join("out").join(linked);
+    for (path, text) in [(&file, "fingerprint"), (&linked, "elf")] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let used = batten_ambient::clock::real::wall() - Duration::from_secs(age);
+    common::set_times(
+        &file,
+        std::fs::FileTimes::new()
+            .set_accessed(used)
+            .set_modified(used - Duration::from_secs(10)),
+    );
+    linked
+}
+
+/// The same live run over cargo 1.100's layout, where a unit is one directory
+/// and the binary is a file inside it. Measured 29 Dec: a pass took a running
+/// suite's two test binaries, and 192 of its 205 cases failed to start.
+///
+/// Fails by: a unit asked only whether an artifact it names is itself a file.
+#[test]
+fn a_test_binary_in_its_own_unit_directory_outlives_a_live_run() {
+    let root = common::scratch("collect-live-build-own-directory");
+    let profile = root.join("target/debug");
+    let queued =
+        unit_in_its_own_directory(&profile, "suite", "eeeeeeeeeeeeeeee", 3600, "it-eeeeeeee");
+    let library =
+        unit_in_its_own_directory(&profile, "lib", "dddddddddddddddd", 3600, "liblib.rlib");
+    let trees = [root.join("target")];
+    let mut ask = request(&trees, &[], u64::MAX);
+    ask.live_since = Some(batten_ambient::clock::real::wall() - Duration::from_hours(2));
+    let pass = batten::collect::collect(&ask);
+    assert!(queued.exists(), "a live run may still launch its binary");
+    assert!(!library.exists(), "no run launches a library");
+    assert!(pass.held.live, "and the pass says a live run kept it");
+}
+
+/// A program running from its own unit directory is kept by its identity, with
+/// no live window at all.
+///
+/// Fails by: the kept files compared with the directory rather than with what
+/// it holds.
+#[test]
+fn a_kept_program_in_its_own_unit_directory_is_never_collected() {
+    let root = common::scratch("collect-kept-own-directory");
+    let profile = root.join("target/debug");
+    let running =
+        unit_in_its_own_directory(&profile, "suite", "eeeeeeeeeeeeeeee", 7200, "it-eeeeeeee");
+    let idle =
+        unit_in_its_own_directory(&profile, "other", "dddddddddddddddd", 7200, "it-dddddddd");
+    let trees = [root.join("target")];
+    let kept = batten::collect::kept(std::slice::from_ref(&running));
+    let _ = batten::collect::collect(&request(&trees, &kept, u64::MAX));
+    assert!(running.exists(), "the kept program stays");
+    assert!(!idle.exists(), "another unit's goes");
+}
+
 /// A LIBRARY IS A COMPILE'S, AND ITS ROOT IS THE COMPILE'S LOCK (2026-10-13):
 /// a live run's clock does not keep one. Measured: under an hour-long `verify`
 /// the clock kept every unit every tree had used — clippy's, long after it

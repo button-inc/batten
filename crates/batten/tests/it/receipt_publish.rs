@@ -604,8 +604,10 @@ pub(crate) fn verb(
 ///
 /// THE WHOLE EXCHANGE IS HELD, NOT ONLY ITS RESULT: per scenario, the exit
 /// code, the request log (each service and path, the case name normalized
-/// out) and the stored refs must agree, and the real side's exchange is
-/// pinned by snapshot, so drift on EITHER side fails here rather than leaving
+/// out) and the stored refs must agree, and the real side's exchange is the
+/// committed recording
+/// `it__receipt_publish__the_in_memory_store_holds_what_the_real_one_does.snap`,
+/// so drift on EITHER side fails here rather than leaving
 /// every memory-host case green over a stale fake. A faulted push is one of
 /// the scenarios: the cases that hold or fail a push lean on the fake's
 /// fault answering as the real host's does.

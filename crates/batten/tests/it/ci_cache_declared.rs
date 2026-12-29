@@ -47,11 +47,9 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
-use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
@@ -70,11 +68,11 @@ fn row() -> Rule {
 }
 
 /// A scratch tree carrying a manifest, some workflows and the committed module.
-fn tree(name: &str, manifest: &str, workflows: &[(&str, &str)]) -> PathBuf {
-    let root = common::scratch_repo(&format!("ci-cache-declared-{name}"));
-    common::write(&root, "mise.toml", manifest);
+fn tree(name: &str, manifest: &str, workflows: &[(&str, &str)]) -> Held {
+    let root = held::scratch(&format!("ci-cache-declared-{name}"));
+    held::put(&root, "mise.toml", manifest);
     for (file, body) in workflows {
-        common::write(&root, &format!(".github/workflows/{file}"), body);
+        held::put(&root, &format!(".github/workflows/{file}"), body);
     }
     install_module(&root);
     root
@@ -82,24 +80,28 @@ fn tree(name: &str, manifest: &str, workflows: &[(&str, &str)]) -> PathBuf {
 
 /// The COMMITTED module, copied in rather than restated: an inline copy would
 /// drift from the shipped one and pass while the real gate was broken.
-fn install_module(root: &Path) {
+fn install_module(root: &Held) {
     let source = common::at_root("policy/ci-cache-declared.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/ci-cache-declared.rego")).expect("install committed module");
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/ci-cache-declared.rego"))
+        .expect("install committed module");
 }
 
-fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
+fn findings(root: &Held) -> Vec<(String, Option<usize>)> {
     findings_declared_by(root, root)
 }
 
-fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Option<usize>)> {
+fn findings_declared_by(
+    root: &impl held::Root,
+    vocabulary_root: &Held,
+) -> Vec<(String, Option<usize>)> {
     // A fixture holds this module and no other, so its own tree is the honest
     // vocabulary. The real checkout is not: `verdicts_in` would collect every
     // module's tokens while only this row is loaded, and registry equality runs
     // in BOTH directions — the load is refused for the tokens nothing here emits.
-    let verdicts = common::verdicts_in(vocabulary_root);
+    let verdicts = held::verdicts_in(vocabulary_root);
     // THE ONE `[[pattern]]` ROW THIS MODULE READS, declared here as the config
     // declares it. An inline regex is refused at LOAD, so the row has to exist
     // for the bundle to compile at all — the registry doing its job rather than
@@ -112,8 +114,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
         id: "mise-run-task".to_owned(),
         regex: "mise run [a-z][a-z0-9:_-]*".to_owned(),
     }];
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -201,7 +202,7 @@ fn this_repository_is_clean_today() {
     // reason `findings` states; the scratch name is this case's own, because
     // nextest runs each case in its own process and a shared name is a wipe
     // under another process's read.
-    let only = common::scratch_repo("ci-cache-declared-vocabulary-real-tree");
+    let only = held::scratch("ci-cache-declared-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(
@@ -633,7 +634,7 @@ fn an_unparsed_workflow_is_could_not_look() {
         MANIFEST,
         &[("warm.yml", WARM), ("pr.yml", READER)],
     );
-    common::write(
+    held::put(
         &root,
         ".github/workflows/broken.yml",
         "jobs: [this is not a mapping\n  - and this will not parse\n",
@@ -647,8 +648,8 @@ fn an_unparsed_workflow_is_could_not_look() {
 
 #[test]
 fn a_tree_with_no_workflow_is_not_this_rows_business() {
-    let root = common::scratch_repo("ci-cache-declared-absent");
-    common::write(&root, "mise.toml", MANIFEST);
+    let root = held::scratch("ci-cache-declared-absent");
+    held::put(&root, "mise.toml", MANIFEST);
     install_module(&root);
     let found = findings(&root);
     assert!(

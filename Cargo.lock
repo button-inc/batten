@@ -299,6 +299,7 @@ name = "batten-ambient"
 version = "0.0.225"
 dependencies = [
  "compio",
+ "insta",
  "nix",
  "rustix",
  "see",
@@ -394,6 +395,7 @@ dependencies = [
  "compio",
  "crc32fast",
  "hmac",
+ "insta",
  "json5",
  "proc-macro2",
  "ra_ap_syntax",

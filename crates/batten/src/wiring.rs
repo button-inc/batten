@@ -185,11 +185,6 @@ fn new_entry(
     }
 }
 
-// `same_file` and `same_bytes` live in `crate::fsio`, the leaf every caller can
-// reach without pulling `wiring` (and through it `doctor`) into the crate's
-// cycle: `provision` and `install` read them too.
-use crate::fsio::same_file;
-
 /// Whether one registered command is batten's own.
 ///
 /// **The same selector both sides of the census use**, and deliberately broader
@@ -402,7 +397,7 @@ pub fn reclaim(
             let path = hook::user_config_path_in(*harness, home, surface, env);
             // The committed surface is not this verb's subject; see the module
             // header. Not counted as read either — it was never a merged one.
-            if same_file(&path, &dir.join(surface)) {
+            if files.same_file(&path, &dir.join(surface)) {
                 continue;
             }
             let Ok(raw) = files.source_text(&path) else {
@@ -669,7 +664,7 @@ pub fn register_user(
             // would otherwise be judged the user's and owed.
             if repo.is_some_and(|repo| {
                 let committed = repo.join(surface);
-                path == committed || same_file(&path, &committed)
+                path == committed || files.same_file(&path, &committed)
             }) {
                 continue;
             }
@@ -1839,12 +1834,14 @@ mod tests {
 
     #[test]
     fn two_spellings_of_one_file_are_the_same_file_and_a_missing_one_is_none() {
-        let dir = scratch("same-file");
-        std::fs::write(dir.join("a"), "a").unwrap();
-        std::fs::write(dir.join("b"), "b").unwrap();
-        assert!(same_file(&dir.join("a"), &dir.join(".").join("a")));
-        assert!(!same_file(&dir.join("a"), &dir.join("b")));
-        assert!(!same_file(&dir.join("gone"), &dir.join("gone")));
+        use crate::fsio::files::{Files as _, FilesAt as _};
+        let files = crate::fsio::memory::Memory::new();
+        let dir = files.scratch("same-file");
+        files.write_at(dir.join("a"), "a").unwrap();
+        files.write_at(dir.join("b"), "b").unwrap();
+        assert!(files.same_file(&dir.join("a"), &dir.join(".").join("a")));
+        assert!(!files.same_file(&dir.join("a"), &dir.join("b")));
+        assert!(!files.same_file(&dir.join("gone"), &dir.join("gone")));
     }
 
     #[test]

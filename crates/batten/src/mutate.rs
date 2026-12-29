@@ -8101,9 +8101,10 @@ mod tests {
     /// selects every one of them is never refused as naming every case.
     #[test]
     fn a_pytest_suite_counts_its_cases() {
-        let root = crate::scratch::scratch("mutate-pytest-total");
-        std::fs::create_dir_all(root.join("tests")).unwrap();
-        std::fs::write(
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("mutate-pytest-total");
+        memory.create_dir_all_at(root.join("tests")).unwrap();
+        memory.write_at(
             root.join("tests/test_gate.py"),
             "def test_one():\n    pass\n\n    def test_nested():\n        pass\n\ndef helper():\n    pass\n",
         )
@@ -8111,7 +8112,7 @@ mod tests {
         let suite = Suite::Pytest {
             path: String::from("tests/test_gate.py"),
         };
-        assert_eq!(total_cases(&batten_fsio::disk::Disk, &root, &suite), 2);
+        assert_eq!(total_cases(&memory, &root, &suite), 2);
     }
 
     /// Fails by: a missed mutant read as anything but a violation, or a timeout
@@ -11896,7 +11897,8 @@ mod tests {
     /// compiles, which runs every mutant's filter unscoped over the workspace.
     #[test]
     fn a_suite_names_the_deepest_target_whose_root_holds_it() {
-        let staged = crate::scratch::scratch("mutate-suite-binary");
+        let memory = batten_fsio::memory::Memory::new();
+        let staged = memory.scratch("mutate-suite-binary");
         let root = |path: &str| staged.join(path).to_string_lossy().into_owned();
         let metadata = staged.join("metadata.json");
         let doc = batten_facts::json::json!({"packages": [{
@@ -11906,25 +11908,13 @@ mod tests {
                 {"name": "it", "kind": ["test"], "src_path": root("crates/toy/tests/it/main.rs")},
             ],
         }]});
-        std::fs::write(&metadata, doc.to_string()).unwrap();
+        memory.write_at(&metadata, doc.to_string()).unwrap();
         assert_eq!(
-            suite_binary(
-                &batten_fsio::disk::Disk,
-                &metadata,
-                &staged,
-                "crates/toy/tests/it/mutate.rs"
-            )
-            .as_deref(),
+            suite_binary(&memory, &metadata, &staged, "crates/toy/tests/it/mutate.rs").as_deref(),
             Some("toy::it")
         );
         assert_eq!(
-            suite_binary(
-                &batten_fsio::disk::Disk,
-                &metadata,
-                &staged,
-                "crates/toy/src/x.rs"
-            )
-            .as_deref(),
+            suite_binary(&memory, &metadata, &staged, "crates/toy/src/x.rs").as_deref(),
             Some("toy")
         );
     }
@@ -11940,39 +11930,20 @@ mod record_row_tests {
     /// whole, which tears the record into rows that were never judged.
     #[test]
     fn a_survivor_that_would_tear_the_record_is_not_written() {
-        let record = crate::scratch::scratch("mutate-record-row").join("record");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let record = cache.scratch("mutate-record-row").join("record");
         let survived = |want: &str| Verdict::Survived {
             want: want.to_owned(),
         };
-        record_row(
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            "k1",
-            &survived("a\tb"),
-        );
-        record_row(
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            "k2",
-            &survived("a\nb"),
-        );
+        record_row(&cache, &record, "k1", &survived("a\tb"));
+        record_row(&cache, &record, "k2", &survived("a\nb"));
         assert!(
-            super::recorded_rows(&batten_facts::unit_store::OnDisk, &record).is_empty(),
+            super::recorded_rows(&cache, &record).is_empty(),
             "nothing torn is written"
         );
-        record_row(
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            "k3",
-            &survived("ok"),
-        );
-        record_row(
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            "k4",
-            &Verdict::Caught,
-        );
-        let rows = super::recorded_rows(&batten_facts::unit_store::OnDisk, &record);
+        record_row(&cache, &record, "k3", &survived("ok"));
+        record_row(&cache, &record, "k4", &Verdict::Caught);
+        let rows = super::recorded_rows(&cache, &record);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows.get("k3"), Some(&survived("ok")));
         assert_eq!(rows.get("k4"), Some(&Verdict::Caught));
@@ -11983,38 +11954,24 @@ mod record_row_tests {
     /// bypassed sweep reading a record at all.
     #[test]
     fn only_a_caught_row_is_read_back_as_caught() {
-        let dir = crate::scratch::scratch("mutate-recorded-and-caught");
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let dir = cache.scratch("mutate-recorded-and-caught");
         let record = dir.join("record");
+        record_row(&cache, &record, "k1", &Verdict::Caught);
         record_row(
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            "k1",
-            &Verdict::Caught,
-        );
-        record_row(
-            &batten_facts::unit_store::OnDisk,
+            &cache,
             &record,
             "k2",
             &Verdict::Survived {
                 want: "ok".to_owned(),
             },
         );
-        let (recorded, caught) = super::recorded_and_caught(
-            &batten_fsio::disk::Disk,
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            &dir,
-            false,
-        );
+        let (recorded, caught) =
+            super::recorded_and_caught(cache.files(), &cache, &record, &dir, false);
         assert_eq!(recorded.len(), 2);
         assert_eq!(caught, std::collections::HashSet::from(["k1".to_owned()]));
-        let (recorded, caught) = super::recorded_and_caught(
-            &batten_fsio::disk::Disk,
-            &batten_facts::unit_store::OnDisk,
-            &record,
-            &dir,
-            true,
-        );
+        let (recorded, caught) =
+            super::recorded_and_caught(cache.files(), &cache, &record, &dir, true);
         assert!(recorded.is_empty() && caught.is_empty());
     }
 }

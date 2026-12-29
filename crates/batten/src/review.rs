@@ -293,7 +293,7 @@ pub fn resolve(
         let Some(subject_path) = row.path.as_deref() else {
             continue;
         };
-        let Ok(digested) = crate::tools::digest_file(root.join(subject_path)) else {
+        let Ok(digested) = crate::tools::digest_file(cache.files(), root.join(subject_path)) else {
             // COULD NOT READ THE SUBJECT is could-not-look, and it must not
             // dispatch: a review keyed to bytes nobody could read would be a
             // record about a subject that does not exist.

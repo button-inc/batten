@@ -21,7 +21,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
 
-use common::{Fixture, at_root};
+use common::{Fixture, Held, at_root};
 
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059) for `schema-check`, whose
 // predicate this file already held over the compiled binary before the program
@@ -445,15 +445,15 @@ fn derived_override_schema() -> batten_facts::json::Value {
 }
 
 /// A repo with both an authority and a local override.
-fn repo_with_local(name: &str, authority: &str, local: &str) -> PathBuf {
-    let dir = Fixture::new(name).config(authority).build();
-    fs::write(dir.join("batten.local.toml"), local).expect("write batten.local.toml");
-    dir
+fn repo_with_local(name: &str, authority: &str, local: &str) -> Held {
+    Held::named(name)
+        .config(authority)
+        .file("batten.local.toml", local)
 }
 
 /// `batten config show -J` in `dir`.
-fn show_in(dir: &std::path::Path) -> Output {
-    common::run(dir, &["config", "show", "--json"])
+fn show_in(dir: &Held) -> Output {
+    common::run_in_output(dir, ["config", "show", "--json"]).expect("run batten config show")
 }
 
 #[test]

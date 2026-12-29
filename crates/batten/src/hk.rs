@@ -949,7 +949,7 @@ pub fn fingerprint(env: &batten_ambient::host::HostEnv, root: &Path) -> Look<Str
     for path in &changed {
         material.push_str(path);
         material.push(' ');
-        match crate::tools::digest_file(root.join(path)) {
+        match crate::tools::digest_file(&crate::fsio::disk::Disk, root.join(path)) {
             Ok(digest) => material.push_str(&digest),
             Err(_) => material.push('-'),
         }
@@ -1026,7 +1026,8 @@ pub fn acquire(
         // ABSENT rather than could-not-look: a repository that has not committed
         // a contract can still ask what its gate would run, and refusing the whole
         // fact would make this row depend on the other one being adopted first.
-        contract_digest: crate::tools::digest_file(root.join(ARTIFACT)).ok(),
+        contract_digest: crate::tools::digest_file(&crate::fsio::disk::Disk, root.join(ARTIFACT))
+            .ok(),
         input_fingerprint: fingerprint,
         required: query.required.clone(),
         prohibited_profiles: query.prohibited_profiles.clone(),

@@ -253,14 +253,11 @@ mod tests {
     /// fixture seam (CLOUD-2509).
     #[test]
     fn a_read_asks_for_the_trunk_ref_and_carries_its_answer() {
-        let dir = crate::rest::routed(
-            "main-watch-read",
-            &[(
-                "repos/o/r/git/ref/heads/main",
-                200,
-                r#"{"object":{"sha":"abc"}}"#,
-            )],
-        );
+        let dir = crate::rest::routed(&[(
+            "repos/o/r/git/ref/heads/main",
+            200,
+            r#"{"object":{"sha":"abc"}}"#,
+        )]);
         let config = Config {
             repo: String::from("o/r"),
             branch: String::from("main"),

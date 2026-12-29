@@ -26,7 +26,7 @@ use common::Fixture;
 /// inside the binary they never wrote and cannot open.
 #[test]
 fn a_preset_enabled_at_the_wrong_scope_is_refused_naming_the_preset() {
-    let root = Fixture::new("preset-wrong-scope")
+    let root = crate::common::Held::named("preset-wrong-scope")
         .config(
             "version = 1\n\n\
              [[rule]]\n\
@@ -59,7 +59,7 @@ fn a_preset_enabled_at_the_wrong_scope_is_refused_naming_the_preset() {
 /// preset, which would name the right one every time and prove nothing.
 #[test]
 fn the_same_preset_at_its_declared_scope_loads() {
-    let root = Fixture::new("preset-right-scope")
+    let root = crate::common::Held::named("preset-right-scope")
         .config(
             "version = 1\n\n\
              [[rule]]\n\
@@ -156,7 +156,7 @@ fn every_declared_preset_can_be_enabled_at_its_own_scope() {
 /// document set, refuses nothing, and reports a clean tree it never read.
 #[test]
 fn a_preset_reading_a_provider_is_refused_where_the_row_names_none() {
-    let root = Fixture::new("preset-no-provider")
+    let root = crate::common::Held::named("preset-no-provider")
         .config(
             "version = 1\n\n\
              [[rule]]\n\
@@ -196,7 +196,7 @@ fn a_preset_reading_a_provider_is_refused_where_the_row_names_none() {
 /// satisfied by a build that refuses `ci-hygiene` unconditionally.
 #[test]
 fn the_same_preset_loads_once_the_row_declares_the_provider() {
-    let root = Fixture::new("preset-matching-provider")
+    let root = crate::common::Held::named("preset-matching-provider")
         .config(
             "version = 1\n\n\
              [[rule]]\n\
@@ -229,7 +229,7 @@ fn the_same_preset_loads_once_the_row_declares_the_provider() {
 /// a module that works on every host.
 #[test]
 fn a_module_reading_no_provider_loads_with_no_provider_declared() {
-    let root = Fixture::new("preset-agnostic-module")
+    let root = crate::common::Held::named("preset-agnostic-module")
         .config(
             "version = 1\n\n\
              [[rule]]\n\

@@ -2384,6 +2384,7 @@ fn toolchain_line_in(
         .join("rustlib")
         .join("multirust-channel-manifest.toml");
     let id = |path: &Path| crate::mutate::schema::content_id(files, path).unwrap_or_default();
+    let stat = |path: &Path| files.identity(path).map(|(fields, _)| fields);
     let argv = batten_facts::json::to_string(tool).ok()?;
     let key = batten_facts::cache::content_key(
         "tool-line/2",
@@ -2394,11 +2395,9 @@ fn toolchain_line_in(
             // rewrites it whenever the toolchain changes, so its identity
             // moves when its bytes do, and hashing its ~0.7 MB was 75M of an
             // unchanged check's 803M instructions.
-            batten_facts::cache::stat_identity(&manifest)
-                .unwrap_or_default()
-                .as_bytes(),
+            stat(&manifest).unwrap_or_default().as_bytes(),
             binary.to_string_lossy().as_bytes(),
-            batten_facts::cache::stat_identity(&binary)?.as_bytes(),
+            stat(&binary)?.as_bytes(),
         ],
     );
     let entry = crate::state::repo_state_dir_in(env, root)
@@ -4005,7 +4004,7 @@ fn keep_config_reads(
     ) else {
         return;
     };
-    let Some(parts) = batten_base::config_reads::read(&path) else {
+    let Some(parts) = batten_base::config_reads::read(cache.files(), &path) else {
         return;
     };
     let body: Vec<String> = parts.into_iter().collect();
@@ -8434,20 +8433,22 @@ mod tests {
     /// changed, so every check spawns again.
     #[test]
     fn a_toolchain_line_rekeys_on_a_replaced_binary_or_an_edited_pin() {
-        let root = crate::scratch::scratch("step-toolchain-line");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("step-toolchain-line");
         let rustup = root.join("rustup");
         let bin = rustup.join("toolchains/9.9.9-host/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("rustc"), "old").unwrap();
-        std::fs::write(
-            root.join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"9.9.9\"\n",
-        )
-        .unwrap();
+        memory.create_dir_all_at(&bin).unwrap();
+        memory.write_at(bin.join("rustc"), "old").unwrap();
+        memory
+            .write_at(
+                root.join("rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"9.9.9\"\n",
+            )
+            .unwrap();
         let tool = [String::from("rustc"), String::from("-vV")];
         let key = || {
             toolchain_line_in(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &batten_ambient::host::HostEnv::default(),
                 &root,
                 &tool,
@@ -8457,23 +8458,26 @@ mod tests {
         };
         let first = key().expect("a pinned, installed toolchain keys its line");
         let again = key().unwrap();
-        std::fs::write(bin.join("rustc"), "a newer build").unwrap();
+        memory.write_at(bin.join("rustc"), "a newer build").unwrap();
         let replaced = key().unwrap();
-        std::fs::write(
-            root.join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"9.9.9\"\ncomponents = [\"clippy\"]\n",
-        )
-        .unwrap();
+        memory
+            .write_at(
+                root.join("rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"9.9.9\"\ncomponents = [\"clippy\"]\n",
+            )
+            .unwrap();
         let edited = key().unwrap();
         // THE MANIFEST KEYS BY DEVICE, INODE, SIZE AND NANOSECOND TIMES: a
         // rewrite at the same size, which an mtime-only stamp can miss within
         // its tick, still re-keys.
         let manifest =
             rustup.join("toolchains/9.9.9-host/lib/rustlib/multirust-channel-manifest.toml");
-        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::write(&manifest, "v1").unwrap();
+        memory
+            .create_dir_all_at(manifest.parent().unwrap())
+            .unwrap();
+        memory.write_at(&manifest, "v1").unwrap();
         let manifested = key().unwrap();
-        std::fs::write(&manifest, "v2").unwrap();
+        memory.write_at(&manifest, "v2").unwrap();
         let rewritten = key().unwrap();
         assert_eq!(
             (

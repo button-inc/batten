@@ -68,7 +68,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use batten::config_model::Rule;
-use batten::rules;
 use batten_facts::json::Value;
 
 const PIN: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -1077,18 +1076,17 @@ fn patterns() -> Vec<batten::pattern::NamedPattern> {
 
 /// `(verdict, line)` for every finding over a table carrying `rows`.
 fn judged(name: &str, rows: &[&str]) -> Vec<(String, Option<usize>)> {
-    let root = common::scratch_repo(&format!("sbom-actions-{name}"));
-    common::write(&root, TABLE, &format!("{}\n", rows.join("\n")));
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(
+    let root = common::held::scratch(&format!("sbom-actions-{name}"));
+    common::held::put(&root, TABLE, &format!("{}\n", rows.join("\n")));
+    common::held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    common::held::copy(
         common::at_root("policy/sbom-actions.rego"),
         root.join("policy/sbom-actions.rego"),
     )
     .expect("install committed module");
-    let verdicts = common::verdicts_in(&root);
+    let verdicts = common::held::verdicts_in(&root);
     let patterns = patterns();
-    let scan = rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    let scan = common::held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {

@@ -418,7 +418,7 @@ mod tests {
 
     /// What each timed wait answers, as a reader of it sees: whether the
     /// clock moved by at least the wait, and which side of a bound won.
-    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> [bool; 7] {
+    fn scenario(clock: &Clock, runtime: &compio::runtime::Runtime) -> String {
         let before = clock.wall();
         let mark = clock.mark();
         let (near, far) = (clock.deadline(STEP), clock.deadline(FAR));
@@ -434,7 +434,17 @@ mod tests {
         let before = clock.wall();
         runtime.block_on(clock.pause_for(STEP));
         let paused = clock.wall().duration_since(before).unwrap_or_default() >= STEP;
-        [held, ready, outrun, paused, measured, bounded, ahead]
+        [
+            ("a hold moves the clock by its duration", held),
+            ("an event already done wins its bound", ready),
+            ("a bound shorter than a pause wins over it", outrun),
+            ("a pause moves the clock by its duration", paused),
+            ("a mark taken before a hold measures it", measured),
+            ("a deadline as long as the hold has passed", bounded),
+            ("a longer deadline has not passed", ahead),
+        ]
+        .map(|(answer, holds)| format!("{answer}: {holds}"))
+        .join("\n")
     }
 
     // CONTRACT: clock_fake
@@ -458,7 +468,9 @@ mod tests {
             &runtime,
         );
         assert_eq!(fake, real, "the fake clock answers as the host's does");
-        assert_eq!(real, [true; 7], "the host clock itself answers each wait");
+        // THE RECORDED BASE: what the host's clock answered, committed as
+        // `batten_ambient__clock__tests__the_fake_clock_answers_as_the_host_clock_does.snap`.
+        insta::assert_snapshot!(real);
     }
 
     /// A RUN'S CLOCK IS ITS OWN (AU30): moving one fake, or holding on it,

@@ -164,6 +164,16 @@ fn an_in_process_lap_stores_what_a_spawned_one_does() {
             "the view gives the gate's own words back: {said}"
         );
     }
+    // THE RECORDED BASE: the log a spawned lap stored, committed as
+    // `it__land_verify_advice__an_in_process_lap_stores_what_a_spawned_one_does.snap`.
+    insta::assert_snapshot!(
+        gate_log_view(&spawned_said)
+            .replace(&*spawned_dir.to_string_lossy(), "<checkout>")
+            .lines()
+            .filter(|line| line.contains("payload-line-from-the-gate"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 /// A **linked worktree** whose own branch declares the classifier, off a main

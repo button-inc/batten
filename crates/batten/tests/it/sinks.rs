@@ -102,7 +102,7 @@ fn check_decides_the_same_and_writes_nothing() {
     let dir = repo("sink-check-is-read", "journal", "rule");
     let checked = run(&dir, &["check"]);
     let enforced = run(
-        &repo("sink-check-is-read-2", "journal", "rule"),
+        repo("sink-check-is-read-2", "journal", "rule"),
         &["enforce"],
     );
 
@@ -333,7 +333,7 @@ fn a_sink_on_a_mediated_call_kind_is_refused_at_load() {
     // every call — the inert-coverage failure. Refused at LOAD rather than
     // skipped at run time, because a skip looks exactly like a run that had
     // nothing to produce.
-    let dir = Fixture::new("sink-wrong-scope")
+    let dir = crate::common::Held::named("sink-wrong-scope")
         .config(
             "version = 1\n\
              \n\
@@ -693,7 +693,7 @@ fn a_mediated_call_scoped_row_may_not_declare_a_sink() {
     // capability let a `scope = "mediated_call"` policy row carry `produces`: it
     // validated, the tree runner skipped it as another surface's business, and
     // the declared record was never written. The row's own scope is the question.
-    let dir = Fixture::new("sink-wrong-scope-policy")
+    let dir = crate::common::Held::named("sink-wrong-scope-policy")
         .config(
             "version = 1\n\
              \n\

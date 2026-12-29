@@ -6227,28 +6227,24 @@ mod forge_tests {
     #[cfg(test)]
     #[test]
     fn a_draft_state_mutation_takes_by_graphql_or_else_by_the_proxy_route() {
-        let took =
-            crate::rest::routed("land-mutate-graphql", &[("graphql", 200, r#"{"data":{}}"#)]);
+        let took = crate::rest::routed(&[("graphql", 200, r#"{"data":{}}"#)]);
         {
             let fixture = crate::rest::RunForge::at(&took);
             assert!(redraft(&fixture, "o/r", "7", "N"));
             assert!(mark_ready(&fixture, "o/r", "7", "N"));
         };
         assert!(crate::rest::asked(&took).contains("graphql"));
-        let routed = crate::rest::routed(
-            "land-mutate-route",
-            &[
-                ("graphql", 403, "{}"),
-                ("pulls/7/ccr/convert_to_draft", 200, "{}"),
-                ("pulls/7/ccr/ready_for_review", 500, "{}"),
-            ],
-        );
+        let routed = crate::rest::routed(&[
+            ("graphql", 403, "{}"),
+            ("pulls/7/ccr/convert_to_draft", 200, "{}"),
+            ("pulls/7/ccr/ready_for_review", 500, "{}"),
+        ]);
         {
             let fixture = crate::rest::RunForge::at(&routed);
             assert!(redraft(&fixture, "o/r", "7", "N"));
             assert!(!mark_ready(&fixture, "o/r", "7", "N"));
         };
-        let refused = crate::rest::routed("land-mutate-refused", &[("graphql", 403, "{}")]);
+        let refused = crate::rest::routed(&[("graphql", 403, "{}")]);
         {
             let fixture = crate::rest::RunForge::at(&refused);
             assert!(!redraft(&fixture, "o/r", "7", "N"));
@@ -6257,17 +6253,14 @@ mod forge_tests {
 
     #[test]
     fn a_draft_state_is_read_with_its_node_and_head_from_one_answer() {
-        let dir = crate::rest::routed(
-            "land-draft-state",
-            &[
-                (
-                    "pulls/7",
-                    200,
-                    r#"{"draft":true,"node_id":"N","head":{"sha":"h"}}"#,
-                ),
-                ("pulls/8", 200, r#"{"draft":true}"#),
-            ],
-        );
+        let dir = crate::rest::routed(&[
+            (
+                "pulls/7",
+                200,
+                r#"{"draft":true,"node_id":"N","head":{"sha":"h"}}"#,
+            ),
+            ("pulls/8", 200, r#"{"draft":true}"#),
+        ]);
         {
             let fixture = crate::rest::RunForge::at(&dir);
             assert_eq!(
@@ -6284,23 +6277,20 @@ mod forge_tests {
 
     #[test]
     fn a_red_verdict_cancels_every_run_in_flight_but_the_fan_in_s() {
-        let dir = crate::rest::routed(
-            "land-abandon",
-            &[
-                (
-                    "actions/runs?head_sha=s",
-                    200,
-                    r#"{"workflow_runs":[
+        let dir = crate::rest::routed(&[
+            (
+                "actions/runs?head_sha=s",
+                200,
+                r#"{"workflow_runs":[
                         {"id":11,"path":"ci.yml","status":"in_progress"},
                         {"id":12,"path":"lint.yml","status":"queued"},
                         {"id":13,"path":"final.yml","status":"in_progress"},
                         {"id":14,"path":"done.yml","status":"completed","conclusion":"success"}
                     ]}"#,
-                ),
-                ("runs/11/cancel", 202, ""),
-                ("runs/12/cancel", 409, ""),
-            ],
-        );
+            ),
+            ("runs/11/cancel", 202, ""),
+            ("runs/12/cancel", 409, ""),
+        ]);
         {
             let fixture = crate::rest::RunForge::at(&dir);
             let running = spending(&fixture, "o/r", "s").expect("a listing");
@@ -7068,14 +7058,11 @@ mod forge_tests {
     fn a_trunk_past_the_replayed_base_is_stale() {
         let (dir, head) = tracked("land-stale", &["main"]);
         let moved = "2222222222222222222222222222222222222222";
-        let fixture = crate::rest::routed(
-            "land-stale-forge",
-            &[(
-                "git/ref/heads/main",
-                200,
-                &format!(r#"{{"object":{{"sha":"{moved}"}}}}"#),
-            )],
-        );
+        let fixture = crate::rest::routed(&[(
+            "git/ref/heads/main",
+            200,
+            &format!(r#"{{"object":{{"sha":"{moved}"}}}}"#),
+        )]);
         let trunk = crate::main_watch::Config {
             repo: String::from("o/r"),
             branch: String::from("main"),
@@ -7095,14 +7082,11 @@ mod forge_tests {
             )
         };
         assert_eq!(found.as_deref(), Some(moved));
-        let unmoved = crate::rest::routed(
-            "land-stale-unmoved",
-            &[(
-                "git/ref/heads/main",
-                200,
-                &format!(r#"{{"object":{{"sha":"{head}"}}}}"#),
-            )],
-        );
+        let unmoved = crate::rest::routed(&[(
+            "git/ref/heads/main",
+            200,
+            &format!(r#"{{"object":{{"sha":"{head}"}}}}"#),
+        )]);
         let mut poll = crate::main_watch::Poll::default();
         assert_eq!(
             stale(

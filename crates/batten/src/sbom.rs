@@ -2026,38 +2026,33 @@ mod tests {
 
     #[test]
     fn a_workspace_with_no_licence_file_states_none() {
-        let dir = crate::scratch::scratch("sbom-no-licence");
-        assert_eq!(workspace_copyright(&crate::fsio::disk::Disk, &dir), NONE);
-        std::fs::write(dir.join("LICENSE"), "Copyright 2024 Holder\n").unwrap();
-        assert_eq!(
-            workspace_copyright(&crate::fsio::disk::Disk, &dir),
-            "Copyright 2024 Holder"
-        );
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("sbom-no-licence");
+        assert_eq!(workspace_copyright(&memory, &dir), NONE);
+        memory
+            .write_at(dir.join("LICENSE"), "Copyright 2024 Holder\n")
+            .unwrap();
+        assert_eq!(workspace_copyright(&memory, &dir), "Copyright 2024 Holder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_empty_version_or_author_is_not_one() {
-        let dir = crate::scratch::scratch("sbom-empty-fields");
-        std::fs::write(dir.join("Cargo.toml"), "version = \"\"\nauthors = [\"\"]\n").unwrap();
-        assert!(manifest_version(&crate::fsio::disk::Disk, &dir).is_err());
-        assert_eq!(
-            workspace_supplier(&crate::fsio::disk::Disk, &dir),
-            NOASSERTION
-        );
-        std::fs::write(
-            dir.join("Cargo.toml"),
-            "version = \"1.2.3\"\nauthors = [\"Holder\"]\n",
-        )
-        .unwrap();
-        assert_eq!(
-            manifest_version(&crate::fsio::disk::Disk, &dir).unwrap(),
-            "1.2.3"
-        );
-        assert_eq!(
-            workspace_supplier(&crate::fsio::disk::Disk, &dir),
-            "Organization: Holder"
-        );
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("sbom-empty-fields");
+        memory
+            .write_at(dir.join("Cargo.toml"), "version = \"\"\nauthors = [\"\"]\n")
+            .unwrap();
+        assert!(manifest_version(&memory, &dir).is_err());
+        assert_eq!(workspace_supplier(&memory, &dir), NOASSERTION);
+        memory
+            .write_at(
+                dir.join("Cargo.toml"),
+                "version = \"1.2.3\"\nauthors = [\"Holder\"]\n",
+            )
+            .unwrap();
+        assert_eq!(manifest_version(&memory, &dir).unwrap(), "1.2.3");
+        assert_eq!(workspace_supplier(&memory, &dir), "Organization: Holder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

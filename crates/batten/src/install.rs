@@ -702,9 +702,10 @@ pub fn destination(
 /// still reaches it. The spelling test stands first because a directory not yet
 /// created cannot be resolved to compare.
 pub(crate) fn on_path_dirs(dir: &Path, on_path: &[std::path::PathBuf]) -> bool {
+    use crate::fsio::files::Files as _;
     on_path
         .iter()
-        .any(|entry| entry == dir || crate::fsio::same_file(entry, dir))
+        .any(|entry| entry == dir || crate::fsio::disk::Disk.same_file(entry, dir))
 }
 
 /// Every program the script runs, read as the first word of each command: a

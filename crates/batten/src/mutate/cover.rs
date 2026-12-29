@@ -597,23 +597,23 @@ mod tests {
     /// doubled, or the store, wrapper or profile left out.
     #[test]
     fn the_wrapped_config_keeps_the_checkouts_and_wraps_every_case() {
-        let root = crate::scratch::scratch("cover-wrapped-config");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("cover-wrapped-config");
         let recorder = Path::new("/bin/recorder");
         let store = Path::new("/state/nextest");
-        let bare =
-            wrapped_config(&batten_fsio::disk::Disk, &root, recorder, "__rec", store).unwrap();
+        let bare = wrapped_config(&memory, &root, recorder, "__rec", store).unwrap();
         assert!(
             bare.contains("experimental = [\"wrapper-scripts\"]"),
             "{bare}"
         );
-        std::fs::create_dir_all(root.join(".config")).unwrap();
-        std::fs::write(
-            root.join(".config/nextest.toml"),
-            "experimental = [\"setup-scripts\"]\n[profile.default]\nretries = 1\n",
-        )
-        .unwrap();
-        let config =
-            wrapped_config(&batten_fsio::disk::Disk, &root, recorder, "__rec", store).unwrap();
+        memory.create_dir_all_at(root.join(".config")).unwrap();
+        memory
+            .write_at(
+                root.join(".config/nextest.toml"),
+                "experimental = [\"setup-scripts\"]\n[profile.default]\nretries = 1\n",
+            )
+            .unwrap();
+        let config = wrapped_config(&memory, &root, recorder, "__rec", store).unwrap();
         assert!(
             config.contains("experimental = [\"setup-scripts\", \"wrapper-scripts\"]"),
             "{config}"
@@ -634,13 +634,13 @@ mod tests {
             config.contains("run-wrapper = \"batten-cover\""),
             "{config}"
         );
-        std::fs::write(
-            root.join(".config/nextest.toml"),
-            "experimental = [\"wrapper-scripts\"]\n",
-        )
-        .unwrap();
-        let once =
-            wrapped_config(&batten_fsio::disk::Disk, &root, recorder, "__rec", store).unwrap();
+        memory
+            .write_at(
+                root.join(".config/nextest.toml"),
+                "experimental = [\"wrapper-scripts\"]\n",
+            )
+            .unwrap();
+        let once = wrapped_config(&memory, &root, recorder, "__rec", store).unwrap();
         assert_eq!(once.matches("wrapper-scripts").count(), 1, "{once}");
     }
 }

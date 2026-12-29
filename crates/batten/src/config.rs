@@ -4038,7 +4038,9 @@ fn parse_cache_key_as(named: &str, digest: &[u8; 32]) -> String {
 fn config_reads(cache: &ParseCache) -> batten_base::config_reads::Reads {
     cache
         .memo::<std::sync::OnceLock<batten_base::config_reads::Reads>>()
-        .get_or_init(|| batten_base::config_reads::Reads::declared(&cache.env()))
+        .get_or_init(|| {
+            batten_base::config_reads::Reads::declared(&cache.env(), cache.shared_files())
+        })
         .clone()
 }
 

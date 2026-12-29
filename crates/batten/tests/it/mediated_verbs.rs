@@ -323,7 +323,7 @@ fn the_deny_names_the_whole_action_and_the_serena_tool_to_use_instead() {
     // reaches BOTH — the move's and the edit's — because they are different
     // Serena tools and only `rename_memory` rewrites `mem:` referrers. A single
     // assertion here would pass over the two collapsing into one.
-    let explained = run(&root(), &["policy", "explain", "protected-mutation"]);
+    let explained = run(root(), &["policy", "explain", "protected-mutation"]);
     assert_eq!(explained.status.code(), Some(0), "the gate resolves");
     let routes = String::from_utf8_lossy(&explained.stdout);
     assert!(
@@ -375,7 +375,7 @@ fn a_registered_module_gets_its_own_route_and_not_the_memory_one() {
     // The gate is the DERIVED protected one, so it has no `[[rule]]` row — the
     // hop resolves to the `[[redirect]]` table instead, which is where the
     // per-class answer actually lives.
-    let explained = run(&root(), &["policy", "explain", "protected-mutation"]);
+    let explained = run(root(), &["policy", "explain", "protected-mutation"]);
     assert_eq!(explained.status.code(), Some(0), "the gate resolves");
     let routes = String::from_utf8_lossy(&explained.stdout);
     assert!(
@@ -967,7 +967,7 @@ fn the_verdict_claims_containment_and_never_the_index() {
     // that the repository TRACKS the path, and nothing ever asked git. A
     // `git ls-files` per mediated call is a spawn `RuleKind::scopes` forbids on
     // this kind, so the fix is to stop claiming it rather than to check it.
-    let explained = run(&root(), &["policy", "explain", "tool run loose"]);
+    let explained = run(root(), &["policy", "explain", "tool run loose"]);
     assert_eq!(explained.status.code(), Some(0), "the class resolves");
     let text = String::from_utf8_lossy(&explained.stdout);
     assert!(
@@ -1106,7 +1106,7 @@ fn a_generic_read_of_a_memory_is_refused_and_names_the_tool_that_answers() {
     );
     // The remedy is one hop away since CLOUD-1286, and it must reach the READ
     // tool rather than the mutation tools — the whole content of this row.
-    let explained = run(&root(), &["policy", "explain", "protected-mutation"]);
+    let explained = run(root(), &["policy", "explain", "protected-mutation"]);
     assert_eq!(explained.status.code(), Some(0), "the gate resolves");
     assert!(
         String::from_utf8_lossy(&explained.stdout).contains("read_memory"),

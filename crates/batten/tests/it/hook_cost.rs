@@ -26,9 +26,8 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
-
-use common::{run, scratch_repo, stdout, write};
+use common::held::{put as write, scratch};
+use common::{Held, run, stdout};
 
 /// One `hook_success` attachment as the host writes it.
 ///
@@ -46,8 +45,8 @@ fn emission(hook: &str, text: &str) -> String {
 
 /// A repo whose `[transcript]` points at the given lines, with `ceiling` as its
 /// `[hook_output]` table when one is given.
-fn repo(name: &str, lines: &[String], ceiling: Option<&str>) -> PathBuf {
-    let dir = scratch_repo(name);
+fn repo(name: &str, lines: &[String], ceiling: Option<&str>) -> Held {
+    let dir = scratch(name);
     let table = ceiling.unwrap_or("");
     write(
         &dir,
@@ -63,7 +62,7 @@ fn repo(name: &str, lines: &[String], ceiling: Option<&str>) -> PathBuf {
 }
 
 /// `batten policy hooks` in `dir`: the one line, and the exit code.
-fn measure(dir: &Path) -> (String, Option<i32>) {
+fn measure(dir: &Held) -> (String, Option<i32>) {
     let output = run(dir, &["policy", "hooks"]);
     (stdout(&output), output.status.code())
 }
@@ -245,7 +244,7 @@ fn a_repository_with_no_transcript_is_a_usage_error_and_never_a_clean_pass() {
     // missing one exiting 0 would report "no hook cost" about a session nobody
     // read — the vacuous green `[budget]`'s dead-glob refusal exists to stop one
     // verb up.
-    let dir = scratch_repo("hook-cost-no-transcript");
+    let dir = scratch("hook-cost-no-transcript");
     write(
         &dir,
         "batten.toml",

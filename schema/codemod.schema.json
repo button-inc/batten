@@ -554,6 +554,11 @@
           "description": "Each argument-less method call `recv.m()`, `m` one of `methods`,\nbecomes `{to}m(&recv)` (schema 1.17): `path.exists()` asked of the seam\na function holds as `files.exists(&path)`.",
           "type": "object",
           "properties": {
+            "macros": {
+              "description": "Whether a call inside a macro's arguments (`assert!(p.exists())`)\nis one too (schema 1.29); absent, it is left.",
+              "type": "boolean",
+              "default": false
+            },
             "methods": {
               "description": "The method names (`exists`, `is_file`, `is_dir`).",
               "type": "array",

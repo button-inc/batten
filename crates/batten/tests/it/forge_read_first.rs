@@ -135,7 +135,7 @@ fn a_non_forge_call_hears_nothing() {
 /// route, and no doubled verb on any co-firing route.
 #[test]
 fn the_committed_policy_hands_a_gh_read_its_memory() {
-    let explained = run(&root(), &["policy", "explain", "forge read first"]);
+    let explained = run(root(), &["policy", "explain", "forge read first"]);
     let table = stdout(&explained);
     assert!(
         table.contains("memory read first")

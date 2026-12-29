@@ -44,6 +44,8 @@ toml.workspace = true
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+# The canned forge a case writes (AU31).
+batten-base = { path = "../batten-base", version = "=0.0.225", features = ["test-util"] }
 gix-testtools.workspace = true
 # The cases own an in-memory store through the filesystem seam (AU31).
 batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["test-util"] }

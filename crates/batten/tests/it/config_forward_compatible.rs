@@ -36,10 +36,7 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use common::{run_with_stdin, scratch_repo};
+use common::{Held, Said as _, Stands as _};
 
 /// A `shape` row that refuses `rm`, spelled the way the matcher accepts.
 const GOOD: &str = r#"
@@ -64,26 +61,18 @@ reason = "a row this build cannot resolve"
 this_key_does_not_exist_in_any_version = true
 "#;
 
-/// A repository whose `batten.toml` is exactly `body`.
-fn repo(name: &str, body: &str) -> PathBuf {
-    let dir = scratch_repo(name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("batten.toml"), format!("version = 1\n{body}")).unwrap();
-    dir
+/// A case's own tree in memory whose `batten.toml` is exactly `body`.
+fn repo(body: &str) -> Held {
+    Held::new().file("batten.toml", &format!("version = 1\n{body}"))
 }
 
 /// Adjudicate the fixture's call and return `(exit code, stdout, stderr)`.
-fn adjudicate(dir: &Path) -> (Option<i32>, String, String) {
-    let out = run_with_stdin(
-        dir,
+fn adjudicate(dir: &Held) -> (Option<i32>, String, String) {
+    let ran = dir.piped(
         &["adjudicate", "--harness", "claude-code"],
         r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm /"}}"#,
     );
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    (ran.exit_code(), ran.out, ran.err)
 }
 
 /// THE CASE THE DEFECT FAILS. A good row beside an unresolvable one still
@@ -91,10 +80,7 @@ fn adjudicate(dir: &Path) -> (Option<i32>, String, String) {
 /// at exit `1`.
 #[test]
 fn a_row_from_a_newer_schema_does_not_take_the_other_rows_with_it() {
-    let dir = repo(
-        "config-forward-mixed",
-        &format!("{GOOD}{FROM_A_NEWER_SCHEMA}"),
-    );
+    let dir = repo(&format!("{GOOD}{FROM_A_NEWER_SCHEMA}"));
     let (code, stdout, stderr) = adjudicate(&dir);
 
     // THE DENY IS THE JSON, NOT THE EXIT CODE. Under `--harness claude-code` a
@@ -117,10 +103,7 @@ fn a_row_from_a_newer_schema_does_not_take_the_other_rows_with_it() {
 /// CLOUD-251 names, and would leave a typo silently disabling a gate.
 #[test]
 fn the_dropped_row_is_named_rather_than_silently_discarded() {
-    let dir = repo(
-        "config-forward-named",
-        &format!("{GOOD}{FROM_A_NEWER_SCHEMA}"),
-    );
+    let dir = repo(&format!("{GOOD}{FROM_A_NEWER_SCHEMA}"));
     let out =
         crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = format!(
@@ -142,7 +125,7 @@ fn the_dropped_row_is_named_rather_than_silently_discarded() {
 /// for it — same verdict, no report, nothing dropped.
 #[test]
 fn a_config_this_build_understands_reports_nothing_dropped() {
-    let dir = repo("config-forward-clean", GOOD);
+    let dir = repo(GOOD);
     let (code, stdout, _) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the hook answered: {stdout}");
     assert!(
@@ -173,12 +156,9 @@ fn a_config_this_build_understands_reports_nothing_dropped() {
 /// does not have is worse than no pointer.
 #[test]
 fn a_refusal_after_a_prune_points_at_the_source_line() {
-    let dir = repo(
-        "config-forward-line",
-        &format!(
-            "{FROM_A_NEWER_SCHEMA}\n# a comment the prune must not eat\n[worktree]\nnot_a_key_here_either = true\n"
-        ),
-    );
+    let dir = repo(&format!(
+        "{FROM_A_NEWER_SCHEMA}\n# a comment the prune must not eat\n[worktree]\nnot_a_key_here_either = true\n"
+    ));
     let (code, stdout, stderr) = adjudicate(&dir);
     // The deny is the decision document on this host, so its reason is on
     // stdout; read both channels.
@@ -208,10 +188,7 @@ fn two_dropped_rows_in_one_section_report_distinct_pointers() {
              from_a_newer_schema = true\n"
         )
     };
-    let dir = repo(
-        "config-forward-two",
-        &format!("{}{}", row("first"), row("second")),
-    );
+    let dir = repo(&format!("{}{}", row("first"), row("second")));
     let out =
         crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -238,10 +215,9 @@ fn two_dropped_rows_in_one_section_report_distinct_pointers() {
 /// `[[rule]]` further up and deleting it.
 #[test]
 fn a_key_under_a_plain_section_drops_no_row() {
-    let dir = repo(
-        "config-forward-section",
-        &format!("{GOOD}\n[ready]\nnot_a_key_this_build_knows = true\n"),
-    );
+    let dir = repo(&format!(
+        "{GOOD}\n[ready]\nnot_a_key_this_build_knows = true\n"
+    ));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the file still loads: {stdout} {stderr}");
     assert!(
@@ -281,10 +257,7 @@ A row is spelled like this:
 and that line is prose, not a section.
 """
 "#;
-    let dir = repo(
-        "config-forward-multiline",
-        &format!("{GOOD}{quoted}{FROM_A_NEWER_SCHEMA}"),
-    );
+    let dir = repo(&format!("{GOOD}{quoted}{FROM_A_NEWER_SCHEMA}"));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the hook answered: {stdout} {stderr}");
     assert!(
@@ -324,10 +297,7 @@ reason = "an ordinary row whose pattern contains a triple quote"
 "#;
     // The unresolvable row comes FIRST, and the good row LAST, so the scan has
     // to stay synchronised across the quoting row to find either.
-    let dir = repo(
-        "config-forward-triple",
-        &format!("{FROM_A_NEWER_SCHEMA}{quoting}{GOOD}"),
-    );
+    let dir = repo(&format!("{FROM_A_NEWER_SCHEMA}{quoting}{GOOD}"));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the hook answered: {stdout} {stderr}");
     assert!(
@@ -370,13 +340,10 @@ pattern = "nevermatches /"
 severity = "deny"
 reason = "a row whose header carries whitespace and a comment"
 "#;
-    let dir = repo(
-        "config-forward-header-comment",
-        &format!(
-            "{}{spaced}{FROM_A_NEWER_SCHEMA}",
-            GOOD.replace("[[rule]]", "[[rule]] # trailing comment")
-        ),
-    );
+    let dir = repo(&format!(
+        "{}{spaced}{FROM_A_NEWER_SCHEMA}",
+        GOOD.replace("[[rule]]", "[[rule]] # trailing comment")
+    ));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the hook answered: {stdout} {stderr}");
     assert!(
@@ -400,10 +367,7 @@ reason = "a row whose header carries whitespace and a comment"
 /// swallowed the file wholesale, would satisfy a weaker assertion.
 #[test]
 fn a_key_in_a_plain_section_costs_the_key_not_the_file() {
-    let dir = repo(
-        "config-forward-section-key",
-        &format!("{GOOD}\n[ready]\nfrom_a_newer_schema = 1024\n"),
-    );
+    let dir = repo(&format!("{GOOD}\n[ready]\nfrom_a_newer_schema = 1024\n"));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the hook answered: {stdout} {stderr}");
     assert!(
@@ -426,13 +390,10 @@ fn a_key_in_a_plain_section_costs_the_key_not_the_file() {
 /// the unknown one on its own default.
 #[test]
 fn the_rest_of_the_section_still_applies() {
-    let dir = repo(
-        "config-forward-section-rest",
-        &format!(
-            "{GOOD}\n[ready]\nfrom_a_newer_schema = 1024\n\
+    let dir = repo(&format!(
+        "{GOOD}\n[ready]\nfrom_a_newer_schema = 1024\n\
              prose_dialect_required_from = \"2026-01-01T00:00:00Z\"\n"
-        ),
-    );
+    ));
     let out =
         crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let shown = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -465,14 +426,11 @@ fn the_rest_of_the_section_still_applies() {
 /// value passes against the defect, and a value with no `=` in it passes too.
 #[test]
 fn a_multi_line_value_is_not_cut_in_half_by_an_equals_inside_it() {
-    let dir = repo(
-        "config-forward-multiline-value",
-        &format!(
-            "{GOOD}\n[ready]\nfrom_a_newer_schema = [\n  {{ id = \"a\", weight = 1 }},\n  \
+    let dir = repo(&format!(
+        "{GOOD}\n[ready]\nfrom_a_newer_schema = [\n  {{ id = \"a\", weight = 1 }},\n  \
              {{ id = \"b\", weight = 2 }},\n]\n\
              prose_dialect_required_from = \"2026-01-01T00:00:00Z\"\n"
-        ),
-    );
+    ));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(
         code,
@@ -504,14 +462,11 @@ fn a_multi_line_value_is_not_cut_in_half_by_an_equals_inside_it() {
 /// header.
 #[test]
 fn a_bracketed_line_inside_an_array_is_not_read_as_a_header() {
-    let dir = repo(
-        "config-forward-false-header",
-        &format!(
-            "[ready]\nfrom_a_newer_schema = [\n  [1],\n  [2]\n]\n{GOOD}\n\
+    let dir = repo(&format!(
+        "[ready]\nfrom_a_newer_schema = [\n  [1],\n  [2]\n]\n{GOOD}\n\
              [[rule]]\nid = \"second-row\"\nkind = \"shape\"\nscope = \"mediated_call\"\n\
              pattern = \"nevermatches /\"\nseverity = \"deny\"\nreason = \"must not be dropped\"\n"
-        ),
-    );
+    ));
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(code, Some(0), "the hook answered: {stdout} {stderr}");
     assert!(
@@ -546,9 +501,8 @@ fn a_bracketed_line_inside_an_array_is_not_read_as_a_header() {
 /// neighbour of it is far likelier a typo than a newer schema.
 #[test]
 fn a_newer_key_in_the_local_override_costs_the_row_not_the_resolution() {
-    let dir = repo("config-forward-local", GOOD);
-    fs::write(
-        dir.join("batten.local.toml"),
+    let dir = repo(GOOD).file(
+        "batten.local.toml",
         "version = 1\n\
          [[rule]]\n\
          id = \"local-newer-row\"\n\
@@ -558,8 +512,7 @@ fn a_newer_key_in_the_local_override_costs_the_row_not_the_resolution() {
          severity = \"deny\"\n\
          reason = \"a local row this build cannot resolve\"\n\
          this_key_does_not_exist_in_any_version = true\n",
-    )
-    .unwrap();
+    );
 
     let (code, stdout, stderr) = adjudicate(&dir);
     assert_eq!(
@@ -596,13 +549,9 @@ fn a_newer_key_in_the_local_override_costs_the_row_not_the_resolution() {
 /// note takes the absent arm and the defect is unreachable.
 #[test]
 fn the_report_never_tells_the_reader_to_install_an_older_release() {
-    let dir = scratch_repo("config-forward-floor");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("batten.toml"),
-        format!("version = 1\nmin_batten_version = \"0.0.1\"\n{GOOD}{FROM_A_NEWER_SCHEMA}"),
-    )
-    .unwrap();
+    let dir = repo(&format!(
+        "min_batten_version = \"0.0.1\"\n{GOOD}{FROM_A_NEWER_SCHEMA}"
+    ));
 
     let out =
         crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
@@ -644,7 +593,7 @@ fn the_report_never_tells_the_reader_to_install_an_older_release() {
 /// It was `1`: the usage code, non-blocking, and the `rm /` below simply ran.
 #[test]
 fn a_file_that_is_not_toml_is_still_refused() {
-    let dir = repo("config-forward-broken", "[[rule\nbroken\n");
+    let dir = repo("[[rule\nbroken\n");
     let (code, stdout, stderr) = adjudicate(&dir);
     // THE DENY IS THE JSON, as the case above states for this harness. What
     // differs here is the number beside it: with the document carrying the
@@ -682,20 +631,17 @@ fn a_file_that_is_not_toml_is_still_refused() {
 #[test]
 fn a_variant_from_a_newer_schema_costs_its_row_when_the_schemas_disagree() {
     let dir = repo(
-        "config-forward-variant",
         &format!(
             "{GOOD}[[rule]]\nid = \"newer\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
         ),
-    );
+    )
     // A schema this build demonstrably did not derive. Its CONTENT does not
     // matter — only that it differs, which is what "this binary is behind the
     // config it is enforcing" means.
-    fs::create_dir_all(dir.join("schema")).unwrap();
-    fs::write(
-        dir.join("schema/batten.schema.json"),
+    .file(
+        "schema/batten.schema.json",
         "{\"from\": \"a newer main\"}\n",
-    )
-    .unwrap();
+    );
 
     let (code, _stdout, stderr) = adjudicate(&dir);
     assert_ne!(
@@ -709,8 +655,7 @@ fn a_variant_from_a_newer_schema_costs_its_row_when_the_schemas_disagree() {
     // dropped row on every tool call is how a channel stops being read. The
     // engine starting is what this call proves; `config show` is where the
     // reader is told what it could not read.
-    let shown = run_with_stdin(&dir, &["config", "show"], "");
-    let said = String::from_utf8_lossy(&shown.stderr);
+    let said = dir.ran(&["config", "show"]).err;
     assert!(
         said.contains("unresolved") && said.contains("newer"),
         "and the row it could not read must be named\n{said}"
@@ -726,15 +671,11 @@ fn a_variant_from_a_newer_schema_costs_its_row_when_the_schemas_disagree() {
 /// that it now applies where it holds instead of at whole-file granularity.
 #[test]
 fn the_same_variant_is_refused_when_the_schemas_agree() {
-    let dir = repo(
-        "config-forward-variant-agreeing",
-        &format!(
-            "{GOOD}[[rule]]\nid = \"typo\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
-        ),
-    );
-    let derived = run_with_stdin(&dir, &["generate", "schema"], "");
-    fs::create_dir_all(dir.join("schema")).unwrap();
-    fs::write(dir.join("schema/batten.schema.json"), &derived.stdout).unwrap();
+    let dir = repo(&format!(
+        "{GOOD}[[rule]]\nid = \"typo\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
+    ));
+    let derived = dir.ran(&["generate", "schema"]).out;
+    let dir = dir.file("schema/batten.schema.json", &derived);
 
     let (code, _stdout, stderr) = adjudicate(&dir);
     // CLOUD-1917: a config this build cannot load REFUSES the call (exit 1 was a
@@ -766,14 +707,11 @@ fn the_same_variant_is_refused_when_the_schemas_agree() {
 /// CERTAIN it cannot be trusted was the state in which it refused nothing.
 #[test]
 fn a_consumer_below_the_declared_floor_still_gets_a_running_engine() {
-    let dir = repo(
-        "config-forward-consumer",
-        &format!(
-            "min_batten_version = \"9999.0.0\"\n{GOOD}[[rule]]\nid = \"newer\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
-        ),
-    );
+    let dir = repo(&format!(
+        "min_batten_version = \"9999.0.0\"\n{GOOD}[[rule]]\nid = \"newer\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
+    ));
     assert!(
-        !dir.join("schema").exists(),
+        !dir.has("schema"),
         "the premise: a consumer carries no vendored schema"
     );
 
@@ -785,8 +723,7 @@ fn a_consumer_below_the_declared_floor_still_gets_a_running_engine() {
          mediated gate fails open\n{stderr}"
     );
 
-    let shown = run_with_stdin(&dir, &["config", "show"], "");
-    let said = String::from_utf8_lossy(&shown.stderr);
+    let said = dir.ran(&["config", "show"]).err;
     assert!(
         said.contains("9999.0.0") && said.contains("NOT enforced"),
         "and it must say the build is behind AND that gates are off\n{said}"
@@ -800,12 +737,9 @@ fn a_consumer_below_the_declared_floor_still_gets_a_running_engine() {
 /// lenient path is unreachable and a bad variant is what it looks like.
 #[test]
 fn a_consumer_declaring_no_floor_still_refuses_a_bad_variant() {
-    let dir = repo(
-        "config-forward-consumer-nofloor",
-        &format!(
-            "{GOOD}[[rule]]\nid = \"typo\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
-        ),
-    );
+    let dir = repo(&format!(
+        "{GOOD}[[rule]]\nid = \"typo\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"x\"\nseverity = \"from-a-newer-schema\"\n"
+    ));
     let (code, _stdout, stderr) = adjudicate(&dir);
     // CLOUD-1917: a config this build cannot load REFUSES the call (exit 1 was a
     // harness's non-blocking error, which ran it); the refusal names the fault.

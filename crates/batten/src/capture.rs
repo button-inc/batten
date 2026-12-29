@@ -5781,16 +5781,25 @@ mod tests {
     /// Fails by: a leaf of exactly the cap refused as over it.
     #[test]
     fn a_json_leaf_exactly_at_the_cap_is_pretty_printed() {
-        let repo = contained_repo("capture-pretty-cap");
-        let leaf = repo.parent().unwrap().join("leaf");
-        let cap = usize::try_from(crate::stream_input::RESTORE_MAX_BYTES).unwrap();
-        let text = format!("[\"{}\"]", "x".repeat(cap - 4));
-        assert_eq!(text.len(), cap);
-        std::fs::write(&leaf, &text).unwrap();
-        let pretty = pretty_json(&crate::fsio::disk::Disk, &leaf)
-            .unwrap()
-            .expect("at the cap is under it");
+        let pretty = pretty_leaf_of(0).expect("at the cap is under it");
         assert!(pretty.lines().count() > 1);
+    }
+
+    /// Fails by: a leaf past the cap parsed and printed again, so its section
+    /// is not the text the host sent.
+    #[test]
+    fn a_json_leaf_over_the_cap_is_left_as_it_came() {
+        assert_eq!(pretty_leaf_of(1), None);
+    }
+
+    /// [`pretty_json`]'s answer for one line of JSON `over` bytes past the cap.
+    fn pretty_leaf_of(over: usize) -> Option<String> {
+        let files = crate::fsio::memory::Memory::new();
+        let cap = usize::try_from(crate::stream_input::RESTORE_MAX_BYTES).unwrap();
+        let text = format!("[\"{}\"]", "x".repeat(cap + over - 4));
+        assert_eq!(text.len(), cap + over);
+        files.replace_at("/leaf", &text).unwrap();
+        pretty_json(&files, Path::new("/leaf")).unwrap()
     }
 
     /// Fails by: a stored capture or a view not recognised as the store, or a
@@ -6086,6 +6095,7 @@ mod tests {
     /// giving up a recent row while a built-in result's row remains.
     #[test]
     fn trimming_drops_built_in_results_first_then_the_oldest() {
+        let memory = batten_fsio::memory::Memory::new();
         let labelled = |tool: &str, builtin: bool| {
             let mut it = row("s", None, Some("none"));
             it.tool = tool.to_owned();
@@ -6095,9 +6105,9 @@ mod tests {
             it
         };
         let kept = |name: &str, rows: &[CallRow]| -> Vec<String> {
-            let dir = crate::scratch::scratch(name);
-            trim_calls(&crate::fsio::disk::Disk, &dir, rows, 1).unwrap();
-            read_calls(&crate::fsio::disk::Disk, &dir.join("calls"))
+            let dir = memory.scratch(name);
+            trim_calls(&memory, &dir, rows, 1).unwrap();
+            read_calls(&memory, &dir.join("calls"))
                 .into_iter()
                 .map(|it| it.tool)
                 .collect()

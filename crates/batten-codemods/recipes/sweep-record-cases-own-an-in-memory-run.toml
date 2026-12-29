@@ -1,0 +1,354 @@
+requires = "^1.29"
+summary = "The sweep's record fixtures and the cases over them own an in-memory run: its filesystem, its unit stores, one per case; a case whose subject is the disk keeps a run on it (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "cache.files()", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "&cache", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+  ] },
+  { primitive = "respell-expression", from = "&OnDisk", to = "&cache", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "cache.files()", within = [
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "cache", within = [
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "stores", within = [
+    "carry_forward",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "cache.files().write_at", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "cache.files().remove_file_at", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "cache.scratch", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+  ], macros = true, to = "cache.files().", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "add-leading-argument", functions = [
+    "carry_forward",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&cache" },
+  { primitive = "respell-leading-argument", functions = [
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ], from = [
+    "&cache",
+  ], to = "cache", within = [
+    "put_case_record",
+    "sealed_store",
+    "red_store",
+    "indexed_carry",
+  ] },
+  { primitive = "bind-at-entry", statement = "let cache = crate::run_cache::ParseCache::in_memory();", within = [
+    "an_unsealed_reach_record_resumes_only_over_its_own_tree",
+    "a_ci_run_carries_no_restored_reach_record",
+    "every_record_not_carried_is_counted_under_one_reason",
+    "a_new_mutant_outside_any_function_sends_back_only_the_records_that_read_its_file",
+    "a_carry_opens_only_the_records_a_change_names",
+    "an_unchanged_tree_opens_no_record",
+    "a_changed_test_crate_item_opens_the_records_that_hold_it",
+    "a_store_with_no_names_file_opens_every_record",
+    "an_unchanged_tree_carries_every_sealed_record",
+    "an_unchanged_tree_does_not_rerun_a_red_case",
+    "a_red_record_whose_dependency_changed_runs_again",
+    "a_one_function_edit_sends_back_only_the_records_that_ran_it",
+    "a_store_sealed_elsewhere_is_carried_whole_at_the_same_tree",
+    "under_ci_every_record_it_would_keep_is_counted_as_ci",
+    "a_sealed_reach_record_is_carried_only_when_nothing_it_depends_on_moved",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+    "a_mutant_its_record_did_not_switch_is_new_once_switched",
+    "an_unplaced_mutant_clears_only_the_records_that_ran_its_file",
+    "a_sealed_record_names_functions_and_sites_by_identity",
+    "a_skipped_case_keeps_the_seconds_it_was_sealed_with",
+    "the_finished_cases_are_the_records_done",
+  ] },
+  { primitive = "bind-at-entry", statement = "let cache = crate::run_cache::ParseCache::off();", within = [
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "an_unprobed_package_or_the_lockfile_moves_every_case_key",
+    "the_sweep_reports_untraced_cases_by_reason",
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_record_seals_alike_alone_and_beside_others",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+#[cfg(test)]
+mod tests {
+    fn put_case_record(base: &std::path::Path, name: &str) {
+        std::fs::write(base.join(name), name).unwrap();
+    }
+    fn an_unchanged_tree_opens_no_record() {
+        let base = crate::scratch::scratch("std::fs::write");
+        // put_case_record(&base, "a") in a comment stays
+        put_case_record(&base, "a");
+        carry_forward(&batten_fsio::disk::Disk, &base);
+        assert!(!base.join("a").exists());
+    }
+    fn a_leftover_is_sealed_only_over_the_snapshot_it_ran_on() {
+        let base = crate::scratch::scratch("disk");
+        put_case_record(&base, "a");
+        assert!(base.join("a").exists());
+    }
+}
+'''
+after = '''
+#[cfg(test)]
+mod tests {
+    fn put_case_record(cache: &crate::run_cache::ParseCache, base: &std::path::Path, name: &str) {
+        cache.files().write_at(base.join(name), name).unwrap();
+    }
+    fn an_unchanged_tree_opens_no_record() {
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let base = cache.scratch("std::fs::write");
+        // put_case_record(&base, "a") in a comment stays
+        put_case_record(&cache, &base, "a");
+        carry_forward(&cache, cache.files(), &base);
+        assert!(!cache.files().exists(&base.join("a")));
+    }
+    fn a_leftover_is_sealed_only_over_the_snapshot_it_ran_on() {
+        let cache = crate::run_cache::ParseCache::off();
+        let base = crate::scratch::scratch("disk");
+        put_case_record(&cache, &base, "a");
+        assert!(base.join("a").exists());
+    }
+}
+'''

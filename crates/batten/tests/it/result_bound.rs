@@ -862,8 +862,9 @@ fn every_spill_pointer_names_its_lines_bytes_and_tokens() {
 }
 
 /// ONE-LINE JSON IS PRETTY-PRINTED UNDER THE CAP (CLOUD-2284), so a line range
-/// means something, and the stored leaf keeps the host's bytes; over the cap
-/// the section is the leaf as it came.
+/// means something, and the stored leaf keeps the host's bytes. The cap itself
+/// is the pretty-printer's own decision, judged at it and one byte over it
+/// beside the code (`capture::tests::a_json_leaf_over_the_cap_is_left_as_it_came`).
 #[test]
 fn a_one_line_json_spill_is_pretty_printed_under_the_cap() {
     let dir = repo("result-bound-json-pretty");
@@ -888,20 +889,6 @@ fn a_one_line_json_spill_is_pretty_printed_under_the_cap() {
         "{}",
         common::stderr(&shown)
     );
-
-    let big = json_leaf(40_000);
-    assert!(big.len() > 1 << 20, "the premise: over the cap");
-    let dir = repo("result-bound-json-capped");
-    let posted = mcp_post(&dir, &big);
-    assert_eq!(posted.status.code(), Some(0), "{}", common::stderr(&posted));
-    let note = note_of(&posted.stdout);
-    let subjects = spilled_subjects(&note);
-    let subject = subjects
-        .iter()
-        .find(|subject| subject.pointer == "/0/text")
-        .unwrap_or_else(|| panic!("{note}"));
-    assert_eq!(subject.from, subject.to, "one line: {subject:?}");
-    assert_eq!(section(&view_named(&posted.stdout), subject), big);
 }
 
 /// A SPILL NOTE NAMES NO `--field` ROUTE (CLOUD-2284): the stored leaf is not a

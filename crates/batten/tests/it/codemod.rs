@@ -328,6 +328,59 @@ fn a_path_question_moves_onto_the_seam_inside_named_functions() {
     );
 }
 
+/// A DISK QUESTION INSIDE A MACRO (schema 1.29) moves onto the seam as one
+/// outside does: the receiver is read back over its whole chain and stops at
+/// the operator, comma, keyword or group before it.
+///
+/// Fails by: a receiver cut short or run past its operand, a negation or a
+/// neighbouring argument swallowed, a string or a call with arguments matched,
+/// or another function's macro rewritten.
+#[test]
+fn a_path_question_inside_a_macro_moves_onto_the_seam() {
+    let body = |calls: [&str; 9]| {
+        format!(
+            "fn moved(p: &Path) {{\n    {}\n}}\nfn kept(p: &Path) {{ assert!(p.exists()); }}\n",
+            calls.join("\n    ")
+        )
+    };
+    let source = body([
+        "assert!(p.exists());",
+        "assert!(!root.join(\"p.exists()\").exists(), \"{p}\", p.is_file());",
+        "assert!(self.root.at[0].parent()?.is_file() && p.exists());",
+        "assert_eq!((a, crate::x::at(p).exists()), (b, !p.is_file()));",
+        "assert!((&p).exists() || (*p).exists());",
+        "assert!(p.exists(q) || p.exists_in() || exists());",
+        "assert!(matches!(p.exists(), true));",
+        "assert!(if p.exists() { p.is_file() } else { false });",
+        "let s = \"p.exists()\"; // assert!(p.exists())",
+    ]);
+    let edit = |text: &str| {
+        codemod::method_to_call_in_macros(
+            text,
+            Edition::E2021,
+            (&["exists", "is_file"], "files."),
+            &["moved"],
+        )
+        .unwrap()
+    };
+    let edited = edit(&source);
+    assert_eq!(
+        edited,
+        body([
+            "assert!(files.exists(&p));",
+            "assert!(!files.exists(&root.join(\"p.exists()\")), \"{p}\", files.is_file(&p));",
+            "assert!(files.is_file(&self.root.at[0].parent()?) && files.exists(&p));",
+            "assert_eq!((a, files.exists(&crate::x::at(p))), (b, !files.is_file(&p)));",
+            "assert!(files.exists(&p) || files.exists(&(*p)));",
+            "assert!(p.exists(q) || p.exists_in() || exists());",
+            "assert!(matches!(files.exists(&p), true));",
+            "assert!(if files.exists(&p) { files.is_file(&p) } else { false });",
+            "let s = \"p.exists()\"; // assert!(p.exists())",
+        ])
+    );
+    assert_eq!(edit(&edited), edited, "a second run rewrites nothing");
+}
+
 /// A BLOCK'S COPIES BECOME ITS HELPER'S CALL (schema 1.21): a `let` of the
 /// named binding whose initializer is the block, inside a listed function, is
 /// respelled; the same expression bound to another name, outside the listed

@@ -25,8 +25,7 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
 use batten::config_model::Rule;
 use batten::rules;
@@ -61,17 +60,17 @@ jobs:
 /// A fixture tree carrying a landing workflow with `body`, or none at all when
 /// `body` is `None` — which is what makes the declared glob match nothing, so
 /// the path reaches neither `lines` nor `missing`.
-fn repo(name: &str, body: Option<&str>) -> PathBuf {
-    let root = common::scratch_repo(name);
+fn repo(name: &str, body: Option<&str>) -> Held {
+    let root = held::scratch(name);
     let dir = root.join(".github/workflows");
-    fs::create_dir_all(&dir).expect("scratch workflow dir");
+    held::create_dir_all(&dir).expect("scratch workflow dir");
     // A SIBLING WORKFLOW IS ALWAYS PRESENT, because the real tree always has 27
     // of them and because the declared glob must match something for the rule to
     // run at all. A fixture with no workflows would exercise the skipped path
     // rather than the predicate.
-    fs::write(dir.join("ci.yml"), "jobs:\n  ci:\n").expect("write the sibling");
+    held::write(dir.join("ci.yml"), "jobs:\n  ci:\n").expect("write the sibling");
     if let Some(body) = body {
-        fs::write(dir.join("fast-forward.yml"), body).expect("write the landing workflow");
+        held::write(dir.join("fast-forward.yml"), body).expect("write the landing workflow");
     }
     install_module(&root);
     root
@@ -80,12 +79,12 @@ fn repo(name: &str, body: Option<&str>) -> PathBuf {
 /// The COMMITTED module, copied rather than re-typed. A fixture carrying its own
 /// copy of the predicate would pass while the shipped one was broken, which is
 /// the fidelity failure this tier exists to catch.
-fn install_module(root: &Path) {
+fn install_module(root: &Held) {
     let source = common::at_root("policy/landing-roster-guarded.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/landing-roster-guarded.rego"))
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/landing-roster-guarded.rego"))
         .expect("install committed module");
 }
 
@@ -103,13 +102,12 @@ fn row() -> Rule {
     .expect("the loader accepts the committed row's shape")
 }
 
-fn scan(root: &Path) -> rules::Scan {
-    let verdicts = common::verdicts_in(root);
+fn scan(root: &Held) -> rules::Scan {
+    let verdicts = held::verdicts_in(root);
     // NO PATTERN ROWS, and that is a statement rather than an omission: this
     // module resolves none, so supplying any would be input no consumer supplies
     // and the cases would pass for the wrong reason.
-    rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -126,7 +124,7 @@ fn scan(root: &Path) -> rules::Scan {
     .expect("the read surface runs a policy row")
 }
 
-fn rules_fired(root: &Path) -> Vec<String> {
+fn rules_fired(root: &Held) -> Vec<String> {
     scan(root)
         .findings
         .into_iter()
@@ -236,6 +234,6 @@ fn the_guard_is_not_satisfied_from_another_workflow() {
     let root = repo("landing-roster-other-file", Some(UNGUARDED_BODY));
     // The decoy carries the guard's own text, in a workflow that is not the
     // landing one.
-    fs::write(root.join(".github/workflows/ci.yml"), GUARDED).expect("write the decoy");
+    held::write(root.join(".github/workflows/ci.yml"), GUARDED).expect("write the decoy");
     assert_eq!(rules_fired(&root), vec![UNGUARDED.to_owned()]);
 }

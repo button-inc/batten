@@ -52,8 +52,8 @@ impl Files for Standing {
         self.files.create(&self.absolute(path))
     }
 
-    fn append(&self, path: &Path, text: &str) -> io::Result<()> {
-        self.files.append(&self.absolute(path), text)
+    fn append_as(&self, path: &Path, text: &str, persist: Persist) -> io::Result<()> {
+        self.files.append_as(&self.absolute(path), text, persist)
     }
 
     fn append_whole_lines_as(&self, path: &Path, text: &str, persist: Persist) -> io::Result<()> {
@@ -141,6 +141,14 @@ impl Files for Standing {
 
     fn source_text(&self, path: &Path) -> io::Result<String> {
         self.files.source_text(&self.absolute(path))
+    }
+
+    fn read_many(&self, files: &[(PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
+        let files: Vec<(PathBuf, u64)> = files
+            .iter()
+            .map(|(path, size)| (self.absolute(path), *size))
+            .collect();
+        self.files.read_many(&files)
     }
 
     fn identity(&self, path: &Path) -> Option<(String, std::time::Duration)> {

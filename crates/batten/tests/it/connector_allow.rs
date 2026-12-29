@@ -44,10 +44,9 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common;
-
 use std::path::PathBuf;
-use std::process::Stdio;
+
+use crate::common;
 
 const FLIPPED: &str = "mcp__bbbbbbbb-5555-6666-7777-888888888888";
 const LINEAR: &str = "mcp__aaaaaaaa-1111-2222-3333-444444444444";
@@ -80,6 +79,8 @@ const SETTINGS: &str = r#"{"permissions":{
   "deny":["mcp__Claude_Code_Remote__send_later"]
 }}"#;
 
+/// A repository on disk: the resolver roots itself on the git repository its
+/// directory is in, and git's own files are git's to read.
 struct Fixture {
     dir: PathBuf,
 }
@@ -113,14 +114,12 @@ impl Fixture {
 
     /// `mcp grant` with exactly the arguments given.
     fn run_raw(&self, args: &[&str], stdin: &str) -> (Option<i32>, String, String) {
-        let out = common::batten()
+        let out = common::in_process()
             .current_dir(&self.dir)
             .args(["mcp", "grant"])
             .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output_with_stdin(stdin)
+            .stdin_text(stdin)
+            .streamed_output()
             .expect("run the resolver");
         (
             out.status.code(),

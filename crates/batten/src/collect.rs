@@ -1113,9 +1113,40 @@ fn caches_in(tree: &Path, profile: &Path) -> Vec<Unit> {
 /// Libraries, metadata and caches are read only by a compile, under the lock.
 fn read_by_a_run(unit: &Unit) -> bool {
     unit.scope != Scope::Cargo
-        || unit.artifacts.iter().any(|artifact| {
-            artifact.is_file() && artifact.extension().is_none_or(|ext| ext == "exe")
+        || linked_files(unit)
+            .iter()
+            .any(|file| file.extension().is_none_or(|ext| ext == "exe"))
+}
+
+/// The files a unit's build linked: its artifacts that are files, and what a
+/// unit that is its own directory holds in its `out/`.
+///
+/// A UNIT CARGO 1.100 BUILT IS ONE DIRECTORY (CLOUD-3018), so asked only
+/// whether an artifact is a file, neither guard on a running suite saw its
+/// binary: a pass on 29 Dec took a suite's two test binaries three seconds into
+/// its run, and 192 of its 205 cases failed to start.
+fn linked_files(unit: &Unit) -> Vec<PathBuf> {
+    unit.artifacts
+        .iter()
+        .flat_map(|artifact| {
+            if artifact.is_file() {
+                vec![artifact.clone()]
+            } else {
+                files_in(&artifact.join("out"))
+            }
         })
+        .collect()
+}
+
+/// The regular files directly under `dir`; none where it cannot be listed.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// The name cargo's `CARGO_TARGET_TMPDIR` takes inside a build tree.
@@ -1387,14 +1418,10 @@ fn artifact_index(profile: &Path) -> ArtifactIndex {
         profile.join("examples"),
         profile.to_path_buf(),
     ] {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                continue;
-            }
-            let file = entry.file_name().to_string_lossy().into_owned();
+        for path in files_in(&dir) {
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             let mut seen = std::collections::HashSet::new();
             for token in file.split('-').skip(1) {
                 let token = token.split('.').next().unwrap_or(token);
@@ -1402,7 +1429,7 @@ fn artifact_index(profile: &Path) -> ArtifactIndex {
                     index
                         .entry(token.to_owned())
                         .or_default()
-                        .push(entry.path());
+                        .push(path.clone());
                 }
             }
         }
@@ -1962,9 +1989,11 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         unit.read = read_by_a_run(unit);
         // OR, NEVER ASSIGN: a path class's live match comes in kept
         // (CLOUD-3129), and the kept-file list only adds to it.
+        let linked = linked_files(unit);
         unit.kept |= unit
             .artifacts
             .iter()
+            .chain(&linked)
             .any(|artifact| is_kept(artifact, request.kept));
     }
     let plan = plan_collect(

@@ -40,6 +40,8 @@
 //! helper. What moved here is the credential reader the two share.
 
 use crate::fetch::{self, Call};
+use crate::fsio::files::{Files, FilesAt as _};
+use crate::fsio::reads::ReadsAt as _;
 
 /// Where the REST tier lives.
 ///
@@ -795,9 +797,9 @@ pub fn download(fixture: &RunForge, path: &str) -> Option<(u16, Vec<u8>)> {
     } else {
         format!("{API}/{path}")
     };
-    if let Some(dir) = fixture.dir() {
+    if let Some(canned) = fixture.canned() {
         let answer = from_fixture(
-            &dir,
+            &canned,
             &Request {
                 method: "GET",
                 url: &url,
@@ -867,8 +869,8 @@ const FIXTURE: &str = "BATTEN_REST_FIXTURE";
 /// proxy, so the live client needs no address but [`API`] (CLOUD-2904 AU23).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunForge {
-    /// The fixture directory every exchange is answered from, if any.
-    dir: Option<std::path::PathBuf>,
+    /// The canned forge every exchange is answered from, if any.
+    canned: Option<Canned>,
     /// The `[forge]` row this run's config declared, if any: where its
     /// credential is read from and which statuses read as nothing graded.
     /// THE RUN'S, NEVER THE PROCESS'S (CLOUD-2904): a process-wide slot kept
@@ -886,18 +888,18 @@ impl RunForge {
     #[must_use]
     pub const fn live() -> Self {
         Self {
-            dir: None,
+            canned: None,
             forge: None,
             answering: fetch::Answering::network(),
         }
     }
 
-    /// Every exchange answered from the fixture directory `dir`, as
-    /// [`FIXTURE`] naming `dir` would answer it.
+    /// Every exchange answered from the canned forge `canned`, as [`FIXTURE`]
+    /// naming its directory would answer it.
     #[must_use]
-    pub fn at(dir: impl Into<std::path::PathBuf>) -> Self {
+    pub fn at(canned: impl Into<Canned>) -> Self {
         Self {
-            dir: Some(dir.into()),
+            canned: Some(canned.into()),
             forge: None,
             answering: fetch::Answering::network(),
         }
@@ -983,23 +985,25 @@ impl RunForge {
         move |path| download(self, path)
     }
 
-    /// The directory this run answers from, if any: its own, else the one
-    /// [`FIXTURE`] names.
-    fn dir(&self) -> Option<std::path::PathBuf> {
-        self.dir
-            .clone()
-            .or_else(|| self.answering.var(FIXTURE).map(std::path::PathBuf::from))
+    /// The canned forge this run answers from, if any: its own, else the
+    /// directory [`FIXTURE`] names on the disk.
+    fn canned(&self) -> Option<Canned> {
+        self.canned.clone().or_else(|| {
+            self.answering
+                .var(FIXTURE)
+                .map(|dir| std::path::PathBuf::from(dir).into())
+        })
     }
 }
 
-/// One GET of `path` answered from the fixture directory `dir`, as [`get`]
-/// answers it when `BATTEN_REST_FIXTURE` names `dir` — for a library caller
-/// that cannot set the environment (this crate forbids the `unsafe` that
-/// `set_var` needs).
+/// One GET of `path` answered from the canned forge `canned`, as [`get`]
+/// answers it when `BATTEN_REST_FIXTURE` names its directory — for a library
+/// caller that cannot set the environment (this crate forbids the `unsafe`
+/// that `set_var` needs).
 #[must_use]
-pub fn fixture_get(dir: &std::path::Path, path: &str) -> Option<Answer> {
+pub fn fixture_get(canned: impl Into<Canned>, path: &str) -> Option<Answer> {
     from_fixture(
-        dir,
+        &canned.into(),
         &Request {
             method: "GET",
             url: &format!("{API}/{path}"),
@@ -1010,36 +1014,108 @@ pub fn fixture_get(dir: &std::path::Path, path: &str) -> Option<Answer> {
     )
 }
 
-/// A fixture directory for [`RunForge::at`] answering by endpoint: each
-/// `(needle, status, body)` answers the first request whose `<METHOD> <url>`
-/// contains `needle`, and a request no needle matches finds no answer.
+/// A canned forge for [`RunForge::at`] answering by endpoint, held in memory:
+/// each `(needle, status, body)` answers the first request whose
+/// `<METHOD> <url>` contains `needle`, and a request no needle matches finds no
+/// answer.
 ///
 /// # Panics
 ///
-/// When the fixture directory or its routes cannot be written, which fails
-/// the case that asked for it.
-#[cfg(any(test, debug_assertions))]
+/// When its routes cannot be written, which fails the case that asked for it.
+#[cfg(any(test, feature = "test-util"))]
 #[allow(clippy::expect_used)]
 #[must_use]
-pub fn routed(case: &str, routes: &[(&str, u16, &str)]) -> std::path::PathBuf {
+pub fn routed(routes: &[(&str, u16, &str)]) -> Canned {
+    routes_in_memory(routes).expect("a fresh filesystem takes a fixture")
+}
+
+/// [`routed`]'s fixture, or the refusal to write it.
+#[cfg(any(test, feature = "test-util"))]
+fn routes_in_memory(routes: &[(&str, u16, &str)]) -> std::io::Result<Canned> {
     use std::fmt::Write as _;
-    let dir = crate::scratch::scratch(case);
+    let files = crate::fsio::memory::Memory::new();
+    let dir = std::path::PathBuf::from("/forge");
+    files.create_dir_all(&dir)?;
     let mut table = String::new();
     for (n, (needle, status, body)) in routes.iter().enumerate() {
         let file = format!("route.{n}");
-        std::fs::write(dir.join(&file), format!("HTTP/1.1 {status} X\n\n{body}"))
-            .expect("a scratch dir takes a fixture");
+        files.replace_at(dir.join(&file), format!("HTTP/1.1 {status} X\n\n{body}"))?;
         let _ = writeln!(table, "{needle}\t{file}");
     }
-    std::fs::write(dir.join("routes"), table).expect("a scratch dir takes a fixture");
-    dir
+    files.replace_at(dir.join("routes"), table)?;
+    Ok(Canned {
+        dir,
+        files: std::sync::Arc::new(files),
+    })
 }
 
-/// What [`routed`]'s fixture was asked, one `<METHOD> <url>` per line.
-#[cfg(any(test, debug_assertions))]
+/// What a canned forge was asked, one `<METHOD> <url>` per line.
+#[cfg(any(test, feature = "test-util"))]
 #[must_use]
-pub fn asked(dir: &std::path::Path) -> String {
-    crate::fsio::stream::source_text(dir.join("args")).unwrap_or_default()
+pub fn asked(canned: &Canned) -> String {
+    canned
+        .files
+        .source_text_at(canned.dir.join("args"))
+        .unwrap_or_default()
+}
+
+/// The body the `route`-th entry of [`routed`]'s table was last asked to store;
+/// empty when it was sent none.
+#[cfg(any(test, feature = "test-util"))]
+#[must_use]
+pub fn stored(canned: &Canned, route: usize) -> String {
+    canned
+        .files
+        .source_text_at(canned.dir.join(format!("route.{route}.request")))
+        .unwrap_or_default()
+}
+
+/// A canned forge: the directory its answers are read from, and the filesystem
+/// that holds it (CLOUD-2904 AU31). A path alone names one on the disk, which a
+/// spawned engine reads through [`FIXTURE`].
+#[derive(Clone, Debug)]
+pub struct Canned {
+    dir: std::path::PathBuf,
+    files: std::sync::Arc<dyn Files>,
+}
+
+/// Two canned forges are one when one filesystem holds one directory.
+impl PartialEq for Canned {
+    fn eq(&self, other: &Self) -> bool {
+        self.dir == other.dir
+            && (std::sync::Arc::ptr_eq(&self.files, &other.files)
+                || (self.files.is_host() && other.files.is_host()))
+    }
+}
+
+impl Eq for Canned {}
+
+impl From<std::path::PathBuf> for Canned {
+    fn from(dir: std::path::PathBuf) -> Self {
+        Self {
+            dir,
+            files: std::sync::Arc::new(crate::fsio::disk::Disk),
+        }
+    }
+}
+
+/// A canned forge a run's own filesystem holds.
+impl From<(std::path::PathBuf, std::sync::Arc<dyn Files>)> for Canned {
+    fn from((dir, files): (std::path::PathBuf, std::sync::Arc<dyn Files>)) -> Self {
+        Self { dir, files }
+    }
+}
+
+impl<P: AsRef<std::path::Path> + ?Sized> From<&P> for Canned {
+    fn from(dir: &P) -> Self {
+        dir.as_ref().to_path_buf().into()
+    }
+}
+
+impl From<&Self> for Canned {
+    fn from(canned: &Self) -> Self {
+        canned.clone()
+    }
 }
 
 /// One request as the fixture seam sees it.
@@ -1063,13 +1139,14 @@ struct Request<'a> {
 /// `<file>.request` so a case asserts what the forge was ASKED to store. No
 /// `routes` file, or no line matching, falls through to the call-order protocol.
 fn from_fixture(
-    dir: &std::path::Path,
+    forge: &Canned,
     request: &Request<'_>,
     etag: Option<&str>,
     now: u64,
 ) -> Option<Answer> {
+    let Canned { dir, files } = forge;
     let url = request.url;
-    if let Ok(mut routes) = crate::fsio::stream::lines(dir.join("routes")) {
+    if let Ok(mut routes) = files.lines_at(dir.join("routes")) {
         let line = format!("{} {url}", request.method);
         let routed = routes.find_map(|route| {
             let route = route.ok()?;
@@ -1077,42 +1154,33 @@ fn from_fixture(
             line.contains(needle).then(|| file.trim().to_owned())
         });
         if let Some(file) = routed {
-            let _ = crate::durable::append(&dir.join("args"), &line);
+            let _ = files.append(&dir.join("args"), &line);
             if let Some(body) = request.body {
-                let _ = crate::durable::replace(dir.join(format!("{file}.request")), body);
+                let _ = files.replace_at(dir.join(format!("{file}.request")), body);
             }
-            let raw = crate::fsio::stream::source_text(dir.join(&file)).ok()?;
+            let raw = files.source_text_at(dir.join(&file)).ok()?;
             return Some(canned(&raw, now));
         }
     }
     let calls = dir.join("calls");
-    let n = crate::fsio::stream::whole_text(&calls)
+    let n = files
+        .source_text(&calls)
         .ok()
         .and_then(|raw| raw.trim().parse::<u32>().ok())
         .unwrap_or(0)
         + 1;
-    let _ = crate::durable::replace(&calls, format!("{n}\n"));
-    {
-        // THE VALIDATOR IS PART OF THE REQUEST A CASE READS BACK. The stubbed
-        // program recorded its whole argv, so `-H "If-None-Match: …"` was
-        // visible and the 304 case asserts on it — the conditional poll IS the
-        // economy, so a fixture that hid it would let the header go away
-        // silently. Written in the client's own spelling, which is what keeps
-        // that assertion's bytes unchanged.
-        match etag {
-            Some(etag) => {
-                let _ = crate::durable::append(
-                    &dir.join("args"),
-                    &format!("{url} -H If-None-Match: {etag}"),
-                );
-            }
-            None => {
-                let _ = crate::durable::append(&dir.join("args"), url);
-            }
-        }
-    }
-    let raw = crate::fsio::stream::source_text(dir.join(format!("resp.{n}")))
-        .or_else(|_| crate::fsio::stream::source_text(dir.join("resp.last")))
+    let _ = files.replace_at(&calls, format!("{n}\n"));
+    // THE VALIDATOR IS PART OF THE REQUEST A CASE READS BACK: the conditional
+    // poll is the economy, so a fixture that hid the header would let it go
+    // away silently. Written in the client's own spelling.
+    let asked = etag.map_or_else(
+        || url.to_owned(),
+        |etag| format!("{url} -H If-None-Match: {etag}"),
+    );
+    let _ = files.append(&dir.join("args"), &asked);
+    let raw = files
+        .source_text_at(dir.join(format!("resp.{n}")))
+        .or_else(|_| files.source_text_at(dir.join("resp.last")))
         .ok()?;
     Some(canned(&raw, now))
 }
@@ -1208,10 +1276,10 @@ fn exchange(
 ) -> Option<Answer> {
     let now = fixture.clock().unix_seconds();
     let url = format!("{API}/{path}");
-    if let Some(dir) = fixture.dir() {
+    if let Some(canned) = fixture.canned() {
         let method = method_of(body, chosen);
         let answer = from_fixture(
-            &dir,
+            &canned,
             &Request {
                 method,
                 url: &url,
@@ -1287,7 +1355,7 @@ fn answer_of(response: &fetch::Response, now: u64) -> Answer {
 #[must_use]
 pub fn get_many(fixture: &RunForge, paths: &[String]) -> Vec<Option<Answer>> {
     let now = fixture.clock().unix_seconds();
-    if fixture.dir().is_some() {
+    if fixture.canned().is_some() {
         return paths.iter().map(|path| get(fixture, path, None)).collect();
     }
     let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();
@@ -1779,11 +1847,11 @@ mod tests {
     /// that does not answer `download`.
     #[test]
     fn a_runs_fixture_answers_on_every_thread_it_is_handed_to() {
-        let dir = routed("rest-fixture-value", &[("repos/o/r", 200, "held")]);
+        let dir = routed(&[("repos/o/r", 200, "held")]);
         let fixture = RunForge::at(&dir);
         // Asked of the value before any exchange, so one that answers nothing
         // fails here rather than reaching the network and waiting it out.
-        assert_eq!(fixture.dir(), Some(dir.clone()));
+        assert_eq!(fixture.canned(), Some(dir.clone()));
         // `both` runs its first side on a thread it spawns, its second here.
         let (there, here) = batten_ambient::thread::both(
             || get(&fixture, "repos/o/r", None).map(|answer| answer.body),

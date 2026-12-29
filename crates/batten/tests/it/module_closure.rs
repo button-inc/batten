@@ -11,8 +11,7 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
-
+use crate::common::held::Root as _;
 use crate::tree_checks as checks;
 
 use checks::Closure;
@@ -27,8 +26,8 @@ const BOUNDS: Closure<'static> = Closure {
 };
 
 /// The fixture crate, with `extra` modules declared at the root and written.
-fn krate(name: &str, extra: &[(&str, &str)]) -> PathBuf {
-    let dir = common::scratch(&format!("module-closure-{name}"));
+fn krate(name: &str, extra: &[(&str, &str)]) -> common::Held {
+    let dir = common::held::scratch(&format!("module-closure-{name}"));
     let mut lib = String::from("mod a;\nmod b;\nmod c;\nmod d;\nmod p;\n");
     for (module, _) in extra {
         lib.push_str("mod ");
@@ -36,7 +35,7 @@ fn krate(name: &str, extra: &[(&str, &str)]) -> PathBuf {
         lib.push_str(";\n");
     }
     lib.push_str("pub fn f() { crate::d::f(); }\n");
-    common::write(&dir, "src/lib.rs", &lib);
+    common::held::put(&dir, "src/lib.rs", &lib);
     for (module, body) in [
         ("a", "pub fn f() { crate::b::f(); }\n"),
         ("b", "pub fn f() { crate::c::f(); }\n"),
@@ -44,16 +43,17 @@ fn krate(name: &str, extra: &[(&str, &str)]) -> PathBuf {
         ("d", "pub fn f() { crate::a::f(); }\n"),
         ("p", "pub fn f() {}\n"),
     ] {
-        common::write(&dir, &format!("src/{module}.rs"), body);
+        common::held::put(&dir, &format!("src/{module}.rs"), body);
     }
     for (module, body) in extra {
-        common::write(&dir, &format!("src/{module}.rs"), body);
+        common::held::put(&dir, &format!("src/{module}.rs"), body);
     }
     dir
 }
 
-fn graph(dir: &Path) -> checks::ModuleGraph {
-    checks::module_graph(&dir.join("src"))
+fn graph(dir: &common::Held) -> checks::ModuleGraph {
+    let (run, dir) = dir.read();
+    checks::module_graph(run.files(), &dir.join("src"))
 }
 
 fn nowhere(_: &str) -> bool {
@@ -71,7 +71,7 @@ fn no_module_leaves_the_plumbing() {
     );
 
     let planted = krate("plumbing-planted", &[]);
-    common::write(&planted, "src/p.rs", "pub fn f() { crate::a::f(); }\n");
+    common::held::put(&planted, "src/p.rs", "pub fn f() { crate::a::f(); }\n");
     let found = checks::plumbing_departures(&graph(&planted), &BOUNDS, &nowhere);
     assert!(
         found.iter().any(|line| line.contains("`p` was plumbing")),
@@ -84,12 +84,12 @@ fn no_module_leaves_the_plumbing() {
 #[test]
 fn a_vanished_plumbing_module_is_refused_and_a_moved_one_is_not() {
     let dir = krate("plumbing-moved", &[]);
-    common::write(
+    common::held::put(
         &dir,
         "src/lib.rs",
         "mod a;\nmod b;\nmod c;\nmod d;\npub fn f() { crate::d::f(); }\n",
     );
-    std::fs::remove_file(dir.join("src/p.rs")).unwrap();
+    common::held::remove_file(dir.join("src/p.rs")).unwrap();
     let found = checks::plumbing_departures(&graph(&dir), &BOUNDS, &nowhere);
     assert!(
         found
@@ -128,7 +128,7 @@ fn the_crate_root_reaches_no_further_than_its_recorded_worst() {
         Vec::<String>::new()
     );
     let planted = krate("root-planted", &[("q", "pub fn f() {}\n")]);
-    common::write(
+    common::held::put(
         &planted,
         "src/lib.rs",
         "mod a;\nmod b;\nmod c;\nmod d;\nmod p;\nmod q;\npub fn f() { crate::d::f(); crate::q::f(); }\n",

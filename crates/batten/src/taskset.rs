@@ -726,11 +726,13 @@ mod tests {
     /// out, or a row's argv respelled so the stage set no longer reads it.
     #[test]
     fn every_keyed_row_and_only_a_keyed_row_is_a_step_run_body() {
-        let dir = crate::scratch::scratch("taskset-keyed-rows");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("taskset-keyed-rows");
         let authority = dir.join("batten.toml");
-        std::fs::write(
-            &authority,
-            r#"
+        memory
+            .write_at(
+                &authority,
+                r#"
 [[step]]
 id = "lint"
 run = ["cargo", "clippy", "--all-targets"]
@@ -747,9 +749,9 @@ tools = [["sh", "--version"]]
 id = "loose"
 run = ["batten", "check"]
 "#,
-        )
-        .unwrap();
-        let rows = keyed_rows(&batten_fsio::disk::Disk, &authority);
+            )
+            .unwrap();
+        let rows = keyed_rows(&memory, &authority);
         assert_eq!(
             rows.get("[step] lint").map(Vec::as_slice),
             Some(["batten step run lint -- cargo clippy --all-targets".to_owned()].as_slice())

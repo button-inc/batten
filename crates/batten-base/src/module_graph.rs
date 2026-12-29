@@ -1715,7 +1715,7 @@ pub fn run_ratchet(
         return Ok(ExitCode::Violation);
     }
     if tightened {
-        crate::durable::replace(record, tightened_record(&text, &measured_rows))?;
+        files.replace(record, tightened_record(&text, &measured_rows).as_bytes())?;
         writeln!(out, "modules ratchet: tightened {}", record.display())?;
     }
     Ok(ExitCode::Success)
@@ -2550,6 +2550,37 @@ mod tests {
         let g = read(&files, root).map_err(std::io::Error::other)?;
         assert_eq!(g.edges["git"], BTreeSet::from([String::from("m")]));
         assert_eq!(g.edges["m"], BTreeSet::new());
+        Ok(())
+    }
+
+    /// A record looser than its crate is tightened in the run's filesystem, its
+    /// comments kept, and then holds; a check refuses it and writes nothing.
+    ///
+    /// Fails by: the tightened record written to the host's disk instead, or a
+    /// check that writes.
+    #[test]
+    fn a_looser_record_tightens_in_the_runs_filesystem() -> anyhow::Result<()> {
+        use crate::exit::ExitCode;
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::memory::Memory::new();
+        let src = Path::new("/ratchet-held/src");
+        files.create_dir_all(src)?;
+        files.replace(&src.join("lib.rs"), b"mod a;\nmod b;\n")?;
+        files.replace(&src.join("a.rs"), b"fn x() { crate::b::y(); }\n")?;
+        files.replace(&src.join("b.rs"), b"pub fn y() { crate::a::x(); }\n")?;
+        let cyclic = metrics(&files, src)?;
+        files.replace(&src.join("b.rs"), b"pub fn y() {}\n")?;
+        let record = Path::new("/ratchet-held/modules.lock");
+        let loose = format!("# kept\nsrc {}\n", cyclic.line());
+        files.replace(record, loose.as_bytes())?;
+        let run = |check| run_ratchet(&files, record, check, &mut Vec::new(), &mut Vec::new());
+        assert_eq!(run(true)?, ExitCode::Violation);
+        assert_eq!(files.source_text(record)?, loose, "a check writes nothing");
+        assert_eq!(run(false)?, ExitCode::Success);
+        let tight = files.source_text(record)?;
+        assert!(tight.starts_with("# kept\nsrc "), "{tight}");
+        assert_ne!(tight, loose);
+        assert_eq!(run(true)?, ExitCode::Success);
         Ok(())
     }
 

@@ -27,8 +27,7 @@
 use crate::common;
 use batten::verdict::DeclaredVerdictExt as _;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use common::{Held, held};
 
 use batten::config_model::DeclaredVerdict;
 use batten::config_model::Rule;
@@ -50,9 +49,9 @@ fn row(id: &str, module: &str) -> Rule {
 }
 
 /// Write `source` as a module in a fresh scratch tree and return both.
-fn tree(name: &str, source: &str) -> (PathBuf, String) {
-    let root = common::scratch_repo(&format!("verdict-registry-{name}"));
-    fs::write(root.join("gate.rego"), source).expect("write module");
+fn tree(name: &str, source: &str) -> (Held, String) {
+    let root = held::scratch(&format!("verdict-registry-{name}"));
+    held::put(&root, "gate.rego", source);
     (root, "gate.rego".to_owned())
 }
 
@@ -63,13 +62,7 @@ fn load(
     verdicts: &[DeclaredVerdict],
 ) -> anyhow::Result<Vec<policy::Bundle>> {
     let (root, module) = tree(name, source);
-    policy::load(
-        (
-            &batten_ambient::host::HostEnv::default(),
-            &std::sync::Arc::default(),
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-        ),
+    held::load(
         &root,
         &[row("gate", &module)],
         Vocabulary {
@@ -355,7 +348,7 @@ fn a_consumer_row_colliding_with_a_vendored_class_is_refused() {
 /// which is the wrongly-refusing gate AGENTS.md calls a defect.
 #[test]
 fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
-    let root = common::scratch_repo("verdict-registry-preset");
+    let root = held::scratch("verdict-registry-preset");
     let preset: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "hygiene",
         "kind": "policy",
@@ -364,13 +357,7 @@ fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
         "severity": "deny",
     }))
     .expect("a preset row the loader accepts");
-    let bundles = policy::load(
-        (
-            &batten_ambient::host::HostEnv::default(),
-            &std::sync::Arc::default(),
-            &batten_facts::unit_store::OnDisk,
-            &batten::fsio::disk::Disk,
-        ),
+    let bundles = held::load(
         &root,
         &[preset],
         Vocabulary::EMPTY,
@@ -436,24 +423,22 @@ fn a_bare_deny_member_no_row_declares_is_refused() {
 /// The committed module, copied into the fixture rather than restated: an
 /// inline copy would drift from the shipped one and pass while the real gate
 /// was broken.
-fn install_routes_module(root: &Path) {
+fn install_routes_module(root: &Held) {
     let source = common::at_root("policy/verdict-routes-resolve.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/verdict-routes-resolve.rego"))
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/verdict-routes-resolve.rego"))
         .expect("install committed module");
 }
 
 /// Run the committed route-resolution row over a scratch tree carrying
 /// `authority` as its `batten.toml` and `manifest` as its `mise.toml`.
 fn route_findings(name: &str, authority: &str, manifest: &str) -> Vec<String> {
-    let root = common::scratch(&format!("verdict-routes-{name}"));
+    let root = held::scratch(&format!("verdict-routes-{name}"));
     install_routes_module(&root);
-    fs::write(root.join("batten.toml"), authority).expect("write authority");
-    fs::write(root.join("mise.toml"), manifest).expect("write manifest");
-    crate::common::init_main(&root);
-    crate::common::commit_all(&root, "fixture");
+    held::put(&root, "batten.toml", authority);
+    held::put(&root, "mise.toml", manifest);
     let routes_row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "route resolve missing",
         "kind": "policy",
@@ -466,9 +451,8 @@ fn route_findings(name: &str, authority: &str, manifest: &str) -> Vec<String> {
     // The vocabulary the committed module needs, read off the module itself.
     // Derived rather than listed: this fixture copies the COMMITTED module in so
     // it cannot drift, and a hand-written table beside it would.
-    let verdicts = common::verdicts_in(&root);
-    batten::rules::run_static(
-        &batten::run_cache::ParseCache::off(),
+    let verdicts = held::verdicts_in(&root);
+    held::run_static(
         &[routes_row],
         &[],
         Vocabulary {
