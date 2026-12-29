@@ -333,7 +333,7 @@ fn the_producer_records_an_archive_the_verifier_refuses() {
     // THE SUBJECT IS THE BINARY, NOT THE ARCHIVE, nested however deep, and each
     // archive gets the verdict ITS binary earned.
     let world = world("produce-refused");
-    respond(&world.forge, 1, 200, "[]");
+    respond(&world.forge, 1, 200, r#"{"attestations":[]}"#);
     tarball(
         &world.assets.join("tool-x86_64.tar.gz"),
         &[("tool-1.0/tool", &b"ELF ATTESTED"[..])],
@@ -380,7 +380,7 @@ fn the_producer_records_an_archive_the_verifier_refuses() {
 #[test]
 fn an_archive_carrying_no_binary_is_recorded_as_such() {
     let world = world("produce-no-binary");
-    respond(&world.forge, 1, 200, "[]");
+    respond(&world.forge, 1, 200, r#"{"attestations":[]}"#);
     tarball(
         &world.assets.join("tool-x86_64.tar.gz"),
         &[("README", &b"read me"[..])],
@@ -468,7 +468,7 @@ fn a_status_neither_200_nor_404_is_could_not_look_naming_the_code() {
 #[test]
 fn no_tag_falls_back_to_the_latest_release() {
     let world = world("produce-latest");
-    respond(&world.forge, 1, 200, "[]");
+    respond(&world.forge, 1, 200, r#"{"attestations":[]}"#);
     respond(&world.forge, 2, 200, r#"{"tag_name": "v7.7.7"}"#);
     tarball(
         &world.assets.join("tool-x86_64.tar.gz"),
@@ -501,7 +501,7 @@ fn a_download_that_fails_is_could_not_look() {
         &world.dir,
         "posture\t200\narchive\ttool-x86_64.tar.gz\tunverified\n",
     );
-    respond(&world.forge, 1, 200, "[]");
+    respond(&world.forge, 1, 200, r#"{"attestations":[]}"#);
 
     let refused = world.produce(&["v1.2.3", "--binary", "tool"], true);
     assert_eq!(refused.status.code(), Some(3), "{}", said(&refused));
@@ -521,7 +521,7 @@ fn an_archive_that_will_not_unpack_is_could_not_look_never_no_binary() {
     // over a corrupt archive — a RELEASE verdict where the honest reading is
     // could-not-look.
     let world = world("produce-corrupt");
-    respond(&world.forge, 1, 200, "[]");
+    respond(&world.forge, 1, 200, r#"{"attestations":[]}"#);
     std::fs::write(
         world.assets.join("tool-x86_64.tar.gz"),
         b"not a gzip stream",

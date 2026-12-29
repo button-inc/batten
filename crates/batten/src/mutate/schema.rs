@@ -7142,7 +7142,7 @@ impl<'a> CaseRecord<'a> {
         if self.dir.is_dir() {
             return self.dir.join(name).is_file();
         }
-        row_of(self.stores, self.dir).is_some_and(|files| files.contains_key(name))
+        row_file(self.stores, self.dir, name, |_| ()).is_some()
     }
 
     /// What the record holds under `name`, or `None` when it holds nothing
@@ -7151,7 +7151,9 @@ impl<'a> CaseRecord<'a> {
         if self.dir.is_dir() {
             return crate::fsio::stream::whole_text(self.dir.join(name)).ok();
         }
-        String::from_utf8(row_of(self.stores, self.dir)?.remove(name)?).ok()
+        row_file(self.stores, self.dir, name, |held| {
+            std::str::from_utf8(held).ok().map(str::to_owned)
+        })?
     }
 
     /// Every (name, text) the record holds.
@@ -7270,6 +7272,23 @@ fn row_of(
     batten_facts::unit_store::unpack_files(&bytes)
 }
 
+/// What `read` makes of the one file `name` in the row of the record at `dir`,
+/// or `None` where the row or the file is absent. The rest of the row is
+/// neither copied nor unpacked: a sweep asks every case's record for several
+/// names, and its row holds that case's whole trace.
+fn row_file<T>(
+    stores: &dyn batten_facts::unit_store::Stores,
+    dir: &std::path::Path,
+    name: &str,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    units_of(stores, dir, false)?
+        .read(batten_facts::unit_store::REACH, &row_key(dir)?, |row| {
+            batten_facts::unit_store::packed_file(row, name).map(read)
+        })
+        .ok()??
+}
+
 /// Write `files` as the row of the record at `dir`.
 ///
 /// # Errors
@@ -7325,11 +7344,11 @@ fn case_dirs(
     if base.join(batten_facts::unit_store::REACH_FILE).is_file()
         && let Some(units) = units_for(stores, base, false)
     {
-        for row in units
-            .scan(batten_facts::unit_store::REACH)
+        for key in units
+            .keys(batten_facts::unit_store::REACH)
             .unwrap_or_default()
         {
-            if let Ok(name) = std::str::from_utf8(&row.key) {
+            if let Ok(name) = std::str::from_utf8(&key) {
                 dirs.insert(base.join(name));
             }
         }

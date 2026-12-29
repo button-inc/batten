@@ -54,7 +54,7 @@ document and not here is a candidate.
   `proptest-state-machine` a candidate for the step graph and the store.
   Rejected: `quickcheck`, `bolero`.
 - **Fuzzing:** `libfuzzer-sys` + `arbitrary` (`fuzz/`). Rejected: `afl`.
-- **Compile-fail gate:** `trybuild` 1.0.128 — owed (AU32). Rejected:
+- **Compile-fail gate:** `trybuild` 1.0.128, test-only in `batten-core`. Rejected:
   `compile_fail` doctests (pass on any error), `ui_test`.
 - **HTTP record and replay:** `httpmock` 0.9.0, admitted test-only with its
   tokio; not revisited without new evidence. `wiremock`, `mockito` are tokio

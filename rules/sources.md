@@ -65,5 +65,6 @@ repository measured or read, and names in a line what any reader already knows.
    into a public repository.
 7. **Keeping current:** a tabled dependency whose version moves in the lockfile
    is re-read; a guideline set when its changelog moves; each boundary slice
-   opens with this search and extends the tables. Owed (AU33): a
-   `research:crate` task and a gate comparing tabled versions with the lockfile.
+   opens with this search and extends the tables. `mise run research:crate
+<crate> <alternative>…` prints what a dependency is judged on. Owed (AU33):
+   a gate failing where an evidence table entry is behind the lockfile.

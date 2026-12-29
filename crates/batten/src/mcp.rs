@@ -1928,7 +1928,7 @@ fn challenge(response: &crate::fetch::Response) -> Option<String> {
 /// the last `data:` field. **The LAST rather than the first**: a server is free
 /// to send progress notifications ahead of the answer, and taking the first would
 /// read a progress event as the result.
-fn frame(text: &str) -> String {
+pub(crate) fn frame(text: &str) -> String {
     let mut last: Option<String> = None;
     let mut saw_data = false;
     for line in text.lines() {
@@ -2074,57 +2074,34 @@ mod tests {
     }
 
     #[cfg(test)]
-    /// A remote answering the handshake with `session` and the notification
-    /// with `acknowledged`, recording the session header each call carried. The
-    /// answerer is the case's own, handed to its dispatch (CLOUD-2904).
+    /// The recorded server, its handshake minting `session` and its answer to
+    /// the notification `acknowledged`, with what it heard (CLOUD-2904).
     fn serving_mcp(
         session: &'static str,
         acknowledged: u16,
-    ) -> (
-        crate::fetch::Answering,
-        std::sync::Arc<batten_base::fetch::Shared<Vec<Option<String>>>>,
-    ) {
-        let carried = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::new()));
-        let seen = std::sync::Arc::clone(&carried);
-        let answering =
-            crate::fetch::Answering::by(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
-                Ok(calls
+    ) -> (crate::fetch::Answering, crate::mcp_served::Heard) {
+        let served = crate::mcp_served::Served::recorded()
+            .expect("the recorded server")
+            .minting(session)
+            .acknowledging(acknowledged)
+            .serving("list", &batten_facts::json::json!({"answered": true}));
+        let heard = served.heard();
+        (served.answering(), heard)
+    }
+
+    /// The session header each heard request carried.
+    fn sessions(heard: &crate::mcp_served::Heard) -> Vec<Option<String>> {
+        heard
+            .lock()
+            .expect("the heard requests")
+            .iter()
+            .map(|(headers, _)| {
+                headers
                     .iter()
-                    .map(|call| {
-                        seen.borrow_mut().push(
-                            call.headers
-                                .iter()
-                                .find(|(name, _)| name == SESSION_HEADER)
-                                .map(|(_, value)| value.clone()),
-                        );
-                        let request: batten_facts::json::Value =
-                            batten_facts::json::from_slice(call.body.unwrap_or_default())
-                                .unwrap_or_default();
-                        let (status, body, headers) = match request
-                            .get("method")
-                            .and_then(batten_facts::json::Value::as_str)
-                        {
-                            Some("initialize") => (
-                                200,
-                                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
-                                vec![(SESSION_HEADER.to_owned(), session.to_owned())],
-                            ),
-                            Some("notifications/initialized") => (acknowledged, "", Vec::new()),
-                            _ => (
-                                200,
-                                r#"{"jsonrpc":"2.0","id":2,"result":{"answered":true}}"#,
-                                Vec::new(),
-                            ),
-                        };
-                        crate::fetch::Response {
-                            status,
-                            body: body.as_bytes().to_vec(),
-                            headers,
-                        }
-                    })
-                    .collect())
-            }));
-        (answering, carried)
+                    .find(|(name, _)| name == SESSION_HEADER)
+                    .map(|(_, value)| value.clone())
+            })
+            .collect()
     }
 
     fn stood_up() -> Wiring {
@@ -2150,7 +2127,7 @@ mod tests {
         .expect("dispatched");
         assert_eq!(result, batten_facts::json::json!({"answered": true}));
         assert_eq!(
-            *carried.borrow(),
+            sessions(&carried),
             [None, Some(String::from("abc")), Some(String::from("abc"))]
         );
     }
@@ -2232,7 +2209,7 @@ mod tests {
             &batten_facts::json::json!({}),
         )
         .expect("dispatched");
-        assert_eq!(*carried.borrow(), [None, None, None]);
+        assert_eq!(sessions(&carried), [None, None, None]);
     }
 
     /// Fails by: a refused initialized notification followed as though the

@@ -643,6 +643,25 @@
           ]
         },
         {
+          "description": "Each statement `if !cfg!(<cfg>) { return; }` removed with its lines and\nthe comment directly above it (schema 1.27): a case's skip off one\nplatform, once what tied it there is gone.",
+          "type": "object",
+          "properties": {
+            "cfg": {
+              "description": "The `cfg` as written inside `cfg!(…)` (`target_os = \"linux\"`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-cfg-returns"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "cfg"
+          ]
+        },
+        {
           "description": "Each function of these names gains `statement` as its body's first\nline, `$FN` respelled as its name (schema 1.14): a value each case\nbinds for itself.",
           "type": "object",
           "properties": {

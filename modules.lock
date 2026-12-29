@@ -5,8 +5,8 @@ crates/batten-ambient/src cycle=1 propagation=1243 impls=0 shims=0 reach=21
 crates/batten-base/src cycle=2 propagation=392 impls=0 shims=0 reach=94
 crates/batten-codemods/src cycle=1 propagation=5000 impls=0 shims=0 reach=2
 crates/batten-core/src cycle=3 propagation=1575 impls=0 shims=0 reach=63
-crates/batten-facts/src cycle=1 propagation=1224 impls=0 shims=0 reach=54
+crates/batten-facts/src cycle=1 propagation=1157 impls=0 shims=0 reach=56
 crates/batten-fsio/src cycle=1 propagation=3061 impls=0 shims=0 reach=15
 crates/batten-stream/src cycle=1 propagation=10000 impls=0 shims=0 reach=1
-crates/batten/src cycle=52 propagation=4091 impls=0 shims=0 reach=8483
+crates/batten/src cycle=52 propagation=4075 impls=0 shims=0 reach=8567
 crates/workspace-hack/src cycle=1 propagation=10000 impls=0 shims=0 reach=1

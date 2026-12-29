@@ -770,7 +770,7 @@ pub mod forge {
                 "bot-forge-get",
                 &[
                     ("pulls/1", 200, r#"{"title":"t"}"#),
-                    ("pulls/2", 404, r#"{"title":"t"}"#),
+                    ("pulls/2", 404, r#"{"message":"Not Found"}"#),
                     ("pulls/3", 200, "not json"),
                 ],
             );
@@ -791,7 +791,7 @@ pub mod forge {
                     (
                         "pulls/7/files",
                         200,
-                        r#"[{"filename":"a"},{"filename":""},{"other":1}]"#,
+                        r#"[{"filename":"a"},{"filename":""},{"sha":"1"}]"#,
                     ),
                     (
                         "pulls/7/commits",
@@ -878,7 +878,7 @@ pub mod forge {
                     (
                         "POST https://api.github.com/repos/o/refused/issues",
                         500,
-                        r#"{"number":1}"#,
+                        r#"{"message":"Server Error"}"#,
                     ),
                     ("PATCH https://api.github.com/repos/o/r/pulls/7", 200, "{}"),
                     (

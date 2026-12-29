@@ -150,7 +150,11 @@ fn a_lap_killed_in_the_fast_forward_poll_resumes_the_poll() {
     );
     let json = |body: &str| format!("HTTP/2 200\ncontent-type: application/json\n\n{body}\n");
     std::fs::write(dir.join("pulls"), json(r#"[{"number":7}]"#)).unwrap();
-    std::fs::write(dir.join("comment"), json(r#"{"id":1001}"#)).unwrap();
+    std::fs::write(
+        dir.join("comment"),
+        "HTTP/2 201\ncontent-type: application/json\n\n{\"id\":1001}\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("runs"),
         json(r#"{"total_count":0,"workflow_runs":[]}"#),

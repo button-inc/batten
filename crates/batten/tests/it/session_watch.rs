@@ -558,3 +558,55 @@ fn the_inventory_capture_names_each_childs_state_and_tasks() {
     .expect("the state directory resolves");
     assert!(dir.ends_with("session-watch"), "{}", dir.display());
 }
+
+/// The verb over a child whose prompt never arrived: the recorded toolbox
+/// answers every poll alike, the run's clock is the case's, and the watch ends
+/// dead at the last of [`UNSTARTED_POLLS`] polls, having held between them.
+///
+/// Fails by: the wait taken off the run's clock (the case would sleep, and
+/// count no hold), a hold after the ending, or the verb reading a toolbox other
+/// than the run's.
+#[test]
+fn the_watch_verb_waits_on_the_runs_clock_between_polls() {
+    let id = "session_unstarted";
+    let transcript = events("unstarted-events.json");
+    let list = batten_facts::json::json!({"ccr": {
+        "data": [row(id, "IDLE", None)], "first_id": id, "last_id": id, "has_more": false,
+    }});
+    let page = batten_facts::json::json!({"ccr": {
+        "data": transcript, "first_id": "e1", "last_id": "e2", "has_more": false,
+    }});
+    let served = batten::mcp_served::Served::recorded()
+        .expect("the recorded toolbox")
+        .serving(batten::session_watch::LIST_SESSIONS, &list)
+        .serving(batten::session_watch::LIST_EVENTS, &page);
+    let repo = common::Fixture::new("session-watch-verb")
+        .config(
+            "version = 1\n[[mcp.source]]\nid = \"project\"\npath = \".mcp.json\"\nnode = \"mcpServers\"\n",
+        )
+        .file(
+            ".mcp.json",
+            r#"{"mcpServers":{"toolbox":{"url":"https://mcp.invalid/mcp"}}}"#,
+        )
+        .git()
+        .build();
+    let clock = batten_ambient::clock::Clock::fake_at(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000),
+    );
+    let home = common::scratch("session-watch-verb-home");
+    let env =
+        batten_ambient::host::HostEnv::default().set("XDG_STATE_HOME", home.display().to_string());
+    let entry = batten::Entry::in_process()
+        .with_forge(batten::rest::RunForge::live().with_answering(served.answering()))
+        .with_parse_cache(std::sync::Arc::new(
+            batten::run_cache::ParseCache::process()
+                .for_one_run()
+                .with_host_env(env)
+                .with_clock(clock.clone()),
+        ));
+    let watch = ["session", "watch", "--server", "toolbox", "--session", id];
+    let ran = common::run_in_entry(&repo, &watch, entry);
+    assert_eq!(ran.code, 2, "a child never started: {}{}", ran.out, ran.err);
+    assert!(ran.out.contains("unstarted"), "{}", ran.out);
+    assert_eq!(clock.held(), UNSTARTED_POLLS - 1, "one hold between polls");
+}

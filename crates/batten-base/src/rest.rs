@@ -1209,16 +1209,27 @@ fn exchange(
     let now = fixture.clock().unix_seconds();
     let url = format!("{API}/{path}");
     if let Some(dir) = fixture.dir() {
-        return from_fixture(
+        let method = method_of(body, chosen);
+        let answer = from_fixture(
             &dir,
             &Request {
-                method: method_of(body, chosen),
+                method,
                 url: &url,
                 body,
             },
             etag,
             now,
         );
+        // A CASE'S TYPED ANSWER IS ONE THE FORGE COULD GIVE (CLOUD-2904): held
+        // here, where every fixture's answer leaves, to the published shape.
+        #[cfg(any(test, debug_assertions))]
+        if let Some(answer) = &answer {
+            let path = path.split(['?', '#']).next().unwrap_or(path);
+            let strays =
+                batten_facts::forge_shape::strays(method, path, answer.status, &answer.body);
+            assert!(strays.is_empty(), "{}", strays.join("\n"));
+        }
+        return answer;
     }
     let Wire {
         headers,

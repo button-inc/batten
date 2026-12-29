@@ -45,6 +45,13 @@ fn fixture(name: &str) -> std::path::PathBuf {
     // gate asked too late.
     crate::common::branch_here(&dir, "topic");
     std::fs::write(dir.join("resp.last"), one_pull_request()).expect("write the canned answer");
+    // READ ON ITS OWN, the pull request is a document and never a listing.
+    std::fs::write(
+        dir.join("one"),
+        format!("HTTP/2 200\ncontent-type: application/json\n\n{{\"number\":{PR}}}\n"),
+    )
+    .expect("write the canned answer");
+    std::fs::write(dir.join("routes"), format!("pulls/{PR}\tone\n")).expect("write the route");
     dir
 }
 

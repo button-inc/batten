@@ -181,7 +181,7 @@ fn write_forge(dir: &Path, forge: &Forge) {
         .map(|name| batten_facts::json::json!({ "filename": name }))
         .collect();
     let mirror = if forge.mirror {
-        batten_facts::json::json!([{ "number": 41, "pull_request": null, "body": "row <!-- bot-lane pr=7 -->" }])
+        batten_facts::json::json!([{ "number": 41, "body": "row <!-- bot-lane pr=7 -->" }])
     } else {
         batten_facts::json::json!([])
     };

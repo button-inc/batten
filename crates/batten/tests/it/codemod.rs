@@ -1621,6 +1621,56 @@ fn a_call_statement_binds_its_value() {
     assert_eq!(bound(&once), once);
 }
 
+/// A skip off one platform goes with the comment that explained it, once its
+/// reason is gone: each statement `if !cfg!(CFG) { return; }` for the named
+/// `CFG`, its lines and the comment lines directly above it. Another `cfg`, the
+/// same test without its `!`, one with an `else`, a returned value or a second
+/// statement, a comment above a blank line, and the spelling inside a macro or
+/// a string are left; a re-run removes nothing.
+///
+/// Fails by: a lookalike dropped, so a case runs where its subject does not
+/// exist; a comment about something else dropped; or the skip's own comment
+/// left explaining nothing.
+#[test]
+fn a_platform_skip_is_dropped_with_its_comment() {
+    const SOURCE: &str = "fn a_case() {\n    \
+                          // Kept: about the case.\n\n    \
+                          // Linux only, for its\n    \
+                          // key material.\n    \
+                          if !cfg!(target_os = \"linux\") {\n        \
+                          return;\n    \
+                          }\n    \
+                          if !cfg!(unix) {\n        return;\n    }\n    \
+                          if cfg!(target_os = \"linux\") {\n        return;\n    }\n    \
+                          if !cfg!(target_os = \"linux\") { return; } else { f(); }\n    \
+                          if !cfg!(target_os = \"linux\") { return g(); }\n    \
+                          if !cfg!(target_os = \"linux\") { g(); return; }\n    \
+                          m!(if !cfg!(target_os = \"linux\") { return; });\n    \
+                          let s = \"if !cfg!(target_os = \\\"linux\\\") { return; }\";\n\
+                          }\n\
+                          fn another() {\n    \
+                          a(); if !cfg!( target_os=\"linux\" ) { return }\n\
+                          }\n";
+    const DROPPED: &str = "fn a_case() {\n    \
+                           // Kept: about the case.\n\n    \
+                           if !cfg!(unix) {\n        return;\n    }\n    \
+                           if cfg!(target_os = \"linux\") {\n        return;\n    }\n    \
+                           if !cfg!(target_os = \"linux\") { return; } else { f(); }\n    \
+                           if !cfg!(target_os = \"linux\") { return g(); }\n    \
+                           if !cfg!(target_os = \"linux\") { g(); return; }\n    \
+                           m!(if !cfg!(target_os = \"linux\") { return; });\n    \
+                           let s = \"if !cfg!(target_os = \\\"linux\\\") { return; }\";\n\
+                           }\n\
+                           fn another() {\n    \
+                           a(); \n\
+                           }\n";
+    let dropped = |text: &str| {
+        codemod::drop_cfg_returns(text, Edition::E2024, "target_os = \"linux\"").expect("parses")
+    };
+    assert_eq!(dropped(SOURCE), DROPPED);
+    assert_eq!(dropped(DROPPED), DROPPED);
+}
+
 /// A case's clean-up of a disk it no longer touches goes, line and all: each
 /// statement `std::fs::remove_dir_all(..);`, and each discarded
 /// `let _ = std::fs::remove_dir_all(..);`, inside a named function is removed.

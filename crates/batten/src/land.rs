@@ -6285,7 +6285,7 @@ mod forge_tests {
                     200,
                     r#"{"workflow_runs":[
                         {"id":11,"path":"ci.yml","status":"in_progress"},
-                        {"id":"12","path":"lint.yml","status":"queued"},
+                        {"id":12,"path":"lint.yml","status":"queued"},
                         {"id":13,"path":"final.yml","status":"in_progress"},
                         {"id":14,"path":"done.yml","status":"completed","conclusion":"success"}
                     ]}"#,

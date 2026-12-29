@@ -648,6 +648,27 @@ pub fn unpack_files(mut bytes: &[u8]) -> Option<std::collections::BTreeMap<Strin
     Some(files)
 }
 
+/// The bytes [`pack_files`] holds under `name`, borrowed from `bytes`: the
+/// files before it are stepped over by length and none is copied. `None` where
+/// it holds no such file, or for bytes it did not write.
+#[must_use]
+pub fn packed_file<'a>(mut bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    fn take<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let (len, rest) = bytes.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+        let part = rest.get(..len)?;
+        *bytes = rest.get(len..)?;
+        Some(part)
+    }
+    loop {
+        let held = take(&mut bytes)?;
+        let value = take(&mut bytes)?;
+        if held == name.as_bytes() {
+            return Some(value);
+        }
+    }
+}
+
 /// Opens or creates the store at `path`, in `MultiWriter` mode. Never retried:
 /// a file another process holds exclusively is `OpenError::AlreadyOpen` at once.
 ///
@@ -1318,6 +1339,50 @@ impl Units {
             .into_iter()
             .filter_map(|row| Some((group_of(&row.key)?, stamp_of(&row.value)?)))
             .collect())
+    }
+
+    /// What `read` makes of one row's value, lent from the store's own page and
+    /// never copied, or `None` when the table has no such key: a reader after
+    /// one part of a large value pays for that part.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn read<T>(
+        &self,
+        table: &str,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<Option<T>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(other) => return Err(fail(other)),
+        };
+        match handle.get(key).map_err(fail)? {
+            Some(stored) => Ok(Some(read(fields(stored.value())?.value))),
+            None => Ok(None),
+        }
+    }
+
+    /// Every key of a table, in order, no value copied.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn keys(&self, table: &str) -> Result<Vec<Vec<u8>>, StoreError> {
+        let txn = self.db.begin_read().map_err(fail)?;
+        let handle = match txn.open_table(definition(table)) {
+            Ok(handle) => handle,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(other) => return Err(fail(other)),
+        };
+        let mut out = Vec::new();
+        for entry in handle.iter().map_err(fail)? {
+            out.push(entry.map_err(fail)?.0.value().to_vec());
+        }
+        Ok(out)
     }
 
     /// Every row of a table, in key order.
@@ -2086,6 +2151,41 @@ mod tests {
         .collect();
         assert_eq!(unpack_files(&pack_files(&files)), Some(files));
         assert_eq!(unpack_files(&[1, 0, 0]), None, "a cut length is no record");
+    }
+
+    /// Fails by: a file named by another's bytes, one after the first missed,
+    /// an empty file read as absent, or a cut record answered.
+    #[test]
+    fn one_packed_file_is_read_beside_the_others() {
+        let files: std::collections::BTreeMap<String, Vec<u8>> = [
+            ("case".to_owned(), b"done".to_vec()),
+            ("done".to_owned(), b"0".to_vec()),
+            ("empty".to_owned(), Vec::new()),
+        ]
+        .into_iter()
+        .collect();
+        let bytes = pack_files(&files);
+        assert_eq!(packed_file(&bytes, "done"), Some(b"0".as_slice()));
+        assert_eq!(packed_file(&bytes, "empty"), Some([].as_slice()));
+        assert_eq!(packed_file(&bytes, "0"), None);
+        assert_eq!(packed_file(&bytes[..14], "done"), None, "cut short");
+    }
+
+    /// Fails by: a value handed over with its header, or a key missing from
+    /// the listing or out of order.
+    #[test]
+    fn a_value_is_lent_and_the_keys_are_listed_alone() {
+        let units = open_in_memory("unit-store-lent").expect("open the store");
+        assert_eq!(units.keys(STEP).expect("no table yet"), [[0; 0]; 0]);
+        assert_eq!(units.read(STEP, b"a", <[u8]>::len).expect("read"), None);
+        units.put(STEP, b"b", b"value", "c0").expect("put b");
+        units.put(STEP, b"a", b"", "c0").expect("put a");
+        assert_eq!(units.keys(STEP).expect("keys"), [b"a", b"b"]);
+        assert_eq!(
+            units.read(STEP, b"b", <[u8]>::to_vec).expect("read"),
+            Some(b"value".to_vec())
+        );
+        assert_eq!(units.read(STEP, b"c", <[u8]>::len).expect("read"), None);
     }
 
     /// CLOUD-1544 V1: a row names the engine build and judging tool that

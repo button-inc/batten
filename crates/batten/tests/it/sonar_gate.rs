@@ -262,16 +262,20 @@ fn run(
     completed: Option<&str>,
     id: Option<u64>,
 ) -> Value {
-    json!({
+    let mut run = json!({
         "status": status,
         "conclusion": conclusion,
         "name": name,
         "started_at": started,
         "completed_at": completed,
-        "id": id,
         "details_url": "https://sonar.example/dashboard?pullRequest=1",
         "output": {"summary": "THE ANALYSIS BODY"},
-    })
+    });
+    // An id is a number or it is not there: the endpoint never answers null.
+    if let Some(id) = id {
+        run["id"] = json!(id);
+    }
+    run
 }
 
 /// A completed run of the analyzer, stamped.

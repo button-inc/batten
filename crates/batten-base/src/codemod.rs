@@ -1339,26 +1339,92 @@ pub fn drop_call_statements(
                 })
                 .map(|binding| binding.syntax().text_range()),
         )
-        .map(|range| {
-            // THE WHOLE LINE: the statement's indentation before it and its
-            // newline after it, where the statement is alone on its line, so
-            // removing it leaves no blank line behind.
-            let (start, end) = (usize::from(range.start()), usize::from(range.end()));
-            let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
-            let alone_before = source[line_start..start].trim().is_empty();
-            let line_end = source[end..]
-                .find('\n')
-                .map_or(source.len(), |at| end + at + 1);
-            let alone_after = source[end..line_end].trim().is_empty();
-            if alone_before && alone_after {
-                line_start..line_end
-            } else {
-                start..end
-            }
-        })
+        .map(|range| lines_alone(source, usize::from(range.start())..usize::from(range.end())))
         .collect();
     spans.sort_by_key(|span| std::cmp::Reverse(span.start));
     spans.dedup();
+    let mut out = source.to_owned();
+    for span in spans {
+        out.replace_range(span, "");
+    }
+    Ok(out)
+}
+
+/// `span` widened to its whole lines, indentation and newline included, where
+/// it stands alone on them, so removing it leaves no blank line behind.
+fn lines_alone(source: &str, span: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let line_start = source[..span.start].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = source[span.end..]
+        .find('\n')
+        .map_or(source.len(), |at| span.end + at + 1);
+    let alone = source[line_start..span.start].trim().is_empty()
+        && source[span.end..line_end].trim().is_empty();
+    if alone { line_start..line_end } else { span }
+}
+
+/// Whether `body` holds one `return` of nothing and no more, its semicolon or
+/// none.
+fn only_returns(body: &ast::BlockExpr) -> bool {
+    let mut held = body
+        .stmt_list()
+        .into_iter()
+        .flat_map(|list| list.syntax().children());
+    let (Some(only), None) = (held.next(), held.next()) else {
+        return false;
+    };
+    let returned = match ast::ExprStmt::cast(only.clone()) {
+        Some(statement) => statement.expr(),
+        None => ast::Expr::cast(only),
+    };
+    matches!(returned, Some(ast::Expr::ReturnExpr(empty)) if empty.expr().is_none())
+}
+
+/// Each statement `if !cfg!(CFG) { return; }` removed with its lines and the
+/// comment lines directly above it (schema 1.27): a case's skip off one
+/// platform, once what tied it there is gone. One with an `else`, a returned
+/// value or another statement, another `cfg`, and one inside a macro's tokens
+/// are left, so a re-run removes nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when `source` does not parse.
+pub fn drop_cfg_returns(source: &str, edition: Edition, cfg: &str) -> Result<String, CouldNotLook> {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let text = |node: Option<ra_ap_syntax::SyntaxNode>| {
+        node.map_or_default(|node| squeezed(&node.text().to_string()))
+    };
+    let guard = squeezed(&format!("!cfg!({cfg})"));
+    let mut spans: Vec<std::ops::Range<usize>> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::IfExpr::cast)
+        .filter(|skip| {
+            skip.else_branch().is_none()
+                && text(skip.condition().map(|test| test.syntax().clone())) == guard
+                && skip.then_branch().is_some_and(|body| only_returns(&body))
+        })
+        .map(|skip| {
+            let range = skip.syntax().text_range();
+            let mut span =
+                lines_alone(source, usize::from(range.start())..usize::from(range.end()));
+            while source[..span.start].ends_with('\n') {
+                let above = source[..span.start - 1].rfind('\n').map_or(0, |at| at + 1);
+                if !source[above..span.start].trim_start().starts_with("//") {
+                    break;
+                }
+                span.start = above;
+            }
+            span
+        })
+        .collect();
+    spans.sort_by_key(|span| std::cmp::Reverse(span.start));
     let mut out = source.to_owned();
     for span in spans {
         out.replace_range(span, "");

@@ -23,6 +23,8 @@ pub mod dispatch_goal;
 pub use batten_fsio::durable;
 pub mod error;
 pub mod facts;
+#[cfg(any(test, debug_assertions))]
+pub mod forge_shape;
 pub mod identity;
 /// Rust call sites, parsed — where a token sits, not merely that it appears.
 pub mod invocation;

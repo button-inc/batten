@@ -47,6 +47,9 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 gix-testtools.workspace = true
 # The cases own an in-memory store through the filesystem seam (AU31).
 batten-fsio = { path = "../batten-fsio", version = "=0.0.225", features = ["test-util"] }
+# The programs our types refuse (`examples/compile_fail.rs`), each held to the
+# compiler's own reason.
+trybuild = "1.0.128"
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

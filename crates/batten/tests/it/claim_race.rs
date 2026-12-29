@@ -817,8 +817,14 @@ const REPO: &str = "acme/widgets";
 const OK: u16 = 200;
 const REFUSED: u16 = 403;
 
-/// One `-i`-style response, in the shape `rest`'s fixture seam reads.
+/// One `-i`-style response, in the shape `rest`'s fixture seam reads: a refusal
+/// carries the forge's error document, whatever its call answers otherwise.
 fn answer(status: u16, body: &str) -> String {
+    let body = if status == REFUSED {
+        r#"{"message":"Resource not accessible by integration"}"#
+    } else {
+        body
+    };
     format!("HTTP/2 {status}\ncontent-type: application/json\n\n{body}\n")
 }
 

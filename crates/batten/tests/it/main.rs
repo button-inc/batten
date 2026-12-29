@@ -219,6 +219,7 @@ mod forge_events;
 mod forge_facts;
 mod forge_query;
 mod forge_read_first;
+mod forge_shapes;
 mod forge_window;
 mod frontmatter_fact;
 mod frontmatter_gates;
@@ -310,6 +311,7 @@ mod macos_link;
 mod mcp_allow;
 #[cfg(unix)]
 mod mcp_attach;
+mod mcp_contract;
 mod mcp_dispatch;
 mod mcp_spawn;
 mod mcp_timeout_budget;

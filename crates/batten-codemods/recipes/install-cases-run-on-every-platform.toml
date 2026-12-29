@@ -1,0 +1,31 @@
+requires = "^1.27"
+summary = "The `engine install` cases skipped off Linux because their TLS release host took its key from `openssl`; the host is in memory now, its assets named for the running platform, so each case runs everywhere"
+edition = "2024"
+roots = ["crates/batten/tests/it/engine_install.rs"]
+steps = [
+  { primitive = "drop-cfg-returns", cfg = "target_os = \"linux\"" },
+]
+
+[[fixtures]]
+before = '''
+#[test]
+fn an_update_moves_an_older_pin_forward() {
+    // Linux only: the TLS fixture's key material comes from `openssl`.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let home = common::scratch_repo("forward");
+    if !cfg!(unix) {
+        return;
+    }
+}
+'''
+after = '''
+#[test]
+fn an_update_moves_an_older_pin_forward() {
+    let home = common::scratch_repo("forward");
+    if !cfg!(unix) {
+        return;
+    }
+}
+'''

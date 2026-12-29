@@ -80,5 +80,6 @@ invariant it removes — then document the invariant at the check.
 with string literals outside a parser module, `String`-typed state fields,
 `match` on `as_str()`, validators returning `bool` or `Result<()>`, and hidden
 panics, against `bench/suites/STRINGLY`; each count only goes down. A
-typestate's gate is shown red by a `trybuild` case where the skipped step fails
-to compile (owed, AU32).
+rule a type holds is kept by a program that must not compile
+(`crates/batten-core/tests/compile_fail/`, `trybuild`, the lap's `tree-gates`
+step); a new typestate or witness adds its skipped step there.

@@ -64,8 +64,8 @@ never):
   case controls · — · `sleep N`; a process-wide clock slot.
 - **config and policy counts:** `ParseCache`, `Bundle` (AU26) · the committed
   config · the value's own counts · — · a process counter read as a delta.
-- **MCP servers:** `mcp::dispatch` · owed · stand-ins, owed a contract · — ·
-  hand-typed JSON-RPC.
+- **MCP servers:** `mcp::dispatch` · `tests/fixtures/mcp/session-toolbox.yaml`,
+  redacted · `mcp_served::Served` · the recorder · hand-typed JSON-RPC.
 
 **The engine side holds the seam, so the case can use it:** a host read goes
 through the run's `HostEnv` (`ParseCache::env`; clippy bans `std::env::var`/

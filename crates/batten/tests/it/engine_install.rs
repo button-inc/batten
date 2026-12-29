@@ -321,11 +321,6 @@ fn config_from_names_the_ref_whose_pin_is_installed() {
 }
 
 fn installs_the_refs_release(case: &str, extra: &[(&str, &str)], global: &[&str]) {
-    // Linux only, said here so the case compiles everywhere (CLOUD-1148): the
-    // TLS fixture's key material comes from `openssl`.
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo(case);
     let named = home.join("bin");
     let (_host, served) = ref_release_host(&home);
@@ -356,11 +351,6 @@ fn installs_the_refs_release(case: &str, extra: &[(&str, &str)], global: &[&str]
 /// disagreeing with the ref's pin, it is refused by name and nothing lands.
 #[test]
 fn a_named_version_disagreeing_with_the_ref_is_refused() {
-    // Linux only, said here so the case compiles everywhere (CLOUD-1148): the
-    // TLS fixture's key material comes from `openssl`.
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-install-named-wins");
     let named = home.join("bin");
     let (_host, served) = ref_release_host(&home);
@@ -385,11 +375,6 @@ fn a_named_version_disagreeing_with_the_ref_is_refused() {
 /// whatever binary is running.
 #[test]
 fn a_ref_naming_no_version_installs_nothing() {
-    // Linux only, said here so the case compiles everywhere (CLOUD-1148): the
-    // TLS fixture's key material comes from `openssl`.
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-install-ref-unreadable");
     let named = home.join("bin");
     let (_host, served) = ref_release_host(&home);
@@ -470,9 +455,6 @@ fn engine_verb(
 /// never the binary that happens to be running.
 #[test]
 fn a_pinned_worktree_installs_its_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-install-worktree-pin");
     pin_worktree(&home, WANTED);
     let named = home.join("bin");
@@ -504,9 +486,6 @@ fn a_pinned_worktree_installs_its_pin() {
 /// nothing is placed: the pin is the one authority.
 #[test]
 fn a_named_version_never_overrides_the_worktree_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-install-named-vs-pin");
     pin_worktree(&home, WANTED);
     let named = home.join("bin");
@@ -529,9 +508,6 @@ fn a_named_version_never_overrides_the_worktree_pin() {
 /// `main` pins even from a branch whose own pin is not published.
 #[test]
 fn the_ref_outranks_the_worktree_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-install-ref-vs-pin");
     pin_worktree(&home, "v8.8.8");
     let named = home.join("bin");
@@ -628,9 +604,6 @@ fn the_bootstrap_places_a_running_pin() {
 /// that release lands.
 #[test]
 fn an_update_moves_an_older_pin_forward_and_installs_it() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-forward");
     pin_worktree(&home, "v8.8.8");
     let named = home.join("bin");
@@ -670,9 +643,6 @@ fn an_update_moves_an_older_pin_forward_and_installs_it() {
 /// gke-platform measured was this verb's old body.
 #[test]
 fn an_update_never_moves_a_pin_backward() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-backward");
     pin_worktree(&home, WANTED);
     let named = home.join("bin");
@@ -706,9 +676,6 @@ fn an_update_never_moves_a_pin_backward() {
 /// same block `engine outdated` prints, ahead of the config path.
 #[test]
 fn an_update_prints_the_breaking_counts_before_it_moves_the_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-breaking");
     pin_worktree(&home, "v8.8.8");
     let named = home.join("bin");
@@ -737,9 +704,6 @@ fn an_update_prints_the_breaking_counts_before_it_moves_the_pin() {
 /// config naming v9.9.9. Only v9.9.9 is served, so the ref's choice fails.
 #[test]
 fn an_update_installs_its_target_whatever_the_ref_pins() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-ref");
     pin_worktree(&home, WANTED);
     let named = home.join("bin");
@@ -765,9 +729,6 @@ fn an_update_installs_its_target_whatever_the_ref_pins() {
 /// host publishes only v7.7.7, so the install after the write fails.
 #[test]
 fn a_failed_install_leaves_the_moved_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-failed-install");
     pin_worktree(&home, "v8.8.8");
     let named = home.join("bin");
@@ -857,9 +818,6 @@ fn batten_in(home: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::
 /// batten provision row's version, URLs and digests, and the floor, in one call.
 #[test]
 fn an_update_brings_every_batten_declaration_to_the_release() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-every-copy");
     pin_every_copy(&home, "0.0.1", "");
     let named = home.join("bin");
@@ -925,9 +883,6 @@ fn an_update_brings_every_batten_declaration_to_the_release() {
 #[test]
 fn an_update_repairs_a_stale_digest_at_the_current_version() {
     use std::fmt::Write as _;
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-stale-digest");
     let mut config = String::from(
         "version = 1\nengine = { release = \"v9.9.9\" }\n\n[[provision]]\nname = \"batten\"\nversion = \"9.9.9\"\nbinary = \"batten\"\n",
@@ -989,9 +944,6 @@ fn an_update_repairs_a_stale_digest_at_the_current_version() {
 #[test]
 fn an_update_leaves_a_digest_in_another_case() {
     use std::fmt::Write as _;
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-digest-case");
     let named = home.join("bin");
     let named_str = named.display().to_string();
@@ -1033,9 +985,6 @@ fn an_update_leaves_a_digest_in_another_case() {
 /// stays.
 #[test]
 fn an_update_never_lowers_min_batten_version() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-floor");
     pin_every_copy(&home, "10.0.0", "");
     let named = home.join("bin");
@@ -1070,9 +1019,6 @@ fn an_update_never_lowers_min_batten_version() {
 /// copies.
 #[test]
 fn a_workflow_literal_the_update_cannot_rewrite_refuses_and_writes_nothing() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-update-workflow-literal");
     pin_every_copy(&home, "8.8.8", "");
     common::write(
@@ -1111,9 +1057,6 @@ fn a_workflow_literal_the_update_cannot_rewrite_refuses_and_writes_nothing() {
 /// and 3 when it could not look.
 #[test]
 fn outdated_exits_by_the_pins_distance_from_main() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-outdated");
     let (_host, served) = release_host(&home, WANTED, WANTED);
     let env = served_env(&served);
@@ -1192,9 +1135,6 @@ fn fresh_records(home: &Path) -> usize {
 /// cleared by a run that could not look.
 #[test]
 fn outdated_clears_its_record_without_a_pin_and_when_blind() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch("engine-outdated-clears");
     common::init_repo(&home);
     pin_worktree(&home, "v8.8.8");
@@ -1246,9 +1186,6 @@ fn outdated_clears_its_record_without_a_pin_and_when_blind() {
 /// changelog, and its date is printed rather than `-`.
 #[test]
 fn a_lagging_changelog_dates_main_from_its_own_tag() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-outdated-lagging");
     let (_host, served) = release_host(&home, WANTED, WANTED);
     let repo = home.join("www").join(REPO);
@@ -1315,9 +1252,6 @@ fn breaking_block(served: &[(String, String)]) -> String {
 /// a count per release and a pointer, never the notes.
 #[test]
 fn outdated_breaking_releases_lead_and_point_at_their_sections() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-outdated-breaking");
     let (_host, served) = release_host(&home, WANTED, WANTED);
     serve_breaking_changelog(&home);
@@ -1354,9 +1288,6 @@ fn outdated_names_a_malformed_pin() {
 /// time inside the day. Every run exits 0.
 #[test]
 fn the_notice_speaks_once_per_ttl_and_never_in_ci() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch_repo("engine-outdated-notice");
     pin_worktree(&home, "v8.8.8");
     let (_host, served) = release_host(&home, WANTED, WANTED);
@@ -1389,9 +1320,6 @@ fn the_notice_speaks_once_per_ttl_and_never_in_ci() {
 /// cleared by it once the pin is a source build.
 #[test]
 fn a_stale_engine_fresh_record_fails_check() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch("engine-fresh-consumer");
     common::init_repo(&home);
     // The version this build IS, a dev prerelease off a release commit.
@@ -1467,9 +1395,6 @@ fn a_stale_engine_fresh_record_fails_check() {
 /// read off the store, since `check` cannot load a pin this build is not.
 #[test]
 fn an_update_clears_the_engine_fresh_record() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let home = common::scratch("engine-fresh-update");
     common::init_repo(&home);
     common::write(
@@ -1805,9 +1730,6 @@ mod repair {
     /// release, or its stamp left beside the release it was replaced with.
     #[test]
     fn a_stamped_build_at_the_pinned_version_is_replaced_by_the_release() {
-        if !cfg!(target_os = "linux") {
-            return;
-        }
         let dir = repo("engine-install-stamped-build");
         stub_cargo(&dir);
         let binary = private_binary(&dir);

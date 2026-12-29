@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "9ef819a1146b6c7a9b3999593fbbe2935446a16efc23c2751ac44f509f6813c3" }
+engine = { source = "db7f1fd2ac350a372c5b765b90cd1431fe25dc950418b73d791c041cc57789b3" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -20005,7 +20005,7 @@ depends_on = ["tree-clean"]
 run = [
   "sh",
   "-c",
-  "cargo run --quiet -p batten --example tree_gates && exec env INSTA_UPDATE=no cargo nextest run -p batten --lib --test it --no-tests=fail --run-ignored only -E 'test(/over_the_tree($|::)/)'",
+  "cargo run --quiet -p batten --example tree_gates && cargo run --quiet -p batten-core --example compile_fail && exec env INSTA_UPDATE=no cargo nextest run -p batten --lib --test it --no-tests=fail --run-ignored only -E 'test(/over_the_tree($|::)/)'",
   "tree-gates",
 ]
 # THE WHOLE TREE, as `test:cargo`'s: its sweeps read every tracked file (the
@@ -24158,3 +24158,11 @@ file = "crates/batten-codemods/recipes/the-runs-forge-is-named-for-what-it-is.to
 [[codemod]]
 name = "the-runs-forge-in-its-own-module"
 file = "crates/batten-codemods/recipes/the-runs-forge-in-its-own-module.toml"
+
+[[codemod]]
+name = "install-cases-run-on-every-platform"
+file = "crates/batten-codemods/recipes/install-cases-run-on-every-platform.toml"
+
+[[codemod]]
+name = "an-attestation-lookup-answers-a-document"
+file = "crates/batten-codemods/recipes/an-attestation-lookup-answers-a-document.toml"

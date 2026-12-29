@@ -1006,35 +1006,11 @@ mod tests {
     /// Fails by: the toolbox's session list answered without dispatching it.
     #[test]
     fn the_toolbox_lists_sessions_over_its_wiring() {
-        let answering = crate::fetch::Answering::by(Box::new(
-            |calls: &[crate::fetch::Call<'_>]| {
-                Ok(calls
-                .iter()
-                .map(|call| {
-                    let request: Value =
-                        batten_facts::json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
-                    let (status, body) = match request.get("method").and_then(Value::as_str) {
-                        Some("initialize") => (200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
-                        Some("notifications/initialized") => (202, ""),
-                        _ if request["params"]["name"] == "list_sessions" => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"result":{"ccr":{"data":[{"id":"s1"}],"has_more":false}}}"#,
-                        ),
-                        // What the toolbox answers a tool it does not serve.
-                        _ => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"tool not found"}}"#,
-                        ),
-                    };
-                    crate::fetch::Response {
-                        status,
-                        body: body.as_bytes().to_vec(),
-                        headers: Vec::new(),
-                    }
-                })
-                .collect())
-            },
-        ));
+        let page = batten_facts::json::json!({"ccr": {"data": [{"id": "s1"}], "has_more": false}});
+        let answering = crate::mcp_served::Served::recorded()
+            .expect("the recorded toolbox")
+            .serving("list_sessions", &page)
+            .answering();
         let mut toolbox = Mcp::new(
             answering,
             crate::mcp::Wiring {
@@ -1051,35 +1027,13 @@ mod tests {
     /// Fails by: the toolbox's event page answered without dispatching it.
     #[test]
     fn the_toolbox_lists_events_over_its_wiring() {
-        let answering = crate::fetch::Answering::by(Box::new(
-            |calls: &[crate::fetch::Call<'_>]| {
-                Ok(calls
-                .iter()
-                .map(|call| {
-                    let request: Value =
-                        batten_facts::json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
-                    let (status, body) = match request.get("method").and_then(Value::as_str) {
-                        Some("initialize") => (200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
-                        Some("notifications/initialized") => (202, ""),
-                        _ if request["params"]["name"] == "list_events" => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"result":{"ccr":{"data":[{"id":"e1"},{"id":"e2"}],"has_more":false}}}"#,
-                        ),
-                        // What the toolbox answers a tool it does not serve.
-                        _ => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"tool not found"}}"#,
-                        ),
-                    };
-                    crate::fetch::Response {
-                        status,
-                        body: body.as_bytes().to_vec(),
-                        headers: Vec::new(),
-                    }
-                })
-                .collect())
-            },
-        ));
+        let page = batten_facts::json::json!(
+            {"ccr": {"data": [{"id": "e1"}, {"id": "e2"}], "has_more": false}}
+        );
+        let answering = crate::mcp_served::Served::recorded()
+            .expect("the recorded toolbox")
+            .serving("list_events", &page)
+            .answering();
         let mut toolbox = Mcp::new(
             answering,
             crate::mcp::Wiring {

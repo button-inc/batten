@@ -748,35 +748,10 @@ mod tests {
     /// as absent.
     #[test]
     fn a_source_s_tool_is_asked_for_by_its_method() {
-        let answering = crate::fetch::Answering::by(Box::new(
-            |calls: &[crate::fetch::Call<'_>]| {
-                Ok(calls
-                .iter()
-                .map(|call| {
-                    let request: Value =
-                        batten_facts::json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
-                    let (status, body) = match request.get("method").and_then(Value::as_str) {
-                        Some("initialize") => (200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
-                        Some("notifications/initialized") => (202, ""),
-                        _ if request["params"]["name"] == "list_events" => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"result":{"events":[1]}}"#,
-                        ),
-                        // What a server answers a tool it does not serve.
-                        _ => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"tool not found"}}"#,
-                        ),
-                    };
-                    crate::fetch::Response {
-                        status,
-                        body: body.as_bytes().to_vec(),
-                        headers: Vec::new(),
-                    }
-                })
-                .collect())
-            },
-        ));
+        let answering = crate::mcp_served::Served::recorded()
+            .expect("the recorded server")
+            .serving("list_events", &json!({"events": [1]}))
+            .answering();
         let wiring = crate::mcp::Wiring {
             source: "s".to_owned(),
             endpoint: "https://mcp.invalid/mcp".to_owned(),

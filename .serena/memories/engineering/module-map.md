@@ -226,9 +226,11 @@ row here, so a new module lands with its line.
 - `ci_signal.rs` — the CI-signal producers (CLOUD-843): landing-loop divergence and non-verdict failures, recorded for the `ci-signal` preset.
 - `ci_step.rs` — `batten ci step` (CLOUD-843): the runner-file glue a workflow step used a shell for, as one argv.
 - `dist.rs` — `batten dist` (CLOUD-843): build a workspace's one release binary for a target and stage its archive.
+- `forge_shape.rs` (crate `batten-facts`) — test and debug builds only: a case's typed forge answer held to the shape GitHub publishes for that call.
 - `forge_query.rs` — declared forge reads, recorded for a module to decide over (CLOUD-843).
 - `mcp_grant.rs` — `batten mcp grant`: the committed MCP permissions applied to whichever server name the host exposed.
 - `mcp_posture.rs` — `batten mcp posture`: whether this session's MCP servers are granted and actually attached.
+- `mcp_served.rs` — test and debug builds only: an MCP server answered in memory from the recorded session-toolbox conversation, with typed overrides.
 - `preflight.rs` (crate `batten-base`) — `batten doctor forge`: the forge claims this repository's tasks need, probed before any GitHub result is trusted.
 - `probe.rs` — a producer's probe command, run and reduced to what a reading takes from it (CLOUD-843).
 - `reclaim.rs` — the reclaim census (CLOUD-451): whether a landing was in flight when this container was reclaimed.

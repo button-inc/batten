@@ -176,6 +176,8 @@ pub mod markers;
 pub mod mcp;
 pub mod mcp_grant;
 pub mod mcp_posture;
+#[cfg(any(test, debug_assertions))]
+pub mod mcp_served;
 pub mod mint;
 pub use batten_base::module_graph;
 pub use batten_facts::minted;
@@ -31823,8 +31825,8 @@ impl session_setup::Steps for SessionSteps<'_> {
         let config = self.mcp?;
         let server = config.session_server.as_deref()?;
         let wiring = mcp::wiring(self.cache, self.cache.files(), config, self.root, server).ok()?;
-        let params = batten_facts::json::json!({ "name": "get_session", "arguments": {} });
-        let result = mcp::dispatch(self.answering, &wiring, "tools/call", &params).ok()?;
+        let none = batten_facts::json::json!({});
+        let result = mcp::dispatch(self.answering, &wiring, "get_session", &none).ok()?;
         Some(mcp::payload(&result).value)
     }
 
@@ -45018,11 +45020,7 @@ mod tests {
                     200,
                     r#"{"status":"in_progress","conclusion":null}"#,
                 ),
-                (
-                    "actions/runs/3",
-                    403,
-                    r#"{"status":"completed","conclusion":"cancelled"}"#,
-                ),
+                ("actions/runs/3", 403, r#"{"message":"Forbidden"}"#),
             ],
         );
         let fixture = crate::rest::RunForge::at(&dir);

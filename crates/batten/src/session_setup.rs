@@ -742,6 +742,7 @@ pub fn surface(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::fsio::files::FilesAt as _;
@@ -1630,6 +1631,48 @@ mod tests {
         let mut findings = Vec::new();
         assert!(!steps.health(&[row("fails", "false")], &mut findings));
         assert!(named(&findings, "fails"));
+    }
+
+    /// Fails by: the parent read calling a tool other than `get_session`, which
+    /// a server refuses and this read takes as no parent (CLOUD-2888).
+    #[test]
+    fn the_parent_read_calls_the_servers_get_session() {
+        use crate::fsio::files::Files as _;
+        let root = Path::new("/repo");
+        let files = crate::fsio::memory::Memory::new();
+        files.create_dir_all(root).expect("the case's root");
+        files
+            .append(
+                &root.join(".mcp.json"),
+                r#"{"mcpServers":{"toolbox":{"url":"https://mcp.invalid/mcp"}}}"#,
+            )
+            .expect("the case's wiring");
+        let child = batten_facts::json::json!(
+            {"structuredContent": {"ccr": {"parent_session_id": "p"}}}
+        );
+        let answering = crate::mcp_served::Served::recorded()
+            .expect("the recorded toolbox")
+            .serving("get_session", &child)
+            .answering();
+        let config: crate::config_model::McpConfig = toml::from_str(
+            "session_server = \"toolbox\"\n\
+             [[source]]\nid = \"project\"\npath = \".mcp.json\"\nnode = \"mcpServers\"\n",
+        )
+        .expect("the case's sources");
+        let cache = crate::run_cache::ParseCache::off().with_files(std::sync::Arc::new(files));
+        let mut steps = crate::SessionSteps {
+            cache: &cache,
+            root,
+            handlers: &[],
+            fire: &mut |_: &str| {},
+            mcp: Some(&config),
+            answering: &answering,
+        };
+        let read = Steps::read_parent(&mut steps).expect("the server answered");
+        assert_eq!(
+            batten_facts::dispatch::parent_of(&read),
+            batten_facts::dispatch::Parent::Is("p")
+        );
     }
 
     /// A failing `[[startup]]` row fails the run even when every handler

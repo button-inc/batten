@@ -67,7 +67,7 @@ pub fn available(
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 26, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 27, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -378,6 +378,13 @@ pub enum Step {
         /// Only inside functions of these names; every function when empty.
         #[serde(default)]
         within: Vec<String>,
+    },
+    /// Each statement `if !cfg!(<cfg>) { return; }` removed with its lines and
+    /// the comment directly above it (schema 1.27): a case's skip off one
+    /// platform, once what tied it there is gone.
+    DropCfgReturns {
+        /// The `cfg` as written inside `cfg!(…)` (`target_os = "linux"`).
+        cfg: String,
     },
     /// Each function of these names gains `statement` as its body's first
     /// line, `$FN` respelled as its name (schema 1.14): a value each case
@@ -888,6 +895,7 @@ fn door_step(
         Step::DropCallStatements { functions, within } => {
             crate::codemod::drop_call_statements(text, edition, &strs(functions), &strs(within))
         }
+        Step::DropCfgReturns { cfg } => crate::codemod::drop_cfg_returns(text, edition, cfg),
         Step::DropLintWaivers { lint } => crate::codemod::drop_lint_waivers(text, edition, lint),
         item @ (Step::MethodToCall { .. }
         | Step::BindAtEntry { .. }
@@ -1109,6 +1117,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::RemoveConstItems { .. }
             | Step::BindCalls { .. }
             | Step::DropCallStatements { .. }
+            | Step::DropCfgReturns { .. }
             | Step::BindAtEntry { .. }
             | Step::AddStructField { .. }
             | Step::AddMethodArgument { .. }
@@ -1238,6 +1247,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::RouteFieldAccess { fields, .. } => fields.clone(),
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
+            Step::DropCfgReturns { .. } => vec![String::from("cfg")],
             Step::DropExpects { lint }
             | Step::DropExpectsWithout { lint, .. }
             | Step::DropLintWaivers { lint } => vec![last(lint)],
@@ -1427,6 +1437,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RemoveConstItems { .. }
         | Step::BindCalls { .. }
         | Step::DropCallStatements { .. }
+        | Step::DropCfgReturns { .. }
         | Step::BindAtEntry { .. }
         | Step::AddStructField { .. }
         | Step::RemoveStructField { .. }

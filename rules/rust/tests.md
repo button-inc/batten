@@ -47,8 +47,9 @@ boundary: `rust/boundaries.md`. Case shape: `rust/cases.md`.
 - **Static base:** a rule a type or lint can hold is never a test
   (`rust/types.md`). In force: `unsafe_code = "forbid"`, clippy pedantic under
   `-D warnings`, `disallowed-methods`/`-types`, `cargo-deny`,
-  `cargo-semver-checks`, `#[expect]` over `#[allow]`. Owed (AU32): `trybuild`,
-  `wildcard_enum_match_arm`, `const` assertions.
+  `cargo-semver-checks`, `#[expect]` over `#[allow]`, `const` assertions for a
+  fact about constants (clippy refuses it at run time), `trybuild` for a
+  program the types refuse. Owed (AU32): `wildcard_enum_match_arm`.
 - **Unit:** `#[cfg(test)]` beside the code for private decisions without their
   I/O; invariants as `proptest` properties.
 - **Integration, the largest:** `tests/it/`, the PUBLIC interface in process.

@@ -1,0 +1,35 @@
+requires = "^1.24"
+summary = "An attestation lookup's stand-in answers the document the forge does, never a bare list (CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/attestation.rs",
+]
+steps = [
+  { primitive = "respell-expression", from = '"[]"', to = 'r#"{"attestations":[]}"#', within = [
+    "the_producer_records_an_archive_the_verifier_refuses",
+    "an_archive_carrying_no_binary_is_recorded_as_such",
+    "no_tag_falls_back_to_the_latest_release",
+    "a_download_that_fails_is_could_not_look",
+    "an_archive_that_will_not_unpack_is_could_not_look_never_no_binary",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+fn no_tag_falls_back_to_the_latest_release() {
+    let note = "a \"[]\" in a string"; // "[]" in a comment
+    respond(&world.forge, 1, 200, "[]");
+}
+fn another() {
+    respond(&world.forge, 1, 200, "[]");
+}
+'''
+after = '''
+fn no_tag_falls_back_to_the_latest_release() {
+    let note = "a \"[]\" in a string"; // "[]" in a comment
+    respond(&world.forge, 1, 200, r#"{"attestations":[]}"#);
+}
+fn another() {
+    respond(&world.forge, 1, 200, "[]");
+}
+'''

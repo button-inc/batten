@@ -157,7 +157,7 @@ fn the_newer_of_two_landing_commits_decides() {
 #[test]
 fn a_refused_forge_read_is_could_not_look() {
     let dir = fixture("lease-world-refused");
-    route(&dir, "commits?", 403, "[{\"sha\": \"aaaa\"}]");
+    route(&dir, "commits?", 403, "{\"message\": \"Forbidden\"}");
     let unknown = lease(&dir, &["carries", HEAD]);
     assert_eq!(unknown.status.code(), Some(3), "{}", said(&unknown));
 }

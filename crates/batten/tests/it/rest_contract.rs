@@ -96,7 +96,7 @@ fn recording_as() -> (batten::config_model::Harness, Route) {
 
 /// The scope a case's live client runs in: every request through `proxy`,
 /// trusting httpmock's CA for the TLS it intercepts, with no token in reach.
-fn through(proxy: &httpmock::MockServer, home: &Path) -> batten_ambient::host::HostEnv {
+pub(crate) fn through(proxy: &httpmock::MockServer, home: &Path) -> batten_ambient::host::HostEnv {
     let ca = home.join("httpmock-ca.pem");
     std::fs::write(&ca, httpmock::server::DEFAULT_CA_CERTIFICATE).unwrap();
     let mut env = batten_ambient::host::HostEnv::default()

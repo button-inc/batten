@@ -1022,6 +1022,21 @@ run = [
   "cargo test --test it snapshots::",
 ]
 
+# WHAT A DEPENDENCY IS JUDGED ON (`rules/rust/dependencies.md`), in one row a
+# crate, so a candidate is compared with its alternatives rather than recalled.
+# One request a second and a generic client name, as crates.io's crawler policy
+# asks. A crate that does not answer stops the task: a comparison short of one
+# alternative is not a comparison.
+[tasks."research:crate"]
+description = "Print what each named crate is judged on: newest stable version, its release date, 90-day downloads, licence and repository (crates.io)"
+usage = 'arg "<crates>" var=#true help="the crate and its alternatives"'
+run = '''
+set --
+for name in $usage_crates; do set -- "$@" "https://crates.io/api/v1/crates/$name"; done
+answers="$(curl -fsS --max-time 60 --rate 1/s -A 'crate-research (generic client)' "$@")"
+printf '%s\n' "$answers" | jq -r '.crate as $crate | ($crate.max_stable_version // $crate.max_version) as $newest | .versions[] | select(.num == $newest) | [$crate.name, $newest, .created_at[:10], $crate.recent_downloads, .license, $crate.repository] | @tsv'
+'''
+
 [tasks."fixtures:sed-oracle"]
 description = "Regenerate crates/batten/tests/fixtures/sed-oracle.tsv: real sed's output digest for every declared #MUTANT row (CLOUD-3135)"
 # SED IS THE ORACLE, NEVER THE SUBJECT: the suite compares

@@ -287,6 +287,7 @@ const FAKES: &[(&str, &str, &str)] = &[
     ("rest_fixture", "at", "live"),
     ("files", "Memory", "Disk"),
     ("unit_stores", "InMemory", "OnDisk"),
+    ("mcp_served", "mcp_served", "network"),
 ];
 
 /// THE RECORDED BASE EACH CONTRACT REPLAYS (`rules/rust.md`, slice step 2):
@@ -303,6 +304,7 @@ const RECORDINGS: &[(&str, &str)] = &[
     ("PromiseSuite", "tests/fixtures/suite/units-list.json"),
     ("git_cli", "tests/fixtures/git_cli_contract.sh"),
     ("smart_http", "tests/fixtures/smart_http_contract.sh"),
+    ("mcp_served", "tests/fixtures/mcp/session-toolbox.yaml"),
 ];
 
 /// The fakes still OWED a recorded base, 19 Dec (CLOUD-2904): a ratchet that
