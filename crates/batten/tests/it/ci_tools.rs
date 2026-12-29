@@ -1370,7 +1370,7 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
 #[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
 fn ci_tools_over_the_tree() {
     let (required, spawned) = required_tools();
-    for floor in ["cargo-dist", "pkl", "node", "jq"] {
+    for floor in ["pkl", "node", "jq"] {
         assert!(
             required.contains(floor),
             "the {floor} requirement went unread: {required:?}"

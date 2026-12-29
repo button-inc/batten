@@ -624,6 +624,20 @@ fn a_helper_threads_end_leaves_the_live_cases_scratch() {
     );
 }
 
+/// Fails by: a process that runs one case keeping its homes and stores until
+/// the run ends (6.4 GB a suite), or one that shares its process with live
+/// cases retiring what they stand in.
+#[test]
+fn a_process_of_one_case_retires_whole_and_a_shared_one_what_the_case_made() {
+    let (own, made) = (std::path::PathBuf::from("run/p7"), vec!["run/p7/a".into()]);
+    let retired = |mode| crate::common::retired(own.clone(), made.clone(), mode);
+    assert_eq!(
+        retired(Some("process-per-test")),
+        std::slice::from_ref(&own)
+    );
+    assert_eq!(retired(None), made);
+}
+
 /// Only a case's own thread holds the teardown: libtest names it after the
 /// case, and a spawned helper is unnamed.
 #[test]

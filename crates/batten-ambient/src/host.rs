@@ -93,7 +93,7 @@ impl HostEnv {
     pub fn var(&self, name: &str) -> Option<String> {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the one read of the host, under the scope (CLOUD-3135)"
+            reason = "the one read of the host, only where `answer` states nothing (CLOUD-3135)"
         )]
         self.answer(name)
             .unwrap_or_else(|| std::env::var(name).ok())
@@ -109,7 +109,7 @@ impl HostEnv {
         }
         #[expect(
             clippy::disallowed_methods,
-            reason = "the one read of the host, under the scope (CLOUD-3135)"
+            reason = "the one read of the host, only where `answer` states nothing (CLOUD-3135)"
         )]
         std::env::var_os(name)
     }
@@ -140,7 +140,7 @@ impl HostEnv {
         let stated = self.stated();
         #[expect(
             clippy::disallowed_methods,
-            reason = "the one read of the host, under the scope (CLOUD-3135)"
+            reason = "the one read of the whole host, `stated` laid over it (CLOUD-3135)"
         )]
         let host = std::env::vars_os();
         let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = host

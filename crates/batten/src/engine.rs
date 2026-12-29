@@ -1431,6 +1431,29 @@ pub fn ref_release(
     })
 }
 
+/// One release document at `url`, for a caller that composes the `_by`
+/// readings: `lib.rs` names no network call of its own.
+///
+/// # Errors
+///
+/// The request could not be made or answered.
+pub fn read(answering: &crate::fetch::Answering, url: &str) -> Result<crate::fetch::Response> {
+    crate::fetch::get(answering, url, &[])
+}
+
+/// [`read`], dropped once `left` has passed.
+///
+/// # Errors
+///
+/// As [`read`], or no answer within `left`.
+pub fn read_within(
+    answering: &crate::fetch::Answering,
+    url: &str,
+    left: std::time::Duration,
+) -> Result<crate::fetch::Response> {
+    crate::fetch::get_within(answering, url, &[], left)
+}
+
 /// [`ref_release`] read through `get`: a caller bounding its lookup hands its
 /// bounded read in as a value (CLOUD-2692).
 ///

@@ -430,6 +430,22 @@ fn no_receipt_the_step_runs() {
     assert!(said.contains("running the step"), "{said}");
 }
 
+/// Fails by: keying a step opening its repository again for each question it
+/// asks git, where one open answers them all.
+#[test]
+fn a_check_opens_its_repository_once() {
+    let repo = Repo::new("opens");
+    let opens = batten_ambient::stops::Stops::at_nth("G1", u64::MAX);
+    let out = common::in_process()
+        .current_dir(&repo.dir)
+        .args(["step", "check", "mystep"])
+        .stops(&opens)
+        .streamed_output()
+        .expect("run batten");
+    assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(opens.seen(), 1, "one open answers every question");
+}
+
 #[test]
 fn identical_inputs_command_and_tools_hit() {
     let repo = Repo::new("hit");

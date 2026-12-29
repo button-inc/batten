@@ -9,7 +9,7 @@
 #![expect(
     clippy::disallowed_methods,
     clippy::disallowed_types,
-    reason = "the door to the process's three streams: `clippy.toml` bans every spelling of them outside this module"
+    reason = "stays: the door to the process's three streams, a [`Console`] or `stdin`; `clippy.toml` bans every spelling of them outside this module"
 )]
 
 use std::io::Write;

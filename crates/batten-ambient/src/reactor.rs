@@ -48,7 +48,7 @@ pub fn off_clock(work: impl FnOnce() + Send + 'static) -> bool {
 /// inbox on its blocking pool and spawns the job's future as a local task.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one owner of OS threads: the reactor is the one long-lived thread"
+    reason = "the one owner of OS threads: the reactor is the one long-lived thread, ended with its `inbox`"
 )]
 fn start() -> Option<Sender<Job>> {
     let (inbox, jobs) = channel::<Job>();

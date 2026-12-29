@@ -117,7 +117,9 @@ fn callers_in(sources: &[(String, String)]) -> Vec<String> {
             .filter_map(|call| call.expr())
             .any(|callee| {
                 let text = callee.syntax().text().to_string();
-                text.ends_with("fetch::get") || text.ends_with("fetch::spend")
+                ["fetch::get", "fetch::get_within", "fetch::spend"]
+                    .iter()
+                    .any(|call| text.ends_with(call))
             });
         if calls_adapter {
             callers.push(name.clone());

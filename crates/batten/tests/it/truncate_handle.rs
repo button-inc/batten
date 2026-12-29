@@ -75,6 +75,19 @@ struct Truncations {
 }
 
 impl<'ast> Visit<'ast> for Truncations {
+    /// A `StorageBackend`'s `set_len` is redb sizing its own store through
+    /// that trait, no file handle's truncation, so its impl is not walked.
+    fn visit_item_impl(&mut self, block: &'ast syn::ItemImpl) {
+        let backend = block.trait_.as_ref().is_some_and(|(path, _)| {
+            path.segments
+                .last()
+                .is_some_and(|last| last.ident == "StorageBackend")
+        });
+        if !backend {
+            syn::visit::visit_item_impl(self, block);
+        }
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         if call.method == "set_len" {
             self.sites += 1;
@@ -128,6 +141,13 @@ fn every_truncation_goes_through_a_write_handle() {
         "fn f(file: std::fs::File) -> std::io::Result<()> {\n    file.set_len(0)\n}\n".to_owned();
     let (_, refused) = tally(&[("held.rs".to_owned(), held)]);
     assert_eq!(refused, ["held.rs:2"]);
+    // A store backend's own sizing is no file's; any other impl's is judged.
+    let within = |of: &str| {
+        let source = format!("impl {of} for V {{\nfn s(&self) {{ self.bytes.set_len(1) }}\n}}\n");
+        tally(&[("impl.rs".to_owned(), source)]).1
+    };
+    assert!(within("redb::StorageBackend").is_empty());
+    assert_eq!(within("Other"), ["impl.rs:2"]);
 }
 
 /// Truncations judged and every refusal across `sources` (`(label, text)`).

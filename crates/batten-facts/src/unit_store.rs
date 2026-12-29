@@ -674,7 +674,7 @@ pub fn open_in_memory(name: &str) -> Result<Units, OpenError> {
 /// [`open_in_memory`] over `backend`.
 fn open_over(name: &str, backend: impl redb::StorageBackend) -> Result<Units, OpenError> {
     let path = std::path::PathBuf::from(format!("memory:{name}"));
-    let db = Builder::new()
+    let db = builder(CACHE_BYTES)
         .create_with_backend(backend)
         .map_err(|other| OpenError::Other(other.to_string()))?;
     Ok(Units {
@@ -687,6 +687,19 @@ fn open_over(name: &str, backend: impl redb::StorageBackend) -> Result<Units, Op
         on_put: std::sync::Mutex::new(None),
         _closed: Closed(path),
     })
+}
+
+/// The most of one store a process keeps in memory. redb's default is 1 GiB
+/// per open store, so a run holding three open held all three whole: 4 GB
+/// resident in a mutation sweep's coverage pass. What is evicted is read back
+/// from the file, which the kernel caches as memory allows.
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// How every store is opened: redb's builder, keeping at most `cache` bytes.
+fn builder(cache: usize) -> Builder {
+    let mut builder = Builder::new();
+    builder.set_cache_size(cache);
+    builder
 }
 
 fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
@@ -705,7 +718,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     // now opens with redb's own integrity check, which tells a truncated file
     // from a shrunk one; only the check's refusal is torn.
     let suspect = std::fs::metadata(path).is_ok_and(|meta| is_torn(recorded_len(path), meta.len()));
-    let mut builder = Builder::new();
+    let mut builder = builder(CACHE_BYTES);
     builder.set_concurrency_mode(mode);
     builder.set_check_integrity_on_open(suspect);
     match builder.create(path) {
@@ -855,7 +868,17 @@ fn text<'a>(rest: &mut &'a [u8], what: &str) -> Result<&'a [u8], StoreError> {
     Ok(part)
 }
 
-fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
+/// A stored row's fields, borrowed from its bytes.
+struct Fields<'a> {
+    flags: u8,
+    commit: &'a [u8],
+    step: &'a [u8],
+    branch: &'a [u8],
+    minter: &'a [u8],
+    value: &'a [u8],
+}
+
+fn fields(stored: &[u8]) -> Result<Fields<'_>, StoreError> {
     let [flags, rest @ ..] = stored else {
         return Err(fail("a stored row is shorter than its header"));
     };
@@ -871,15 +894,27 @@ fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
     } else {
         NO_ORIGIN.as_bytes()
     };
+    Ok(Fields {
+        flags: *flags,
+        commit,
+        step,
+        branch,
+        minter,
+        value: rest,
+    })
+}
+
+fn decode(key: &[u8], stored: &[u8]) -> Result<Row, StoreError> {
+    let row = fields(stored)?;
     Ok(Row {
         key: key.to_vec(),
-        value: rest.to_vec(),
-        commit: String::from_utf8_lossy(commit).into_owned(),
-        sealed: flags & SEALED != 0,
-        exported: flags & EXPORTED != 0,
-        step: String::from_utf8_lossy(step).into_owned(),
-        branch: String::from_utf8_lossy(branch).into_owned(),
-        minter: String::from_utf8_lossy(minter).into_owned(),
+        value: row.value.to_vec(),
+        commit: String::from_utf8_lossy(row.commit).into_owned(),
+        sealed: row.flags & SEALED != 0,
+        exported: row.flags & EXPORTED != 0,
+        step: String::from_utf8_lossy(row.step).into_owned(),
+        branch: String::from_utf8_lossy(row.branch).into_owned(),
+        minter: String::from_utf8_lossy(row.minter).into_owned(),
     })
 }
 
@@ -1618,27 +1653,23 @@ impl Units {
         Ok(take)
     }
 
-    /// Writes a pulled chunk's rows, already marked exported, keeping their
-    /// commit and sealed flag.
+    /// Writes a pulled chunk's rows, already marked exported, keeping every
+    /// other field. STREAMED: a row's stored bytes differ from the chunk's
+    /// only in the flags, so none is decoded into an owned [`Row`]. A chunk
+    /// malformed anywhere writes nothing.
     ///
     /// # Errors
     ///
-    /// `StoreError` when the underlying store fails.
+    /// `StoreError` when the chunk is malformed or the underlying store fails.
     pub fn import(&self, table: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        let rows = decode_chunk(bytes)?;
         self.write(table, |handle| {
-            for row in &rows {
-                let flags = EXPORTED | if row.sealed { SEALED } else { 0 };
-                let stored = encode(
-                    &row.value,
-                    &row.commit,
-                    flags,
-                    origin_of(row),
-                    minter_of(row),
-                );
-                handle
-                    .insert(row.key.as_slice(), stored.as_slice())
-                    .map_err(fail)?;
+            let mut left = bytes;
+            let mut stored = Vec::new();
+            while let Some((key, row)) = next_row(&mut left)? {
+                stored.clear();
+                stored.push(fields(row)?.flags | EXPORTED);
+                stored.extend_from_slice(row.get(1..).unwrap_or_default());
+                handle.insert(key, stored.as_slice()).map_err(fail)?;
             }
             Ok(())
         })
@@ -1688,7 +1719,11 @@ pub fn group_stamp(row: &Row) -> Option<((String, String), u64)> {
     Some((group_of(&row.key)?, stamp_of(&row.value)?))
 }
 
-fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
+/// One row of a chunk, borrowed: its key and its stored bytes.
+type Borrowed<'a> = (&'a [u8], &'a [u8]);
+
+/// The next row off the front of `bytes`, or `None` at the chunk's end.
+fn next_row<'a>(bytes: &mut &'a [u8]) -> Result<Option<Borrowed<'a>>, StoreError> {
     fn take<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], StoreError> {
         let Some((len, rest)) = bytes.split_first_chunk::<4>() else {
             return Err(fail("a chunk ends inside a length"));
@@ -1701,10 +1736,15 @@ fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
         *bytes = rest;
         Ok(part)
     }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((take(bytes)?, take(bytes)?)))
+}
+
+fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
     let mut rows = Vec::new();
-    while !bytes.is_empty() {
-        let key = take(&mut bytes)?;
-        let stored = take(&mut bytes)?;
+    while let Some((key, stored)) = next_row(&mut bytes)? {
         rows.push(decode(key, stored)?);
     }
     Ok(rows)
@@ -1743,6 +1783,73 @@ fn record_len(path: &Path) {
     reason = "a fixture that cannot be written is a broken test, not a reachable path"
 )]
 mod tests {
+    /// An in-memory backend counting the reads that reach it.
+    #[derive(Debug, Default)]
+    struct Counted {
+        bytes: redb::backends::InMemoryBackend,
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl redb::StorageBackend for Counted {
+        fn len(&self) -> Result<u64, redb::BackendError> {
+            self.bytes.len()
+        }
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), redb::BackendError> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.bytes.read(offset, out)
+        }
+        fn set_len(&self, len: u64) -> Result<(), redb::BackendError> {
+            self.bytes.set_len(len)
+        }
+        fn sync_data(&self) -> Result<(), redb::BackendError> {
+            self.bytes.sync_data()
+        }
+        fn write(&self, offset: u64, data: &[u8]) -> Result<(), redb::BackendError> {
+            self.bytes.write(offset, data)
+        }
+    }
+
+    /// How many reads reach the backend in a second scan of 2 MiB of rows,
+    /// over a store keeping `cache` bytes.
+    fn second_scan_reads(cache: usize) -> usize {
+        use redb::{ReadableDatabase as _, ReadableTable as _};
+        const ROWS: redb::TableDefinition<u64, &[u8]> = redb::TableDefinition::new("rows");
+        let backend = Counted::default();
+        let reads = std::sync::Arc::clone(&backend.reads);
+        let db = super::builder(cache)
+            .create_with_backend(backend)
+            .expect("create");
+        let write = db.begin_write().expect("begin a write");
+        {
+            let mut table = write.open_table(ROWS).expect("open to write");
+            for row in 0..512 {
+                table.insert(row, [7_u8; 4096].as_slice()).expect("insert");
+            }
+        }
+        write.commit().expect("commit");
+        let scan = || {
+            let read = db.begin_read().expect("begin a read");
+            let table = read.open_table(ROWS).expect("open to read");
+            assert_eq!(table.iter().expect("scan").count(), 512);
+        };
+        scan();
+        let before = reads.load(std::sync::atomic::Ordering::Relaxed);
+        scan();
+        reads.load(std::sync::atomic::Ordering::Relaxed) - before
+    }
+
+    /// A STORE KEEPS ONLY ITS BOUND IN MEMORY: a scan of more than the bound
+    /// reads the backend again, and a scan within it does not.
+    ///
+    /// Fails by: a store opened with redb's default, which kept every store a
+    /// long run opened whole in memory.
+    #[test]
+    fn a_store_keeps_no_more_than_its_bound_in_memory() {
+        assert!(second_scan_reads(128 * 1024) > 0, "past the bound, evicted");
+        assert_eq!(second_scan_reads(super::CACHE_BYTES), 0, "within it, kept");
+    }
+
     /// What one script of opens, puts, reads, deletes and removals observes
     /// through `stores` at `path`, in order.
     fn store_transcript(stores: &dyn super::Stores, path: &std::path::Path) -> Vec<String> {
@@ -2014,6 +2121,39 @@ mod tests {
                     "feature/x",
                     b"v1".as_slice()
                 )
+            );
+        }
+    }
+
+    /// Fails by: a pulled row not marked exported, so it is pushed back; its
+    /// seal dropped; the mark toggled off a chunk that carries it already; or
+    /// a chunk cut in its second row leaving the first one written.
+    #[test]
+    fn an_imported_row_is_exported_and_a_cut_chunk_writes_nothing() {
+        let row = |key: &[u8], sealed: bool| Row {
+            key: key.to_vec(),
+            value: b"v".to_vec(),
+            commit: "c".to_owned(),
+            sealed,
+            exported: false,
+            step: "lint".to_owned(),
+            branch: "feature/x".to_owned(),
+            minter: NO_ORIGIN.to_owned(),
+        };
+        let mut chunk = encode_chunk(&[row(b"open", false), row(b"shut", true)]);
+        // The first row's flags follow its key's length, its key and its own.
+        chunk[4 + b"open".len() + 4] |= EXPORTED;
+        let units = open_in_memory("unit-store-import-flags").expect("open the store");
+        assert!(units.import(STEP, &chunk[..chunk.len() - 1]).is_err());
+        assert_eq!(units.rows(STEP).expect("rows").len(), 0);
+        units.import(STEP, &chunk).expect("import");
+        for (key, sealed) in [(b"open", false), (b"shut", true)] {
+            assert_eq!(
+                units.row(STEP, key).expect("read"),
+                Some(Row {
+                    exported: true,
+                    ..row(key, sealed)
+                })
             );
         }
     }

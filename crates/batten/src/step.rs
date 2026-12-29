@@ -203,7 +203,14 @@ pub struct StepMemo {
     /// does not count the key again. PER STEP (17 Dec, B2, E2): one flag was
     /// set by one in-process node and taken by its parallel sibling.
     base_keyed: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The first-parent walk from one commit of one repository, WALKED ONCE A
+    /// RUN: a commit's ancestry never changes, and every step of a lap asks
+    /// for the same one (635 walks of 256 commits in one 79-step lap).
+    walks: std::sync::Mutex<Walks>,
 }
+
+/// First-parent walks by repository root and starting commit.
+type Walks = std::collections::BTreeMap<(PathBuf, String), Vec<String>>;
 
 impl StepMemo {
     /// A memo that has counted nothing.
@@ -215,6 +222,7 @@ impl StepMemo {
             key_millis: std::sync::atomic::AtomicU64::new(u64::MAX),
             base_reported: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             base_keyed: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            walks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 }
@@ -1618,6 +1626,8 @@ fn base_answer(
     at: &AtCommit,
     err: &mut dyn Write,
 ) -> Option<Answer> {
+    // As `check`: a comparison that only reads git remembers its opens.
+    let _opens = crate::git::open_scope();
     let row = declared(cache, root, step).filter(qualifies)?;
     let run = run_digest(cache, args, command, at.shards);
     let records = closed_records(cache.stores(), root, step, &run)?;
@@ -1632,7 +1642,7 @@ fn base_answer(
     // `HEAD`'s own first-parent ancestry.
     let branch_commits = match target.as_deref() {
         Some(target) => crate::git::commits_in_range(&cache.env(), root, target, &at.head).ok(),
-        None => crate::git::first_parents(&cache.env(), root, &at.head, ANCESTOR_WINDOW).ok(),
+        None => Some(walked_once(cache, root, at.head.clone())).filter(|walk| !walk.is_empty()),
     };
     // BASE 3, A REBASE'S BASE: the record written last under this branch's
     // name, by its write order. A rebase gives every commit a new id, so none
@@ -1739,7 +1749,25 @@ fn target_walk(
                 })
         })
         .unwrap_or_else(|| head.to_owned());
-    crate::git::first_parents(&cache.env(), root, &start, ANCESTOR_WINDOW).unwrap_or_default()
+    walked_once(cache, root, start)
+}
+
+/// The first parents of the commit `start`, from the run's memo where the run
+/// already walked them. A walk that read nothing is not kept.
+fn walked_once(cache: &crate::run_cache::ParseCache, root: &Path, start: String) -> Vec<String> {
+    let walks = &cache.memo::<crate::step::StepMemo>().walks;
+    let at = (root.to_path_buf(), start);
+    let held = walks.lock().ok().and_then(|held| held.get(&at).cloned());
+    held.unwrap_or_else(|| {
+        let walk = crate::git::first_parents(&cache.env(), root, &at.1, ANCESTOR_WINDOW)
+            .unwrap_or_default();
+        if let Ok(mut held) = walks.lock()
+            && !walk.is_empty()
+        {
+            held.insert(at, walk.clone());
+        }
+        walk
+    })
 }
 
 /// A base comparison's counters, ONCE A STEP A PROCESS: a miss is compared before
@@ -2874,6 +2902,10 @@ fn check(
     if bypassed(cache) {
         return Answer::Off;
     }
+    // KEYING ONLY READS GIT, so what it opens is remembered until it answers:
+    // a step opened its repository about 150 times. Never past here, the
+    // step's command being free to write.
+    let _opens = crate::git::open_scope();
     let row = declared(cache, root, step);
     // A STEP DECLARED UNRECEIPTED (CLOUD-3044, A9) costs less to run than to
     // key: no key is formed, no receipt read or minted; it runs, every lap.
@@ -8041,6 +8073,34 @@ pub fn tree_inputs_digest(cache: &crate::run_cache::ParseCache, root: &Path) -> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a commit's ancestry walked again by a later step of the run
+    /// (its history gone, the second walk reads nothing), a walk handed to
+    /// another run, or a walk that read nothing kept as the answer.
+    #[test]
+    fn a_commits_ancestry_is_walked_once_a_run() {
+        let dir = crate::scratch::scratch("step-walk-once");
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "").unwrap();
+        crate::gitwrite::commit_paths(&dir, &["a.md".to_owned()], "chore: seed").unwrap();
+        let env = batten_ambient::host::HostEnv::default().sealed();
+        let head = crate::git::resolve_ref(&env, &dir, "HEAD")
+            .unwrap()
+            .unwrap();
+        let run = || crate::run_cache::ParseCache::off().with_host_env(env.clone());
+        let (one, two) = (run(), run());
+        let objects = dir.join(".git").join("objects");
+        let away = dir.join("objects-away");
+        std::fs::rename(&objects, &away).unwrap();
+        assert!(super::walked_once(&two, &dir, head.clone()).is_empty());
+        std::fs::rename(&away, &objects).unwrap();
+        let walked = vec![head.clone()];
+        assert_eq!(super::walked_once(&one, &dir, head.clone()), walked);
+        assert_eq!(super::walked_once(&two, &dir, head.clone()), walked);
+        std::fs::rename(&objects, &away).unwrap();
+        assert_eq!(super::walked_once(&one, &dir, head.clone()), walked);
+        assert!(super::walked_once(&run(), &dir, head).is_empty());
+    }
+
     /// A TREE'S INPUTS DIGEST READS ITS COMMITS UNDER THE RUN'S CEILING (27
     /// Dec, CLOUD-2904 AU30): a run fenced above the checkout cannot read
     /// `HEAD`, so its digest is not the open run's.

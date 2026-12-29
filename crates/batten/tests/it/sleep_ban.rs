@@ -873,22 +873,9 @@ fn bounded_waits(source: &str) -> Vec<(usize, &'static str)> {
 
 /// Where each of [`bounded_waits`]' calls stands today, and how many times:
 /// every one is a bound that IS the design, named at its site.
-const BOUNDED_WAIT_SITES: [(&str, &str, usize); 7] = [
-    // `fetch::bound`: the connect, total and drain bounds of one HTTP fetch.
-    ("crates/batten-base/src/fetch.rs", "set_connect_timeout", 1),
-    ("crates/batten-base/src/fetch.rs", "time::timeout", 1),
-    ("crates/batten-base/src/fetch.rs", "shutdown_timeout", 1),
-    // `Pumping::finished`: the drain grace each caller names.
-    ("crates/batten-stream/src/lib.rs", "recv_timeout", 1),
-    // The forge notice's fail-open budget, `NOTICE_LOOKUP`.
-    ("crates/batten/src/lib.rs", "recv_timeout", 1),
-    // `read_until_stopped`: a trunk read in flight, woken by its answer and
-    // bounded only by the race's stop-flag cadence, `READ_STOP_SECS`; and
-    // `pause_on`: an arm's pause, ended by the race's bell (CLOUD-3126).
-    ("crates/batten/src/land.rs", "recv_timeout", 2),
-    // `schema::polled`: the reach watcher's progress cadence, `WATCH_PAUSE`,
-    // which ends at once on the suite's end (CLOUD-2994).
-    ("crates/batten/src/mutate/schema.rs", "recv_timeout", 1),
+const BOUNDED_WAIT_SITES: [(&str, &str, usize); 1] = [
+    // `clock::within`: the one bounded wait, its bound each caller's.
+    ("crates/batten-ambient/src/clock.rs", "time::timeout", 1),
 ];
 
 #[test]

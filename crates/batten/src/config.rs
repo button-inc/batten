@@ -3440,7 +3440,7 @@ fn parse_remembered_with(
     if let Some(config) = remembered(cache, text, source) {
         return Ok(config);
     }
-    let persisted = persist.then(|| {
+    let persisted = (persist && worth_filing(cache, text)).then(|| {
         (
             parse_cache_path(cache, source),
             parse_cache_key(cache, text, source),
@@ -3468,6 +3468,20 @@ fn parse_remembered_with(
     let config = std::sync::Arc::new(config);
     remember(cache, text, source, std::sync::Arc::clone(&config));
     Ok(config)
+}
+
+/// The least text a directory shared by many case processes files a parse of.
+const SHARED_FLOOR: usize = 64 * 1024;
+
+/// Whether a parse of `text` is filed on the disk at all.
+///
+/// A SHARED DIRECTORY FILES ONLY WHAT COSTS MORE TO PARSE THAN TO FILE: it has
+/// one entry for every source with no schema beside it, so each small fixture
+/// evicted the last one's, a durable commit per load to save microseconds of
+/// parsing — and one case's count of its own writes moved with its neighbours'
+/// (conformance X14).
+fn worth_filing(cache: &ParseCache, text: &str) -> bool {
+    !cache.is_shared() || text.len() >= SHARED_FLOOR
 }
 
 /// The last success, keyed by the bytes and the CANONICAL source (CLOUD-2315):
@@ -7259,6 +7273,30 @@ mod tests {
             parse_cache_path(&cache, &b),
             "a source with a schema beside it keeps its own entry"
         );
+    }
+
+    /// Fails by: a small fixture's parse filed in the directory every case
+    /// process shares, so each evicts the last; a large one not filed there; or
+    /// a cache of one run's own filing no small config.
+    #[test]
+    fn a_shared_cache_files_only_a_large_parse() {
+        let small = "version = 1\n".to_owned();
+        let at_floor = format!("{small}#{}", " ".repeat(SHARED_FLOOR - small.len() - 1));
+        let below = &at_floor[..SHARED_FLOOR - 1];
+        let filed = |cache: &ParseCache, text: &str| {
+            parse_remembered_with(cache, text, "batten.toml", true).expect("a config");
+            let entry = parse_cache_path(cache, "batten.toml").expect("an entry path");
+            crate::cache::held(cache.stores(), &entry)
+        };
+        let shared = || {
+            ParseCache::shared(&Path::new(HELD_ROOT).join("shared")).with_stores(
+                std::sync::Arc::new(batten_facts::unit_store::InMemory::default()),
+            )
+        };
+        assert!(!filed(&shared(), &small), "a small fixture is not filed");
+        assert!(!filed(&shared(), below), "one byte short is not filed");
+        assert!(filed(&shared(), &at_floor), "a large authority is filed");
+        assert!(filed(&held_cache(), &small), "a run's own cache files all");
     }
 
     #[test]

@@ -886,10 +886,17 @@ pub(crate) fn wired_in_process_on(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Output {
-    #[cfg(unix)]
-    use std::os::unix::process::ExitStatusExt as _;
-    #[cfg(windows)]
-    use std::os::windows::process::ExitStatusExt as _;
+    let run = wired_run(case, (host, state), envs);
+    wired_in_run(&run, suite, (dir, host), args)
+}
+
+/// One run under a pooled container's wiring: what every verb of a wired lap
+/// shares, so a setup of many verbs parses the fixture once, as a lap does.
+fn wired_run(
+    case: &str,
+    (host, state): (&crate::common::state_host::Host, &Path),
+    envs: &[(&str, &str)],
+) -> std::sync::Arc<batten::run_cache::ParseCache> {
     batten::install_process_hooks();
     // THE ENGINE IS THE WRAPPER, NEVER THIS TEST BINARY: an in-process lap's
     // running image is the `it` harness, and the journal pinned that as every
@@ -986,17 +993,32 @@ pub(crate) fn wired_in_process_on(
         ..batten::lap_env::LapEnv::default()
     };
     // THE LAP AND ITS ENVIRONMENT ARE THE RUN'S (AU30), carried by its cache.
-    let cache = batten::run_cache::ParseCache::process()
-        .for_one_run()
-        .with_host_env(hosted)
-        .with_lap_env(lap);
+    std::sync::Arc::new(
+        batten::run_cache::ParseCache::process()
+            .for_one_run()
+            .with_host_env(hosted)
+            .with_lap_env(lap),
+    )
+}
+
+/// `args` in this process, in `dir`, as a verb of `run`.
+fn wired_in_run(
+    run: &std::sync::Arc<batten::run_cache::ParseCache>,
+    suite: batten::mutate::schema::RunSuite,
+    (dir, host): (&Path, &crate::common::state_host::Host),
+    args: &[&str],
+) -> Output {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
     let ran = common::run_in_entry(
         dir,
         args,
         batten::Entry::in_process()
             .with_suite(suite)
             .with_forge(host.forge().clone())
-            .with_parse_cache(std::sync::Arc::new(cache)),
+            .with_parse_cache(std::sync::Arc::clone(run)),
     );
     Output {
         #[cfg(unix)]
@@ -2891,7 +2913,12 @@ fn case_f4(case: &Case) -> Outcome {
     use crate::receipt_publish::store_answers;
     let mut outcome = measured(&[]);
     let empty = store_answers(&own(case, "-empty"), &|_| {}, &|_| {});
-    let seeded = store_answers(&own(case, "-seeded"), &seed_store, &seed_remote);
+    let building = own(case, "-building");
+    let seeded = store_answers(
+        &own(case, "-seeded"),
+        &|dir| seed_store(dir, &building),
+        &seed_remote,
+    );
     let expected = crate::receipt_publish::StoreAnswers {
         hit: true,
         unexported: 2,
@@ -4291,7 +4318,7 @@ const SEED_BRANCHES: usize = 10_000;
 /// unique path and renamed into place, so two builders never leave a torn
 /// file and the loser's copy is discarded. The case measures the lap's
 /// counters over the seeded store, never the seeding.
-fn seed_store(dir: &Path) {
+fn seed_store(dir: &Path, building: &str) {
     static TEMPLATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     let template = TEMPLATE.get_or_init(|| {
         use std::hash::{Hash as _, Hasher as _};
@@ -4307,13 +4334,12 @@ fn seed_store(dir: &Path) {
             digest.finish()
         ));
         if !path.is_file() {
-            let building = root.join(format!("building-{}.redb", std::process::id()));
-            std::fs::remove_file(&building).unwrap_or_default();
+            // BUILT IN THE CASE'S OWN SCRATCH, `building`, on the same disk: a builder killed
+            // part way leaves its file and its length sidecar to the run's reap,
+            // where one of up to 140 MB stayed beside the template for each.
+            let building = common::scratch(building).join("units.redb");
             seed_into(&building);
             std::fs::rename(&building, &path).expect("publish the template");
-            // THE BUILDER'S LENGTH SIDECAR GOES WITH IT: left behind, one
-            // stayed per build.
-            std::fs::remove_file(building.with_extension("redb.len")).unwrap_or_default();
             // ONE TEMPLATE KEPT: a store edit names a new one, and the old
             // file, 130 MB, would otherwise stay on disk for good.
             for stale in std::fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -4359,18 +4385,21 @@ fn seed_into(path: &Path) {
     // was a second 2 s of the template's cost.
     let mut chunk = Vec::new();
     for branch in 0..SEED_BRANCHES {
-        let name = format!("seed/{branch}");
+        // ONE ROW ENCODED PER BRANCH: a branch's rows differ only in the index
+        // that ends their key, so each is the first with its index stamped in.
+        let mut key = [0_u8; 16];
+        key[..8].copy_from_slice(&(branch as u64).to_be_bytes());
+        let mut encoded = encode_row(&row(
+            key.to_vec(),
+            b"seeded".to_vec(),
+            "seed",
+            "seed",
+            &format!("seed/{branch}"),
+        ));
         for index in 0..per {
-            let mut key = [0_u8; 16];
-            key[..8].copy_from_slice(&(branch as u64).to_be_bytes());
-            key[8..].copy_from_slice(&(index as u64).to_be_bytes());
-            chunk.extend(encode_row(&row(
-                key.to_vec(),
-                b"seeded".to_vec(),
-                "seed",
-                "seed",
-                &name,
-            )));
+            // The key follows the chunk's own four-byte length.
+            encoded[12..20].copy_from_slice(&(index as u64).to_be_bytes());
+            chunk.extend_from_slice(&encoded);
         }
     }
     for table in [STEP, STEP_AT_COMMIT] {
@@ -10157,19 +10186,26 @@ fn recorded_in_process(
         })
         .collect();
     assert!(!ids.is_empty(), "the fixture declares lap rows");
+    // ONE RUN, AS A LAP IS: at 79 rows a run per verb parsed the config 158
+    // times, and F2 and F5 passed their 10 s ceiling under a lap's load.
+    let run = wired_run(tag, wiring, envs);
+    let verb = |args: &[&str]| {
+        let suite = batten::mutate::schema::RunSuite::real();
+        wired_in_run(&run, suite, (dir, wiring.0), args)
+    };
     for id in &ids {
         // A RECORD PAIRS WITH ITS CHECK: `step check` leaves the pending key
         // that `step record` then marks passed.
-        let checked = wired_in_process(dir, tag, wiring, &["step", "check", id], envs);
+        let checked = verb(&["step", "check", id]);
         assert!(checked.status.success(), "check {id}: {}", stderr(&checked));
-        let recorded = wired_in_process(dir, tag, wiring, &["step", "record", id], envs);
+        let recorded = verb(&["step", "record", id]);
         assert!(
             recorded.status.success(),
             "record {id}: {}",
             stderr(&recorded)
         );
     }
-    let published = wired_in_process(dir, tag, wiring, &["receipt", "publish"], envs);
+    let published = verb(&["receipt", "publish"]);
     assert!(
         published.status.success(),
         "publish: {}",

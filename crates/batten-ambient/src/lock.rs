@@ -29,7 +29,7 @@ pub struct Abandoned;
 /// result is the lock call's own.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one blocking lock, always raced against its abandoning event"
+    reason = "the one blocking lock, always raced against `abandon`"
 )]
 pub fn raced(
     file: File,

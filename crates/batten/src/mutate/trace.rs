@@ -105,7 +105,8 @@ fn traced_in(status: &str) -> bool {
 /// case and every process it spawns, with each descriptor printed as the path
 /// it resolves to. `--seccomp-bpf` stops the case only at those syscalls.
 ///
-/// `-DD` RUNS THE TRACER DETACHED, in its own process group: the case keeps the
+/// `-DDD` RUNS THE TRACER DETACHED, in its own session (which is how a tracer
+/// that has already exited is known, [`adopted_tracers`]): the case keeps the
 /// pid the recorder spawned it with and leads its own group, as it does
 /// untraced. Attached, strace led the group and the case was its child, so a
 /// case signalling its own group signalled the tracer, and one asserting it
@@ -121,7 +122,7 @@ fn traced_in(status: &str) -> bool {
 /// `cross-check`, `darwin-link`, `semver` and `enforce-tree` never recorded.
 pub(crate) fn trace_args(trace: &Path, program: &str, rest: &[String]) -> Vec<String> {
     let mut args: Vec<String> = [
-        "-DD",
+        "-DDD",
         "--seccomp-bpf",
         "-f",
         "-q",
@@ -751,7 +752,7 @@ async fn whole_after(path: &Path, watch: std::os::fd::OwnedFd) -> Option<String>
 
 /// Make this process the subreaper of the tracer it is about to start.
 ///
-/// `-DD` DOUBLE-FORKS THE TRACER ([`trace_args`]): its first parent exits at
+/// `-DDD` DOUBLE-FORKS THE TRACER ([`trace_args`]): its first parent exits at
 /// once, so it is an orphan from the start and climbs to the nearest child
 /// subreaper — the lap's step process, which never reaps one. One zombie per
 /// traced case piled up there, 8422 in one `mutate cargo` (CLOUD-2904).
@@ -800,11 +801,18 @@ const TRACER_REAP: std::time::Duration = std::time::Duration::from_millis(500);
 ///
 /// ONE RUN'S TRACER, NEVER ANY (F5, 17 Dec): a run in process shares this
 /// process with every other node of its graph, and another node's DIRECT
-/// child is also named `strace` until it execs its command (`-DD` leaves the
+/// child is also named `strace` until it execs its command (`-DDD` leaves the
 /// tracee as the spawned process). Matched by name alone, that child was
 /// reaped here, and its own waiter read `No child processes`. The trace file
 /// is the run's own, so only its tracer carries it in its argv; the run's own
 /// tracee is already waited when this is called.
+///
+/// A TRACER THAT HAS EXITED HAS NO ARGV (28 Dec): the kernel empties a dead
+/// process's `cmdline`, so matched by argv alone every tracer that finished
+/// before it was looked for was left dead, 13,664 in one container, and each
+/// walk of the process table read them all. A dead one is known by leading
+/// its own session, which no child batten starts does; whichever run's it was,
+/// nothing else waits for it.
 #[cfg(target_os = "linux")]
 fn adopted_tracers(trace: &Path) -> Vec<rustix::process::Pid> {
     let file = trace.to_string_lossy().into_owned();
@@ -821,13 +829,27 @@ fn adopted_tracers(trace: &Path) -> Vec<rustix::process::Pid> {
                 .collect::<Vec<_>>()
         })
         .filter(|pid| {
-            crate::fsio::stream::whole_text(format!("/proc/{pid}/comm"))
-                .is_ok_and(|comm| comm.trim_end() == "strace")
-                && crate::fsio::stream::whole_text(format!("/proc/{pid}/cmdline"))
-                    .is_ok_and(|argv| argv.split('\0').any(|arg| arg == file))
+            crate::fsio::stream::whole_text(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.contains("(strace)")
+                    && (dead_session_leader(&stat, *pid)
+                        || crate::fsio::stream::whole_text(format!("/proc/{pid}/cmdline"))
+                            .is_ok_and(|argv| argv.split('\0').any(|arg| arg == file)))
+            })
         })
         .filter_map(rustix::process::Pid::from_raw)
         .collect()
+}
+
+/// Whether `stat`, `pid`'s `/proc/<pid>/stat` line, is of a process that has
+/// exited unreaped and leads its own session: the state and the session, the
+/// first and fourth fields after the parenthesised command.
+#[cfg(target_os = "linux")]
+fn dead_session_leader(stat: &str, pid: i32) -> bool {
+    let mut fields = stat
+        .rsplit_once(')')
+        .map_or("", |(_, after)| after)
+        .split_whitespace();
+    fields.next() == Some("Z") && fields.nth(2).and_then(|sid| sid.parse().ok()) == Some(pid)
 }
 
 /// Whether a wake was a close: the grace running out is `None` and a failed
@@ -1236,9 +1258,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_read_trace_leaves_no_tracer_behind() {
-        let Some(strace) = super::Host::here().tracer() else {
-            return;
-        };
+        match super::Host::here().tracer() {
+            Some(strace) => reaps_its_dead_tracer(&strace),
+            // Only a tracer already on this process keeps it from starting one.
+            None => assert!(super::traced_already(), "no `strace` on an untraced host"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reaps_its_dead_tracer(strace: &str) {
         let dir = crate::scratch::scratch("trace-reap");
         let trace = dir.join("t");
         super::adopt_tracer();
@@ -1250,11 +1278,34 @@ mod tests {
         .expect("start the traced case");
         assert!(status.success());
         assert!(super::await_trace(&trace).is_some_and(|text| super::trace_whole(&text)));
+        // DEAD BEFORE IT IS LOOKED FOR: the pid from the tracer itself, waited
+        // to its exit without being reaped.
+        let tracer = *super::adopted_tracers(&trace).first().expect("the tracer");
+        if let Ok(exit) = rustix::process::pidfd_open(tracer, rustix::process::PidfdFlags::empty())
+        {
+            let mut fds = [rustix::event::PollFd::new(
+                &exit,
+                rustix::event::PollFlags::IN,
+            )];
+            rustix::event::poll(&mut fds, None).expect("wait for the tracer's exit");
+        }
         super::reap_tracers(&trace);
         assert!(
-            super::adopted_tracers(&trace).is_empty(),
-            "a tracer was left unreaped"
+            !std::path::Path::new(&format!("/proc/{}", tracer.as_raw_nonzero())).exists(),
+            "a tracer that had exited was left unreaped"
         );
+    }
+
+    // Fails by: a live process, or another session's dead child (a tracee that
+    // never reached its command), read as a dead tracer and reaped from under
+    // its own waiter.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_dead_leader_of_its_own_session_is_a_dead_tracer() {
+        assert!(super::dead_session_leader("7 (strace) Z 1 7 7 0 -1", 7));
+        assert!(!super::dead_session_leader("7 (strace) S 1 7 7 0 -1", 7));
+        assert!(!super::dead_session_leader("7 (strace) Z 1 7 3 0 -1", 7));
+        assert!(!super::dead_session_leader("", 7));
     }
 
     // Fails by: an escaped quote or backslash refused (the path cut short as

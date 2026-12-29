@@ -350,9 +350,12 @@ fn verdicts_over_the_tree() {
         problems.join("\n  ")
     );
     let annotated = files_with_verdicts(&tree);
-    assert!(
-        annotated >= 5,
-        "only {annotated} files carry a spawn verdict — the sweep is not reaching the crate"
+    // ONE FILE HOLDS THE WAIVER: the process's stream door in the ambient crate.
+    // Every spawn goes through that crate's `process`, so a second file is a
+    // spawn or a stream outside its owner, and none is a sweep reading nothing.
+    assert_eq!(
+        annotated, 1,
+        "exactly the ambient stream door carries a verdict"
     );
 }
 

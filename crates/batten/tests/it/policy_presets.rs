@@ -172,6 +172,7 @@ const PRESET_SCOPES: &[(&str, &[bool])] = &[
     ("linear-history", &[false]),
     ("rust", &[true]),
     ("rust-quality", &[true]),
+    ("doctrine", &[true, false]),
     ("red-head", &[false]),
     ("git", &[false]),
     ("shell-hygiene", &[true, false]),

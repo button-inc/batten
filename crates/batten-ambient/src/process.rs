@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// `dir` cannot be entered.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one door: `clippy.toml` bans moving the process everywhere else"
+    reason = "the one door, `stand_in`: moving the process is banned everywhere else"
 )]
 pub fn stand_in(dir: &std::path::Path) -> std::io::Result<()> {
     std::env::set_current_dir(dir)
@@ -111,7 +111,7 @@ pub fn command(program: &Program) -> std::process::Command {
 #[must_use]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one door: every other crate forbids naming this type"
+    reason = "the one door, taking a declared `Program`: every other crate forbids naming this type"
 )]
 pub fn command_in(env: &crate::host::HostEnv, program: &Program) -> std::process::Command {
     let mut command = std::process::Command::new(program.program(env));
@@ -151,7 +151,7 @@ pub fn compio_command(program: &Program) -> compio::process::Command {
 #[must_use]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one door: every other crate forbids naming this type"
+    reason = "the one door, taking a declared `Program`: every other crate forbids naming this type"
 )]
 pub fn compio_command_in(
     env: &crate::host::HostEnv,

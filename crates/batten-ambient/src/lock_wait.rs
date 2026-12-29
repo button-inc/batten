@@ -635,7 +635,7 @@ fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp
 /// the race.
 #[expect(
     clippy::disallowed_methods,
-    reason = "PROCESS-BOUNDARY: the waiter's own stdin is its parent's hang-up signal, a descriptor no in-process input stands in for"
+    reason = "PROCESS-BOUNDARY: the waiter's own stdin is its parent's hang-up signal, a descriptor no in-process input stands in for; ended by the lock it is `raced` against"
 )]
 async fn hang_up() {
     #[cfg(unix)]

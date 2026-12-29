@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "2f3bb8073978c8d486ae2e74fea63d13f256fba428e9c534b184d41ff60e643f" }
+engine = { source = "9ef819a1146b6c7a9b3999593fbbe2935446a16efc23c2751ac44f509f6813c3" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -20872,6 +20872,7 @@ inputs = [
   "vendor/regorus/Cargo.toml",
 ]
 tools = [
+  ["batten", "step", "config", "--", "pattern"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
 ]

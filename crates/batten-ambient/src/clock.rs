@@ -266,7 +266,7 @@ impl Clock {
 /// Wait `duration` on the current compio runtime, on the host's clock.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one clock: every other crate forbids its own timer"
+    reason = "the one clock's wait, for the caller's `duration`: every other crate forbids its own timer"
 )]
 pub async fn pause_for(duration: Duration) {
     compio::time::sleep(duration).await;
@@ -277,7 +277,7 @@ pub async fn pause_for(duration: Duration) {
 /// timed out.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one clock: every other crate forbids its own timer"
+    reason = "the one bounded wait, at the caller's `bound`: every other crate forbids its own timer"
 )]
 pub async fn within<F: std::future::Future>(bound: Duration, event: F) -> Option<F::Output> {
     compio::time::timeout(bound, event).await.ok()
@@ -287,7 +287,7 @@ pub async fn within<F: std::future::Future>(bound: Duration, event: F) -> Option
 /// on the host's clock.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one clock: a thread's sleep only where no runtime could be built"
+    reason = "the one clock's hold, for the caller's `duration`: a thread's sleep only where no runtime could be built"
 )]
 pub fn hold(duration: Duration, runtime: Option<&compio::runtime::Runtime>) {
     match runtime {

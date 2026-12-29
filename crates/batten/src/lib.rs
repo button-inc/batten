@@ -2654,9 +2654,7 @@ fn distance_from(
     tag: &str,
     latest: &str,
 ) -> Result<Distance> {
-    distance_from_by(repository, tag, latest, &|url| {
-        fetch::get(answering, url, &[])
-    })
+    distance_from_by(repository, tag, latest, &|url| engine::read(answering, url))
 }
 
 /// [`distance_from`] reading through `get`.
@@ -2737,7 +2735,7 @@ fn distance_bounded(
     // thread this caller stopped waiting for.
     let deadline = cache.clock().deadline(NOTICE_LOOKUP);
     distance(repository, tag, &|url| {
-        fetch::get_within(answering, url, &[], deadline.left())
+        engine::read_within(answering, url, deadline.left())
     })
     .ok()
 }
@@ -3010,7 +3008,7 @@ fn engine_outdated(
         }
     };
     let repository = releases_repository(cache);
-    let found = match distance(&repository, &tag, &|url| fetch::get(answering, url, &[])) {
+    let found = match distance(&repository, &tag, &|url| engine::read(answering, url)) {
         Ok(found) => found,
         Err(why) => {
             let blind =

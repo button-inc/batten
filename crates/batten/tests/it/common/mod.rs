@@ -242,8 +242,8 @@ pub(crate) fn reap_and_mark(parent: &Path, run: &str) {
 /// many cases (`cargo test`, unlike nextest's one per process) had its live
 /// cases' fixtures renamed away the moment the first case ended: a bare repo
 /// gone mid-push, a branch gone before its checkout, a compare-and-swap
-/// failing on equal ids. It now retires the directories [`make_empty`] made
-/// on this case's own thread, and the process directory stays.
+/// failing on equal ids. In such a process it retires the directories
+/// [`make_empty`] made on this case's own thread ([`retired`]).
 pub(crate) struct OwnScratch {
     /// The process directory, whose failure mark keeps everything.
     own: Option<PathBuf>,
@@ -332,9 +332,32 @@ impl Drop for OwnScratch {
         if std::thread::panicking() || own.join(FAILED_MARK).exists() {
             return;
         }
-        for dir in self.made.drain(..) {
+        let made = std::mem::take(&mut self.made);
+        for dir in retired(
+            own,
+            made,
+            batten_ambient::host::var(EXECUTION_MODE).as_deref(),
+        ) {
             Self::teardown(&dir);
         }
+    }
+}
+
+/// How nextest says one process runs one case.
+const EXECUTION_MODE: &str = "NEXTEST_EXECUTION_MODE";
+
+/// What a finished case retires: the process's whole directory `own` where
+/// `runner` says the process runs this case alone, else the directories it
+/// `made`, since a live case of the same process may stand in the rest.
+///
+/// THE PROCESS'S OWN HOMES AND STORES GO TOO (28 Dec): retiring only what each
+/// case made left every process's state, home and templates until the run
+/// ended, 6.4 GB per suite run, and a lap runs the suite more than once.
+pub(crate) fn retired(own: PathBuf, made: Vec<PathBuf>, runner: Option<&str>) -> Vec<PathBuf> {
+    if runner == Some("process-per-test") {
+        vec![own]
+    } else {
+        made
     }
 }
 
@@ -7968,15 +7991,15 @@ fn a_lock_child_holds_then_acts() {
         let bytes = batten::fsio::stream::source_bytes(data).expect("read the spool");
         fs::write(read_into, bytes.get(from..upto).unwrap_or_default())
             .expect("write what the spool held");
-        return;
+    } else {
+        writeln!(out, "held").expect("say it holds");
+        out.flush().expect("flush the word");
+        let mut lines = batten_ambient::stdio::stdin().lock().lines();
+        let _ = lines.next();
+        // UNLOCKED ON THE FIRST LINE, the process still alive.
+        drop(held);
+        for _ in lines {}
     }
-    writeln!(out, "held").expect("say it holds");
-    out.flush().expect("flush the word");
-    let mut lines = batten_ambient::stdio::stdin().lock().lines();
-    let _ = lines.next();
-    // UNLOCKED ON THE FIRST LINE, the process still alive.
-    drop(held);
-    for _ in lines {}
 }
 
 /// The variable naming the file [`reader_of`]'s child reads in place of stdin.

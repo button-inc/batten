@@ -28,7 +28,7 @@ pub fn fan_out<T: Sync, R: Send>(
 /// `false` takes no further item. Arrival order is completion order.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one owner of OS threads: every other crate forbids spawning one"
+    reason = "the one owner of OS threads, at most `workers` of them: every other crate forbids spawning one"
 )]
 pub fn fan_out_arriving<T: Sync, R: Send>(
     items: &[T],
@@ -84,7 +84,7 @@ pub fn fan_out_arriving<T: Sync, R: Send>(
 /// When either side panics: its panic is resumed here.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the one owner of OS threads: every other crate forbids spawning one"
+    reason = "the one owner of OS threads, one of them, joined when `second` has answered: every other crate forbids spawning one"
 )]
 pub fn both<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
     // `second` runs on the calling thread, so it need not be `Send`.
