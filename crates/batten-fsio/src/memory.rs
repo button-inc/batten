@@ -24,6 +24,9 @@ pub struct Memory {
     /// first asked, the number dropped by a replace or a removal and
     /// carried by a rename, as the disk's inode is.
     ids: Ids,
+    /// How many writes asked to wait for the disk ([`Memory::waited`]),
+    /// shared by every clone as the files are.
+    waited: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The file numbers a filesystem and its clones share: the next number,
@@ -60,11 +63,34 @@ impl Memory {
     /// An empty filesystem.
     #[must_use]
     pub fn new() -> Self {
+        Self::rooted(vfs::VfsPath::new(vfs::MemoryFS::new()))
+    }
+
+    /// A filesystem over `root`, its tables empty.
+    fn rooted(root: vfs::VfsPath) -> Self {
         Self {
-            root: vfs::VfsPath::new(vfs::MemoryFS::new()),
+            root,
             held: Locks::default(),
             private: Locks::default(),
             ids: Ids::default(),
+            waited: std::sync::Arc::default(),
+        }
+    }
+
+    /// How many writes so far asked to wait for the disk
+    /// ([`Persist::Synced`](crate::durable::Persist::Synced)): what a case
+    /// reads to hold a writer to its tier.
+    #[must_use]
+    pub fn waited(&self) -> usize {
+        self.waited.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Count a write's tier. Memory holds nothing a power failure could lose,
+    /// so every tier is otherwise the same operation.
+    fn asked(&self, persist: crate::durable::Persist) {
+        if persist == crate::durable::Persist::Synced {
+            self.waited
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -95,12 +121,7 @@ impl Memory {
     pub fn seeded(recorded: &Path) -> Self {
         let upper = vfs::VfsPath::new(vfs::MemoryFS::new());
         let lower = vfs::VfsPath::new(vfs::PhysicalFS::new(recorded));
-        Self {
-            root: vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])),
-            held: Locks::default(),
-            private: Locks::default(),
-            ids: Ids::default(),
-        }
+        Self::rooted(vfs::VfsPath::new(vfs::OverlayFS::new(&[upper, lower])))
     }
 
     /// A fresh directory `/name` in this filesystem, made and returned:
@@ -261,10 +282,11 @@ impl Files for Memory {
         &self,
         path: &Path,
         contents: &[u8],
-        _: crate::durable::Persist,
+        persist: crate::durable::Persist,
     ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
+        self.asked(persist);
         // ATOMIC BY CONSTRUCTION: the bytes are in place before the
         // writer is dropped, and nothing else reads this filesystem.
         let mut file = at.create_file().map_err(io_error)?;
@@ -288,10 +310,11 @@ impl Files for Memory {
         Ok(self.marked()?.contains(&Self::parts(path)))
     }
 
-    // Memory holds nothing a power failure could lose: every tier is
-    // already met once the path is there.
-    fn persist(&self, path: &Path, _persist: crate::durable::Persist) -> io::Result<()> {
-        self.meta(path).map(drop)
+    // Every tier is already met once the path is there.
+    fn persist(&self, path: &Path, persist: crate::durable::Persist) -> io::Result<()> {
+        self.meta(path)?;
+        self.asked(persist);
+        Ok(())
     }
 
     // vfs's own writer: its bytes land on flush and on drop, as a
@@ -312,10 +335,11 @@ impl Files for Memory {
         &self,
         path: &Path,
         text: &str,
-        _persist: crate::durable::Persist,
+        persist: crate::durable::Persist,
     ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
+        self.asked(persist);
         let mut line = String::with_capacity(text.len() + 1);
         line.push_str(text);
         if !line.ends_with('\n') {
@@ -330,13 +354,11 @@ impl Files for Memory {
         file.flush()
     }
 
-    // Memory holds nothing a power failure could lose, so every tier is
-    // the same operation.
     fn append_whole_lines_as(
         &self,
         path: &Path,
         text: &str,
-        _persist: crate::durable::Persist,
+        persist: crate::durable::Persist,
     ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
@@ -348,26 +370,24 @@ impl Files for Memory {
                     .iter()
                     .rposition(|byte| *byte == b'\n')
                     .map_or(0, |at| at + 1);
-                self.replace(path, &bytes[..whole])?;
+                self.replace_as(path, &bytes[..whole], crate::durable::Persist::Atomic)?;
             }
         }
-        self.append(path, text)
+        self.append_as(path, text, persist)
     }
 
-    // Memory holds nothing a power failure could lose, so every tier is
-    // the same operation.
     fn create_exclusive_as(
         &self,
         path: &Path,
         contents: &[u8],
-        _persist: crate::durable::Persist,
+        persist: crate::durable::Persist,
     ) -> io::Result<bool> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
         if at.exists().map_err(io_error)? {
             return Ok(false);
         }
-        self.replace(path, contents)?;
+        self.replace_as(path, contents, persist)?;
         Ok(true)
     }
 

@@ -2487,6 +2487,8 @@ pub const HOST_VAR: &str = "BATTEN_HOST";
 /// else with the declared trunk's tracking ref; `None` when none resolves.
 #[must_use]
 pub fn computed_lap_base(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<String> {
+    // The trunk, its remotes and the merge base are read off one open.
+    let _opens = crate::git::open_scope();
     let against = cache
         .env()
         .var("BATTEN_SPEC_BASE")
@@ -2881,16 +2883,15 @@ fn slot_write(
         }
         let commit =
             crate::git::head_commit(&cache.env(), git_dir).unwrap_or_else(|_| "-".to_owned());
-        let _ = units.put(
+        // THIS CHECKOUT'S OWN STATE, NEVER SHARED (CLOUD-3044, F5): a slot is
+        // keyed by this checkout's git dir, so no other container can read it,
+        // and published it cost a fresh lap one push per step (`pushed=79`).
+        let _ = units.put_unshared(
             batten_facts::unit_store::STEP,
             &key,
             value.as_bytes(),
             &commit,
         );
-        // THIS CHECKOUT'S OWN STATE, NEVER SHARED (CLOUD-3044, F5): a slot is
-        // keyed by this checkout's git dir, so no other container can read it,
-        // and published it cost a fresh lap one push per step (`pushed=79`).
-        let _ = units.mark_exported(batten_facts::unit_store::STEP, &[key.as_slice()]);
     }
 }
 
@@ -3612,8 +3613,15 @@ async fn run_step_once(
     };
     let mut report = Vec::new();
     let published = published_to(cache, step, shards, watched);
-    let start = at_commit(cache, root, shards, Some(step));
-    if let Some(done) = before_the_build(cache, root, (step, args), command, start.as_ref(), err) {
+    let (start, done) = {
+        // ONE OPEN ANSWERS WHAT IS ASKED BEFORE THE BUILD, forgotten before
+        // the first await: the build and the command are free to write.
+        let _opens = crate::git::open_scope();
+        let start = at_commit(cache, root, shards, Some(step));
+        let done = before_the_build(cache, root, (step, args), command, start.as_ref(), err);
+        (start, done)
+    };
+    if let Some(done) = done {
         return done;
     }
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
@@ -3698,6 +3706,9 @@ async fn run_step_once(
         LintStop::Unrecorded => return ran,
         LintStop::Go => {}
     }
+    // THE COMMAND HAS ENDED and nothing below awaits: one open answers what
+    // the receipt, the record and its close ask.
+    let _opens = crate::git::open_scope();
     if passed && answer.recording().is_some() {
         // A record that REFUSES here, the inputs having moved while the command
         // ran, costs the next run a re-derive and says so on stderr: a passing
@@ -3808,6 +3819,9 @@ pub fn answer_before_running(
     if archive_argv(command, Path::new("")).is_some() {
         return None;
     }
+    // ONE OPEN ANSWERS EVERY QUESTION HERE, as in [`check`]; a miss drops it
+    // before the store refresh below, which writes what it pulls.
+    let opens = crate::git::open_scope();
     let start = at_commit(cache, root, shards, Some(step));
     // THE AT-COMMIT BASE ANSWERS HERE, ON THE CALLER'S STREAM (CLOUD-3043):
     // through `check` its counters line went to a sink, so a step the base
@@ -3842,8 +3856,13 @@ pub fn answer_before_running(
             0
         }
     };
-    let answer = if matches!(answer, Answer::Miss(_)) && refreshed() > 0 {
-        check(cache, root, step, args, Some(command), (None, None))
+    let answer = if matches!(answer, Answer::Miss(_)) {
+        drop(opens);
+        if refreshed() > 0 {
+            check(cache, root, step, args, Some(command), (None, None))
+        } else {
+            answer
+        }
     } else {
         answer
     };

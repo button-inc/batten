@@ -118,13 +118,23 @@ fn validated(text: &str) -> Result<&str> {
 /// is an internal error here rather than a usage one: the caller named a row
 /// correctly and the filesystem refused.
 fn store(files: &dyn crate::fsio::files::Files, path: &Path, body: &str) -> Result<()> {
+    store_as(files, path, body, crate::durable::Persist::Synced)
+}
+
+/// [`store`] at a chosen persistence tier.
+fn store_as(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    body: &str,
+    persist: crate::durable::Persist,
+) -> Result<()> {
     if let Some(directory) = path.parent() {
         files
             .create_dir_all(directory)
             .with_context(|| format!("create the record store {}", directory.display()))?;
     }
     files
-        .replace(path, body.as_bytes())
+        .replace_as(path, body.as_bytes(), persist)
         .with_context(|| format!("write the record {}", path.display()))?;
     Ok(())
 }
@@ -1450,6 +1460,11 @@ fn git_dir_at(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<Path
     let dot = root.join(".git");
     if files.is_dir(&dot) {
         return Some(dot);
+    }
+    // THE GIT DIRECTORY ASKED AS A ROOT names itself, as every store read
+    // through [`crate::git::store_git_dir`] asks it.
+    if crate::git::is_own_git_dir(files, root) {
+        return Some(root.to_path_buf());
     }
     let text = files.source_text_at(&dot).ok()?;
     let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
@@ -2965,7 +2980,9 @@ pub(crate) fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &
     keyed_group_dir(git_dir, family, group).join(crate::tools::digest(key.as_bytes()))
 }
 
-/// Write one grouped record's value whole.
+/// Write one grouped record's value whole, waiting for no disk: a group holds
+/// a live lap's counters, which a power loss ends with the lap, and an all-hit
+/// lap of 79 steps rewrote them 711 times (CLOUD-2904).
 ///
 /// # Errors
 ///
@@ -2978,7 +2995,8 @@ pub(crate) fn keyed_group_write(
     key: &str,
     value: &str,
 ) -> Result<()> {
-    store(files, &keyed_group_path(git_dir, family, group, key), value)
+    let path = keyed_group_path(git_dir, family, group, key);
+    store_as(files, &path, value, crate::durable::Persist::Atomic)
 }
 
 /// Every record of one group, as (file name, value) pairs. An unreadable entry
@@ -3712,8 +3730,11 @@ mod tests {
         );
         keyed_remove(&files, git_dir, "fam", "k").unwrap();
         assert_eq!(keyed_read(&files, git_dir, "fam", "k"), None);
+        let waited = files.waited();
+        assert_eq!(waited, 1, "a keyed record waits for the disk");
         keyed_group_write(&files, git_dir, "lap", "41", "a", "one\n").unwrap();
         keyed_group_write(&files, git_dir, "lap", "41", "b", "two\n").unwrap();
+        assert_eq!(files.waited(), waited, "a lap's counter waits for none");
         let mut entries = keyed_group_entries(&files, git_dir, "lap", "41");
         entries.sort();
         let values: Vec<&str> = entries.iter().map(|(_, value)| value.as_str()).collect();

@@ -15,7 +15,6 @@ roots = [
   "crates/batten/src/perf.rs",
   "crates/batten/src/provision.rs",
   "crates/batten/src/replay.rs",
-  "crates/batten/src/rules.rs",
   "crates/batten/src/step.rs",
   "crates/batten/src/tokens.rs",
   "crates/batten/src/wiring.rs",

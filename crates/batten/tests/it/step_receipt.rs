@@ -437,10 +437,10 @@ fn no_receipt_the_step_runs() {
     assert!(said.contains("running the step"), "{said}");
 }
 
-/// Fails by: keying a step opening its repository again for each question it
-/// asks git, where one open answers them all.
+/// Fails by: keying a step opening its repository for a question git's own
+/// files answer.
 #[test]
-fn a_check_opens_its_repository_once() {
+fn a_check_never_opens_its_repository() {
     let repo = Repo::new("opens");
     let opens = batten_ambient::stops::Stops::at_nth("G1", u64::MAX);
     let out = common::in_process()
@@ -450,6 +450,35 @@ fn a_check_opens_its_repository_once() {
         .streamed_output()
         .expect("run batten");
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+    assert_eq!(opens.seen(), 0, "git's own files answer every question");
+}
+
+/// Fails by: a step answered from its receipt opening its repository again
+/// for the commit it is at, the lap's base and the answer's own record.
+#[test]
+fn an_answered_step_opens_its_repository_once() {
+    let repo = Repo::new("answered-opens");
+    assert_eq!(
+        repo.run_step(&["mystep"], &["ok"], &[]).status.code(),
+        Some(0)
+    );
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
+    let path = std::env::join_paths(
+        std::iter::once(repo.dir.join("bin")).chain(std::env::split_paths(&inherited)),
+    )
+    .expect("a joinable PATH");
+    let opens = batten_ambient::stops::Stops::at_nth("G1", u64::MAX);
+    let out = common::in_process()
+        .current_dir(&repo.dir)
+        .args(["step", "run", "mystep", "--", "ok"])
+        .env("PATH", path)
+        .env_remove("CI")
+        .env_remove("BATTEN_STEP_RECEIPT_BYPASS")
+        .env_remove("BATTEN_TASK_PID")
+        .stops(&opens)
+        .streamed_output()
+        .expect("run batten");
+    assert_eq!(first_word(&out), "hit", "{}", common::stderr(&out));
     assert_eq!(opens.seen(), 1, "one open answers every question");
 }
 

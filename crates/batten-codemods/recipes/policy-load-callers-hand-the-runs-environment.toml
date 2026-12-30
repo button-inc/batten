@@ -1,6 +1,7 @@
 requires = "^1.22"
 summary = "Every policy load outside the loader hands the run's environment in the run it passes: cache holders `&cache.env()`, cases a default one (CLOUD-2904 AU30)"
 edition = "2024"
+skip = ["crates/batten/tests/it/common/held.rs"]
 roots = [
   "crates/batten/src/doctor.rs",
   "crates/batten/src/hook.rs",

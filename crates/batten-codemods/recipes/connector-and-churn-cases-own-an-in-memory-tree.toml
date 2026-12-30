@@ -1,7 +1,7 @@
 requires = "^1.24"
-summary = "The connector and identity-churn suites' files are in an in-memory tree (CLOUD-2904 AU31)"
+summary = "The identity-churn suite's files are in an in-memory tree (CLOUD-2904 AU31)"
 edition = "2024"
-roots = ["crates/batten/tests/it/connector_allow.rs", "crates/batten/tests/it/identity_churn.rs"]
+roots = ["crates/batten/tests/it/identity_churn.rs"]
 steps = [
   { primitive = "redirect-calls", from = ["common::write"], to = "common::held::put" },
   { primitive = "redirect-calls", from = ["common::scratch"], to = "common::held::scratch" },

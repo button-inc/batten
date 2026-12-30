@@ -1119,12 +1119,48 @@ impl Units {
         value: &[u8],
         commit: &str,
     ) -> Result<(), StoreError> {
+        self.put_flagged(table, key, (value, commit), 0)?;
+        // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
+        // no caller can forget and none publishes the whole set at its end.
+        let notify = self.on_put.lock().map_err(fail)?.clone();
+        if let Some(notify) = notify {
+            notify(table, &[key]);
+        }
+        Ok(())
+    }
+
+    /// [`Units::put`] for a row only this checkout can read: written marked
+    /// exported in the one transaction, and the publisher is not woken. Marked
+    /// by a second commit, a kill between the two left a row that was then
+    /// published, and every slot cost two waits for the disk.
+    ///
+    /// # Errors
+    ///
+    /// `StoreError` when the underlying store fails.
+    pub fn put_unshared(
+        &self,
+        table: &str,
+        key: &[u8],
+        value: &[u8],
+        commit: &str,
+    ) -> Result<(), StoreError> {
+        self.put_flagged(table, key, (value, commit), EXPORTED)
+    }
+
+    /// The one transaction both puts make, `flags` stored with the row.
+    fn put_flagged(
+        &self,
+        table: &str,
+        key: &[u8],
+        (value, commit): (&[u8], &str),
+        flags: u8,
+    ) -> Result<(), StoreError> {
         refuse_unread(table, key, value)?;
         let origin = self.origin.lock().map_err(fail)?.clone();
         let stored = encode(
             value,
             commit,
-            0,
+            flags,
             origin
                 .as_ref()
                 .map(|(step, branch)| (step.as_str(), branch.as_str())),
@@ -1157,12 +1193,6 @@ impl Units {
         self.stop_uncommitted("K3")?;
         txn.commit().map_err(fail)?;
         self.committed();
-        // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
-        // no caller can forget and none publishes the whole set at its end.
-        let notify = self.on_put.lock().map_err(fail)?.clone();
-        if let Some(notify) = notify {
-            notify(table, &[key]);
-        }
         Ok(())
     }
 
@@ -2074,6 +2104,41 @@ mod tests {
         );
         assert!(!std::path::Path::new("memory:round-trip").exists());
         assert!(!super::length_sidecar(std::path::Path::new("memory:round-trip")).exists());
+    }
+
+    /// Fails by: a checkout's own row waiting to be published, or waking the
+    /// publisher, or a shared one doing neither.
+    #[test]
+    fn a_row_of_this_checkout_alone_is_never_offered_to_the_publisher() {
+        let units = super::open_in_memory("unit-store-unshared").expect("open the store");
+        let woken = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = std::sync::Arc::clone(&woken);
+        units.on_put(std::sync::Arc::new(move |_: &str, keys: &[&[u8]]| {
+            if let Ok(mut told) = told.lock() {
+                told.extend(keys.iter().map(|key| key.to_vec()));
+            }
+        }));
+        units
+            .put_unshared(super::STEP_AT_COMMIT, b"own", b"owed 1", "c")
+            .expect("put the checkout's own row");
+        assert_eq!(
+            units.get(super::STEP_AT_COMMIT, b"own").expect("get"),
+            Some(b"owed 1".to_vec())
+        );
+        assert!(
+            units
+                .unexported(super::STEP_AT_COMMIT)
+                .expect("scan")
+                .is_empty()
+        );
+        units
+            .put(super::STEP_AT_COMMIT, b"shared", b"owed 1", "c")
+            .expect("put a shared row");
+        assert_eq!(
+            units.unexported(super::STEP_AT_COMMIT).expect("scan").len(),
+            1
+        );
+        assert_eq!(*woken.lock().expect("the log"), [b"shared".to_vec()]);
     }
 
     /// Fails by: a row rewritten while its push was in flight marked

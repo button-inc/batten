@@ -1392,8 +1392,9 @@ struct OpenKey {
 
 /// The repositories one hook call opened, one per [`OpenKey`] (CLOUD-2433).
 ///
-/// **SCOPED TO ONE HOOK CALL, never the thread** ([`open_scope`]), as the
-/// crate's other hook memos are. A remembered handle is handed out as a clone,
+/// **SCOPED TO ONE HOOK CALL, or one stretch of a step's judgement that only
+/// reads, never the thread** ([`open_scope`]), as the crate's other hook memos
+/// are. A remembered handle is handed out as a clone,
 /// and a clone SHARES gix's index, packed-refs and shallow snapshots, which
 /// reload only when a file's mtime moves forward — so a long-lived process that
 /// writes refs or the index and reads them back in the same tick would be
@@ -4275,6 +4276,11 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
     let dot = dir.join(".git");
     let named = if dot.is_dir() {
         dot
+    } else if is_own_git_dir(&crate::fsio::disk::Disk, dir) {
+        // ASKED FROM THE GIT DIRECTORY ITSELF, as the stores are: the walk up
+        // ends where it starts. A 79-step lap opened the repository 1,600
+        // times for want of this.
+        dir.to_path_buf()
     } else {
         let text = crate::fsio::stream::whole_text(&dot).ok()?;
         let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
@@ -4285,6 +4291,16 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
         }
     };
     named.join("HEAD").is_file().then(|| canonical(&named))
+}
+
+/// Whether `dir` is a checkout's own `.git` directory: named so, and holding
+/// what git requires of one. A bare repository or a linked worktree's admin
+/// directory is named otherwise and left to the open.
+#[must_use]
+pub fn is_own_git_dir(files: &dyn crate::fsio::files::Files, dir: &Path) -> bool {
+    dir.file_name() == Some(OsStr::new(NESTED_REPOSITORY_MARKER))
+        && files.is_dir(&dir.join("objects"))
+        && files.is_dir(&dir.join("refs"))
 }
 
 /// The configured remotes' names in `dir`, off the repository's own `config`
@@ -12573,6 +12589,49 @@ mod tests {
         assert_eq!(
             found_git_dir(&batten_ambient::host::HostEnv::default(), &below),
             Some(canonical(&git_dir))
+        );
+    }
+
+    /// Fails by: a question asked from the `.git` directory itself opening the
+    /// repository, which the unparsable config refuses, or a directory only
+    /// named `.git` read as one.
+    #[test]
+    fn a_git_dir_answers_for_itself_off_its_files() {
+        let env = batten_ambient::host::HostEnv::default();
+        let dir = scratch("git-dir-names-itself");
+        let own = dir.join(".git");
+        for sub in ["objects", "refs/heads"] {
+            fs::create_dir_all(own.join(sub)).unwrap();
+        }
+        fs::write(own.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(own.join("config"), "[core\n\tbroken = \n").unwrap();
+        assert_eq!(git_dir(&env, &own).unwrap(), canonical(&own));
+        assert_eq!(
+            common_dir(&env, &own).unwrap(),
+            canonical(&own).to_string_lossy()
+        );
+    }
+
+    /// Fails by: a directory only named `.git`, or one holding what git needs
+    /// under another name (a bare repository), read as a checkout's own.
+    #[test]
+    fn only_a_whole_dot_git_is_a_checkouts_own_git_dir() {
+        use crate::fsio::files::Files as _;
+        let holds = |name: &str, subs: &[&str]| {
+            let files = crate::fsio::memory::Memory::new();
+            let dir = Path::new("/repo").join(name);
+            files.create_dir_all(&dir).unwrap();
+            for sub in subs {
+                files.create_dir_all(&dir.join(sub)).unwrap();
+            }
+            is_own_git_dir(&files, &dir)
+        };
+        assert!(holds(".git", &["objects", "refs"]));
+        assert!(!holds(".git", &["objects"]), "no refs");
+        assert!(!holds(".git", &["refs"]), "no objects");
+        assert!(
+            !holds("bare.git", &["objects", "refs"]),
+            "a bare repository"
         );
     }
 

@@ -10337,59 +10337,6 @@ fn same_head_again() -> Outcome {
 /// [`same_head_again`]'s body: a pooled container named `name`, `prepare`d
 /// (given its directory and the pool's ledger), a green wired lap, `change`,
 /// and a second lap measured, `compiles` and `pushed` included.
-/// Every `lap`-group row of `dir`'s config recorded as passed at the current
-/// tree, IN PROCESS (`step record`, one library call per row), then published:
-/// the receipts a green lap would leave, without running a unit.
-fn recorded_in_process(
-    dir: &Path,
-    tag: &str,
-    wiring: (&crate::common::state_host::Host, &Path),
-    envs: &[(&str, &str)],
-) {
-    let config: toml::Value = toml::from_str(
-        &batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the fixture's config"),
-    )
-    .expect("the fixture's config parses");
-    let ids: Vec<String> = config
-        .get("step")
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some("lap"))
-        .filter_map(|row| {
-            row.get("id")
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned)
-        })
-        .collect();
-    assert!(!ids.is_empty(), "the fixture declares lap rows");
-    // ONE RUN, AS A LAP IS: at 79 rows a run per verb parsed the config 158
-    // times, and F2 and F5 passed their 10 s ceiling under a lap's load.
-    let run = wired_run(tag, wiring, envs);
-    let verb = |args: &[&str]| {
-        let suite = batten::mutate::schema::RunSuite::real();
-        wired_in_run(&run, suite, (dir, wiring.0), args)
-    };
-    for id in &ids {
-        // A RECORD PAIRS WITH ITS CHECK: `step check` leaves the pending key
-        // that `step record` then marks passed.
-        let checked = verb(&["step", "check", id]);
-        assert!(checked.status.success(), "check {id}: {}", stderr(&checked));
-        let recorded = verb(&["step", "record", id]);
-        assert!(
-            recorded.status.success(),
-            "record {id}: {}",
-            stderr(&recorded)
-        );
-    }
-    let published = verb(&["receipt", "publish"]);
-    assert!(
-        published.status.success(),
-        "publish: {}",
-        stderr(&published)
-    );
-}
-
 fn wired_again(
     name: &str,
     prepare: impl FnOnce(&Path, &Path),
@@ -10418,16 +10365,10 @@ fn wired_again(
     let envs = [("PATH", path.as_str())];
     let tag = format!("{name}-{}", std::process::id());
     let verify = ["land", "verify"];
-    // THE FIRST LAP IS SETUP, AND SETUP IS A LIBRARY CALL (the testing trophy,
-    // 1m): every `lap`-group row's receipt minted in process by `step record`
-    // and published, instead of a lap running all 79 units to leave the same
-    // receipts. Only the measured lap below runs as a lap.
-    recorded_in_process(&dir, &tag, (&pool.host, &state), &envs);
-    // ONE LAP OVER THOSE RECEIPTS, every step a hit, so no unit runs: it
-    // leaves the lap's own records the measured lap is compared against (A1:
-    // a second lap at H writes nothing).
-    // SETUP, SO IN PROCESS (the testing trophy): only the measured lap below is
-    // the subject; this one leaves its records through the library.
+    // THE FIRST LAP IS SETUP, SO IN PROCESS (the testing trophy): it mints and
+    // publishes every row's receipt and leaves the lap's own records, which the
+    // measured lap below, the subject, is compared against (A1: a second lap
+    // at H writes nothing).
     let first = wired_in_process(&dir, &tag, (&pool.host, &state), &verify, &envs);
     assert!(first.status.success(), "{}", stderr(&first));
     change(&dir);
