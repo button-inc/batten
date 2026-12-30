@@ -335,41 +335,28 @@ mod tests {
     #[cfg(test)]
     #[test]
     fn a_runner_file_takes_the_text_only_where_one_is_named() {
-        let dir = crate::scratch::scratch("ci-step-append");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("ci-step-append");
         let file = dir.join("output");
         append_to(
-            &batten_fsio::disk::Disk,
+            &memory,
             Some(file.clone().into_os_string()),
             OUTPUT_VAR,
             "k=v\n",
         )
         .unwrap();
+        append_to(&memory, Some(file.clone().into_os_string()), OUTPUT_VAR, "").unwrap();
+        assert_eq!(memory.source_text_at(&file).unwrap(), "k=v\n");
         append_to(
-            &batten_fsio::disk::Disk,
-            Some(file.clone().into_os_string()),
-            OUTPUT_VAR,
-            "",
-        )
-        .unwrap();
-        assert_eq!(crate::fsio::stream::source_text(&file).unwrap(), "k=v\n");
-        append_to(
-            &batten_fsio::disk::Disk,
+            &memory,
             Some(std::ffi::OsString::new()),
             OUTPUT_VAR,
             "k=v\n",
         )
         .unwrap();
-        append_to(&batten_fsio::disk::Disk, None, OUTPUT_VAR, "k=v\n").unwrap();
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        assert!(
-            append_to(
-                &batten_fsio::disk::Disk,
-                Some(dir.into_os_string()),
-                OUTPUT_VAR,
-                "k=v\n"
-            )
-            .is_err()
-        );
+        append_to(&memory, None, OUTPUT_VAR, "k=v\n").unwrap();
+        assert_eq!(memory.list(&dir).unwrap().len(), 1);
+        assert!(append_to(&memory, Some(dir.into_os_string()), OUTPUT_VAR, "k=v\n").is_err());
     }
 
     #[test]

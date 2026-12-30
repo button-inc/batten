@@ -1982,6 +1982,8 @@ pub struct Staged {
     /// The run's environment: the copy is listed, staged and committed
     /// under it, never the process's.
     env: batten_ambient::host::HostEnv,
+    /// The run's filesystem: the tree is read from it and staged into it.
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
 }
 
 impl Staged {
@@ -1996,17 +1998,22 @@ impl Staged {
     /// # Errors
     ///
     /// Any failure to stage is could-not-look (→ exit `3`).
-    pub fn new(env: &batten_ambient::host::HostEnv, root: &Path, dir: PathBuf) -> Result<Self> {
+    pub fn new(
+        files: std::sync::Arc<dyn crate::fsio::files::Files>,
+        env: &batten_ambient::host::HostEnv,
+        root: &Path,
+        dir: PathBuf,
+    ) -> Result<Self> {
         let tracked = crate::git::tracked_paths(env, root)
             .context("mutate: could not list the tracked tree to stage it")?;
-        reconcile(&dir, &tracked)?;
+        reconcile(&*files, &dir, &tracked)?;
         let mut tree = blake3::Hasher::new();
         for path in &tracked {
             let from = root.join(path);
             // A tracked path can be absent from the working tree (deleted but
             // not committed) and a symlink is copied as what it points at, so
             // both are skipped rather than failing the stage.
-            if !from.is_file() {
+            if !files.is_file(&from) {
                 continue;
             }
             // THE TREE'S DIGEST, read off the bytes the stage reads anyway: the
@@ -2014,7 +2021,8 @@ impl Staged {
             // HASHED AS IT STREAMS (CLOUD-3134): the file is never held whole.
             let mut file = blake3::Hasher::new();
             crate::stream::pump(
-                crate::fsio::stream::open(&from)
+                files
+                    .open(&from)
                     .with_context(|| format!("mutate: could not stage {path}"))?,
                 &mut [&mut file],
             )
@@ -2030,14 +2038,8 @@ impl Staged {
             // every sweep, which is what makes a Rust-tier gate affordable at
             // all. The staged bytes are still exactly the tracked bytes; the
             // only thing preserved is the timestamp of a file nothing changed.
-            if crate::fsio::stream::same_contents(&from, &to) {
-                continue;
-            }
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("mutate: could not stage {path}"))?;
-            }
-            std::fs::copy(&from, &to).with_context(|| format!("mutate: could not stage {path}"))?;
+            copy_if_changed(&*files, &from, &to)
+                .with_context(|| format!("mutate: could not stage {path}"))?;
         }
         let staged = Staged {
             dir,
@@ -2045,6 +2047,7 @@ impl Staged {
             tree: tree.finalize().to_hex().to_string(),
             controls: std::collections::HashMap::new(),
             env: env.clone(),
+            files,
         };
         let tracked: Vec<String> = tracked.into_iter().collect();
         staged.make_a_repository(&tracked)?;
@@ -2097,7 +2100,7 @@ impl Staged {
         let Some(path) = self.dirty.take() else {
             return Ok(());
         };
-        copy_if_changed(&root.join(&path), &self.dir.join(&path))
+        copy_if_changed(&*self.files, &root.join(&path), &self.dir.join(&path))
             .with_context(|| format!("mutate: could not restore {path} in the staged tree"))?;
         self.index(&path)
     }
@@ -2109,7 +2112,7 @@ impl Staged {
     ///
     /// A failed stage is could-not-look (→ exit `3`).
     pub fn stage_subject(&mut self, root: &Path, path: &str) -> Result<()> {
-        copy_if_changed(&root.join(path), &self.dir.join(path))
+        copy_if_changed(&*self.files, &root.join(path), &self.dir.join(path))
             .with_context(|| format!("mutate: could not stage {path}"))?;
         self.index(path)?;
         self.dirty = Some(path.to_owned());
@@ -2146,13 +2149,20 @@ impl Staged {
 /// A copy always bumps the destination's mtime, so staging the clean subject
 /// and restoring it made cargo see a changed source on every row and rebuild
 /// inside the timed run. Leaving identical bytes untouched keeps the tree warm.
-fn copy_if_changed(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_if_changed(
+    files: &dyn crate::fsio::files::Files,
+    from: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
     // COMPARED CHUNK BY CHUNK (CLOUD-3134); an unreadable source still errors.
-    drop(crate::fsio::stream::open(from)?);
-    if crate::fsio::stream::same_contents(from, to) {
+    let source = files.open(from)?;
+    if crate::fsio::stream::same_contents_of(Ok(source), files.open(to)) {
         return Ok(());
     }
-    std::fs::copy(from, to).map(|_| ())
+    if let Some(parent) = to.parent() {
+        files.create_dir_all(parent)?;
+    }
+    files.copy(from, to).map(|_| ())
 }
 
 /// The manifest of what a previous run staged, inside the staged tree.
@@ -2173,24 +2183,31 @@ const MANIFEST: &str = ".mutate-staged";
 /// live sweep — so the walk then spent its time recursing through, and deleting,
 /// a build nothing asked it to judge. The manifest touches exactly the paths a
 /// run put there and never looks at anything else.
-fn reconcile(dir: &Path, tracked: &std::collections::BTreeSet<String>) -> Result<()> {
+fn reconcile(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    tracked: &std::collections::BTreeSet<String>,
+) -> Result<()> {
     // THE OLD MANIFEST FOLDED AS IT STREAMS (CLOUD-3134); the first path that
     // will not clear stops the read and is the error.
-    let cleared = crate::fsio::stream::fold_lines(dir.join(MANIFEST), Ok(()), |_, path| {
-        if path.is_empty() || tracked.contains(path) {
-            return std::ops::ControlFlow::Continue(Ok(()));
-        }
-        let stale = dir.join(path);
-        match stale.is_file().then(|| std::fs::remove_file(&stale)) {
-            Some(Err(why)) => std::ops::ControlFlow::Break(
-                Err(why).with_context(|| format!("mutate: could not clear {path}")),
-            ),
-            _ => std::ops::ControlFlow::Continue(Ok(())),
-        }
+    let cleared = files.open(&dir.join(MANIFEST)).and_then(|manifest| {
+        crate::fsio::stream::fold_lines_of(manifest, Ok(()), |_, path| {
+            if path.is_empty() || tracked.contains(path) {
+                return std::ops::ControlFlow::Continue(Ok(()));
+            }
+            let stale = dir.join(path);
+            match files.is_file(&stale).then(|| files.remove_file(&stale)) {
+                Some(Err(why)) => std::ops::ControlFlow::Break(
+                    Err(why).with_context(|| format!("mutate: could not clear {path}")),
+                ),
+                Some(Ok(())) | None => std::ops::ControlFlow::Continue(Ok(())),
+            }
+        })
     });
     cleared.unwrap_or(Ok(()))?;
     let manifest: Vec<&str> = tracked.iter().map(String::as_str).collect();
-    crate::durable::replace(dir.join(MANIFEST), manifest.join("\n"))
+    files
+        .replace_at(dir.join(MANIFEST), manifest.join("\n"))
         .context("mutate: could not record what was staged")?;
     Ok(())
 }
@@ -3282,21 +3299,22 @@ impl Overlay {
     /// # Errors
     ///
     /// The marker cannot be written.
-    fn mark(&self, copy: &Path) -> Result<()> {
+    fn mark(&self, files: &dyn crate::fsio::files::Files, copy: &Path) -> Result<()> {
         let relative = copy.strip_prefix(&self.dir).unwrap_or(copy);
-        crate::durable::replace(
-            self.dir.join(crate::preset::OVERLAY_TARGET),
-            relative.to_string_lossy().into_owned(),
-        )
-        .context("mutate: could not name the overlay's target")
+        files
+            .replace_at(
+                self.dir.join(crate::preset::OVERLAY_TARGET),
+                relative.to_string_lossy().into_owned(),
+            )
+            .context("mutate: could not name the overlay's target")
     }
 
     /// Whether a suite left its receipt beside `copy`, so its run read the
     /// mutation (CLOUD-2839).
-    fn read(copy: &Path) -> bool {
+    fn read(files: &dyn crate::fsio::files::Files, copy: &Path) -> bool {
         let mut receipt = copy.as_os_str().to_owned();
         receipt.push(crate::preset::OVERLAY_READ);
-        Path::new(&receipt).is_file()
+        files.is_file(Path::new(&receipt))
     }
 
     /// Where the mutated copy of `source` is written, or `None` for a source
@@ -4363,7 +4381,7 @@ fn apply(
         .replace_at(&target, after)
         .with_context(|| format!("mutate: could not write the mutated {}", row.source))?;
     match copy {
-        Some((overlay, copy)) => overlay.mark(&copy)?,
+        Some((overlay, copy)) => overlay.mark(files, &copy)?,
         None => staged.index(&row.source)?,
     }
     Ok(None)
@@ -4849,7 +4867,7 @@ fn judge_row(
     // is no survivor, and red (its reader refusing an unreadable copy) is no
     // catch. Only a receipt beside the copy says the mutation was judged.
     if let Some(copy) = overlay.as_ref().and_then(|o| o.path_of(&row.source))
-        && !Overlay::read(&copy)
+        && !Overlay::read(cache.files(), &copy)
     {
         return Ok(Verdict::OverlayUnread {
             want: row.want.clone(),
@@ -5655,6 +5673,8 @@ pub struct CargoPass {
     /// [`CargoPass::record`] re-keys the tree under the same run's settings.
     env: batten_ambient::host::HostEnv,
     scheme: u32,
+    /// The run's filesystem, holding the tree and the patch.
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
 }
 
 impl CargoPass {
@@ -5672,13 +5692,14 @@ impl CargoPass {
         }
         let env = cache.env().into_owned();
         let scheme = crate::step::scheme(cache);
-        let key = cargo_pass_key(root, diff, scheme, &|name| env.var(name))?;
+        let key = cargo_pass_key(cache.files(), root, diff, scheme, &|name| env.var(name))?;
         Some(Self {
             root: root.to_path_buf(),
             diff: diff.map(Path::to_path_buf),
             key,
             env,
             scheme,
+            files: cache.shared_files(),
         })
     }
 
@@ -5695,9 +5716,13 @@ impl CargoPass {
     /// Record this run as passing whole, ONLY WHERE THE TREE STILL KEYS AS IT
     /// DID WHEN THE RUN BEGAN: an edit made while it ran was never judged.
     pub fn record(&self, stores: &dyn batten_facts::unit_store::Stores) {
-        let now = cargo_pass_key(&self.root, self.diff.as_deref(), self.scheme, &|name| {
-            self.env.var(name)
-        });
+        let now = cargo_pass_key(
+            &*self.files,
+            &self.root,
+            self.diff.as_deref(),
+            self.scheme,
+            &|name| self.env.var(name),
+        );
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(
                 stores,
@@ -5716,6 +5741,7 @@ impl CargoPass {
 /// judging binary (CLOUD-3033). `None` where the patch or the tree cannot be
 /// read.
 fn cargo_pass_key(
+    files: &dyn crate::fsio::files::Files,
     root: &Path,
     diff: Option<&Path>,
     scheme: u32,
@@ -5732,11 +5758,11 @@ fn cargo_pass_key(
     match diff {
         Some(diff) => {
             put(b"change");
-            put(&crate::fsio::stream::source_bytes(diff).ok()?);
+            put(&files.source_bytes(diff).ok()?);
         }
         None => put(b"workspace"),
     }
-    put(schema::tree_digest(root).ok()?.as_bytes());
+    put(schema::tree_digest(files, root).ok()?.as_bytes());
     put(&scheme.to_le_bytes());
     Some(blake3::hash(&material).to_hex().to_string())
 }
@@ -6443,7 +6469,7 @@ pub fn sweep_shard(
     let bypassed = crate::step::bypassed(cache);
     let record = record_dir(&cache.env(), root).join(CAUGHT_RECORD);
     let (recorded, caught) = recorded_and_caught(cache.files(), stores, &record, &work, bypassed);
-    let mut staged = Staged::new(&cache.env(), root, work)?;
+    let mut staged = Staged::new(cache.shared_files(), &cache.env(), root, work)?;
     let prebuilt = build_if_owed(
         (run_suite, cache),
         root,
@@ -7871,34 +7897,38 @@ mod tests {
     /// a build under `target/` moving the key so no lap ever hits.
     #[test]
     fn a_cargo_pass_key_moves_with_the_tree_the_patch_the_scope_and_the_engine() {
-        let root = crate::scratch::scratch("mutate-cargo-pass-key");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::create_dir_all(root.join("tests")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "pub fn one() -> u8 { 1 }\n").unwrap();
-        std::fs::write(root.join("tests/it.rs"), "#[test] fn t() {}\n").unwrap();
+        let files = batten_fsio::memory::Memory::new();
+        let root = files.scratch("mutate-cargo-pass-key");
+        let write = |at: &Path, text: &str| {
+            files.create_dir_all_at(at.parent().unwrap()).unwrap();
+            files.write_at(at, text).unwrap();
+        };
+        write(&root.join("src/lib.rs"), "pub fn one() -> u8 { 1 }\n");
+        write(&root.join("tests/it.rs"), "#[test] fn t() {}\n");
         // OUTSIDE THE TREE, where the sweep writes it, so the patch is keyed
         // as itself and not as one more file of the tree.
-        let diff = crate::scratch::scratch("mutate-cargo-pass-key-diff").join("change.diff");
-        std::fs::write(&diff, "+pub fn one() -> u8 { 1 }\n").unwrap();
+        let diff = files
+            .scratch("mutate-cargo-pass-key-diff")
+            .join("change.diff");
+        write(&diff, "+pub fn one() -> u8 { 1 }\n");
         let none = |_: &str| None;
         let shard = |name: &str| (name == SHARD).then(|| String::from("1/2"));
         let key = |scheme: u32, env: &dyn Fn(&str) -> Option<String>| {
-            cargo_pass_key(&root, Some(&diff), scheme, env).unwrap()
+            cargo_pass_key(&files, &root, Some(&diff), scheme, env).unwrap()
         };
         let first = key(1, &none);
         assert_eq!(first, key(1, &none), "the same inputs key alike");
-        std::fs::create_dir_all(root.join("target/debug")).unwrap();
-        std::fs::write(root.join("target/debug/out"), "built").unwrap();
+        write(&root.join("target/debug/out"), "built");
         assert_eq!(first, key(1, &none), "build output is not an input");
         assert_ne!(first, key(1, &shard), "the shard is an input");
         // NO ENGINE (CLOUD-3033): only the scheme stands for how it judges.
         assert_ne!(first, key(2, &none), "the scheme is an input");
-        let whole = cargo_pass_key(&root, None, 1, &none).unwrap();
+        let whole = cargo_pass_key(&files, &root, None, 1, &none).unwrap();
         assert_ne!(first, whole, "a change and the workspace are two scopes");
-        std::fs::write(&diff, "+pub fn one() -> u8 { 2 }\n").unwrap();
+        write(&diff, "+pub fn one() -> u8 { 2 }\n");
         let moved_patch = key(1, &none);
         assert_ne!(first, moved_patch, "the patch is an input");
-        std::fs::write(root.join("tests/it.rs"), "").unwrap();
+        write(&root.join("tests/it.rs"), "");
         assert_ne!(
             moved_patch,
             key(1, &none),
@@ -8732,7 +8762,9 @@ mod tests {
         let copy = overlay
             .path_of("crates/x/presets/demo/a.rego")
             .expect("a source under the root has a copy");
-        overlay.mark(&copy).expect("mark names the target");
+        overlay
+            .mark(&crate::fsio::disk::Disk, &copy)
+            .expect("mark names the target");
         let named = crate::fsio::stream::source_text(dir.join(crate::preset::OVERLAY_TARGET))
             .expect("mark writes `.target`");
         assert_eq!(named.trim(), "demo/a.rego");
@@ -8827,8 +8859,9 @@ mod tests {
     /// Fails by: the suite run under the config the row is mutating.
     #[test]
     fn a_mutated_nextest_config_is_not_the_harness() {
-        let root = fixture("harness-config-root");
-        let dir = fixture("harness-config-staged");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("harness-config-root");
+        let dir = memory.scratch("harness-config-staged");
         let suite = Suite::Cargo {
             path: String::from("tests/a.rs"),
         };
@@ -8837,20 +8870,20 @@ mod tests {
             invocation(&dir, &suite, "a", None, junit, config.as_deref()).1
         };
         assert_eq!(
-            harness_config(&batten_fsio::disk::Disk, &root, &dir),
+            harness_config(&memory, &root, &dir),
             None,
             "no config at all"
         );
-        put(&root, NEXTEST_CONFIG, "[profile.default]\n");
-        put(&dir, NEXTEST_CONFIG, "[profile.default]\n");
+        memory.put(&root, NEXTEST_CONFIG, "[profile.default]\n");
+        memory.put(&dir, NEXTEST_CONFIG, "[profile.default]\n");
         assert_eq!(
-            harness_config(&batten_fsio::disk::Disk, &root, &dir),
+            harness_config(&memory, &root, &dir),
             None,
             "an unmutated copy"
         );
         assert!(!argv_with(None).contains(&String::from("--config-file")));
-        put(&dir, NEXTEST_CONFIG, "[profile.default\n");
-        let config = harness_config(&batten_fsio::disk::Disk, &root, &dir);
+        memory.put(&dir, NEXTEST_CONFIG, "[profile.default\n");
+        let config = harness_config(&memory, &root, &dir);
         assert_eq!(config, Some(root.join(NEXTEST_CONFIG)), "the checkout's");
         let argv = argv_with(config);
         let at = argv
@@ -9004,25 +9037,21 @@ mod tests {
     /// the staged copy.
     #[test]
     fn a_declared_profile_is_kept_and_an_undeclared_one_is_not() {
-        let staged = fixture("declared-profile");
-        put(
+        let memory = batten_fsio::memory::Memory::new();
+        let staged = memory.scratch("declared-profile");
+        memory.put(
             &staged,
             ".config/nextest.toml",
             "[profile.ci]\nretries = 3\n\n[profile.ci.junit]\npath = \"j.xml\"\n",
         );
-        let kept = |profile: &str| {
-            declared_profile(&batten_fsio::disk::Disk, &staged, Some(profile.to_owned()))
-        };
+        let kept = |profile: &str| declared_profile(&memory, &staged, Some(profile.to_owned()));
         assert_eq!(kept("ci"), Some(String::from("ci")));
         assert_eq!(kept("narrow"), None);
         assert_eq!(kept(" "), None);
-        assert_eq!(
-            declared_profile(&batten_fsio::disk::Disk, &staged, None),
-            None
-        );
+        assert_eq!(declared_profile(&memory, &staged, None), None);
         assert_eq!(
             declared_profile(
-                &batten_fsio::disk::Disk,
+                &memory,
                 Path::new("/no/such/tree"),
                 Some(String::from("ci"))
             ),
@@ -9216,28 +9245,30 @@ mod tests {
     /// `replace match guard index == 0 with true in resolve`.
     #[test]
     fn a_later_unrecognized_suite_costs_only_the_rows_under_it() {
-        let root = std::env::temp_dir().join(format!(
-            "batten-mutate-later-suite-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("policy")).unwrap_or_else(|e| panic!("mkdir: {e}"));
-        std::fs::write(
-            root.join("policy/probe.rego"),
-            [
-                format!("#{SUITE}tests/it/a.rs"),
-                format!("#{ROW}one|s/x/y/|case_a"),
-                format!("#{SUITE}tests/it/b.unknown"),
-                format!("#{ROW}two|s/x/y/|case_b"),
-            ]
-            .join("\n"),
-        )
-        .unwrap_or_else(|e| panic!("write: {e}"));
-        let Some(gate) = resolve(&crate::run_cache::ParseCache::off(), &root, "probe") else {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("mutate-later-suite");
+        memory
+            .create_dir_all_at(root.join("policy"))
+            .unwrap_or_else(|e| panic!("mkdir: {e}"));
+        memory
+            .write_at(
+                root.join("policy/probe.rego"),
+                [
+                    format!("#{SUITE}tests/it/a.rs"),
+                    format!("#{ROW}one|s/x/y/|case_a"),
+                    format!("#{SUITE}tests/it/b.unknown"),
+                    format!("#{ROW}two|s/x/y/|case_b"),
+                ]
+                .join("\n"),
+            )
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let Some(gate) = resolve(
+            &crate::run_cache::ParseCache::off().with_files(memory.clone()),
+            &root,
+            "probe",
+        ) else {
             panic!("the module resolves to a gate");
         };
-        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(gate.unrunnable, None, "the gate itself stays runnable");
         let suite_of = |slug: &str| {
             let Some(row) = gate.rows.iter().find(|row| row.slug == slug) else {
@@ -9539,15 +9570,13 @@ mod tests {
     /// resolves to `a.rs`, and a second module's declaration decides nothing.
     #[test]
     fn each_preset_module_row_runs_under_its_own_declared_suite() {
-        let root = std::env::temp_dir().join(format!(
-            "batten-mutate-own-suite-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("mutate-own-suite");
         let presets = "presets";
         let dir = root.join(presets).join("probe");
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        memory
+            .create_dir_all_at(&dir)
+            .unwrap_or_else(|e| panic!("mkdir: {e}"));
         for (file, text) in [
             (
                 "a.rego",
@@ -9559,20 +9588,21 @@ mod tests {
             ),
             ("c.rego", "#MUTANT three|s/x/y/|case_c\n"),
         ] {
-            std::fs::write(dir.join(file), text).unwrap_or_else(|e| panic!("write: {e}"));
+            memory
+                .write_at(dir.join(file), text)
+                .unwrap_or_else(|e| panic!("write: {e}"));
         }
         let sources: Vec<String> = ["a.rego", "b.rego", "c.rego"]
             .map(|file| format!("{presets}/probe/{file}"))
             .to_vec();
         let Some(gate) = gate_of(
-            &crate::run_cache::ParseCache::off(),
+            &crate::run_cache::ParseCache::off().with_files(memory.clone()),
             &root,
             "probe",
             &sources,
         ) else {
             panic!("the preset's modules make a gate");
         };
-        let _ = std::fs::remove_dir_all(&root);
         let suite_of = |slug: &str| {
             let Some(row) = gate.rows.iter().find(|row| row.slug == slug) else {
                 panic!("row {slug} is declared");
@@ -9639,12 +9669,8 @@ mod tests {
     /// index reads `.git`-like trees and misses a nested module.
     #[test]
     fn a_deep_walk_skips_hidden_and_target_directories_only() {
-        let root = std::env::temp_dir().join(format!(
-            "batten-mutate-collect-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("mutate-collect");
         for file in [
             "tests/a.rs",
             "tests/sub/z.rs",
@@ -9652,36 +9678,20 @@ mod tests {
             "tests/target/y.rs",
             "tests/notes.md",
         ] {
-            let path = root.join(file);
-            std::fs::create_dir_all(path.parent().unwrap_or(&root))
-                .unwrap_or_else(|e| panic!("mkdir: {e}"));
-            std::fs::write(&path, "fn x() {}\n").unwrap_or_else(|e| panic!("write: {e}"));
+            memory.put(&root, file, "fn x() {}\n");
         }
         let mut found = Vec::new();
-        collect_files(
-            &batten_fsio::disk::Disk,
-            &root,
-            "tests",
-            "rs",
-            true,
-            &mut found,
-        );
+        collect_files(&memory, &root, "tests", "rs", true, &mut found);
         found.sort();
         assert_eq!(found, ["tests/a.rs", "tests/sub/z.rs"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Fails by: a suite under a target's root directory not mapped to that
     /// target, or a tie in depth won by the later target rather than the first.
     #[test]
     fn a_suite_maps_to_the_first_deepest_target_root_holding_it() {
-        let staged = std::env::temp_dir().join(format!(
-            "batten-mutate-suite-binary-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&staged);
-        std::fs::create_dir_all(&staged).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        let memory = batten_fsio::memory::Memory::new();
+        let staged = memory.scratch("mutate-suite-binary");
         let src = |path: &str| format!("{}/{path}", staged.display());
         let target = |name: &str, kind: &str, path: &str| batten_facts::json::json!({"name": name, "kind": [kind], "src_path": src(path)});
         let doc = batten_facts::json::json!({"packages": [{
@@ -9694,30 +9704,12 @@ mod tests {
             ],
         }]});
         let metadata = staged.join("metadata.json");
-        std::fs::write(&metadata, doc.to_string()).unwrap_or_else(|e| panic!("write: {e}"));
-        assert_eq!(
-            suite_binary(
-                &batten_fsio::disk::Disk,
-                &metadata,
-                &staged,
-                "tests/it/mutate.rs"
-            )
-            .as_deref(),
-            Some("p::first")
-        );
-        assert_eq!(
-            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "src/x.rs").as_deref(),
-            Some("p")
-        );
-        assert_eq!(
-            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "tests/toy.rs").as_deref(),
-            Some("p::toy")
-        );
-        assert_eq!(
-            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "benches/b.rs"),
-            None
-        );
-        let _ = std::fs::remove_dir_all(&staged);
+        memory.put(&staged, "metadata.json", &doc.to_string());
+        let binary = |suite: &str| suite_binary(&memory, &metadata, &staged, suite);
+        assert_eq!(binary("tests/it/mutate.rs").as_deref(), Some("p::first"));
+        assert_eq!(binary("src/x.rs").as_deref(), Some("p"));
+        assert_eq!(binary("tests/toy.rs").as_deref(), Some("p::toy"));
+        assert_eq!(binary("benches/b.rs"), None);
     }
 
     /// The recorded output of one harness, its version line dropped.
@@ -10003,17 +9995,18 @@ mod tests {
     /// of its case files, or the suite itself counted.
     #[test]
     fn a_rows_case_files_are_the_other_files_naming_its_case() {
-        let root = fixture("case-files");
-        put(&root, "tests/it/a.rs", "fn wanted_case() {}\n");
-        put(&root, "tests/it/b.rs", "fn wanted_case_too() {}\n");
-        put(&root, "tests/it/c.rs", "fn unrelated() {}\n");
-        put(&root, "tests/it/sub/d.rs", "fn wanted_case() {}\n");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("case-files");
+        memory.put(&root, "tests/it/a.rs", "fn wanted_case() {}\n");
+        memory.put(&root, "tests/it/b.rs", "fn wanted_case_too() {}\n");
+        memory.put(&root, "tests/it/c.rs", "fn unrelated() {}\n");
+        memory.put(&root, "tests/it/sub/d.rs", "fn wanted_case() {}\n");
         let suite = Suite::Cargo {
             path: String::from("tests/it/a.rs"),
         };
         assert_eq!(
             case_files(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &super::SweepMemo::new(),
                 &root,
                 &suite,
@@ -10031,26 +10024,18 @@ mod tests {
     /// shared by runs keys the later run's rows by the earlier run's tree.
     #[test]
     fn a_runs_case_index_is_its_own() {
-        let root = fixture("case-files-own");
-        put(&root, "tests/it/a.rs", "fn wanted_case() {}\n");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("case-files-own");
+        memory.put(&root, "tests/it/a.rs", "fn wanted_case() {}\n");
         let suite = Suite::Cargo {
             path: String::from("tests/it/a.rs"),
         };
         let earlier = super::SweepMemo::new();
-        assert!(
-            case_files(
-                &batten_fsio::disk::Disk,
-                &earlier,
-                &root,
-                &suite,
-                "m::wanted_case"
-            )
-            .is_empty()
-        );
-        put(&root, "tests/it/b.rs", "fn wanted_case() {}\n");
+        assert!(case_files(&memory, &earlier, &root, &suite, "m::wanted_case").is_empty());
+        memory.put(&root, "tests/it/b.rs", "fn wanted_case() {}\n");
         assert_eq!(
             case_files(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &super::SweepMemo::new(),
                 &root,
                 &suite,
@@ -10060,14 +10045,7 @@ mod tests {
             "a later run reads the tree it runs over"
         );
         assert!(
-            case_files(
-                &batten_fsio::disk::Disk,
-                &earlier,
-                &root,
-                &suite,
-                "m::wanted_case"
-            )
-            .is_empty(),
+            case_files(&memory, &earlier, &root, &suite, "m::wanted_case").is_empty(),
             "the earlier run keeps its own reading"
         );
     }
@@ -10077,21 +10055,16 @@ mod tests {
     /// defining the exact rule is not.
     #[test]
     fn a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule() {
-        let root = fixture("case-files-rego");
-        put(&root, "policy/a_test.rego", "test_other if { true }\n");
-        put(&root, "policy/b_test.rego", "test_deny if { true }\n");
-        put(&root, "policy/c_test.rego", "test_deny_too if { true }\n");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("case-files-rego");
+        memory.put(&root, "policy/a_test.rego", "test_other if { true }\n");
+        memory.put(&root, "policy/b_test.rego", "test_deny if { true }\n");
+        memory.put(&root, "policy/c_test.rego", "test_deny_too if { true }\n");
         let suite = Suite::Conftest {
             path: String::from("policy/a_test.rego"),
         };
         assert_eq!(
-            case_files(
-                &batten_fsio::disk::Disk,
-                &super::SweepMemo::new(),
-                &root,
-                &suite,
-                "deny"
-            ),
+            case_files(&memory, &super::SweepMemo::new(), &root, &suite, "deny"),
             [String::from("policy/b_test.rego")]
         );
     }
@@ -10100,7 +10073,8 @@ mod tests {
     /// hidden or a `target` directory.
     #[test]
     fn a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target() {
-        let root = fixture("collect-files");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("collect-files");
         for path in [
             "a.rs",
             "sub/b.rs",
@@ -10108,11 +10082,11 @@ mod tests {
             "target/d.rs",
             "sub/e.txt",
         ] {
-            put(&root, path, "fn f() {}\n");
+            memory.put(&root, path, "fn f() {}\n");
         }
         let walk = |deep: bool| {
             let mut files = Vec::new();
-            collect_files(&batten_fsio::disk::Disk, &root, "", "rs", deep, &mut files);
+            collect_files(&memory, &root, "", "rs", deep, &mut files);
             files.sort();
             files
         };
@@ -10125,7 +10099,8 @@ mod tests {
     /// binary; or a shallower match preferred over the deepest.
     #[test]
     fn a_suites_binary_is_the_deepest_root_file_above_it() {
-        let staged = fixture("suite-binary");
+        let memory = batten_fsio::memory::Memory::new();
+        let staged = memory.scratch("suite-binary");
         let src = |path: &str| staged.join(path).display().to_string();
         let metadata = staged.join("metadata.json");
         let doc = batten_facts::json::json!({"packages": [{"name": "pkg", "targets": [
@@ -10134,9 +10109,11 @@ mod tests {
             {"name": "deep", "kind": ["test"], "src_path": src("src/a/b/c/deep.rs")},
             {"name": "aside", "kind": ["test"], "src_path": src("src/x/y/z/w/main.rs")},
         ]}]});
-        fs::write(&metadata, doc.to_string()).expect("write the metadata");
+        memory
+            .write_at(&metadata, doc.to_string())
+            .expect("write the metadata");
         assert_eq!(
-            suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, "src/a/b.rs").as_deref(),
+            suite_binary(&memory, &metadata, &staged, "src/a/b.rs").as_deref(),
             Some("pkg::bin/tool")
         );
     }
@@ -10384,17 +10361,16 @@ mod tests {
     /// spell exactly, read as the row's own case.
     #[test]
     fn a_rego_row_declares_its_own_case_only_by_an_exact_test_rule() {
-        let root = fixture("own-case");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("own-case");
         let module = "package p\n\ntest_limit_is_ten if {\n\ttrue\n}\n";
-        put(&root, "policy/p.rego", module);
-        put(&root, "policy/p.txt", module);
+        memory.put(&root, "policy/p.rego", module);
+        memory.put(&root, "policy/p.txt", module);
         let row = |source: &str, want: &str| Row {
             want: want.to_owned(),
             ..row_from(source)
         };
-        let owns = |source: &str, want: &str| {
-            declares_own_case(&batten_fsio::disk::Disk, &root, &row(source, want))
-        };
+        let owns = |source: &str, want: &str| declares_own_case(&memory, &root, &row(source, want));
         assert!(owns("policy/p.rego", "limit_is_ten"));
         assert!(!owns("policy/p.rego", "limit"));
         assert!(!owns("policy/p.txt", "limit_is_ten"));
@@ -10537,6 +10513,7 @@ mod tests {
             tree: tree.to_owned(),
             controls: std::collections::HashMap::new(),
             env: batten_ambient::host::HostEnv::default(),
+            files: std::sync::Arc::new(crate::fsio::disk::Disk),
         };
         let suite = Suite::Cargo {
             path: String::from("tests/it/a.rs"),
@@ -10807,6 +10784,7 @@ mod tests {
         .expect("commit");
         let work = fixture("restage-work");
         Staged::new(
+            std::sync::Arc::new(crate::fsio::disk::Disk),
             &batten_ambient::host::HostEnv::default(),
             &root,
             work.clone(),
@@ -10825,6 +10803,7 @@ mod tests {
             .expect("set its timestamp");
         crate::gitwrite::commit_paths(&root, &[String::from("keep.txt")], "one").expect("commit");
         Staged::new(
+            std::sync::Arc::new(crate::fsio::disk::Disk),
             &batten_ambient::host::HostEnv::default(),
             &root,
             work.clone(),
@@ -10849,6 +10828,7 @@ mod tests {
         put(&root, "a.txt", "one\ntwo\nthree\n");
         crate::gitwrite::commit_paths(&root, &[String::from("a.txt")], "a").expect("commit");
         let staged = Staged::new(
+            std::sync::Arc::new(crate::fsio::disk::Disk),
             &batten_ambient::host::HostEnv::default(),
             &root,
             fixture("diff-shape-work"),
@@ -10870,7 +10850,8 @@ mod tests {
     /// directory entered.
     #[test]
     fn collecting_files_enters_every_directory_but_hidden_and_target() {
-        let root = fixture("collect-files");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("collect-files");
         for path in [
             "d/w.rs",
             "d/sub/x.rs",
@@ -10878,10 +10859,10 @@ mod tests {
             "d/.hidden/z.rs",
             "d/n.txt",
         ] {
-            put(&root, path, "");
+            memory.put(&root, path, "");
         }
         let mut files = Vec::new();
-        collect_files(&batten_fsio::disk::Disk, &root, "d", "rs", true, &mut files);
+        collect_files(&memory, &root, "d", "rs", true, &mut files);
         files.sort();
         assert_eq!(files, ["d/sub/x.rs", "d/w.rs"]);
     }
@@ -10890,8 +10871,9 @@ mod tests {
     /// line that merely mentions a test function counted.
     #[test]
     fn a_pytest_suite_counts_its_test_functions() {
-        let root = fixture("total-cases");
-        put(
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("total-cases");
+        memory.put(
             &root,
             "test_x.py",
             "def test_a():\n    pass\n\n    def test_nested():\n        pass\n\ndef helper():\n    test_a()\n\ndef test_b():\n    pass\n",
@@ -10899,11 +10881,11 @@ mod tests {
         let pytest = Suite::Pytest {
             path: String::from("test_x.py"),
         };
-        assert_eq!(total_cases(&batten_fsio::disk::Disk, &root, &pytest), 3);
+        assert_eq!(total_cases(&memory, &root, &pytest), 3);
         let cargo = Suite::Cargo {
             path: String::from("test_x.py"),
         };
-        assert_eq!(total_cases(&batten_fsio::disk::Disk, &root, &cargo), 0);
+        assert_eq!(total_cases(&memory, &root, &cargo), 0);
     }
 
     /// Fails by: a test target that embeds nothing read as embedding every
@@ -10939,29 +10921,30 @@ mod tests {
     /// is judged on binaries that never saw it.
     #[test]
     fn a_recorded_build_embeds_what_its_dep_info_names() {
-        let staged = fixture("embedded-staged");
-        let target = fixture("embedded-target");
+        let memory = batten_fsio::memory::Memory::new();
+        let staged = memory.scratch("embedded-staged");
+        let target = memory.scratch("embedded-target");
         let deps = target.join("debug/deps");
-        fs::create_dir_all(&deps).unwrap();
+        memory.create_dir_all_at(&deps).unwrap();
         let at = crate::git::canonical(&staged);
-        put(
+        memory.put(
             &deps,
             "toy-0a.d",
             &format!("{}:\n", at.join("tests/../mise-tasks/toy.sh").display()),
         );
-        put(
+        memory.put(
             &deps,
             "libtoy-0b.d",
             &format!("{}:\n", at.join("src/lib.rs").display()),
         );
         let metadata = target.join("cargo-metadata.json");
-        put(
+        memory.put(
             &target,
             "cargo-metadata.json",
             r#"{"packages": [{"targets": [{"name": "toy", "kind": ["test"]}, {"name": "libtoy", "kind": ["lib"]}]}]}"#,
         );
         let built = with_embedded(
-            &batten_fsio::disk::Disk,
+            &memory,
             Prebuilt {
                 binaries: PathBuf::new(),
                 metadata,
@@ -10985,7 +10968,8 @@ mod tests {
     /// owner (the depth test joined with `||`).
     #[test]
     fn a_suites_binary_is_the_deepest_target_root_that_holds_it() {
-        let staged = fixture("suite-binary");
+        let memory = batten_fsio::memory::Memory::new();
+        let staged = memory.scratch("suite-binary");
         let canonical = crate::git::canonical(&staged);
         let src = |path: &str| canonical.join(path).to_string_lossy().into_owned();
         let doc = batten_facts::json::json!({
@@ -11000,9 +10984,10 @@ mod tests {
             }],
         });
         let metadata = staged.join("metadata.json");
-        fs::write(&metadata, doc.to_string()).expect("write the metadata");
-        let binary =
-            |suite: &str| suite_binary(&batten_fsio::disk::Disk, &metadata, &staged, suite);
+        memory
+            .write_at(&metadata, doc.to_string())
+            .expect("write the metadata");
+        let binary = |suite: &str| suite_binary(&memory, &metadata, &staged, suite);
         assert_eq!(binary("src/x.rs").as_deref(), Some("pkg"));
         assert_eq!(binary("tests/it/mutate.rs").as_deref(), Some("pkg::it"));
         assert_eq!(binary("tests/other.rs").as_deref(), Some("pkg::other"));
@@ -11040,11 +11025,12 @@ mod tests {
     /// refused.
     #[test]
     fn a_registered_run_refuses_a_shard_shard_parsed_never_yields() {
-        let root = fixture("registered-shard-bounds");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("registered-shard-bounds");
         let changed = std::collections::BTreeSet::new();
         let run = |shard| {
             run_registered(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &batten_ambient::host::HostEnv::open(),
                 &root,
                 &Registry::default(),
@@ -11583,6 +11569,7 @@ mod tests {
             "the row names its own case"
         );
         let mut staged = Staged::new(
+            std::sync::Arc::new(crate::fsio::disk::Disk),
             &batten_ambient::host::HostEnv::default(),
             &root,
             fixture("own-module-work"),
@@ -11648,6 +11635,7 @@ mod tests {
             panic!("the module declares exactly one row");
         };
         let mut staged = Staged::new(
+            std::sync::Arc::new(crate::fsio::disk::Disk),
             &batten_ambient::host::HostEnv::default(),
             &root,
             fixture("own-module-why-work"),

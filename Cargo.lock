@@ -421,6 +421,7 @@ dependencies = [
  "batten-ambient",
  "batten-fsio",
  "compio",
+ "tempfile",
  "vfs",
  "workspace-hack",
 ]

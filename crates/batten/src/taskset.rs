@@ -908,10 +908,11 @@ run = ["batten", "check"]
 
     #[test]
     fn a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves() {
-        let dir = std::env::temp_dir().join(format!("taskset-graph-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("taskset-graph");
+        memory.create_dir_all_at(&dir).unwrap();
         let authority = dir.join("batten.toml");
-        crate::durable::replace(
+        memory.write_at(
             &authority,
             "[[step]]\nid = \"a\"\ngroup = \"g\"\nrun = [\"mise\", \"run\", \"zizmor\"]\n\
              [[step]]\nid = \"b\"\ngroup = \"g\"\nrun = [\"batten\", \"check\", \"--rule\", \"x y\"]\n\
@@ -919,7 +920,7 @@ run = ["batten", "check"]
              [[step]]\nid = \"d\"\ninputs = [\".\"]\ntools = []\n",
         )
         .unwrap();
-        let groups = graph_rows(&batten_fsio::disk::Disk, &authority).expect("two groups");
+        let groups = graph_rows(&memory, &authority).expect("two groups");
         let mut bodies = BTreeMap::from([(
             "gated".to_owned(),
             vec![
@@ -928,7 +929,6 @@ run = ["batten", "check"]
             ],
         )]);
         expand_graphs(&mut bodies, &groups);
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             bodies["gated"],
             vec![

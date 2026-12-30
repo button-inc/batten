@@ -19,6 +19,14 @@ steps = [
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
     "crate::artifact::artifact_digest",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&*memory", within = [
+    "a_red_replays_red_at_the_same_binary",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::artifact::artifact_digest",
     "super::artifact_digest",
     "{base}artifact_digest",
   ], from = [

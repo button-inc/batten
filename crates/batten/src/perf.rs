@@ -4594,6 +4594,7 @@ pub fn latency_verdict(median: u64, budget: u64, slack: u64, loose_factor: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
 
     /// A committed scratch repository, so the unit store has a git dir.
     fn store_repo(name: &str) -> Result<PathBuf> {
@@ -4763,22 +4764,22 @@ mod tests {
     /// CLOUD-2068: a seeded directory carries the dependencies, never the binary.
     #[test]
     fn a_seeded_base_dir_does_not_answer_as_built() -> Result<()> {
-        let perf = std::env::temp_dir().join(format!("batten-perf-seed-{}", std::process::id()));
+        let memory = batten_fsio::memory::Memory::new();
+        let perf = memory.scratch("batten-perf-seed");
         let old = base_binary(&perf, "old");
-        std::fs::create_dir_all(old.parent().unwrap_or(&perf))?;
-        std::fs::write(&old, b"the previous base")?;
-        std::fs::write(built_for(&perf, "old"), "old")?;
-        assert!(base_arm_is_built(&batten_fsio::disk::Disk, &perf, "old"));
-        seed_base_target_dir(&batten_fsio::disk::Disk, &perf, "new")?;
+        memory.create_dir_all_at(old.parent().unwrap_or(&perf))?;
+        memory.write_at(&old, b"the previous base")?;
+        memory.write_at(built_for(&perf, "old"), "old")?;
+        assert!(base_arm_is_built(&memory, &perf, "old"));
+        seed_base_target_dir(&memory, &perf, "new")?;
         assert!(
-            base_target_dir(&perf, "new").is_dir(),
+            memory.is_dir(&base_target_dir(&perf, "new")),
             "the seed carries the directory over"
         );
         assert!(
-            !base_arm_is_built(&batten_fsio::disk::Disk, &perf, "new"),
+            !base_arm_is_built(&memory, &perf, "new"),
             "a seeded directory must not answer as this base's build"
         );
-        std::fs::remove_dir_all(&perf)?;
         Ok(())
     }
 
@@ -4786,29 +4787,26 @@ mod tests {
     /// and the cache keeps only the live base and the kept head.
     #[test]
     fn a_kept_head_answers_as_the_next_base() -> Result<()> {
-        let perf = std::env::temp_dir().join(format!("batten-perf-keep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&perf);
-        std::fs::create_dir_all(&perf)?;
+        let memory = batten_fsio::memory::Memory::new();
+        let perf = memory.scratch("batten-perf-keep");
+        memory.create_dir_all_at(&perf)?;
         let head = perf.join("batten-head");
-        std::fs::write(&head, b"the head this lap built")?;
+        memory.write_at(&head, b"the head this lap built")?;
         let stale = base_target_dir(&perf, "older");
-        std::fs::create_dir_all(&stale)?;
-        keep_as_base(
-            &batten_fsio::disk::Disk,
-            &perf,
-            "headkey",
-            &head,
-            "livebase",
-        )?;
+        memory.create_dir_all_at(&stale)?;
+        keep_as_base(&memory, &perf, "headkey", &head, "livebase")?;
         assert!(
-            base_arm_is_built(&batten_fsio::disk::Disk, &perf, "headkey"),
+            base_arm_is_built(&memory, &perf, "headkey"),
             "the kept head answers as the next pair's base"
         );
         assert_eq!(
-            crate::fsio::stream::source_bytes(base_binary(&perf, "headkey"))?,
-            crate::fsio::stream::source_bytes(&head)?
+            memory.source_bytes(&base_binary(&perf, "headkey"))?,
+            memory.source_bytes(&head)?
         );
-        assert!(!stale.exists(), "a base neither live nor kept is removed");
+        assert!(
+            !memory.exists(&stale),
+            "a base neither live nor kept is removed"
+        );
         Ok(())
     }
 
@@ -4828,13 +4826,17 @@ mod tests {
     /// A two-member workspace at `dir`: a `batten` binary printing `value`
     /// through a `facts` library member, the shape of `batten` over its
     /// workspace crates.
-    fn two_member_tree(dir: &Path, value: &str) -> std::io::Result<()> {
+    fn two_member_tree(
+        files: &dyn crate::fsio::files::Files,
+        dir: &Path,
+        value: &str,
+    ) -> std::io::Result<()> {
         let write = |path: &str, text: &str| -> std::io::Result<()> {
             let path = dir.join(path);
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                files.create_dir_all(parent)?;
             }
-            std::fs::write(path, text)
+            files.write_at(&path, text)
         };
         write(
             "Cargo.toml",
@@ -4875,9 +4877,10 @@ mod tests {
     /// a clean that walks up into an enclosing workspace.
     #[test]
     fn the_clean_names_every_member_of_the_arm() -> Result<()> {
-        let root = crate::scratch::scratch("perf-clean-args");
-        two_member_tree(&root, "x")?;
-        let args = clean_args(&batten_fsio::disk::Disk, PAIR_PROFILE, &root);
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("perf-clean-args");
+        two_member_tree(&memory, &root, "x")?;
+        let args = clean_args(&memory, PAIR_PROFILE, &root);
         let manifest = root.join("Cargo.toml").to_string_lossy().into_owned();
         assert_eq!(
             args[..9],
@@ -4898,18 +4901,18 @@ mod tests {
             9 + 2 * PAIR_PROFILE_CONFIG.len(),
             "the pair profile is defined for the clean as for the build"
         );
-        let bare = crate::scratch::scratch("perf-clean-args-bare");
-        let args = clean_args(&batten_fsio::disk::Disk, PAIR_PROFILE, &bare);
+        let bare = memory.scratch("perf-clean-args-bare");
+        let args = clean_args(&memory, PAIR_PROFILE, &bare);
         assert_eq!(&args[..3], ["clean", "-p", "batten"]);
         // A LOCK THAT READS BUT NAMES NO `batten` still cleans it, after the
         // members it does name: the one input where "some member is `batten`"
         // and "some member is not" part ways (CLOUD-2789).
-        let other = crate::scratch::scratch("perf-clean-args-other");
-        std::fs::write(
+        let other = memory.scratch("perf-clean-args-other");
+        memory.write_at(
             other.join("Cargo.lock"),
             "version = 4\n\n[[package]]\nname = \"facts\"\nversion = \"0.0.0\"\n",
         )?;
-        let args = clean_args(&batten_fsio::disk::Disk, PAIR_PROFILE, &other);
+        let args = clean_args(&memory, PAIR_PROFILE, &other);
         assert_eq!(&args[..5], ["clean", "-p", "facts", "-p", "batten"]);
         Ok(())
     }
@@ -4929,8 +4932,8 @@ mod tests {
         }
         let root = crate::scratch::scratch("perf-switch-members");
         let (base, head, shared) = (root.join("base"), root.join("head"), root.join("shared"));
-        two_member_tree(&head, "head")?;
-        two_member_tree(&base, "base")?;
+        two_member_tree(&crate::fsio::disk::Disk, &head, "head")?;
+        two_member_tree(&crate::fsio::disk::Disk, &base, "base")?;
         // OLDER THAN ANY OUTPUT THE BASE BUILD WRITES: back-dated rather than
         // waited for, so the case asserts the reuse and never a clock.
         for tree in [&head, &base] {
@@ -5064,24 +5067,23 @@ mod tests {
     /// build replace it, and this case goes red.
     #[test]
     fn the_shared_arms_directory_keeps_each_arm_apart() -> Result<()> {
-        let scratch = std::env::temp_dir().join(format!("batten-perf-arms-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let memory = batten_fsio::memory::Memory::new();
+        let scratch = memory.scratch("batten-perf-arms");
         let perf = scratch.as_path();
         let shared = arms_target_dir(perf);
         let profile_dir = shared.join(PAIR_PROFILE_DIR);
         let built = profile_dir.join("batten");
-        std::fs::create_dir_all(&profile_dir)?;
+        memory.create_dir_all_at(&profile_dir)?;
         let base = base_binary(perf, "k");
         assert!(!base.starts_with(&shared));
-        std::fs::write(&built, b"base")?;
-        take_arm(&batten_fsio::disk::Disk, &shared, &base, "base")?;
-        std::fs::write(&built, b"head")?;
+        memory.write_at(&built, b"base")?;
+        take_arm(&memory, &shared, &base, "base")?;
+        memory.write_at(&built, b"head")?;
         let head = perf.join("pair").join("batten-head");
-        take_arm(&batten_fsio::disk::Disk, &shared, &head, "head")?;
-        assert_eq!(crate::fsio::stream::source_bytes(&base)?, b"base");
-        assert_eq!(crate::fsio::stream::source_bytes(&head)?, b"head");
-        assert!(take_arm(&batten_fsio::disk::Disk, &perf.join("empty"), &head, "head").is_err());
-        let _ = std::fs::remove_dir_all(&scratch);
+        take_arm(&memory, &shared, &head, "head")?;
+        assert_eq!(memory.source_bytes(&base)?, b"base");
+        assert_eq!(memory.source_bytes(&head)?, b"head");
+        assert!(take_arm(&memory, &perf.join("empty"), &head, "head").is_err());
         Ok(())
     }
 

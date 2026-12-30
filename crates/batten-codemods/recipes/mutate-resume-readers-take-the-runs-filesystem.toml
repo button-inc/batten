@@ -53,6 +53,15 @@ steps = [
     "{base}tallies",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
+    "super::archived_digest",
+    "super::dep_red",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&*memory", within = [
+    "a_case_target_carries_its_binarys_digest",
+    "a_reported_red_is_kept_under_its_dependency_key",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
     "batten::mutate::resume::run_case",
     "crate::mutate::resume::clear_tallies",
     "crate::mutate::resume::progress_in",

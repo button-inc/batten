@@ -16,7 +16,7 @@ pub struct Memory {
     root: vfs::VfsPath,
     /// The paths whose lock is held: sharing IS the subject here, so a
     /// mutex, shared by every clone as the files are.
-    held: Locks,
+    held: std::sync::Arc<LockTable>,
     /// The paths kept to their owner ([`Files::restrict`]): the mode the
     /// disk would record, shared by every clone as the files are.
     private: Locks,
@@ -39,17 +39,39 @@ type Numbers = (u64, std::collections::BTreeMap<Vec<String>, u64>);
 /// A table of paths a filesystem and its clones share.
 type Locks = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Vec<String>>>>;
 
+/// The paths locked now, each with the thread that took it.
+type Holders = std::collections::BTreeMap<Vec<String>, std::thread::ThreadId>;
+
+/// The lock table a filesystem and its clones share.
+#[derive(Debug, Default)]
+struct LockTable {
+    holders: std::sync::Mutex<Holders>,
+    /// Told at every release, so a waiter in [`Files::lock`] looks again.
+    freed: std::sync::Condvar,
+}
+
+/// Why the lock table answers nothing: a case's thread panicked holding it.
+const POISONED: &str = "the held-lock table is poisoned";
+
+impl LockTable {
+    /// The table, locked for one change.
+    fn table(&self) -> io::Result<std::sync::MutexGuard<'_, Holders>> {
+        self.holders.lock().map_err(|_| io::Error::other(POISONED))
+    }
+}
+
 /// A held lock's release: its path leaves the table when it drops.
 struct Release {
-    held: Locks,
+    held: std::sync::Arc<LockTable>,
     path: Vec<String>,
 }
 
 impl Drop for Release {
     fn drop(&mut self) {
-        if let Ok(mut held) = self.held.lock() {
+        if let Ok(mut held) = self.held.table() {
             held.remove(&self.path);
         }
+        self.held.freed.notify_all();
     }
 }
 
@@ -70,7 +92,7 @@ impl Memory {
     fn rooted(root: vfs::VfsPath) -> Self {
         Self {
             root,
-            held: Locks::default(),
+            held: std::sync::Arc::default(),
             private: Locks::default(),
             ids: Ids::default(),
             waited: std::sync::Arc::default(),
@@ -92,6 +114,14 @@ impl Memory {
             self.waited
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    /// The guard on the lock just taken at `path`.
+    fn release(&self, path: Vec<String>) -> Held {
+        Held::while_alive(Release {
+            held: self.held.clone(),
+            path,
+        })
     }
 
     /// The file-number table, locked for one change.
@@ -133,15 +163,24 @@ impl Memory {
     /// When the directory cannot be made, which an empty in-memory
     /// filesystem never refuses.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "a case's own empty store refusing a directory is a broken test"
-    )]
     pub fn scratch(&self, name: &str) -> PathBuf {
         let dir = Path::new("/").join(name);
-        self.create_dir_all(&dir)
-            .expect("a fresh in-memory directory");
+        fixture(self.create_dir_all(&dir));
         dir
+    }
+
+    /// `text` at `path` under `root`, its directories made: one line of a
+    /// case's fixture.
+    ///
+    /// # Panics
+    ///
+    /// The path cannot be written, which is a broken case.
+    pub fn put(&self, root: &Path, path: &str, text: &str) {
+        let file = root.join(path);
+        fixture(
+            self.create_dir_all(file.parent().unwrap_or(root))
+                .and_then(|()| crate::files::FilesAt::write_at(self, &file, text)),
+        );
     }
 
     /// THE RECORDER'S HALF: the tree a real run left at `produced` (on
@@ -239,6 +278,61 @@ fn parent_must_exist(path: &vfs::VfsPath) -> io::Result<()> {
     }
 }
 
+/// One line of a case's fixture, laid down.
+///
+/// # Panics
+///
+/// When it was refused: a case's own empty store refusing its fixture is a
+/// broken test.
+#[expect(
+    clippy::expect_used,
+    reason = "a case's own empty store refusing its fixture is a broken test"
+)]
+fn fixture(laid: io::Result<()>) {
+    laid.expect("the case's own store takes its fixture");
+}
+
+/// `IsADirectory` where `path` is one, as the disk refuses bytes written
+/// there: a writer told "written" would report a record nothing holds.
+fn no_directory(path: &vfs::VfsPath) -> io::Result<()> {
+    if path.is_dir().map_err(io_error)? {
+        Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "is a directory",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// The directory at `path`, or the disk's refusal to remove what is not one:
+/// `NotADirectory` over a file, which "already gone" would hide, and
+/// `NotFound` where nothing is.
+fn only_directory(path: &vfs::VfsPath) -> io::Result<()> {
+    if path.is_dir().map_err(io_error)? {
+        Ok(())
+    } else if path.exists().map_err(io_error)? {
+        Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "not a directory",
+        ))
+    } else {
+        Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"))
+    }
+}
+
+/// `DirectoryNotEmpty` unless the directory at `path` holds nothing.
+fn only_empty(path: &vfs::VfsPath) -> io::Result<()> {
+    if path.read_dir().map_err(io_error)?.next().is_some() {
+        Err(io::Error::new(
+            io::ErrorKind::DirectoryNotEmpty,
+            "directory not empty",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 impl Memory {
     /// vfs's own seekable reader for the file at `path`.
     fn opened(&self, path: &Path) -> io::Result<Box<dyn vfs::SeekAndRead + Send>> {
@@ -278,6 +372,10 @@ impl Files for Memory {
         Ok(Box::new(file))
     }
 
+    fn open_ranged(&self, path: &Path) -> io::Result<Box<dyn crate::files::Ranged>> {
+        Ok(Box::new(self.opened(path)?))
+    }
+
     fn replace_as(
         &self,
         path: &Path,
@@ -286,6 +384,7 @@ impl Files for Memory {
     ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
+        no_directory(&at)?;
         self.asked(persist);
         // ATOMIC BY CONSTRUCTION: the bytes are in place before the
         // writer is dropped, and nothing else reads this filesystem.
@@ -322,12 +421,7 @@ impl Files for Memory {
     fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
-        if at.is_dir().map_err(io_error)? {
-            return Err(io::Error::new(
-                io::ErrorKind::IsADirectory,
-                "is a directory",
-            ));
-        }
+        no_directory(&at)?;
         Ok(Box::new(at.create_file().map_err(io_error)?))
     }
 
@@ -339,6 +433,7 @@ impl Files for Memory {
     ) -> io::Result<()> {
         let at = self.at(path)?;
         parent_must_exist(&at)?;
+        no_directory(&at)?;
         self.asked(persist);
         let mut line = String::with_capacity(text.len() + 1);
         line.push_str(text);
@@ -396,17 +491,32 @@ impl Files for Memory {
         // must exist, and a file already there is kept.
         self.create_exclusive(path, b"")?;
         let key = Self::parts(path);
-        let mut held = self
-            .held
-            .lock()
-            .map_err(|_| io::Error::other("the held-lock table is poisoned"))?;
-        if !held.insert(key.clone()) {
+        let mut held = self.held.table()?;
+        if held.contains_key(&key) {
             return Ok(None);
         }
-        Ok(Some(Held::while_alive(Release {
-            held: self.held.clone(),
-            path: key,
-        })))
+        held.insert(key.clone(), std::thread::current().id());
+        Ok(Some(self.release(key)))
+    }
+
+    fn lock(&self, path: &Path, parked: &mut dyn FnMut()) -> io::Result<Held> {
+        self.create_exclusive(path, b"")?;
+        let key = Self::parts(path);
+        let own = std::thread::current().id();
+        let mut held = self.held.table()?;
+        while let Some(holder) = held.get(&key) {
+            if *holder == own {
+                return Err(crate::files::own_lock(path));
+            }
+            parked();
+            held = self
+                .held
+                .freed
+                .wait(held)
+                .map_err(|_| io::Error::other(POISONED))?;
+        }
+        held.insert(key.clone(), own);
+        Ok(self.release(key))
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -465,27 +575,42 @@ impl Files for Memory {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no such file"));
         }
         parent_must_exist(&to)?;
-        // A RENAME REPLACES, as POSIX's does; `vfs` refuses an existing
-        // destination, so it goes first.
-        if to.exists().map_err(io_error)? {
-            to.remove_file().map_err(io_error)?;
+        // A RENAME REPLACES, as POSIX's does, a file by a file and an EMPTY
+        // directory by a directory; `vfs` refuses an existing destination, so
+        // it goes first.
+        if from.is_dir().map_err(io_error)? {
+            if to.exists().map_err(io_error)? {
+                only_directory(&to)?;
+                only_empty(&to)?;
+                to.remove_dir().map_err(io_error)?;
+            }
+            from.move_dir(&to).map_err(io_error)?;
+        } else {
+            no_directory(&to)?;
+            if to.exists().map_err(io_error)? {
+                to.remove_file().map_err(io_error)?;
+            }
+            from.move_file(&to).map_err(io_error)?;
         }
-        from.move_file(&to).map_err(io_error)?;
-        // The moved file keeps its mode; the replaced one's is gone.
+        // What moved keeps its mode and its number, with everything under a
+        // directory; the replaced one's are gone.
+        let moved = |key: &Vec<String>| {
+            key.strip_prefix(from_key.as_slice())
+                .map(|under| [to_key.as_slice(), under].concat())
+        };
         let mut marked = self.marked()?;
-        let carried = marked.remove(&from_key);
-        marked.remove(&to_key);
-        if carried {
-            marked.insert(to_key.clone());
-        }
+        *marked = std::mem::take(&mut *marked)
+            .into_iter()
+            .filter(|key| !key.starts_with(&to_key))
+            .map(|key| moved(&key).unwrap_or(key))
+            .collect();
         drop(marked);
-        // The moved file keeps its number; the replaced one's is gone.
         let mut numbered = self.numbered()?;
-        let number = numbered.1.remove(&from_key);
-        numbered.1.remove(&to_key);
-        if let Some(number) = number {
-            numbered.1.insert(to_key, number);
-        }
+        numbered.1 = std::mem::take(&mut numbered.1)
+            .into_iter()
+            .filter(|(key, _)| !key.starts_with(&to_key))
+            .map(|(key, number)| (moved(&key).unwrap_or(key), number))
+            .collect();
         Ok(())
     }
 
@@ -508,9 +633,7 @@ impl Files for Memory {
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         let at = self.at(path)?;
-        if !at.is_dir().map_err(io_error)? {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
-        }
+        only_directory(&at)?;
         at.remove_dir_all().map_err(io_error)?;
         let gone = Self::parts(path);
         self.marked()?.retain(|marked| !marked.starts_with(&gone));
@@ -522,15 +645,8 @@ impl Files for Memory {
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         let at = self.at(path)?;
-        if !at.is_dir().map_err(io_error)? {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
-        }
-        if at.read_dir().map_err(io_error)?.next().is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::DirectoryNotEmpty,
-                "directory not empty",
-            ));
-        }
+        only_directory(&at)?;
+        only_empty(&at)?;
         at.remove_dir().map_err(io_error)?;
         self.marked()?.remove(&Self::parts(path));
         Ok(())

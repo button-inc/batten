@@ -23,17 +23,21 @@ use crate::common;
 /// The bare calls each engine file carried when this ratchet was set. A file
 /// absent here may carry none.
 const CEILINGS: &[(&str, usize)] = &[
-    ("crates/batten/src/admission.rs", 1),
     ("crates/batten-core/src/git.rs", 3),
-    ("crates/batten/src/hook.rs", 3),
-    ("crates/batten/src/lib.rs", 5),
-    ("crates/batten/src/perf.rs", 5),
-    ("crates/batten/src/secrets.rs", 2),
-    ("crates/batten/src/semver.rs", 2),
+    ("crates/batten-facts/src/unit_store.rs", 1),
+    // Where the plain spelling is made ([`batten::fsio::files::plain`]).
+    ("crates/batten-fsio/src/disk.rs", 1),
+    ("crates/batten-fsio/src/durable.rs", 1),
+    ("crates/batten/src/hook.rs", 2),
+    ("crates/batten/src/mutate/cover.rs", 1),
+    ("crates/batten/src/reclaim.rs", 1),
 ];
 
 /// The call this ratchet counts, as a reader spells it.
 const NEEDLE: &str = ".canonicalize()";
+
+/// The same call by the function's path.
+const FUNCTION: &str = "fs::canonicalize";
 
 /// Bare calls per tracked engine source under `root`, read off the one lossless
 /// parse: a method call named `canonicalize` with no argument. A comment, a
@@ -77,13 +81,20 @@ fn calls_in(sources: &[(String, String)]) -> BTreeMap<String, usize> {
         let calls = file
             .syntax()
             .descendants()
-            .filter_map(ast::MethodCallExpr::cast)
-            .filter(|call| {
-                call.name_ref()
-                    .is_some_and(|name| name.text() == "canonicalize")
-                    && call
-                        .arg_list()
-                        .is_some_and(|args| args.args().next().is_none())
+            .filter(|node| {
+                // `path.canonicalize()`, and the same call by its function:
+                // `fs::canonicalize(path)` answers in the same spelling. A
+                // method call taking the path is the run's filesystem, which
+                // spells it plain.
+                ast::MethodCallExpr::cast(node.clone()).is_some_and(|call| {
+                    call.name_ref()
+                        .is_some_and(|name| name.text() == "canonicalize")
+                        && call
+                            .arg_list()
+                            .is_some_and(|args| args.args().next().is_none())
+                }) || ast::CallExpr::cast(node.clone())
+                    .and_then(|call| call.expr())
+                    .is_some_and(|callee| callee.syntax().text().to_string().ends_with(FUNCTION))
             })
             .count();
         if calls > 0 {
@@ -163,8 +174,14 @@ fn the_census_sees_the_calls_it_ratchets() {
          // p{NEEDLE}\n\
          fn b() {{ let _ = \"p{NEEDLE}\"; q.canonicalize(x); }}\n"
     );
-    let found = calls_in(&[("a.rs".to_owned(), source)]);
+    let by_path = "fn a(p: &Path, files: &dyn Files) {\n\
+                   std::fs::canonicalize(p);\nfiles.canonicalize(p);\n}\n";
+    let found = calls_in(&[
+        ("a.rs".to_owned(), source),
+        ("b.rs".to_owned(), by_path.to_owned()),
+    ]);
     assert_eq!(found.get("a.rs"), Some(&2), "{found:?}");
+    assert_eq!(found.get("b.rs"), Some(&1), "{found:?}");
 }
 
 #[test]

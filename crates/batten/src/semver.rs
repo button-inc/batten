@@ -791,29 +791,30 @@ pub fn reconcile(compared: &Compared, commits: &[Commit]) -> Verdict {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
     #[cfg(test)]
     /// CLOUD-2099: the dependency build survives; the tree and the last
     /// document, which belong to the previous run, do not.
     #[test]
     fn scratch_keeps_the_target_and_drops_the_tree_and_json() -> std::io::Result<()> {
-        let at = std::env::temp_dir().join(format!("batten-semver-scratch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&at);
+        let memory = batten_fsio::memory::Memory::new();
+        let at = memory.scratch("batten-semver-scratch");
         let doc = at.join("target").join("doc");
-        std::fs::create_dir_all(&doc)?;
-        std::fs::create_dir_all(at.join("tree").join("src"))?;
-        std::fs::write(at.join("tree").join("src").join("lib.rs"), "old baseline")?;
-        std::fs::write(doc.join("batten.json"), "stale")?;
+        memory.create_dir_all_at(&doc)?;
+        memory.create_dir_all_at(at.join("tree").join("src"))?;
+        memory.write_at(at.join("tree").join("src").join("lib.rs"), "old baseline")?;
+        memory.write_at(doc.join("batten.json"), "stale")?;
         let kept = at.join("target").join("debug").join("deps");
-        std::fs::create_dir_all(&kept)?;
-        std::fs::write(kept.join("libdep.rmeta"), "checked once")?;
-        prepare_scratch(&batten_fsio::disk::Disk, &at, "batten")?;
+        memory.create_dir_all_at(&kept)?;
+        memory.write_at(kept.join("libdep.rmeta"), "checked once")?;
+        prepare_scratch(&memory, &at, "batten")?;
         assert!(
-            kept.join("libdep.rmeta").is_file(),
+            memory.is_file(&kept.join("libdep.rmeta")),
             "the dependency build is kept"
         );
-        assert!(!at.join("tree").exists(), "the old tree is gone");
+        assert!(!memory.exists(&at.join("tree")), "the old tree is gone");
         assert!(
-            !doc.join("batten.json").exists(),
+            !memory.exists(&doc.join("batten.json")),
             "the old document is gone"
         );
         Ok(())

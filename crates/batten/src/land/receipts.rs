@@ -3384,15 +3384,16 @@ fn tarred(
             continue;
         };
         for entry in listing.filter_map(std::result::Result::ok) {
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() && entry.path() != store {
-                let path = entry.path();
-                entries.insert(
-                    path.strip_prefix(dir)?.to_path_buf(),
-                    files.source_bytes_at(&path)?,
-                );
+            let path = entry.path();
+            match entry.file_type()? {
+                crate::fsio::files::Kind::Dir => pending.push(path),
+                crate::fsio::files::Kind::File if path != store => {
+                    entries.insert(
+                        path.strip_prefix(dir)?.to_path_buf(),
+                        files.source_bytes_at(&path)?,
+                    );
+                }
+                crate::fsio::files::Kind::File | crate::fsio::files::Kind::Other => {}
             }
         }
     }

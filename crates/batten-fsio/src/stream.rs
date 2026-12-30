@@ -627,10 +627,13 @@ impl<R: io::Read> Iterator for ByteLineStream<R> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str, text: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("fsio-stream-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
-        let path = dir.join("file");
+    /// A file holding `text`, removed when the case that owns it ends.
+    fn scratch(name: &str, text: &[u8]) -> tempfile::TempPath {
+        let path = tempfile::Builder::new()
+            .prefix(&format!("fsio-stream-{name}-"))
+            .tempfile()
+            .expect("scratch")
+            .into_temp_path();
         std::fs::write(&path, text).expect("write");
         path
     }

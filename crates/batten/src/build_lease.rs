@@ -123,22 +123,7 @@ pub fn attempt(
     pid: u32,
 ) -> std::io::Result<Attempt> {
     let lock = target.join(format!("{RECORD}.lock"));
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock)?;
-    let batten_ambient::lock_wait::Taken::Held(_held) = batten_ambient::lock_wait::acquire(
-        file,
-        &lock,
-        batten_ambient::lock_wait::Mode::Exclusive,
-        None,
-    )?
-    else {
-        return Err(std::io::Error::other(
-            "the build lease's lock was not taken",
-        ));
-    };
+    let _held = files.lock(&lock, &mut || {})?;
     match read(files, target) {
         Some((holder, owner)) if holder != side && crate::collect::process_alive(owner) => {
             Ok(Attempt::Busy(owner))

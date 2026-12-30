@@ -18,7 +18,8 @@
 use batten::capture::{Freshness, Index, Locator, OpaqueIdentity};
 use batten::identity::{AddressDomain, ContentAddress};
 
-use crate::common::Fixture;
+use batten::fsio::files::Files as _;
+use batten::fsio::memory::Memory;
 
 const DOMAIN: AddressDomain = AddressDomain::Capture;
 
@@ -26,20 +27,25 @@ fn address(bytes: &[u8]) -> ContentAddress {
     ContentAddress::of(DOMAIN, bytes)
 }
 
-/// An index in a scratch repository, and the path it lives at.
-///
-/// The path is RETURNED rather than recomputed, because `Fixture::build` is not
-/// idempotent: calling it twice with one name makes a second, empty directory. A
-/// case that re-derived the path got a fresh fixture and read no file at all —
-/// which is how the first spelling of the byte comparison below failed.
-fn index_with_path(name: &str) -> (Index, std::path::PathBuf) {
-    let at = Fixture::new(name).git().build().join("locator-index");
-    (Index::at(at.clone()), at)
+/// An index in a filesystem of its own, that filesystem, and the index's path.
+fn index_with_path(name: &str) -> (Index, std::sync::Arc<Memory>, std::path::PathBuf) {
+    let files = std::sync::Arc::new(Memory::new());
+    let at = files.scratch(name).join("locator-index");
+    (Index::at(files.clone(), at.clone()), files, at)
 }
 
-/// An index in a scratch repository, with no payloads written anywhere.
+/// An index with no payloads written anywhere.
 fn index(name: &str) -> Index {
     index_with_path(name).0
+}
+
+/// An index whose path is a directory, so it can never be read as a file.
+fn unreadable(name: &str) -> Index {
+    let (index, files, at) = index_with_path(name);
+    files
+        .create_dir_all(&at)
+        .expect("a directory where the index belongs");
+    index
 }
 
 #[test]
@@ -101,10 +107,7 @@ fn an_unreadable_index_is_unavailable_and_never_absent() {
     // Could-not-look, kept apart from `Absent`. A directory where the index file
     // belongs is unreadable-as-a-file on any host, so this precondition IS
     // creatable here — unlike the permission bits above.
-    let dir = Fixture::new("locator-unavailable").git().build();
-    let at = dir.join("locator-index");
-    std::fs::create_dir(&at).expect("a directory where the index belongs");
-    let idx = Index::at(at);
+    let idx = unreadable("locator-unavailable");
 
     assert_eq!(
         idx.compare(&Locator::Handle("h".to_owned()), &address(b"x")),
@@ -142,13 +145,13 @@ fn recording_the_same_locator_twice_replaces_rather_than_appends() {
 fn the_index_is_byte_stable_whatever_order_entries_arrive_in() {
     // §6. Two runs recording the same set in different orders must produce
     // identical bytes, or a diff of this file is unreadable.
-    let (one, one_at) = index_with_path("locator-order-a");
+    let (one, one_files, one_at) = index_with_path("locator-order-a");
     one.record(&Locator::Handle("b".to_owned()), &address(b"2"))
         .expect("write");
     one.record(&Locator::Handle("a".to_owned()), &address(b"1"))
         .expect("write");
 
-    let (two, two_at) = index_with_path("locator-order-b");
+    let (two, two_files, two_at) = index_with_path("locator-order-b");
     two.record(&Locator::Handle("a".to_owned()), &address(b"1"))
         .expect("write");
     two.record(&Locator::Handle("b".to_owned()), &address(b"2"))
@@ -159,8 +162,8 @@ fn the_index_is_byte_stable_whatever_order_entries_arrive_in() {
     // in — both assertions below stay green with `kept.sort()` deleted, which
     // means they were testing that recording works, not that it is byte-stable.
     // The claim is about the FILE, so the file is what gets compared.
-    let one_bytes = batten::fsio::stream::source_bytes(&one_at).expect("the first index");
-    let two_bytes = batten::fsio::stream::source_bytes(&two_at).expect("the second index");
+    let one_bytes = one_files.source_text(&one_at).expect("the first index");
+    let two_bytes = two_files.source_text(&two_at).expect("the second index");
     assert_eq!(
         one_bytes, two_bytes,
         "the same set recorded in two orders is the same bytes"
@@ -260,17 +263,10 @@ fn an_unreadable_index_refuses_the_write_rather_than_discarding_what_it_cannot_s
     // A writer collapsing the same distinction would make that care pointless:
     // afterwards every prior locator answers `Absent`, correctly, about a mapping
     // the writer had just destroyed.
-    let dir = Fixture::new("locator-index-unreadable").git().build();
-
-    // A DIRECTORY where the index file goes: `read_to_string` fails with
-    // something that is neither `Ok` nor `NotFound`, which is the shape an
-    // unreadable index has. Spelled this way because this sandbox runs as root,
-    // so a permission bit would never bite — the premise has to be created by
-    // something other than access control (`.claude/rules/rust.md`).
-    let at = dir.join("index");
-    std::fs::create_dir(&at).expect("a directory standing where the file goes");
-
-    let index = Index::at(at);
+    //
+    // A DIRECTORY where the index file goes: the read fails with something that
+    // is neither `Ok` nor `NotFound`, which is the shape an unreadable index has.
+    let index = unreadable("locator-index-unreadable");
     let address = ContentAddress::of(AddressDomain::Capture, b"x");
 
     assert_eq!(
@@ -293,8 +289,9 @@ fn an_absent_index_still_records_because_absent_is_not_unreadable() {
     // record of every repository fail — turning a data-loss bug into a
     // never-works bug. The two causes stay distinct in the writer exactly as they
     // do in the reader.
-    let dir = Fixture::new("locator-index-absent").git().build();
-    let index = Index::at(dir.join("nested").join("index"));
+    let files = std::sync::Arc::new(Memory::new());
+    let dir = files.scratch("locator-index-absent");
+    let index = Index::at(files, dir.join("nested").join("index"));
     let address = ContentAddress::of(AddressDomain::Capture, b"x");
     let locator = Locator::IssueKey("CLOUD-1".to_owned());
 
@@ -306,8 +303,7 @@ fn an_absent_index_still_records_because_absent_is_not_unreadable() {
 fn a_record_preserves_every_entry_it_did_not_replace() {
     // The property the bug broke, asserted directly rather than through the
     // failure that revealed it: recording one locator must not disturb another.
-    let dir = Fixture::new("locator-index-preserves").git().build();
-    let index = Index::at(dir.join("index"));
+    let index = index("locator-index-preserves");
     let first = Locator::IssueKey("CLOUD-1".to_owned());
     let second = Locator::Handle("h-2".to_owned());
     let one = ContentAddress::of(AddressDomain::Capture, b"one");
@@ -331,20 +327,24 @@ fn a_reader_never_sees_a_truncated_index_mid_record() {
     // thread, which would be timing-dependent and would pass on a fast machine
     // whatever the code did: after a record, no intermediate file is left behind
     // and the index reads whole.
-    let (idx, at) = index_with_path("locator-atomic");
+    let (idx, files, at) = index_with_path("locator-atomic");
     let locator = Locator::Handle("h".to_owned());
 
     idx.record(&locator, &address(b"1")).expect("first");
     idx.record(&locator, &address(b"2")).expect("second");
 
     assert_eq!(idx.current(&locator), Some(address(b"2")));
-    assert!(
-        !at.with_extension("staged").exists(),
-        "the staging file is renamed into place, never left beside the index"
+    let beside = files
+        .list(at.parent().expect("the index's directory"))
+        .expect("the directory lists");
+    assert_eq!(
+        beside.len(),
+        2,
+        "the index and its lock, never a staging file: {beside:?}"
     );
-    let bytes = batten::fsio::stream::source_bytes(&at).expect("the index reads whole");
+    let bytes = files.source_text(&at).expect("the index reads whole");
     assert!(
-        bytes.ends_with(b"\n") && !bytes.is_empty(),
+        bytes.ends_with('\n'),
         "a published index is a complete file, never a truncation"
     );
 }

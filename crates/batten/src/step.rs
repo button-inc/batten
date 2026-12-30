@@ -8343,7 +8343,9 @@ mod tests {
     /// answer that is not the derivation's own.
     #[test]
     fn the_raw_config_line_is_its_bytes_derivation_kept_by_content() {
-        let root = crate::scratch::scratch("step-config-raw");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let stores = batten_facts::unit_store::InMemory::over(memory.clone());
+        let root = memory.scratch("step-config-raw");
         let one = "engine = \"1\"\n[[step]]\nid = \"a\"\nrun = [\"true\"]\n";
         let two = "engine = \"1\"\n[[step]]\nid = \"b\"\nrun = [\"true\"]\n";
         let derived = |text: &str| {
@@ -8352,14 +8354,14 @@ mod tests {
         // Each text under its own blob id; a hit reads no bytes at all.
         let first = config_raw_said(
             &batten_ambient::host::HostEnv::default(),
-            &batten_facts::unit_store::OnDisk,
+            &stores,
             &root,
             "blob-one",
             || Some(one.to_owned()),
         );
         let kept = config_raw_said(
             &batten_ambient::host::HostEnv::default(),
-            &batten_facts::unit_store::OnDisk,
+            &stores,
             &root,
             "blob-one",
             || None,
@@ -8370,7 +8372,7 @@ mod tests {
                 kept == first,
                 config_raw_said(
                     &batten_ambient::host::HostEnv::default(),
-                    &batten_facts::unit_store::OnDisk,
+                    &stores,
                     &root,
                     "blob-two",
                     || { Some(two.to_owned()) }
@@ -8389,7 +8391,8 @@ mod tests {
     /// root — another run then reads this run's line.
     #[test]
     fn a_kept_config_line_is_under_the_runs_state_root() {
-        let root = crate::scratch::scratch("step-config-state-root");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("step-config-state-root");
         let stores = batten_facts::unit_store::InMemory::default();
         let run = |data: &str| {
             batten_ambient::host::HostEnv::default()
@@ -8420,14 +8423,16 @@ mod tests {
     /// for other parts or other bytes answering this ask.
     #[test]
     fn a_config_parts_line_is_kept_by_blob_and_parts() {
-        let root = crate::scratch::scratch("step-config-parts");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let stores = batten_facts::unit_store::InMemory::over(memory.clone());
+        let root = memory.scratch("step-config-parts");
         let parts = |names: &[&str]| -> Vec<String> {
             names.iter().map(|name| (*name).to_owned()).collect()
         };
         let ask = |oid: &str, names: &[String], said: Option<&str>| {
             config_kept(
                 &batten_ambient::host::HostEnv::default(),
-                &batten_facts::unit_store::OnDisk,
+                &stores,
                 &root,
                 ("config-parts/1", oid, names),
                 || said.map(str::to_owned),
@@ -8829,17 +8834,14 @@ mod tests {
 
     /// The read set a run of `accessed` paths under `/r` makes over `material`.
     fn read_set(material: &str, accessed: &[(&str, crate::mutate::trace::Access)]) -> String {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         let accessed: Vec<_> = accessed
             .iter()
             .map(|(path, access)| (std::path::PathBuf::from(path), *access))
             .collect();
-        observed_set(
-            &batten_fsio::disk::Disk,
-            material,
-            Path::new("/r"),
-            &accessed,
-            &mut |_| false,
-        )
+        observed_set(&*memory, material, Path::new("/r"), &accessed, &mut |_| {
+            false
+        })
         .unwrap()
     }
 
@@ -8849,6 +8851,7 @@ mod tests {
     #[test]
     fn an_observed_read_set_holds_only_where_the_run_looked() {
         use crate::mutate::trace::Access::{Probe, Read, Write};
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         let base = tree(&[("a.rs", "1"), ("b.rs", "2"), ("cases/x", "3")]);
         let body = read_set(
             &base,
@@ -8863,21 +8866,21 @@ mod tests {
         assert_eq!(body.lines().count(), 3, "{body}");
         let root = Path::new("/r");
         assert_eq!(fixed_part(&base), "step \"s\"");
-        assert!(observed_still(&batten_fsio::disk::Disk, &body, &base, root));
+        assert!(observed_still(&*memory, &body, &base, root));
         assert!(observed_still(
-            &batten_fsio::disk::Disk,
+            &*memory,
             &body,
             &tree(&[("a.rs", "1"), ("b.rs", "9"), ("cases/x", "3")]),
             root
         ));
         assert!(!observed_still(
-            &batten_fsio::disk::Disk,
+            &*memory,
             &body,
             &tree(&[("a.rs", "9"), ("b.rs", "2"), ("cases/x", "3")]),
             root
         ));
         assert!(!observed_still(
-            &batten_fsio::disk::Disk,
+            &*memory,
             &body,
             &tree(&[
                 ("a.rs", "1"),
@@ -8888,7 +8891,7 @@ mod tests {
             root
         ));
         assert!(!observed_still(
-            &batten_fsio::disk::Disk,
+            &*memory,
             &body,
             &tree(&[
                 ("a.rs", "1"),
@@ -8899,7 +8902,7 @@ mod tests {
             root
         ));
         assert!(
-            !observed_still(&batten_fsio::disk::Disk, "", &base, root),
+            !observed_still(&*memory, "", &base, root),
             "an empty set holds nothing"
         );
     }
@@ -8908,14 +8911,9 @@ mod tests {
     /// an entry's content or a nested path moves it.
     #[test]
     fn a_listed_directory_is_keyed_by_its_names_alone() {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         let line = |material: &str| {
-            observed_line(
-                &batten_fsio::disk::Disk,
-                &entries_of(material),
-                Path::new("/r"),
-                "d",
-            )
-            .unwrap()
+            observed_line(&*memory, &entries_of(material), Path::new("/r"), "d").unwrap()
         };
         let base = line(&tree(&[("d/a", "1"), ("d/b/c", "2")]));
         assert_eq!(base, line(&tree(&[("d/a", "7"), ("d/b/z", "8")])));
@@ -9347,7 +9345,10 @@ mod tests {
         let held = step_lock_at(&dir, "running").expect("the live runner locks");
         std::fs::write(trace("running"), "live").unwrap();
         std::fs::write(trace("killed"), "orphaned").unwrap();
-        assert_eq!(crate::step_state::sweep_orphaned_traces(&dir), (1, 8));
+        assert_eq!(
+            crate::step_state::sweep_orphaned_traces(&crate::fsio::disk::Disk, &dir),
+            (1, 8)
+        );
         assert!(trace("running").exists(), "a held step's trace stays");
         assert!(!trace("killed").exists(), "an unheld one is gone");
         drop(held);
@@ -9611,24 +9612,24 @@ mod tests {
     /// file name, or an unreadable document read as no binaries.
     #[test]
     fn binary_digests_reads_each_binary_by_file_name() {
-        let dir = crate::scratch::scratch("step-binary-digests");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("step-binary-digests");
         let bin = dir.join("fix-0123");
-        std::fs::write(&bin, "bytes").unwrap();
+        memory.write_at(&bin, "bytes").unwrap();
         let document = batten_facts::json::json!({
             "rust-binaries": {"fix": {"binary-path": bin.to_string_lossy()}}
         })
         .to_string();
-        let digests =
-            super::binary_digests(&batten_fsio::disk::Disk, &document).expect("the document reads");
+        let digests = super::binary_digests(&*memory, &document).expect("the document reads");
         assert_eq!(
             digests.get("fix-0123").map(String::as_str),
             Some(
-                crate::artifact::artifact_digest(&batten_fsio::disk::Disk, &bin)
+                crate::artifact::artifact_digest(&*memory, &bin)
                     .unwrap()
                     .as_str()
             )
         );
-        assert_eq!(super::binary_digests(&batten_fsio::disk::Disk, "{}"), None);
+        assert_eq!(super::binary_digests(&*memory, "{}"), None);
     }
 
     /// Fails by: the unsharded run keeping its build scope (a rebuild beside

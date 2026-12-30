@@ -1,0 +1,76 @@
+requires = "^1.19"
+summary = "The sweep's late seals take the run, so the tree they key over is read through its filesystem and environment (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "seal_leftovers",
+    "seal_tested",
+    "seal_while_running",
+  ], only = [
+    "files",
+    "cache.files()",
+    "disk",
+    "&batten_fsio::disk::Disk",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "seal_leftovers",
+    "seal_tested",
+    "seal_while_running",
+  ], from = [
+    "&cache.env()",
+    "host_env",
+  ], to = "cache", within = [
+    "keep_leftovers",
+    "seal_while_running",
+    "suite_watched",
+    "take_selection_digest",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "seal_leftovers",
+    "seal_tested",
+    "seal_while_running",
+  ], from = [
+    "&batten_ambient::host::HostEnv::default().sealed()",
+    "host_env",
+    "&host",
+  ], to = "&cache", within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "a_leftover_is_sealed_only_over_the_snapshot_it_ran_on",
+    "a_sealed_run_leaves_no_leftovers_to_seal_again",
+  ], statement = "let cache = crate::run_cache::ParseCache::off();" },
+]
+
+[[fixtures]]
+before = """
+fn keep_leftovers(cache: &Cache) {
+    seal_leftovers(cache.files(), &cache.env(), stores, base);
+    seal_leftovers_later(cache.files(), &cache.env(), stores, base);
+}
+
+fn a_record_with_no_selection_digest_is_tried_once() {
+    seal_tested(disk, host_env, &OnDisk, &base);
+}
+"""
+after = """
+fn keep_leftovers(cache: &Cache) {
+    seal_leftovers(cache, stores, base);
+    seal_leftovers_later(cache.files(), &cache.env(), stores, base);
+}
+
+fn a_record_with_no_selection_digest_is_tried_once() {
+    let cache = crate::run_cache::ParseCache::off();
+    seal_tested(&cache, &OnDisk, &base);
+}
+"""

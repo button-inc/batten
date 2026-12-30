@@ -161,6 +161,13 @@ steps = [
     "write_run_report",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
+    "super::reds_from_xml",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&*memory", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
     "reap_abandoned",
     "reapable",
     "base_arm_is_built",

@@ -298,7 +298,7 @@ pub(crate) fn store_tool(
         )));
     };
 
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let subject = Path::new(&root).join(&row.input);
     // COULD NOT LOOK, and it refuses rather than recording. A record composed
     // over bytes this producer never read would be a verdict about a file nobody
@@ -364,7 +364,7 @@ pub fn run_validate(
             "the `[[rule.tools]]` row `{id}` declares no `run` argv, so there is nothing to validate with"
         )));
     }
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let Ok(digested) = crate::tools::digest_file(cache.files(), root.join(&row.input)) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
@@ -784,7 +784,11 @@ pub fn run_suites(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(root)?;
+    // THE WORKTREE'S OWN ROOT, never the shared repository's: the suites, the
+    // report and the flag's bound are this tree's files. Under a lap, whose
+    // tree is a linked worktree, the shared root read the checkout's report, so
+    // the step judged another run's timings or found none (CLOUD-2904).
+    let root = git::worktree_root(root)?;
     let root = Path::new(&root);
     // THE TRACKED SET FROM GIT, never a directory walk: an untracked scratch file
     // beside the suites is not something the corpus should have to carry, and a
@@ -2840,21 +2844,11 @@ pub(crate) fn hold_decide(
     root: &Path,
     family: &str,
     err: &mut dyn Write,
-) -> Result<Option<batten_ambient::lock_wait::Held>> {
-    use batten_ambient::lock_wait::{Mode, Taken};
-
+) -> Result<Option<crate::fsio::files::Held>> {
     let Ok(git_dir) = crate::git::store_git_dir(&cache.env(), root) else {
         return Ok(None);
     };
     let path = git_dir.join(DECIDE_LOCK);
-    let open = || {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("open the decide lock {}", path.display()))
-    };
     // ONCE, however many times the wait parks: a spurious wake parks again.
     let mut said = None;
     let mut announce = || {
@@ -2874,22 +2868,12 @@ pub(crate) fn hold_decide(
         root,
         "decide-lock",
     );
-    let taken = batten_ambient::lock_wait::acquire_announced(
-        open()?,
-        &path,
-        Mode::Exclusive,
-        None,
-        &mut announce,
-    )
-    .with_context(|| format!("take the decide lock {}", path.display()))?;
+    let held = cache
+        .files()
+        .lock(&path, &mut announce)
+        .with_context(|| format!("take the decide lock {}", path.display()))?;
     said.transpose()?;
-    match taken {
-        Taken::Held(held) => Ok(Some(held)),
-        Taken::Stopped | Taken::Reentrant => Err(anyhow::anyhow!(
-            "the decide lock {} is already held by this thread",
-            path.display()
-        )),
-    }
+    Ok(Some(held))
 }
 
 /// Remove the record at `path`, where an absent one is already the answer.
@@ -4047,6 +4031,45 @@ mod tests {
         .unwrap();
         assert!(out.is_empty());
         assert!(corpus.is_file());
+    }
+
+    /// Fails by: a run standing in a linked worktree, as every lap does,
+    /// judging the checkout's report instead of its own tree's.
+    #[test]
+    fn a_linked_worktree_judges_its_own_report() {
+        let repo = enter_repo("record-suites-linked", &[("a", "a")]);
+        let env = batten_ambient::host::HostEnv::default();
+        let head = crate::git::head_commit(&env, &repo).unwrap();
+        let common = crate::git::git_dir(&env, &repo).unwrap();
+        let linked = repo.with_extension("linked");
+        crate::gitwrite::link_detached(&env, &common, &linked, &head, "record-linked").unwrap();
+        for (tree, case) in [(&repo, "checkout::case"), (&linked, "linked::case")] {
+            let report = tree
+                .join(crate::suites::NEXTEST_REPORT_DIR)
+                .join("default")
+                .join(crate::suites::NEXTEST_REPORT_FILE);
+            std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+            std::fs::write(
+                &report,
+                format!("<testcase name=\"{case}\" classname=\"batten::it\" time=\"0.5\"/>\n"),
+            )
+            .unwrap();
+        }
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run_suites(
+            &standing_in(&linked),
+            &crate::fsio::disk::Disk,
+            &linked,
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.contains("linked"), "{printed}");
+        assert!(!printed.contains("checkout"), "{printed}");
     }
 
     /// Fails by: a group's records not listed (eviction ranks nothing and

@@ -11,7 +11,7 @@ authors.workspace = true
 
 # THE FIRST CRATE OF THE GIX-STYLE SPLIT (CLOUD-2384, CLOUD-2692). CLOUD-1765's
 # census found 69 of 124 modules extractable and named no first cut; this is
-# one: a leaf with no edge into `batten`, only `std` and `compio` below it.
+# one: no edge into `batten`, only `std`, `compio` and `batten-ambient` below it.
 # `batten` re-exports it as `crate::fsio`, so a call site names one path
 # whichever crate the code lives in.
 
@@ -21,15 +21,18 @@ authors.workspace = true
 test-util = ["dep:vfs"]
 
 [dependencies]
+# Its lock waits on a holder's release (`lock_wait`), and its race tests fan
+# out through the one owner of threads (CLOUD-3135).
+batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 compio.workspace = true
 vfs = { workspace = true, optional = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-# Its race tests fan out through the one owner of threads (CLOUD-3135).
-batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 # Its own tests prove the in-memory filesystem against the disk (AU31).
 batten-fsio = { path = ".", features = ["test-util"] }
+# A case whose subject is the real disk owns a file removed with it.
+tempfile.workspace = true
 
 [lints]
 workspace = true

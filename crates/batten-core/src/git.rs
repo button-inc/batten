@@ -173,6 +173,7 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 
 use crate::error::UsageError;
+use crate::fsio::files::plain;
 
 /// The identity of a change's *content*, independent of the commit that carries
 /// it.
@@ -404,37 +405,6 @@ impl Landing {
             .map(|commit| commit.commit.as_str())
             .collect()
     }
-}
-
-/// Strip Windows' verbatim prefix, so a canonicalised path is comparable with
-/// every other path in the crate.
-///
-/// **This is a regression this migration introduced, caught by CI on Windows and
-/// nowhere else.** The shelled-out predecessor answered from
-/// `git rev-parse --show-toplevel`, which is a plain path. `Path::canonicalize`
-/// is not: on Windows it returns the VERBATIM spelling, `\\?\D:\a\batten`, and
-/// nothing else in the crate produces one. `receipt::judgeable` then asks whether
-/// a `std::path::absolute` path starts with the root, the two never share a
-/// prefix, and the write reads as OUTSIDE the repository — so the claim gate
-/// allowed every write on Windows while denying correctly everywhere else.
-/// Measured as exactly one red case out of 2288, which is what an answer that is
-/// wrong only under a prefix looks like.
-///
-/// A verbatim UNC path (`\\?\UNC\server\share`) is LEFT ALONE: its plain
-/// spelling is not equivalent — verbatim paths skip normalisation — so rewriting
-/// one would trade a comparison bug for a resolution bug. On every other platform
-/// this is the identity.
-fn plain(path: PathBuf) -> PathBuf {
-    let Some(text) = path.to_str() else {
-        return path;
-    };
-    let Some(rest) = text.strip_prefix(r"\\?\") else {
-        return path;
-    };
-    if rest.starts_with("UNC\\") {
-        return path;
-    }
-    PathBuf::from(rest)
 }
 
 /// `path` canonicalized and spelled [`plain`], or `path` unchanged where it does

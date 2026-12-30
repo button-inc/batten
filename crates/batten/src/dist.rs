@@ -1076,28 +1076,20 @@ mod tests {
     /// remove one is an error, never a silently kept leftover.
     #[test]
     fn a_leftover_that_cannot_be_removed_stops_the_preflight() {
-        let dir = crate::scratch::scratch("dist-preflight");
-        std::fs::create_dir_all(dir.join("a-directory")).unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("dist-preflight");
+        memory.create_dir_all_at(dir.join("a-directory")).unwrap();
         let mut err = Vec::new();
-        assert!(
-            !dist_preflight(
-                &batten_fsio::disk::Disk,
-                &dir,
-                &[dir.join("absent").as_path()],
-                &mut err
-            )
-            .unwrap()
-        );
+        assert!(!dist_preflight(&memory, &dir, &[dir.join("absent").as_path()], &mut err).unwrap());
         assert!(
             dist_preflight(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &dir,
                 &[dir.join("a-directory").as_path()],
                 &mut err
             )
             .is_err()
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `--stem` names the asset from the workspace and never builds, whatever

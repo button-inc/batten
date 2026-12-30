@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "fe6224db9372da695c1afe55f47879a9f880fefb04d7f3488f7679377af82b42" }
+engine = { source = "96c02fa6160c886c920faf815465f5839ce18821108c12e110b1320048014277" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -20940,6 +20940,7 @@ inputs = [
   "crates/batten-fsio/tests",
   "crates/batten/tests",
   "crates/batten/examples",
+  "crates/batten-core/examples",
   "crates/batten-codemods/examples",
   "Cargo.toml",
   "Cargo.lock",
@@ -21069,6 +21070,7 @@ inputs = [
   # this key; a `src` edit no longer does.
   "crates/batten/tests",
   "crates/batten/examples",
+  "crates/batten-core/examples",
   "crates/batten-codemods/examples",
   "Cargo.toml",
   "Cargo.lock",
@@ -24182,6 +24184,54 @@ file = "crates/batten-codemods/recipes/sweep-bodies-through-the-runs-filesystem.
 [[codemod]]
 name = "small-disk-readers-take-the-runs-filesystem"
 file = "crates/batten-codemods/recipes/small-disk-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "seal-cases-share-one-in-memory-run"
+file = "crates/batten-codemods/recipes/seal-cases-share-one-in-memory-run.toml"
+
+[[codemod]]
+name = "working-tree-readers-take-the-worktrees-root"
+file = "crates/batten-codemods/recipes/working-tree-readers-take-the-worktrees-root.toml"
+
+[[codemod]]
+name = "suite-row-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/suite-row-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "step-and-resume-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/step-and-resume-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "sweep-judging-cases-own-an-in-memory-run"
+file = "crates/batten-codemods/recipes/sweep-judging-cases-own-an-in-memory-run.toml"
+
+[[codemod]]
+name = "source-tree-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/source-tree-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "late-seals-take-the-run"
+file = "crates/batten-codemods/recipes/late-seals-take-the-run.toml"
+
+[[codemod]]
+name = "sweep-record-cases-own-in-memory-stores"
+file = "crates/batten-codemods/recipes/sweep-record-cases-own-in-memory-stores.toml"
+
+[[codemod]]
+name = "seam-file-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/seam-file-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "sweep-run-state-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/sweep-run-state-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "sweep-file-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/sweep-file-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "the-sweeps-tree-reads-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/the-sweeps-tree-reads-the-runs-filesystem.toml"
 
 [[codemod]]
 name = "graph-cases-own-an-in-memory-crate"

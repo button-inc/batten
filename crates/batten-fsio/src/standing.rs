@@ -43,6 +43,10 @@ impl Files for Standing {
         self.files.open_from(&self.absolute(path), offset)
     }
 
+    fn open_ranged(&self, path: &Path) -> io::Result<Box<dyn crate::files::Ranged>> {
+        self.files.open_ranged(&self.absolute(path))
+    }
+
     fn replace_as(&self, path: &Path, contents: &[u8], persist: Persist) -> io::Result<()> {
         self.files
             .replace_as(&self.absolute(path), contents, persist)
@@ -121,6 +125,10 @@ impl Files for Standing {
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Held>> {
         self.files.try_lock(&self.absolute(path))
+    }
+
+    fn lock(&self, path: &Path, parked: &mut dyn FnMut()) -> io::Result<Held> {
+        self.files.lock(&self.absolute(path), parked)
     }
 
     fn restrict(&self, path: &Path) -> io::Result<()> {
@@ -228,6 +236,7 @@ mod tests {
         };
         assert_eq!(read(stood.open(short).unwrap()), "abc");
         assert_eq!(read(stood.open_from(short, 1).unwrap()), "bc");
+        assert_eq!(read(stood.open_ranged(short).unwrap()), "abc");
         assert_eq!(stood.source_text(short).unwrap(), "abc");
         assert_eq!(stood.meta(short).unwrap(), beneath.meta(full).unwrap());
         assert_eq!(
@@ -238,6 +247,10 @@ mod tests {
         assert_eq!(stood.list(Path::new("")).unwrap(), ["a"]);
         let lock = stood.try_lock(short).unwrap();
         assert!(lock.is_some() && beneath.try_lock(full).unwrap().is_none());
+        drop(lock);
+        let lock = stood.lock(short, &mut || {}).unwrap();
+        assert!(beneath.try_lock(full).unwrap().is_none());
+        drop(lock);
         assert_eq!(stood.is_host(), beneath.is_host());
     }
 }

@@ -13,7 +13,14 @@
 //! - a path query taking no argument (`is_file`, `is_dir`, `exists`,
 //!   `try_exists`, `metadata`, `symlink_metadata`, `read_dir`,
 //!   `canonicalize`, `read_link`): `Path`'s own, never the seam's, whose
-//!   queries take the path.
+//!   queries take the path;
+//! - any of those named rather than called, inside a macro's arguments, or
+//!   imported under a spelling the count could not read back (a function by its
+//!   bare name, a renamed module, a glob).
+//!
+//! A count per file, not a clippy ban: `disallowed_methods` is one lint for
+//! every banned method, so the excuse a file on the disk by its subject needs
+//! would lift the clock, thread and environment bans there too.
 //!
 //! `batten-fsio` is the seam's implementation, so it is not counted. The census
 //! is syntax, not text (`rules/scanning.md`): a call in a comment or a string is
@@ -90,7 +97,38 @@ fn reaches_disk(path: &syn::Path) -> bool {
         (owner == "File" && OPENERS.contains(&call.as_str()))
             || (owner == "OpenOptions" && call == "new")
     };
-    through_fs || through_fsio || opener
+    // `Path::exists` named as a function is the query spelled another way.
+    let query = names.len() >= 2
+        && matches!(names[names.len() - 2].as_str(), "Path" | "PathBuf")
+        && PATH_QUERIES.contains(&names[names.len() - 1].as_str());
+    through_fs || through_fsio || opener || query
+}
+
+/// How many names an import takes out of a filesystem module under a spelling
+/// the count above cannot read back: a function by its bare name, the module or
+/// an opener renamed, or everything in it. `inside` is whether the tree already
+/// sits under `fs`.
+fn hidden_imports(tree: &syn::UseTree, inside: bool) -> usize {
+    match tree {
+        syn::UseTree::Path(path) => hidden_imports(&path.tree, inside || path.ident == "fs"),
+        syn::UseTree::Group(group) => group
+            .items
+            .iter()
+            .map(|item| hidden_imports(item, inside))
+            .sum(),
+        syn::UseTree::Name(name) => usize::from(
+            inside
+                && name.ident != "self"
+                && name
+                    .ident
+                    .to_string()
+                    .starts_with(|first: char| first.is_ascii_lowercase()),
+        ),
+        syn::UseTree::Rename(rename) => {
+            usize::from((inside || rename.ident == "fs") && rename.rename != "_")
+        }
+        syn::UseTree::Glob(_) => usize::from(inside),
+    }
 }
 
 impl<'ast> Visit<'ast> for Census {
@@ -118,13 +156,45 @@ impl<'ast> Visit<'ast> for Census {
         }
     }
 
-    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(callee) = &*call.func
-            && reaches_disk(&callee.path)
-        {
+    /// A call's callee and a function handed over by name alike.
+    fn visit_expr_path(&mut self, named: &'ast syn::ExprPath) {
+        if reaches_disk(&named.path) {
             self.count += 1;
         }
-        syn::visit::visit_expr_call(self, call);
+        syn::visit::visit_expr_path(self, named);
+    }
+
+    /// A macro's arguments, read as the expressions they are up to the first
+    /// that is not one (a pattern in `matches!`).
+    fn visit_macro(&mut self, called: &'ast syn::Macro) {
+        let arguments = called
+            .parse_body_with(|input: syn::parse::ParseStream| {
+                let mut arguments = Vec::new();
+                while let Ok(argument) = input.parse::<syn::Expr>() {
+                    arguments.push(argument);
+                    if input.parse::<syn::Token![,]>().is_err() {
+                        break;
+                    }
+                }
+                while !input.is_empty() {
+                    input.step(|cursor| {
+                        Ok(((), cursor.token_tree().map_or(*cursor, |(_, rest)| rest)))
+                    })?;
+                }
+                Ok(arguments)
+            })
+            .unwrap_or_default();
+        let mut within = Self::default();
+        for argument in &arguments {
+            within.visit_expr(argument);
+        }
+        self.count += within.count;
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        if !is_test_item(&item.attrs) {
+            self.count += hidden_imports(&item.tree, false);
+        }
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -136,12 +206,11 @@ impl<'ast> Visit<'ast> for Census {
     }
 }
 
-/// The count over one source text; an unparseable file counts nothing.
+/// The count over one source text. A file the parser refuses is a failure,
+/// never a zero.
 fn census(source: &str) -> usize {
     let mut census = Census::default();
-    if let Ok(file) = syn::parse_file(source) {
-        census.visit_file(&file);
-    }
+    census.visit_file(&syn::parse_file(source).expect("a source parses"));
     census.count
 }
 
@@ -225,12 +294,43 @@ fn each_direct_disk_reach_is_counted_and_the_seam_and_test_code_are_not() {
     "#;
     assert_eq!(
         census(source),
-        7,
-        "std::fs, fs::, compio::fs, fsio::stream, File::create, OpenOptions::new and \
+        8,
+        "std::fs, fs::, compio::fs, fsio::stream, `Disk` named outright, File::create, OpenOptions::new and \
          Path::is_file; never the seam's `files`, its argument-taking `exists`, a \
          reader adaptor over what the seam opened, a lookalike name, a comment, a string or \
          test code"
     );
+}
+
+/// Fails by: a disk reach the call count cannot read back passing unseen.
+#[test]
+fn a_reach_by_another_spelling_is_counted() {
+    let spellings = [
+        ("use std::fs as disk;", 1),
+        ("use std::fs::{self, read_dir, File};", 1),
+        ("use std::{fs::{write as put}, io};", 1),
+        ("use std::fs::*;", 1),
+        ("use std::fs::{File, Metadata};", 0),
+        ("use std::os::unix::fs::MetadataExt as _;", 0),
+        ("#[cfg(test)] use std::fs::write;", 0),
+        (
+            "fn f(p: &[PathBuf]) { p.iter().map(std::fs::read_dir); }",
+            1,
+        ),
+        ("fn f(p: &[PathBuf]) { p.iter().any(Path::exists); }", 1),
+        ("fn f(p: &Path) { assert!(p.exists(), \"{}\", 1); }", 1),
+        (
+            "fn f(p: &Path) { matches!(std::fs::metadata(p), Ok(m) if m.len() > 0); }",
+            1,
+        ),
+        (
+            "fn f(files: &dyn Files, p: &Path) { assert!(files.exists(p)); }",
+            0,
+        ),
+    ];
+    // EVERY SPELLING IN ONE COMPARISON, so one wrong count hides no other.
+    let counted = spellings.map(|(source, _)| (source, census(source)));
+    assert_eq!(counted, spellings);
 }
 
 #[test]

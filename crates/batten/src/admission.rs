@@ -736,45 +736,22 @@ fn lock_path(dir: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the store cannot be created or the lock cannot be taken.
-fn lock(
-    files: &dyn crate::fsio::files::Files,
-    dir: &Path,
-) -> Result<batten_ambient::lock_wait::Held> {
+fn lock(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<crate::fsio::files::Held> {
     files
         .create_dir_all_at(dir)
         .with_context(|| format!("create the override store at {}", dir.display()))?;
-    let path = lock_path(dir);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("open the override store lock in {}", dir.display()))?;
     // IT WAITS, not `try_lock`, and that is the difference from
     // [`crate::capture`]'s use of the same primitive. A capture that cannot take
     // the lock drops the write and says so, because a missed capture is a missing
     // record; a consume that cannot take the lock must WAIT, because the whole
     // claim is that exactly one concurrent consumer wins — and a `WouldBlock`
     // treated as a refusal would make the loser's verdict depend on scheduling.
-    // The wait is on the holder's release ([`batten_ambient::lock_wait`]), never a
-    // blocking `flock` (CLOUD-2789), and a store this thread already holds is
-    // an error rather than a wait on itself.
-    match batten_ambient::lock_wait::acquire(
-        file,
-        &path,
-        batten_ambient::lock_wait::Mode::Exclusive,
-        None,
-    )
-    .with_context(|| format!("lock the override store in {}", dir.display()))?
-    {
-        batten_ambient::lock_wait::Taken::Held(held) => Ok(held),
-        batten_ambient::lock_wait::Taken::Stopped | batten_ambient::lock_wait::Taken::Reentrant => {
-            Err(anyhow::anyhow!(
-                "the override store in {} is already locked by this thread",
-                dir.display()
-            ))
-        }
-    }
+    // The wait is on the holder's release ([`crate::fsio::files::Files::lock`]),
+    // never a blocking `flock` (CLOUD-2789), and a store this thread already
+    // holds is an error rather than a wait on itself.
+    files
+        .lock(&lock_path(dir), &mut || {})
+        .with_context(|| format!("lock the override store in {}", dir.display()))
 }
 
 /// Read one record, or `None` when there is none at that address or it will not

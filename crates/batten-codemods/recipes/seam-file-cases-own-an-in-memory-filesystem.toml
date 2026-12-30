@@ -1,0 +1,282 @@
+requires = "^1.29"
+summary = "A case over files a function reads through the seam owns an in-memory filesystem, never a directory named for its process (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/capture.rs",
+  "crates/batten/src/ci_step.rs",
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/semver.rs",
+  "crates/batten/src/taskset.rs",
+  "crates/batten/src/tokens.rs",
+]
+steps = [
+  { primitive = "drop-call-statements", functions = [
+    "std::fs::remove_dir_all",
+  ], within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", macros = true, within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-perf-seed-{}", std::process::id()))', to = 'memory.scratch("batten-perf-seed")', within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-perf-keep-{}", std::process::id()))', to = 'memory.scratch("batten-perf-keep")', within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-perf-arms-{}", std::process::id()))', to = 'memory.scratch("batten-perf-arms")', within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-semver-scratch-{}", std::process::id()))', to = 'memory.scratch("batten-semver-scratch")', within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-launcher-env-{}", std::process::id()))', to = 'memory.scratch("batten-launcher-env")', within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("taskset-graph-{}", std::process::id()))', to = 'memory.scratch("taskset-graph")', within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "memory.remove_dir_all_at", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_bytes",
+  ], to = "memory.source_bytes", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&memory", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "&memory", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_graph_line_is_followed_by_its_groups_rows_and_nothing_else_moves",
+    "a_seeded_base_dir_does_not_answer_as_built",
+    "a_kept_head_answers_as_the_next_base",
+    "the_clean_names_every_member_of_the_arm",
+    "the_shared_arms_directory_keeps_each_arm_apart",
+    "scratch_keeps_the_target_and_drops_the_tree_and_json",
+    "a_leftover_that_cannot_be_removed_stops_the_preflight",
+    "a_fixture_is_staged_with_its_suffix_stripped",
+    "a_staging_name_collision_retries_and_nothing_else_does",
+    "a_runner_file_takes_the_text_only_where_one_is_named",
+    "a_launcher_carrying_another_environment_is_not_fresh",
+  ], statement = "let memory = batten_fsio::memory::Memory::new();" },
+]
+
+[[fixtures]]
+before = """
+fn a_seeded_base_dir_does_not_answer_as_built() {
+    let perf = std::env::temp_dir().join(format!("batten-perf-seed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&perf);
+    std::fs::write(perf.join("a"), "std::fs::write(x)").unwrap();
+    assert!(built(&batten_fsio::disk::Disk, &perf));
+    assert!(!perf.join("b").exists());
+}
+
+fn another_case() {
+    let _ = std::fs::remove_dir_all("x");
+}
+"""
+after = """
+fn a_seeded_base_dir_does_not_answer_as_built() {
+    let memory = batten_fsio::memory::Memory::new();
+    let perf = memory.scratch("batten-perf-seed");
+    memory.write_at(perf.join("a"), "std::fs::write(x)").unwrap();
+    assert!(built(&memory, &perf));
+    assert!(!memory.exists(&perf.join("b")));
+}
+
+fn another_case() {
+    let _ = std::fs::remove_dir_all("x");
+}
+"""

@@ -511,7 +511,7 @@ fn archived_inputs(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
-    let non_rust = schema::resource_digest(&cache.env(), root)?;
+    let non_rust = schema::resource_digest(cache.files(), &cache.env(), root)?;
     let build = build_digest(cache, root, resources).context("the compiler cannot be asked")?;
     Ok(run_key(
         &non_rust,
@@ -1116,7 +1116,7 @@ pub fn build_inputs(
     root: &Path,
     resources: &std::collections::BTreeMap<String, String>,
 ) -> Result<String> {
-    let non_rust = schema::resource_digest(&cache.env(), root)?;
+    let non_rust = schema::resource_digest(cache.files(), &cache.env(), root)?;
     let build = build_digest(cache, root, resources).context("the compiler cannot be asked")?;
     Ok(run_key(
         &non_rust,
@@ -2524,9 +2524,10 @@ fn stood_digest(
 ) -> Option<String> {
     let root = tree.path();
     let stat = |path: &std::path::Path| {
-        std::fs::symlink_metadata(path)
+        files
+            .symlink_meta(path)
             .ok()
-            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
+            .and_then(|meta| Some((meta.len, files.modified(path)?)))
     };
     // KEYED BY THE TREE IT READ (#1276): a root named relative stats the
     // same paths in whichever directory the next caller runs from.
@@ -4911,11 +4912,13 @@ mod tests {
     /// code lost; or a red kept for a case the run did not expect.
     #[test]
     fn a_reported_red_is_kept_under_its_dependency_key() {
-        let dir = std::env::temp_dir().join(format!("report-red-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("report-red");
         let expect = dir.join(super::EXPECT);
-        std::fs::create_dir_all(&expect).unwrap();
-        std::fs::write(expect.join(super::expect_name("bad", "bin")), "k-bad").unwrap();
+        memory.create_dir_all_at(&expect).unwrap();
+        memory
+            .write_at(expect.join(super::expect_name("bad", "bin")), "k-bad")
+            .unwrap();
         let xml = concat!(
             "<testsuites><testsuite>",
             "<testcase name=\"bad\" classname=\"bin\" time=\"0.003\">",
@@ -4926,14 +4929,13 @@ mod tests {
         let key = |name: &str| super::case_key(super::Key::Dep(name), &[]);
         assert_eq!(
             (
-                super::reds_from_xml(&batten_fsio::disk::Disk, &dir, xml),
-                super::dep_red(&batten_fsio::disk::Disk, &dir, &key("k-bad")),
-                super::dep_red(&batten_fsio::disk::Disk, &dir, &key("k-free")),
+                super::reds_from_xml(&*memory, &dir, xml),
+                super::dep_red(&*memory, &dir, &key("k-bad")),
+                super::dep_red(&*memory, &dir, &key("k-free")),
             ),
             (1, Some((7, 3000)), None),
             "the expected red is kept with its code and time; the unexpected one is not"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5580,7 +5582,8 @@ mod tests {
     /// another binary's digest from the run's [`super::ARTIFACT`] file.
     #[test]
     fn a_case_target_carries_its_binarys_digest() {
-        let base = crate::scratch::scratch("test-run-digest");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let base = memory.scratch("test-run-digest");
         let here = std::env::current_dir().unwrap();
         let program = base
             .join("fix-0123456789abcdef")
@@ -5595,19 +5598,16 @@ mod tests {
             ("fix-0123456789abcdef".to_owned(), "aa".to_owned()),
             ("other-fedcba9876543210".to_owned(), "bb".to_owned()),
         ]);
-        std::fs::write(base.join(super::ARTIFACT), super::artifact_lines(&digests)).unwrap();
+        memory
+            .write_at(base.join(super::ARTIFACT), super::artifact_lines(&digests))
+            .unwrap();
         assert_eq!(
-            super::archived_digest(
-                &batten_fsio::disk::Disk,
-                &base,
-                "/elsewhere/fix-0123456789abcdef"
-            )
-            .as_deref(),
+            super::archived_digest(&*memory, &base, "/elsewhere/fix-0123456789abcdef").as_deref(),
             Some("aa"),
             "looked up by file name, wherever the archive extracted it"
         );
         assert_eq!(
-            super::archived_digest(&batten_fsio::disk::Disk, &base, "/x/absent-00"),
+            super::archived_digest(&*memory, &base, "/x/absent-00"),
             None
         );
     }
@@ -6912,27 +6912,24 @@ mod tests {
     /// replay answered green.
     #[test]
     fn a_red_replays_red_at_the_same_binary() {
-        let base = crate::fixture_root::fixture_root("test-run-red-replay");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let stores = batten_facts::unit_store::InMemory::over(memory.clone());
+        let base = memory.scratch("test-run-red-replay");
         let journal = base.join(BIN).join("journal");
-        std::fs::create_dir_all(&journal).unwrap();
+        memory.create_dir_all_at(&journal).unwrap();
         let bin = base.join("fix-0123456789abcdef");
-        std::fs::write(&bin, "one build").unwrap();
+        memory.write_at(&bin, "one build").unwrap();
         let program = bin.to_string_lossy().into_owned();
         let test = [program.as_str(), "--exact", "tests::a"].map(String::from);
-        let digest = crate::artifact::artifact_digest(&batten_fsio::disk::Disk, &bin).unwrap();
+        let digest = crate::artifact::artifact_digest(&*memory, &bin).unwrap();
         let target =
             case_target(&program, &std::env::current_dir().unwrap(), Some(&digest)).unwrap();
         let marker = journal.join(case_key(Key::Target(&target), &test));
-        std::fs::write(red_marker(&marker), "101\n1000").unwrap();
+        memory.write_at(red_marker(&marker), "101\n1000").unwrap();
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
         assert_eq!(
-            case(
-                &batten_fsio::disk::Disk,
-                &batten_facts::unit_store::OnDisk,
-                &args
-            )
-            .unwrap(),
+            case(&*memory, &stores, &args).unwrap(),
             101,
             "replayed red, not run"
         );
@@ -6999,9 +6996,11 @@ mod tests {
     /// red run again or answered green, or a failure kept as a pass.
     #[test]
     fn each_passed_case_runs_once_and_a_red_replays() {
-        let base = crate::fixture_root::fixture_root("test-run-once");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let stores = batten_facts::unit_store::InMemory::over(memory.clone());
+        let base = memory.scratch("test-run-once");
         let journal = base.join(BIN).join("journal");
-        std::fs::create_dir_all(&journal).unwrap();
+        memory.create_dir_all_at(&journal).unwrap();
         let ran = std::cell::Cell::new(0);
         // EACH CASE "RUNS" THROUGH A COUNTER: the binary's name says its exit.
         let counted = |program: &str, _: &[String]| {
@@ -7010,13 +7009,13 @@ mod tests {
         };
         let run = |name: &str| {
             let bin = base.join(name);
-            std::fs::write(&bin, name).unwrap();
+            memory.write_at(&bin, name).unwrap();
             let mut args = vec![journal.to_string_lossy().into_owned()];
             args.extend([bin.to_string_lossy().as_ref(), "--exact", "tests::a"].map(String::from));
             (
                 case_with(
-                    &batten_fsio::disk::Disk,
-                    &batten_facts::unit_store::OnDisk,
+                    &*memory,
+                    &stores,
                     &std::env::current_dir().unwrap(),
                     &args,
                     &counted,

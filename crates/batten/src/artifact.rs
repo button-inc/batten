@@ -23,8 +23,7 @@ pub fn artifact_digest(
     // all debug info. `ReadCache` reads only the ranges the parse asks for —
     // the headers and the loaded sections — and a file that is not ELF is
     // hashed chunk by chunk.
-    let file = std::fs::File::open(path)?;
-    let cache = object::read::ReadCache::new(file);
+    let cache = object::read::ReadCache::new(files.open_ranged(path)?);
     let mut hasher = sha2::Sha256::new();
     if !elf_sections(&cache, &mut hasher) {
         hasher = sha2::Sha256::new();

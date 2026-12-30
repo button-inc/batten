@@ -770,8 +770,7 @@ fn reseal_tree(root: &std::path::Path) {
         ..schema::Format::default()
     };
     schema::seal_tested(
-        &batten_fsio::disk::Disk,
-        &batten_ambient::host::HostEnv::default().sealed(),
+        &batten::run_cache::ParseCache::off(),
         &batten_facts::unit_store::OnDisk,
         &reach_beside(root),
         root,

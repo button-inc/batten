@@ -2329,7 +2329,7 @@ mod tests {
             Path::new("/b"),
             None,
         );
-        let canonical = std::fs::canonicalize(&tree).unwrap();
+        let canonical = crate::git::canonical(&tree);
         assert_eq!(
             value_of(&set, MISE_TRUST),
             Some(canonical.to_string_lossy().into_owned())
@@ -2353,7 +2353,7 @@ mod tests {
             Path::new("/b"),
             Some("/a"),
         );
-        let canonical = std::fs::canonicalize(&tree).unwrap();
+        let canonical = crate::git::canonical(&tree);
         assert_eq!(
             value_of(&set, MISE_TRUST),
             Some(format!("{}:/a", canonical.to_string_lossy()))

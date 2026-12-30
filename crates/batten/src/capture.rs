@@ -711,15 +711,18 @@ impl Freshness {
 /// comparison costs a read of THIS file and never a read of a payload.
 #[derive(Debug)]
 pub struct Index {
+    /// The run's filesystem, holding the index.
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     /// Where the index lives.
     at: PathBuf,
 }
 
 impl Index {
-    /// The index at an explicit path, for a caller that already resolved one.
+    /// The index at an explicit path of `files`, for a caller that already
+    /// resolved one.
     #[must_use]
-    pub fn at(path: PathBuf) -> Index {
-        Index { at: path }
+    pub fn at(files: std::sync::Arc<dyn crate::fsio::files::Files>, path: PathBuf) -> Self {
+        Index { files, at: path }
     }
 
     /// Record `address` as current for `locator`, replacing any prior entry.
@@ -752,34 +755,16 @@ impl Index {
     /// does not leave a lock nobody can release.
     pub fn record(&self, locator: &Locator, address: &identity::ContentAddress) -> Result<()> {
         if let Some(parent) = self.at.parent() {
-            std::fs::create_dir_all(parent)?;
+            self.files.create_dir_all(parent)?;
         }
         // THE LOCK IS ITS OWN FILE, never the index: locking the index itself
-        // would mean opening it for write, and the open is what truncates.
-        let lock_at = self.at.with_extension("lock");
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_at)
-            .with_context(|| "the locator index lock could not be opened".to_owned())?;
-        // WAITED ON THROUGH `lock_wait`, never a blocking `flock` (CLOUD-2789):
-        // the wait wakes on the holder's close, and a lock this process already
-        // holds is refused rather than waited on by itself.
-        let held = match batten_ambient::lock_wait::acquire(
-            lock,
-            &lock_at,
-            batten_ambient::lock_wait::Mode::Exclusive,
-            None,
-        )
-        .with_context(|| "the locator index lock could not be taken".to_owned())?
-        {
-            batten_ambient::lock_wait::Taken::Held(held) => held,
-            batten_ambient::lock_wait::Taken::Stopped
-            | batten_ambient::lock_wait::Taken::Reentrant => {
-                anyhow::bail!("the locator index lock is already held by this thread")
-            }
-        };
+        // would mean opening it for write, and the open is what truncates. The
+        // wait is on the holder's release, never a blocking `flock`
+        // (CLOUD-2789), and a lock this thread already holds is refused.
+        let held = self
+            .files
+            .lock(&self.at.with_extension("lock"), &mut || {})
+            .with_context(|| "the locator index lock could not be taken".to_owned())?;
 
         let recorded = self.record_locked(locator, address);
         // Released explicitly so the release is ordered before the function
@@ -806,13 +791,10 @@ impl Index {
         // this file readable and §6's stability claim true of it.
         kept.sort();
 
-        // STAGE BESIDE THE INDEX, so the rename is on one filesystem — a temp dir
-        // elsewhere would make this a copy, and a copy is the truncating write
-        // again under another name.
-        let staged = self.at.with_extension("staged");
-        crate::durable::replace(&staged, kept.join("\n") + "\n")
-            .with_context(|| "the locator index could not be staged".to_owned())?;
-        std::fs::rename(&staged, &self.at)
+        // STAGED BESIDE THE INDEX and renamed over it, which is what a replace
+        // is, so a reader sees the old file or the new one.
+        self.files
+            .replace(&self.at, (kept.join("\n") + "\n").as_bytes())
             .with_context(|| "the locator index could not be published".to_owned())
     }
 
@@ -860,8 +842,10 @@ impl Index {
     /// repository that has recorded nothing yet has an empty index, and calling
     /// that unreadable would make every first comparison `Unavailable`.
     fn lines(&self) -> Option<Vec<String>> {
-        match crate::fsio::stream::lines(&self.at) {
-            Ok(lines) => lines.collect::<std::io::Result<_>>().ok(),
+        match self.files.open(&self.at) {
+            Ok(file) => std::io::BufRead::lines(std::io::BufReader::new(file))
+                .collect::<std::io::Result<_>>()
+                .ok(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
         }
@@ -4468,9 +4452,8 @@ mod tests {
     }
 
     fn scratch_store(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-calls-{}-{name}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        dir
+        // NOT YET MADE, as a first capture finds it, under the collected root.
+        crate::scratch::scratch(&format!("calls-{name}")).join("store")
     }
 
     /// A call row with the fields a test does not care about filled in.
@@ -5610,7 +5593,8 @@ mod tests {
     /// locator it never recorded, or reads an unreadable index as empty.
     #[test]
     fn the_locator_index_records_compares_and_fails_closed() {
-        let dir = crate::scratch::scratch("capture-locator-index");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("capture-locator-index");
         let domain = identity::AddressDomain::Capture;
         let (first, second) = (
             identity::ContentAddress::of(domain, b"one"),
@@ -5620,7 +5604,7 @@ mod tests {
             Locator::IssueKey("K-1".into()),
             Locator::IssueKey("K-2".into()),
         );
-        let index = Index::at(dir.join("index"));
+        let index = Index::at(memory.clone(), dir.join("index"));
         assert_eq!(index.compare(&row, &first), Freshness::Absent);
         assert_eq!(index.current(&row), None);
         index.record(&row, &first).unwrap();
@@ -5634,7 +5618,7 @@ mod tests {
 
         // A directory where the index should be cannot be read: could not
         // look, and recording over it is refused rather than a wipe.
-        let hollow = Index::at(dir.clone());
+        let hollow = Index::at(memory, dir.clone());
         assert_eq!(hollow.compare(&row, &first), Freshness::Unavailable);
         assert!(hollow.record_locked(&row, &first).is_err());
     }
@@ -5644,16 +5628,19 @@ mod tests {
     #[test]
     fn a_staging_name_collision_retries_and_nothing_else_does() {
         use std::sync::atomic::Ordering;
-        let dir = crate::scratch::scratch("capture-staging");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("capture-staging");
         let pid = std::process::id();
         let next = STAGING_ATTEMPT.load(Ordering::Relaxed);
         for taken in next..next + 2 {
-            std::fs::write(dir.join(format!("x.{pid}.{taken}.tmp")), "").unwrap();
+            memory
+                .write_at(dir.join(format!("x.{pid}.{taken}.tmp")), "")
+                .unwrap();
         }
-        let (_, staged) = open_staging(&crate::fsio::disk::Disk, &dir, "x").unwrap();
+        let (_, staged) = open_staging(&memory, &dir, "x").unwrap();
         assert_eq!(staged, dir.join(format!("x.{pid}.{}.tmp", next + 2)));
         let before = STAGING_ATTEMPT.load(Ordering::Relaxed);
-        assert!(open_staging(&crate::fsio::disk::Disk, &dir.join("missing"), "x").is_err());
+        assert!(open_staging(&memory, &dir.join("missing"), "x").is_err());
         assert_eq!(STAGING_ATTEMPT.load(Ordering::Relaxed), before + 1);
     }
 

@@ -179,7 +179,7 @@ fn checkout_files(
             (entry.depth() != 1 || !matches!(entry.file_name().to_str(), Some("target" | ".git")))
                 && (!entry.path_is_symlink()
                     || std::fs::canonicalize(entry.path())
-                        .is_ok_and(|real| real.starts_with(&home)))
+                        .is_ok_and(|real| crate::fsio::files::plain(real).starts_with(&home)))
         })
         .build()
         .flatten()

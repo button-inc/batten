@@ -3215,6 +3215,7 @@ fn lap_stopped_by(
     // THE POINT'S OWN SETUP, the same on both sides: what the converted case
     // does before the lap it stops.
     setup(&dir, &mark);
+    let before = ran(&ledger, 0).iter().filter(|unit| *unit == "f-b").count();
     match how {
         StopBy::Armed => {
             let stops = nth.map_or_else(|| Stops::at(point), |target| Stops::at_nth(point, target));
@@ -3249,6 +3250,13 @@ fn lap_stopped_by(
         if let Ok(pid) = u32::try_from(pid) {
             common::await_gone(pid);
         }
+    }
+    // A UNIT STOPPED WHILE ITS CHILD RUNS LEAVES THAT CHILD, which no mark finds
+    // ([`stopped_at_f_b_unit`]): its line is awaited, or the next lap's count
+    // takes it as its own. A real kill takes the child with the lap, so there
+    // is no line to await there.
+    if point == "K18" && matches!(how, StopBy::Armed) {
+        await_ledger_count(&ledger, "f-b", before + 1);
     }
     if let Ok(path) =
         batten::record::units_path(&batten_fsio::disk::Disk, &crate::common::case_env(), &dir)

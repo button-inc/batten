@@ -92,6 +92,76 @@ fn the_whole_policy_set_loads_under_run_on_bytecode() {
     hold(&interpreted("Run", &bundles));
 }
 
+/// Every bundle whose read of a document half it is GIVEN could not be named:
+/// such a bundle has every key of that half built for it, whether it reads one
+/// or none. A mediated row is given the call and its facts, a tree row the tree.
+fn unnamed_reads(bundles: &[policy::Bundle], rules: &[Rule]) -> Vec<String> {
+    let mediated: std::collections::BTreeSet<&str> = rules
+        .iter()
+        .filter(|rule| rule.scope == RuleScope::MediatedCall)
+        .map(|rule| rule.id.as_str())
+        .collect();
+    bundles
+        .iter()
+        .flat_map(|bundle| {
+            let halves = if mediated.contains(bundle.id()) {
+                vec![
+                    ("call", bundle.call_reads()),
+                    ("facts", bundle.fact_reads()),
+                ]
+            } else {
+                vec![("tree", bundle.tree_reads())]
+            };
+            halves
+                .into_iter()
+                .filter(|(_, reads)| *reads == policy::Reads::Opaque)
+                .map(|(half, _)| format!("{}: {half}", bundle.id()))
+        })
+        .collect()
+}
+
+/// The rows whose module hands `input` or `input.call` whole to a function, so
+/// which of its keys it reads is not yet named (owed, plan S6). This list only
+/// shrinks: a row on it that names its reads fails the case too.
+const HANDED_WHOLE: [&str; 5] = [
+    "lease carry blocked: call",
+    "plan write refused: call",
+    "plan write refused: facts",
+    "program grant now: call",
+    "tool install pending: call",
+];
+
+/// KEYS BUILT == KEYS READ (`mem:doctrine/design-invariants` 3), for every
+/// policy this repository enables: a fact no module reads is never built, which
+/// holds only where each module's reads can be named.
+///
+/// Fails by: a module binding `input.tree`, `input.call` or `input.facts` whole,
+/// or indexing one by a value it computes.
+#[test]
+fn every_enabled_policy_names_what_it_reads() {
+    let (repo, resolved) = policy_rows::resolved();
+    let bundles = policy::load(
+        (
+            &batten_ambient::host::HostEnv::default(),
+            &std::sync::Arc::default(),
+            &batten_facts::unit_store::OnDisk,
+            &batten::fsio::disk::Disk,
+        ),
+        &repo,
+        &resolved.rules,
+        policy_rows::vocabulary(&resolved),
+        ModuleChecks::Run,
+        None,
+    )
+    .unwrap_or_else(|err| panic!("this repository's policy loads: {err}"));
+    let mut unnamed = unnamed_reads(&bundles, &resolved.rules);
+    unnamed.sort();
+    assert_eq!(
+        unnamed, HANDED_WHOLE,
+        "read the keys by name, so only they are built"
+    );
+}
+
 /// Every policy row has a [`row_at_every_load`] case.
 #[test]
 fn every_row_has_a_slot() {

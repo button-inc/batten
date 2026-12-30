@@ -4427,7 +4427,7 @@ fn run_bench(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let cli::BenchCommand::Tokens { check } = command;
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let root = Path::new(&root);
 
     // The binary under test, built once. `cargo run` per step would fold cargo's
@@ -4611,7 +4611,7 @@ fn run_release(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let root = Path::new(&root);
 
     let read = |path: &str| -> Result<String> {
@@ -5803,16 +5803,6 @@ const DRAIN_LOCK: &str = "batten-state-record.lock";
 /// (CLOUD-2536).
 const DRAIN_SCAN_LOCK: &str = "batten-state-scan.lock";
 
-/// A drain lock file, created where absent and never truncated, so a holder's
-/// lock survives the next opener.
-fn open_drain_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-}
-
 /// Take the store's write lock, answering whether this caller may write.
 ///
 /// # Who may block, and getting it wrong cost 100s
@@ -5843,39 +5833,25 @@ fn open_drain_lock(path: &Path) -> std::io::Result<std::fs::File> {
 /// Propagates a blocking `lock` that fails outright. A contended `try_lock` is
 /// `Ok(false)`, never an error: losing a race is an answer.
 ///
-/// The verb's wait is [`batten_ambient::lock_wait::acquire`]'s, on the holder's release, never
+/// The verb's wait is [`fsio::files::Files::lock`]'s, on the holder's release, never
 /// a blocking `flock` (CLOUD-2789); a lock this thread already holds is an
 /// error rather than a wait on itself.
 fn take_write_lock(
     cache: &crate::run_cache::ParseCache,
     path: &Path,
     surface: facts::Surface,
-) -> Result<Option<batten_ambient::lock_wait::Held>> {
-    let lock = open_drain_lock(path)?;
+) -> Result<Option<fsio::files::Held>> {
     let may_block =
         !matches!(surface, facts::Surface::Hook) && cache.env().var(DRAIN_MARKER).is_none();
     if may_block {
-        return match batten_ambient::lock_wait::acquire(
-            lock,
-            path,
-            batten_ambient::lock_wait::Mode::Exclusive,
-            None,
-        )? {
-            batten_ambient::lock_wait::Taken::Held(held) => Ok(Some(held)),
-            batten_ambient::lock_wait::Taken::Stopped
-            | batten_ambient::lock_wait::Taken::Reentrant => Err(anyhow::anyhow!(
-                "the state write lock {} is already held by this thread",
-                path.display()
-            )),
-        };
+        return anyhow::Context::with_context(
+            cache.files().lock(path, &mut || {}).map(Some),
+            || format!("take the state write lock {}", path.display()),
+        );
     }
     // A LOCK CALL THAT ERRS IS A LOST RACE HERE, as it always was: the hook
     // has a per-call budget and writes nothing it cannot own.
-    Ok(
-        batten_ambient::lock_wait::try_acquire(lock, batten_ambient::lock_wait::Mode::Exclusive)
-            .ok()
-            .flatten(),
-    )
+    Ok(cache.files().try_lock(path).ok().flatten())
 }
 
 /// Say which rules did not look, so a clean-looking record is not a false green.
@@ -5943,14 +5919,24 @@ fn collect_dead_refs(
 
 /// The drain scan lock, now held, or `None` where another drain holds it
 /// (CLOUD-2536).
-fn take_drain_scan_lock(git_dir: &Path) -> std::io::Result<Option<std::fs::File>> {
-    let scan_lock = open_drain_lock(&git_dir.join(DRAIN_SCAN_LOCK))?;
-    match scan_lock.try_lock() {
+fn take_drain_scan_lock(files: &dyn fsio::files::Files, git_dir: &Path) -> ScanLock {
+    match files.try_lock(&git_dir.join(DRAIN_SCAN_LOCK)) {
+        Ok(Some(held)) => ScanLock::Taken(held),
+        Ok(None) => ScanLock::Busy,
         // A LOCK THE PLATFORM REFUSES IS NOT ANOTHER DRAIN'S: only contention
         // skips the scan, or a filesystem without `flock` would never record.
-        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(scan_lock)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(_) => ScanLock::Refused,
     }
+}
+
+/// What asking for the drain's scan lock answered ([`take_drain_scan_lock`]).
+enum ScanLock {
+    /// This drain scans, holding the lock.
+    Taken(fsio::files::Held),
+    /// Another drain is scanning.
+    Busy,
+    /// The lock cannot be taken here, so this drain scans without it.
+    Refused,
 }
 
 /// The scan of a surface that did not look: every configured rule
@@ -6022,10 +6008,11 @@ fn run_state_record(
     // recording the tree. Only drains take it, so neither the mediated path nor
     // the verb a human ran can lose a record to it.
     let _scanning = if scan_tree && cache.env().var(DRAIN_MARKER).is_some() {
-        let Some(scan_lock) = take_drain_scan_lock(&git_dir)? else {
-            return Ok(ExitCode::Success);
-        };
-        Some(scan_lock)
+        match take_drain_scan_lock(cache.files(), &git_dir) {
+            ScanLock::Taken(held) => Some(held),
+            ScanLock::Refused => None,
+            ScanLock::Busy => return Ok(ExitCode::Success),
+        }
     } else {
         None
     };
@@ -43514,7 +43501,7 @@ fn run_codemod(
     command: &cli::CodemodCommand,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let config = config::load(cache, &root.join(config_model::CONFIG_FILE))?;
     let available = codemod_recipe::available(cache.files(), &root, &config);
     let refused = |name: &str, why: codemod_recipe::NotRun| {
@@ -43756,7 +43743,7 @@ fn run_ci_slow_needed_at(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let named = git::resolve_ref(&cache.env(), Path::new(&root), &format!("{head}^{{tree}}"))?;
     let checkout = git::resolve_ref(&cache.env(), Path::new(&root), "HEAD^{tree}")?;
     if named.is_none() || named != checkout {
@@ -43792,7 +43779,7 @@ fn run_ci_suites(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let root = Path::new(&root);
     let suites = bats_suites(cache.files(), root);
     // The consumer's own shared inputs (rule 1). An unresolvable config is
@@ -43892,7 +43879,7 @@ fn run_ci_slow_needed(
         .as_ref()
         .map_or_default(|ci| ci.slow_inert.clone());
 
-    let root = git::repo_root(root)?;
+    let root = git::worktree_root(root)?;
     let Some(delta) = git::base_delta(
         &cache.env(),
         Path::new(&root),

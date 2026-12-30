@@ -17,6 +17,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// A reader that also seeks: what [`Files::open_ranged`] hands out.
+pub trait Ranged: io::Read + io::Seek + Send {}
+
+impl<R: io::Read + io::Seek + Send> Ranged for R {}
+
 /// What a path is and, for a file, how long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Meta {
@@ -57,10 +62,45 @@ impl Held {
     }
 }
 
+/// The refusal of [`Files::lock`] to the thread already holding `path`.
+pub(crate) fn own_lock(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Deadlock,
+        format!("the lock {} is already held by this thread", path.display()),
+    )
+}
+
 impl std::fmt::Debug for Held {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Held")
     }
+}
+
+/// Strip Windows' verbatim prefix, so a canonicalised path is comparable with
+/// every other path a run holds.
+///
+/// `Path::canonicalize` answers `\\?\D:\a\batten` there, which shares no prefix
+/// with a repository root spelled plain or with `std::path::absolute`'s answer,
+/// so every path reads as outside the other: `receipt::judgeable` allowed every
+/// write on Windows while denying correctly everywhere else, one red case out
+/// of 2288.
+///
+/// A verbatim UNC path (`\\?\UNC\server\share`) is LEFT ALONE: its plain
+/// spelling is not equivalent — verbatim paths skip normalisation — so rewriting
+/// one would trade a comparison bug for a resolution bug. On every other platform
+/// this is the identity.
+#[must_use]
+pub fn plain(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let Some(rest) = text.strip_prefix(r"\\?\") else {
+        return path;
+    };
+    if rest.starts_with("UNC\\") {
+        return path;
+    }
+    PathBuf::from(rest)
 }
 
 /// The filesystem a run reads and writes. A relative path is taken as
@@ -87,6 +127,14 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     ///
     /// As [`Files::open`], or the seek's error.
     fn open_from(&self, path: &Path, offset: u64) -> io::Result<Box<dyn io::Read + Send>>;
+
+    /// The file at `path`, read by range: for a parser that asks for a header
+    /// and the parts it names, never the whole of a large file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::open`].
+    fn open_ranged(&self, path: &Path) -> io::Result<Box<dyn Ranged>>;
 
     /// Replace `path` with `contents` atomically: a reader sees the old file or
     /// the new one, never a torn one. Its directory must exist.
@@ -261,7 +309,8 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when `from` or `to`'s directory is missing.
     fn copy(&self, from: &Path, to: &Path) -> io::Result<u64>;
 
-    /// `path` with every `.` and `..` resolved and every link followed.
+    /// `path` with every `.` and `..` resolved and every link followed,
+    /// spelled [`plain`].
     ///
     /// # Errors
     ///
@@ -291,6 +340,17 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when the directory is missing; any other error taking it —
     /// never another holder's, which is `None`.
     fn try_lock(&self, path: &Path) -> io::Result<Option<Held>>;
+
+    /// [`Files::try_lock`], waiting for another holder's release instead of
+    /// answering `None`: on that release, never a clock. `parked` is called
+    /// each time the wait is about to park, so a caller can say it waits.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; `Deadlock` when this thread
+    /// already holds the lock, which a wait would never see released; any
+    /// other error taking it.
+    fn lock(&self, path: &Path, parked: &mut dyn FnMut()) -> io::Result<Held>;
 
     /// Keep `path` to its owner alone: group and others lose every
     /// permission and the owner's are kept (a usual `0755` directory becomes
@@ -786,6 +846,45 @@ mod tests {
         )
     }
 
+    /// THE WAITING LOCK: taken at once when free, refused to the thread that
+    /// holds it, and given to another thread only once its holder lets go. The
+    /// holder lets go when the waiter says it parks, so a wake is the release's.
+    fn waited_lock_answers(files: &dyn Files, lock: &Path, missing: &Path) -> String {
+        let quiet = |path: &Path| files.lock(path, &mut || {});
+        let own = quiet(lock).expect("a free lock is taken");
+        let again = quiet(lock).map(drop).map_err(|error| error.kind());
+        let tried = files.try_lock(lock).map(|answer| answer.is_some());
+        // Off Linux a harness has no helper to wait through, so a held lock is
+        // `lock_wait`'s named refusal there and only the free lock is judged.
+        let (parks, waited) = if cfg!(target_os = "linux") {
+            let (tell, told) = std::sync::mpsc::channel();
+            let (waited, parks) = batten_ambient::thread::both(
+                move || {
+                    files
+                        .lock(lock, &mut || {
+                            let _ = tell.send(());
+                        })
+                        .map(drop)
+                        .map_err(|error| error.kind())
+                },
+                move || {
+                    let parks = told.recv().is_ok();
+                    drop(own);
+                    parks
+                },
+            );
+            (parks, waited)
+        } else {
+            drop(own);
+            (true, Ok(()))
+        };
+        let freed = quiet(lock).is_ok();
+        format!(
+            "waited {again:?} {tried:?} {parks} {waited:?} {freed} missing {:?}",
+            quiet(missing).map(drop).map_err(|error| error.kind())
+        )
+    }
+
     /// A PATH UNDER A FILE: opened, written and listed, each answered as the
     /// kernel answers it (`NotADirectory`; Windows `NotFound`), never as
     /// absence — a caller reading "not found" there reports a store missing
@@ -811,6 +910,49 @@ mod tests {
             "directory as file: refused {} absent {}",
             answer.is_err(),
             answer.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        )
+    }
+
+    /// THE WRONG KIND, each way: bytes written to a directory, and a file
+    /// removed as a directory. Refused, and never as absence: a writer told
+    /// "written" reports a record nothing holds, and a cleaner told "already
+    /// gone" passes over what it could not clear.
+    fn wrong_kind_answers(files: &dyn Files, directory: &Path, file: &Path) -> String {
+        let refused = |answer: std::io::Result<()>| {
+            answer.is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+        };
+        format!(
+            "wrong kind: append {} replace {} remove all {} remove {} still {} {}",
+            refused(files.append(directory, "x")),
+            refused(files.replace(directory, b"x")),
+            refused(files.remove_dir_all(file)),
+            refused(files.remove_dir(file)),
+            files.is_dir(directory),
+            files.is_file(file),
+        )
+    }
+
+    /// A DIRECTORY MOVED goes with everything under it, an owner-only file
+    /// still owner-only; over an empty directory it replaces, over one holding
+    /// anything it is refused and nothing moves.
+    fn directory_moved_answers(files: &dyn Files, root: &Path) -> String {
+        let (from, to, full) = (root.join("from"), root.join("to"), root.join("full"));
+        let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
+        let built = [from.join("in"), to.clone(), full.clone()]
+            .iter()
+            .try_for_each(|dir| files.create_dir_all(dir))
+            .and_then(|()| files.replace(&from.join("in/f"), b"bytes"))
+            .and_then(|()| files.restrict(&from.join("in/f")))
+            .and_then(|()| files.replace(&full.join("kept"), b"kept"));
+        let onto_full = files.rename(&from, &full).is_err();
+        let moved = kind(files.rename(&from, &to));
+        format!(
+            "directory moved: built {:?} onto full {onto_full} {:?} moved {moved:?} {:?} {:?} {}",
+            kind(built),
+            files.list(&full).ok(),
+            files.source_text(&to.join("in/f")).ok(),
+            files.is_private(&to.join("in/f")).ok(),
+            files.exists(&from),
         )
     }
 
@@ -932,13 +1074,28 @@ mod tests {
                 Err(error) => format!("error {:?}", error.kind()),
             }
         };
+        // BY RANGE, OUT OF ORDER: the length asked first, then a middle byte,
+        // then the one before it.
+        let ranged = |path: &Path| -> std::io::Result<(u64, [u8; 1], [u8; 1])> {
+            use std::io::{Read as _, Seek as _, SeekFrom};
+            let mut stream = files.open_ranged(path)?;
+            let len = stream.seek(SeekFrom::End(0))?;
+            let (mut second, mut first) = ([0; 1], [0; 1]);
+            stream.seek(SeekFrom::Start(1))?;
+            stream.read_exact(&mut second)?;
+            stream.seek(SeekFrom::Start(0))?;
+            stream.read_exact(&mut first)?;
+            Ok((len, second, first))
+        };
         format!(
-            "from 1 {:?}, 3 {:?}, 9 {:?}, missing {}, dir {}",
+            "from 1 {:?}, 3 {:?}, 9 {:?}, missing {}, dir {}, ranged {:?} missing {:?}",
             from(file, 1),
             from(file, 3),
             from(file, 9),
             from(missing, 0),
-            from(dir, 0)
+            from(dir, 0),
+            ranged(file).map_err(|error| error.kind()),
+            ranged(missing).map_err(|error| error.kind())
         )
     }
 
@@ -1043,6 +1200,7 @@ mod tests {
             kind(files.remove_dir(&at("a/one"))),
             create_answers(files, root),
             lock_answers(files, &at("a/lock"), &at("missing/lock")),
+            waited_lock_answers(files, &at("a/lock"), &at("missing/lock")),
             private_answers(files, root),
             // A directory read as a file: an error, and never "not found" — a
             // loader that took it for absence would answer with defaults.
@@ -1111,6 +1269,8 @@ mod tests {
                 files.read_link(&at("a/nowhere")).map_err(|e| e.kind())
             ),
             directory_removed_as_file(files, &at("a/b")),
+            wrong_kind_answers(files, &at("a/b"), &at("a/h")),
+            directory_moved_answers(files, &at("a/moves")),
             kind(files.remove_dir(&at("a"))),
             kind(files.remove_dir(&at("a/b"))),
             kind(files.remove_dir(&at("a/b"))),

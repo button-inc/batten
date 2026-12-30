@@ -12059,17 +12059,12 @@ mod tests {
     /// into the store, and every run reading through a parse cache over that
     /// same store, so nothing the case asserts can come from the disk.
     trait Fixture {
-        fn put(&self, dir: &Path, rel: &str, contents: &str);
         fn cache(&self) -> crate::run_cache::ParseCache;
         fn run_static(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
         fn run_all(&self, rules: &[Rule], root: &Path) -> anyhow::Result<Vec<Finding>>;
     }
 
     impl Fixture for crate::fsio::memory::Memory {
-        fn put(&self, dir: &Path, rel: &str, contents: &str) {
-            write_in(self, dir, rel, contents);
-        }
-
         fn cache(&self) -> crate::run_cache::ParseCache {
             crate::run_cache::ParseCache::off().with_files(std::sync::Arc::new(self.clone()))
         }

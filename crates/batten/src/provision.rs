@@ -800,7 +800,10 @@ fn freshness_of(
     }
     // STREAMED (S1): the cached artifact, a release archive or binary of any
     // size, is only hashed, chunk by chunk.
-    let cached = match batten_facts::digest::sha256_hex_file(dir.join(ARTIFACT)) {
+    let cached = match files
+        .open(&dir.join(ARTIFACT))
+        .and_then(batten_facts::digest::sha256_hex_of)
+    {
         Ok(hex) => hex,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Freshness::Missing),
         Err(err) => return Err(err).context("read the cached artifact"),
@@ -1099,7 +1102,9 @@ fn cached_artifact_matching_pin(
     // An artifact is never bound as a source (S1): checked streamed, and read
     // whole only once it matches, for the unpack that takes it whole (N1).
     let path = entry_dir(cache_root, entry).join(ARTIFACT);
-    if !batten_facts::digest::sha256_hex_file(&path)
+    if !files
+        .open(&path)
+        .and_then(batten_facts::digest::sha256_hex_of)
         .ok()?
         .eq_ignore_ascii_case(pinned)
     {
@@ -3351,6 +3356,7 @@ mod tests {
     /// sandbox cannot create.
     #[test]
     fn a_launcher_carrying_another_environment_is_not_fresh() {
+        let memory = batten_fsio::memory::Memory::new();
         let rule = |name: &str| ProvisionEnv {
             name: name.to_owned(),
             prepend_list: Vec::new(),
@@ -3362,42 +3368,35 @@ mod tests {
         let mut declared = entry("tool", &"a".repeat(64));
         declared.env = vec![rule("TOKEN")];
 
-        let dir = std::env::temp_dir().join(format!("batten-launcher-env-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let dir = memory.scratch("batten-launcher-env");
+        memory.create_dir_all_at(&dir).expect("a scratch directory");
         let linked = dir.join("tool");
-        std::fs::write(
-            &linked,
-            launcher(&declared, Path::new("/cache/bin/tool")).expect("bytes"),
-        )
-        .expect("write the launcher");
+        memory
+            .write_at(
+                &linked,
+                launcher(&declared, Path::new("/cache/bin/tool")).expect("bytes"),
+            )
+            .expect("write the launcher");
 
         assert!(
-            launcher_declares(
-                &batten_fsio::disk::Disk,
-                &linked,
-                &declared,
-                Path::new("/cache/bin/tool")
-            ),
+            launcher_declares(&memory, &linked, &declared, Path::new("/cache/bin/tool")),
             "the launcher this entry just wrote carries this entry's environment"
         );
 
         let mut edited = declared.clone();
         edited.env = vec![rule("OTHER_TOKEN")];
         assert!(
-            !launcher_declares(
-                &batten_fsio::disk::Disk,
-                &linked,
-                &edited,
-                Path::new("/cache/bin/tool")
-            ),
+            !launcher_declares(&memory, &linked, &edited, Path::new("/cache/bin/tool")),
             "an edited row must reach the tool, and it only can if the cache reports stale"
         );
 
         // A body that will not parse is the launcher `exec_launcher` refuses and
         // tells the operator to rewrite, so it is stale rather than fresh.
-        std::fs::write(&linked, b"#!/x provision-exec\nnot json\n").expect("write a broken one");
+        memory
+            .write_at(&linked, b"#!/x provision-exec\nnot json\n")
+            .expect("write a broken one");
         assert!(!launcher_declares(
-            &batten_fsio::disk::Disk,
+            &memory,
             &linked,
             &declared,
             Path::new("/cache/bin/tool")

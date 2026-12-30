@@ -5,7 +5,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::files::{Files, Held, Kind, Meta};
+use batten_ambient::lock_wait;
+
+use crate::files::{Files, Held, Kind, Meta, own_lock};
 
 /// The disk's metadata as one [`Meta`]: its file type decides the kind.
 fn disk_meta(meta: &std::fs::Metadata) -> Meta {
@@ -20,6 +22,15 @@ fn disk_meta(meta: &std::fs::Metadata) -> Meta {
         len: if kind == Kind::Dir { 0 } else { meta.len() },
         kind,
     }
+}
+
+/// The lock file at `path`, made when absent and never truncated.
+fn lock_file(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
 }
 
 /// Narrow `path` to the owner's permissions, group and others cleared.
@@ -75,6 +86,10 @@ impl Files for Disk {
         Ok(Box::new(io::BufReader::new(file)))
     }
 
+    fn open_ranged(&self, path: &Path) -> io::Result<Box<dyn crate::files::Ranged>> {
+        Ok(Box::new(std::fs::File::open(path)?))
+    }
+
     fn replace_as(
         &self,
         path: &Path,
@@ -124,15 +139,21 @@ impl Files for Disk {
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<Option<Held>> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Held::while_alive(file))),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        let taken = lock_wait::try_acquire(lock_file(path)?, lock_wait::Mode::Exclusive)?;
+        Ok(taken.map(Held::while_alive))
+    }
+
+    fn lock(&self, path: &Path, parked: &mut dyn FnMut()) -> io::Result<Held> {
+        match lock_wait::acquire_announced(
+            lock_file(path)?,
+            path,
+            lock_wait::Mode::Exclusive,
+            None,
+            parked,
+        )? {
+            lock_wait::Taken::Held(held) => Ok(Held::while_alive(held)),
+            // No stop is handed in, so only this thread's own hold is left.
+            lock_wait::Taken::Stopped | lock_wait::Taken::Reentrant => Err(own_lock(path)),
         }
     }
 
@@ -185,7 +206,7 @@ impl Files for Disk {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        std::fs::canonicalize(path)
+        std::fs::canonicalize(path).map(crate::files::plain)
     }
 
     fn symlink_meta(&self, path: &Path) -> io::Result<Meta> {

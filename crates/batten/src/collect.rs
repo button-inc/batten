@@ -2189,7 +2189,8 @@ fn reclaim_before_units(request: &Request<'_>) -> (usize, u64) {
     // A KILLED STEP'S TRACE FIRST (CLOUD-2783): it is no build output, so no
     // tree walk below reaches it, and it can be the largest thing on the disk.
     if let Some(git_dir) = request.traces {
-        let (traces, bytes) = crate::step_state::sweep_orphaned_traces(git_dir);
+        let (traces, bytes) =
+            crate::step_state::sweep_orphaned_traces(&crate::fsio::disk::Disk, git_dir);
         removed += traces;
         freed += bytes;
     }

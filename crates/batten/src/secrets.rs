@@ -1102,8 +1102,8 @@ pub fn scan(
     // Same resolution as the scanner's cache, and for the same reason: the key
     // lives under the repository's state directory, which cannot be named from a
     // relative anchor.
-    let canonical = root
-        .canonicalize()
+    let canonical = files
+        .canonicalize(root)
         .with_context(|| format!("resolve the repository root at {}", root.display()))?;
     let key_file = key_path(cache, &canonical)?;
     let held = custody_at(files, &key_file, crate::waiver::today(&cache.clock())?)?;

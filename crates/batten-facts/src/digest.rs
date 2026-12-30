@@ -25,18 +25,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// [`sha256_hex`] of the file at `path`, STREAMED chunk by chunk (S1): an
-/// artifact of any size digests without being held.
-///
-/// # Errors
-///
-/// The file cannot be opened or read.
-pub fn sha256_hex_file(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
-    sha256_hex_of(crate::fsio::stream::open(path)?)
-}
-
-/// [`sha256_hex`] of a byte source, STREAMED chunk by chunk: what a reader
-/// handed by a filesystem seam digests through.
+/// [`sha256_hex`] of a byte source, STREAMED chunk by chunk (S1): what a
+/// reader handed by a filesystem seam digests through, so an artifact of any
+/// size digests without being held.
 ///
 /// # Errors
 ///
@@ -51,19 +42,14 @@ pub fn sha256_hex_of(source: impl std::io::Read) -> std::io::Result<String> {
 mod tests {
     use super::*;
 
-    /// The streamed file digest is the in-memory one, for a file past every
-    /// source bound. Fails by: a chunk dropped or repeated, or the file read
+    /// The streamed digest is the in-memory one, for a source past every
+    /// source bound. Fails by: a chunk dropped or repeated, or the source read
     /// under a bound it outgrows.
     #[test]
-    #[allow(clippy::unwrap_used, reason = "test setup panics on failure")]
+    #[allow(clippy::unwrap_used, reason = "the source is bytes in memory")]
     fn a_file_digests_streamed_as_its_bytes_do() {
-        let dir = std::env::temp_dir().join(format!("digest-file-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("artifact");
         let bytes = vec![3_u8; crate::fsio::stream::LARGE_FILE + 5];
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(sha256_hex_file(&path).unwrap(), sha256_hex(&bytes));
-        drop(std::fs::remove_dir_all(&dir));
+        assert_eq!(sha256_hex_of(bytes.as_slice()).unwrap(), sha256_hex(&bytes));
     }
 
     #[test]

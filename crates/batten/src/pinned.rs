@@ -203,7 +203,7 @@ pub(crate) fn stamped(
         .into_iter()
         .map(|(path, stamp)| (path, stamp.map(|stamp| stamp.fields)))
         .collect();
-    if stamps.iter().any(unstampable) {
+    if stamps.iter().any(|stamp| unstampable(files, stamp)) {
         return Stamps::new();
     }
     stamps
@@ -261,7 +261,8 @@ pub(crate) fn still_keyed(
         // Over nothing present the key is `None`, which never matched a record:
         // stamps that say every file is absent must not answer where it refused.
         let any_present = current.iter().any(|(_, identity)| identity.is_some());
-        if current == *stamps && !current.iter().any(unstampable) && any_present {
+        let all_stamped = !current.iter().any(|stamp| unstampable(files, stamp));
+        if current == *stamps && all_stamped && any_present {
             return true;
         }
     }
@@ -272,8 +273,11 @@ pub(crate) fn still_keyed(
 /// reads as an absent file's, and as unchanged while it is edited, so neither
 /// [`stamped`] nor [`still_keyed`] believes one. `exists` follows a link, as
 /// `crate::cache::stamp` does, so a dangling one is absent to both.
-fn unstampable((path, identity): &(PathBuf, Option<String>)) -> bool {
-    identity.is_none() && path.exists()
+fn unstampable(
+    files: &dyn crate::fsio::files::Files,
+    (path, identity): &(PathBuf, Option<String>),
+) -> bool {
+    identity.is_none() && files.exists(path)
 }
 
 /// Every file that decides the key, given the configs the pin reported.
@@ -929,7 +933,7 @@ fn programs_in(files: &dyn crate::fsio::files::Files, dirs: &[PathBuf]) -> BTree
             // A symlink is followed rather than skipped: a shim directory is
             // links to real binaries, and reading the link as "not a file" would
             // empty the set on exactly the layout the pin most often produces.
-            if kind.is_dir() {
+            if kind == crate::fsio::files::Kind::Dir {
                 continue;
             }
             if !executable(&entry.path()) {

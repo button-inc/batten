@@ -1,9 +1,8 @@
 //! CLOUD-850 §2(b): N rows declaring one path read and parse it **once**.
 //!
-//! **Its own test binary, for the same reason `policy_input_narrowing.rs` is
-//! one**: `rules::documents_acquired` is a process-global counter, so a sibling
-//! case acquiring a document in the same process would race the delta below
-//! under a harness that threads rather than forks.
+//! **The count lives on the run** (`RuleCensus::documents_acquired`, reached
+//! through the case's own `ParseCache`), so a sibling case acquiring a document
+//! in the same process never moves it.
 //!
 //! **A counter rather than a clock**, per `rules/rust.md`: a single
 //! small read is well inside the noise of a process start, so a timing

@@ -497,11 +497,20 @@ impl Stores for OnDisk {
 
 /// The unit stores in memory: one redb `InMemoryBackend` store per path,
 /// owned by this value, so two runs share nothing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InMemory {
     held: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Held>>,
     /// Whether the volume is full ([`InMemory::set_full`]).
     full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The filesystem a record is written on before it is a row
+    /// ([`InMemory::over`]).
+    files: std::sync::Arc<dyn batten_fsio::files::Files>,
+}
+
+impl Default for InMemory {
+    fn default() -> Self {
+        Self::over(std::sync::Arc::new(Disk))
+    }
 }
 
 /// One in-memory store: its bytes, and the handle a run holds open on them.
@@ -512,6 +521,16 @@ struct Held {
 }
 
 impl InMemory {
+    /// Stores holding nothing, for a run on `files`.
+    #[must_use]
+    pub fn over(files: std::sync::Arc<dyn batten_fsio::files::Files>) -> Self {
+        Self {
+            held: std::sync::Mutex::default(),
+            full: std::sync::Arc::default(),
+            files,
+        }
+    }
+
     /// Whether every later write is refused as a full volume refuses it: what
     /// is already stored still reads.
     pub fn set_full(&self, full: bool) {
@@ -602,6 +621,10 @@ impl Stores for InMemory {
 
     fn is_file(&self, path: &Path) -> bool {
         self.held.lock().is_ok_and(|held| held.contains_key(path))
+    }
+
+    fn files(&self) -> &dyn batten_fsio::files::Files {
+        &*self.files
     }
 }
 

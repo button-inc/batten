@@ -12,6 +12,13 @@ steps = [
     "DigestMemo::loaded",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
+    "DigestMemo::loaded",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&memory", within = [
+    "an_unchanged_context_takes_no_case_digest_again",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
     "Format::load",
     "schema::Format::load",
     "DigestMemo::loaded",

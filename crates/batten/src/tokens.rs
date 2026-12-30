@@ -996,6 +996,7 @@ pub fn unmethodical(report: &str) -> Vec<Unmethodical> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
     #[cfg(test)]
     #[test]
     fn tokens_round_up_because_a_partial_token_is_paid_for() {
@@ -1168,30 +1169,30 @@ mod tests {
     /// fixture-exists test inverted.
     #[test]
     fn a_fixture_is_staged_with_its_suffix_stripped() {
-        let root = crate::scratch::scratch("tokens-materialize-root");
-        let into = crate::scratch::scratch("tokens-materialize-into");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("tokens-materialize-root");
+        let into = memory.scratch("tokens-materialize-into");
         let fixtures = root.join("bench/tokens/fixtures");
-        std::fs::create_dir_all(fixtures.join("f/sub")).unwrap();
-        std::fs::write(fixtures.join("f/a.txt.in"), "top").unwrap();
-        std::fs::write(fixtures.join("f/sub/b.txt.in"), "nested").unwrap();
-        let staged = materialize(&batten_fsio::disk::Disk, &root, "f", &into).unwrap();
+        memory.create_dir_all_at(fixtures.join("f/sub")).unwrap();
+        memory.write_at(fixtures.join("f/a.txt.in"), "top").unwrap();
+        memory
+            .write_at(fixtures.join("f/sub/b.txt.in"), "nested")
+            .unwrap();
+        let staged = materialize(&memory, &root, "f", &into).unwrap();
         assert_eq!(staged, into.join("f"));
+        assert_eq!(memory.source_text_at(staged.join("a.txt")).unwrap(), "top");
         assert_eq!(
-            crate::fsio::stream::source_text(staged.join("a.txt")).unwrap(),
-            "top"
-        );
-        assert_eq!(
-            crate::fsio::stream::source_text(staged.join("sub/b.txt")).unwrap(),
+            memory.source_text_at(staged.join("sub/b.txt")).unwrap(),
             "nested"
         );
-        assert!(!staged.join("a.txt.in").exists());
+        assert!(!memory.exists(&staged.join("a.txt.in")));
 
-        let missing = materialize(&batten_fsio::disk::Disk, &root, "absent", &into).unwrap_err();
+        let missing = materialize(&memory, &root, "absent", &into).unwrap_err();
         assert!(missing.to_string().contains("no fixture"), "{missing}");
 
-        std::fs::create_dir_all(fixtures.join("g")).unwrap();
-        std::fs::write(fixtures.join("g/bare.txt"), "x").unwrap();
-        let unsuffixed = materialize(&batten_fsio::disk::Disk, &root, "g", &into).unwrap_err();
+        memory.create_dir_all_at(fixtures.join("g")).unwrap();
+        memory.write_at(fixtures.join("g/bare.txt"), "x").unwrap();
+        let unsuffixed = materialize(&memory, &root, "g", &into).unwrap_err();
         assert!(
             unsuffixed.to_string().contains("missing the .in suffix"),
             "{unsuffixed}"

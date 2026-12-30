@@ -101,29 +101,26 @@ pub(crate) const STEP_TRACES: &str = "batten-step-trace";
 /// and its step's lock share one digest, so a trace whose lock can be taken has
 /// no writer: that is the whole test, exact rather than an age guess.
 #[must_use]
-pub fn sweep_orphaned_traces(git_dir: &Path) -> (usize, u64) {
+pub fn sweep_orphaned_traces(
+    files: &dyn crate::fsio::files::Files,
+    git_dir: &Path,
+) -> (usize, u64) {
     let mut swept = (0, 0);
-    for entry in std::fs::read_dir(git_dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
+    for name in files.list(git_dir).unwrap_or_default() {
         let Some(digest) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(&format!("{STEP_TRACES}-")))
+            .strip_prefix(&format!("{STEP_TRACES}-"))
             .and_then(|rest| rest.strip_suffix(".trace"))
             .and_then(|rest| rest.split('.').next())
         else {
             continue;
         };
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(git_dir.join(format!("{STEP_LOCKS}-{digest}")));
-        let free = lock.as_ref().is_ok_and(|file| file.try_lock().is_ok());
-        if !free {
+        let Ok(Some(_free)) = files.try_lock(&git_dir.join(format!("{STEP_LOCKS}-{digest}")))
+        else {
             continue;
-        }
-        let bytes = entry.metadata().map_or(0, |meta| meta.len());
-        if std::fs::remove_file(entry.path()).is_ok() {
+        };
+        let trace = git_dir.join(&name);
+        let bytes = files.symlink_meta(&trace).map_or(0, |meta| meta.len);
+        if files.remove_file(&trace).is_ok() {
             swept.0 += 1;
             swept.1 += bytes;
         }

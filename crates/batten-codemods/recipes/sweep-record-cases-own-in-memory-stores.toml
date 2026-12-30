@@ -1,0 +1,156 @@
+requires = "^1.29"
+summary = "A case over the sweep's records owns in-memory stores on an in-memory filesystem, never the host's disk (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", macros = true, within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&*memory", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "&stores", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ], statement = "let stores = batten_facts::unit_store::InMemory::over(memory.clone());" },
+  { primitive = "bind-at-entry", within = [
+    "a_packed_case_reads_back_from_its_row_and_leaves_no_directory",
+    "both_journal_writers_land_whole_rows_the_read_sees",
+    "a_sealed_record_names_who_sealed_it_and_one_naming_none_is_never_carried",
+    "a_finished_cases_exit_code_is_not_a_site",
+    "reach_is_every_site_any_process_of_a_case_recorded",
+    "a_failed_record_is_one_that_finished_non_zero",
+    "a_case_over_file_is_never_read_as_reach",
+    "a_case_read_listing_and_trace_are_never_read_as_reach",
+    "a_case_untraced_file_is_never_read_as_reach",
+    "the_sweep_reports_untraced_cases_by_reason",
+  ], statement = "let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());" },
+]
+
+[[fixtures]]
+before = """
+fn a_finished_cases_exit_code_is_not_a_site() {
+    let base = crate::scratch::scratch("done");
+    std::fs::write(base.join("case"), "std::fs::write(x)").unwrap();
+    assert_eq!(reach(&batten_facts::unit_store::OnDisk, &base), [7]);
+    assert!(!base.join("b").exists());
+}
+
+fn another_case() {
+    let base = crate::scratch::scratch("other");
+    reach(&batten_facts::unit_store::OnDisk, &base);
+}
+"""
+after = """
+fn a_finished_cases_exit_code_is_not_a_site() {
+    let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+    let stores = batten_facts::unit_store::InMemory::over(memory.clone());
+    let base = memory.scratch("done");
+    memory.write_at(base.join("case"), "std::fs::write(x)").unwrap();
+    assert_eq!(reach(&stores, &base), [7]);
+    assert!(!memory.exists(&base.join("b")));
+}
+
+fn another_case() {
+    let base = crate::scratch::scratch("other");
+    reach(&batten_facts::unit_store::OnDisk, &base);
+}
+"""

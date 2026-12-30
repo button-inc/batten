@@ -3253,7 +3253,7 @@ fn input_terms(node: &crate::policy::ast_node::Node, text: &str, found: &mut Vec
                     let names_input = modifier
                         .get("refr")
                         .and_then(reference_path)
-                        .is_some_and(|path| path == "input");
+                        .is_some_and(|path| parse_input_path(&path) == Some(""));
                     if let Some(term) = modifier
                         .get("as")
                         .filter(|_| names_input)
@@ -6921,6 +6921,106 @@ fn reference_path(expr: &crate::policy::ast_node::Node) -> Option<String> {
     None
 }
 
+/// `path` under `input`: empty for `input` itself, `None` for a reference to
+/// anything else.
+fn parse_input_path(path: &str) -> Option<&str> {
+    match path {
+        "input" => Some(""),
+        other => other.strip_prefix("input."),
+    }
+}
+
+/// The fields of an AST body the read walks tell apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyField {
+    /// What a link, or a `with`, refers to.
+    Referent,
+    /// A call's arguments.
+    Arguments,
+    /// Any other: walked as an expression of its own.
+    Other,
+}
+
+impl BodyField {
+    fn parse_name(name: &str) -> Self {
+        match name {
+            "refr" => Self::Referent,
+            "params" => Self::Arguments,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The `input` path an `object.get(input.<path>, <key or keys>, _)` call names,
+/// without the `input.` prefix: `object.get(input.call, "event", "")` reads
+/// `call.event` and nothing else of `input.call`. `None` where the object is no
+/// input reference or the first key is not a string literal; literal keys after
+/// it are taken up to the first that is computed.
+fn getter_path(expr: &crate::policy::ast_node::Node) -> Option<String> {
+    let call = expr.get("Call")?;
+    if reference_path(call.get("fcn")?)? != "object.get" {
+        return None;
+    }
+    let params = call.get("params")?.as_array()?;
+    let head = reference_path(params.first()?)?;
+    let head = parse_input_path(&head)?;
+    let literal = |key: &crate::policy::ast_node::Node| {
+        Some(key.get("String")?.get("value")?.as_str()?.to_owned())
+    };
+    let keys = params.get(1)?;
+    let named: Vec<String> = match keys.get("Array") {
+        Some(array) => array
+            .get("items")?
+            .as_array()?
+            .iter()
+            .map_while(literal)
+            .collect(),
+        None => literal(keys).into_iter().collect(),
+    };
+    if named.is_empty() {
+        return None;
+    }
+    let links = (!head.is_empty()).then(|| head.to_owned());
+    Some(links.into_iter().chain(named).collect::<Vec<_>>().join("."))
+}
+
+/// The children of `child`, the body an AST object holds under `name`, whose
+/// reading is settled here rather than by the walk's own rule for a link; each
+/// with whether it is a head, never a read of its own. Two are: the object a
+/// call [`getter_path`] resolved reads from (`getter`), and the target a
+/// `with` rebinds, which a rule judging its module over another document
+/// writes and does not read. `None` for every other body.
+fn settled_children<'a>(
+    name: &str,
+    child: &'a crate::policy::ast_node::Node,
+    getter: bool,
+) -> Option<Vec<(&'a crate::policy::ast_node::Node, bool)>> {
+    let body = child.as_object().into_iter().flatten();
+    match name {
+        "Call" if getter => Some(
+            body.flat_map(|(field, inner)| match inner.as_array() {
+                Some(params) if BodyField::parse_name(field) == BodyField::Arguments => params
+                    .iter()
+                    .enumerate()
+                    .map(|(at, param)| (param, at == 0))
+                    .collect(),
+                _ => vec![(inner, false)],
+            })
+            .collect(),
+        ),
+        "with_mods" => Some(
+            child
+                .as_array()?
+                .iter()
+                .filter_map(crate::policy::ast_node::Node::as_object)
+                .flatten()
+                .map(|(field, inner)| (inner, BodyField::parse_name(field) == BodyField::Referent))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 /// Every `input.<dotted path>` a rule's AST subtree reads, without the `input.`
 /// prefix (CLOUD-845).
 ///
@@ -6971,13 +7071,12 @@ fn rule_reads_at(value: &crate::policy::ast_node::Node, reads: &mut RuleReads, h
     match value {
         crate::policy::ast_node::Node::Object(object) => {
             let resolved = reference_path(value);
+            let getter = getter_path(value);
+            let reads_a_key = getter.is_some();
+            reads.input_paths.extend(getter);
             if let Some(path) = resolved.as_deref() {
-                if !head {
-                    if path == "input" {
-                        reads.input_paths.push(String::new());
-                    } else if let Some(rest) = path.strip_prefix("input.") {
-                        reads.input_paths.push(rest.to_owned());
-                    }
+                if !head && let Some(under) = parse_input_path(path) {
+                    reads.input_paths.push(under.to_owned());
                 }
                 if let Some(rest) = path.strip_prefix(PATTERNS)
                     && !rest.is_empty()
@@ -7011,6 +7110,12 @@ fn rule_reads_at(value: &crate::policy::ast_node::Node, reads: &mut RuleReads, h
                 {
                     reads.literals.push(text.to_owned());
                 }
+                if let Some(settled) = settled_children(name, child, reads_a_key) {
+                    for (inner, is_head) in settled {
+                        rule_reads_at(inner, reads, is_head);
+                    }
+                    continue;
+                }
                 match (name, child.as_object()) {
                     // The link's own body holds `refr`, its `field` or `index`
                     // and a `span`: none of the four reads a thing at it, so
@@ -7018,7 +7123,8 @@ fn rule_reads_at(value: &crate::policy::ast_node::Node, reads: &mut RuleReads, h
                     // costs the other three nothing.
                     ("RefDot" | "RefBrack", Some(link)) => {
                         for (field, inner) in link {
-                            rule_reads_at(inner, reads, field == "refr" && chained);
+                            let referent = BodyField::parse_name(field) == BodyField::Referent;
+                            rule_reads_at(inner, reads, referent && chained);
                         }
                     }
                     _ => rule_reads_at(child, reads, false),
@@ -7045,6 +7151,9 @@ fn collect_input_paths_at(
     match value {
         crate::policy::ast_node::Node::Object(object) => {
             let resolved = reference_path(value);
+            let getter = getter_path(value);
+            let reads_a_key = getter.is_some();
+            found.extend(getter);
             if !head && let Some(path) = resolved.as_deref() {
                 if path == "input" {
                     found.push(String::new());
@@ -7056,6 +7165,12 @@ fn collect_input_paths_at(
             // (a variable index) leaves the `refr` as the longest read.
             let chained = resolved.is_some() || head;
             for (name, child) in object {
+                if let Some(settled) = settled_children(name, child, reads_a_key) {
+                    for (inner, is_head) in settled {
+                        collect_input_paths_at(inner, found, is_head);
+                    }
+                    continue;
+                }
                 match name {
                     "RefDot" | "RefBrack" => {
                         for (field, inner) in child.as_object().into_iter().flatten() {
@@ -10834,7 +10949,38 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
                 String::from("step-programs"),
             ]))
         );
+        // A KEY READ THROUGH `object.get` is that key, by a string or by the
+        // first of a list, and one read inside another getter's object is
+        // still named; a rule that rebinds `input` to judge the module over a
+        // document of its own reads nothing by it.
+        let getters = bundle_of(
+            "row",
+            &[(
+                "policy/a.rego",
+                "package batten.a\n\
+                 deny contains \"d\" if { object.get(input.call, \"event\", \"\") == \"x\" }\n\
+                 deny contains \"e\" if { object.get(input, [\"call\", \"tool\", \"y\"], \"\") == \"x\" }\n\
+                 deny contains \"f\" if { object.get(object.get(input.call, \"cwd\", {}), \"z\", \"\") == \"x\" }\n\
+                 over(doc) if { count(deny) == 1 with input as doc }\n",
+            )],
+        );
+        assert_eq!(
+            getters.call_reads(),
+            Reads::Known(BTreeSet::from([
+                String::from("cwd"),
+                String::from("event"),
+                String::from("tool"),
+            ]))
+        );
         for (name, body) in [
+            (
+                "a computed key",
+                "deny contains \"d\" if { some k in [\"a\"]; object.get(input.call, k, \"\") == \"x\" }\n",
+            ),
+            (
+                "the whole object, handed on",
+                "f(call) if { call.x }\ndeny contains \"d\" if { f(input.call) }\n",
+            ),
             (
                 "alias",
                 "deny contains \"d\" if { c := input.call; c[\"step-programs\"] }\n",
@@ -11734,9 +11880,14 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
             bundle_of("row", &[("policy/r.rego", &module)]).tree_reads(),
             known(&["documents"])
         );
-        // The same `with` in a rule an enforce DOES evaluate stays opaque.
+        // The same `with` in a rule an enforce DOES evaluate rebinds `input`
+        // and reads nothing by it; what the term it is given reads still counts.
         assert_eq!(
             reads_of("\tcount(input.tree.documents) == 0 with input as {}"),
+            known(&["documents"])
+        );
+        assert_eq!(
+            reads_of("\tcount(input.tree.documents) == 0 with input as object.union(input, {})"),
             Reads::Opaque
         );
     }
