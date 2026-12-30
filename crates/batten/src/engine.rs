@@ -2358,7 +2358,7 @@ pub fn pinned_release(
         files.create_dir_all_at(parent)?;
     }
     files.replace_at(&path, bytes)?;
-    make_executable(&path)?;
+    files.make_executable(&path)?;
     Ok(path)
 }
 
@@ -2377,7 +2377,7 @@ mod tests {
     /// or one under a release pin, so a branch's unproven build judges it.
     #[test]
     fn a_source_pin_judges_with_the_engine_stamped_with_its_digest_only() {
-        let dir = std::env::temp_dir().join(format!("batten-stamped-{}", std::process::id()));
+        let dir = crate::scratch::scratch("stamped");
         std::fs::create_dir_all(&dir).unwrap();
         let [none, other, pinned] = ["none", "other", "pinned"].map(|name| {
             let path = dir.join(name);
@@ -2911,15 +2911,18 @@ check = "regal lint"
     /// `cargo run` relinked `target/debug/batten` (CLOUD-2789).
     #[test]
     fn a_tree_build_replaced_while_it_runs_is_still_the_trees_own() {
-        let dir = crate::scratch::scratch("engine-built-in-deleted");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("engine-built-in-deleted");
         let tree = dir.join("tree");
-        std::fs::create_dir_all(tree.join("target/debug")).unwrap();
-        std::fs::write(tree.join("batten.toml"), "version = 1\n").unwrap();
+        memory.create_dir_all_at(tree.join("target/debug")).unwrap();
+        memory
+            .write_at(tree.join("batten.toml"), "version = 1\n")
+            .unwrap();
         let source = tree.join("batten.toml");
         let exe = tree.join("target/debug/batten (deleted)");
         assert!(
             built_in_at(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &batten_ambient::host::HostEnv::default(),
                 &exe,
                 source.to_str().unwrap()
@@ -2930,7 +2933,7 @@ check = "regal lint"
         let outside = dir.join("elsewhere/batten (deleted)");
         assert!(
             !built_in_at(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &batten_ambient::host::HostEnv::default(),
                 &outside,
                 source.to_str().unwrap()

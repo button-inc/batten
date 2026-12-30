@@ -1,0 +1,147 @@
+requires = "^1.29"
+summary = "A case over a pulled or in-flight reach archive owns its stores in memory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "reach_record",
+    "reach_records",
+    "published",
+  ], param = "memory: &std::sync::Arc<batten_fsio::memory::Memory>", arg = "memory", test_arg = "&memory" },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+    "published",
+    "reach_record",
+    "reach_records",
+  ], macros = true },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+    "published",
+    "reach_record",
+    "reach_records",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+    "published",
+    "reach_record",
+    "reach_records",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+    "published",
+    "reach_record",
+    "reach_records",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+    "published",
+    "reach_record",
+    "reach_records",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&**memory", within = [
+    "published",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&*memory", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "&batten_facts::unit_store::InMemory::over(memory.clone())", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+    "published",
+    "reach_record",
+    "reach_records",
+  ] },
+  { primitive = "bind-at-entry", statement = "let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());", within = [
+    "a_partial_archive_carries_the_formats_its_records_name",
+    "a_partial_pulled_into_an_empty_store_is_merged_not_renamed",
+    "a_pulled_archive_without_provenance_is_rerun_and_counted",
+    "a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed",
+    "a_pulled_record_is_merged_into_a_sealed_local_store",
+    "an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn reach_record(base: &Path, name: &str) {
+    std::fs::write(base.join(name), "std::fs::write(x)").unwrap();
+}
+
+#[test]
+fn a_pulled_record_is_merged_into_a_sealed_local_store() {
+    let root = crate::scratch::scratch("merge");
+    reach_record(&root, "mine");
+    merge_reach(&batten_fsio::disk::Disk, &root).unwrap();
+    assert!(!root.join("anon").exists());
+}
+
+#[test]
+fn another_case() {
+    let root = crate::scratch::scratch("other");
+}
+"""
+after = """
+fn reach_record(memory: &std::sync::Arc<batten_fsio::memory::Memory>, base: &Path, name: &str) {
+    memory.write_at(base.join(name), "std::fs::write(x)").unwrap();
+}
+
+#[test]
+fn a_pulled_record_is_merged_into_a_sealed_local_store() {
+    let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+    let root = memory.scratch("merge");
+    reach_record(&memory, &root, "mine");
+    merge_reach(&*memory, &root).unwrap();
+    assert!(!memory.exists(&root.join("anon")));
+}
+
+#[test]
+fn another_case() {
+    let root = crate::scratch::scratch("other");
+}
+"""

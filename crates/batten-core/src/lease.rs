@@ -6114,30 +6114,38 @@ mod tests {
 
     #[test]
     fn a_registry_entry_with_no_usable_stamp_is_no_evidence() {
+        let memory = batten_fsio::memory::Memory::new();
         // Distinct from an absent entry only in where it comes from; both are
         // "cannot tell", and reading a zero as a stall at the epoch would make
         // every unstamped land instantly reapable.
-        let dir = scratch("registry");
-        std::fs::create_dir_all(dir.join("batten-tasks")).expect("registry");
-        std::fs::write(
-            dir.join("batten-tasks").join("4242"),
-            "task: land\npid: 4242\nphase_since: 0\nsig_at: 0\ntick_at: 0\n",
-        )
-        .expect("entry");
-        assert_eq!(progress_of(&batten_fsio::disk::Disk, &dir, 4242), None);
+        let dir = memory.scratch("registry");
+        memory
+            .create_dir_all_at(dir.join("batten-tasks"))
+            .expect("registry");
+        memory
+            .write_at(
+                dir.join("batten-tasks").join("4242"),
+                "task: land\npid: 4242\nphase_since: 0\nsig_at: 0\ntick_at: 0\n",
+            )
+            .expect("entry");
+        assert_eq!(progress_of(&memory, &dir, 4242), None);
     }
 
     #[test]
     fn the_advance_is_the_later_of_the_two_ways_to_move() {
-        let dir = scratch("registry-advance");
-        std::fs::create_dir_all(dir.join("batten-tasks")).expect("registry");
-        std::fs::write(
-            dir.join("batten-tasks").join("4243"),
-            "phase_since: 100\nsig_at: 700\ntick_at: 900\n",
-        )
-        .expect("entry");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("registry-advance");
+        memory
+            .create_dir_all_at(dir.join("batten-tasks"))
+            .expect("registry");
+        memory
+            .write_at(
+                dir.join("batten-tasks").join("4243"),
+                "phase_since: 100\nsig_at: 700\ntick_at: 900\n",
+            )
+            .expect("entry");
         assert_eq!(
-            progress_of(&batten_fsio::disk::Disk, &dir, 4243),
+            progress_of(&memory, &dir, 4243),
             Some(Progress {
                 advance: 700,
                 tick_at: 900

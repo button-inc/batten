@@ -170,6 +170,16 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     /// `NotFound` when the directory is missing; any other write error.
     fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
 
+    /// A streaming writer onto the end of `path`, created if absent: the bytes
+    /// already there stay, and what is written is readable once the writer is
+    /// flushed or dropped. For a byte stream one writer owns, reopened; whole
+    /// records are [`Files::append_whole_lines`]. Its directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the directory is missing; any other write error.
+    fn extend(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>>;
+
     /// Append `text` to `path` as whole lines: a newline is added when `text`
     /// lacks one. The file is created if absent; its directory must exist.
     ///
@@ -354,9 +364,8 @@ pub trait Files: Send + Sync + std::fmt::Debug {
 
     /// Keep `path` to its owner alone: group and others lose every
     /// permission and the owner's are kept (a usual `0755` directory becomes
-    /// `0700`, a `0644` file `0600`). A rename carries it and a copy copies it;
-    /// a replace writes a new file without it, as the disk's inodes do.
-    /// Unenforced where the platform has no such mode (Windows).
+    /// `0700`, a `0644` file `0600`). A rename carries it, a copy copies it and
+    /// a replace keeps it ([`crate::durable::replace`]). Unenforced where the platform has no such mode (Windows).
     ///
     /// # Errors
     ///
@@ -370,6 +379,24 @@ pub trait Files: Send + Sync + std::fmt::Debug {
     ///
     /// `NotFound` when nothing is there.
     fn is_private(&self, path: &Path) -> io::Result<bool>;
+
+    /// Let anyone run the file at `path`: its mode becomes `0755`, whatever
+    /// it was, so an owner-only file ([`Files::restrict`]) no longer is. A
+    /// rename carries it, a copy copies it and a replace keeps it, as
+    /// `restrict`'s. Nothing to set where the platform has no such mode.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn make_executable(&self, path: &Path) -> io::Result<()>;
+
+    /// Whether the owner may run the file at `path`. `true` where the platform
+    /// has no such mode.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when nothing is there.
+    fn is_executable(&self, path: &Path) -> io::Result<bool>;
 
     /// Make the file at `path`, already written, as durable as `persist`
     /// asks: on disk the `Synced` tier waits for the device, `Atomic` does
@@ -779,6 +806,21 @@ mod tests {
                 .source_text(path)
                 .unwrap_or_else(|error| format!("error {:?}", error.kind()))
         };
+        // EXTENDED: refused as a create is, made where absent, the bytes there
+        // kept, and each flush readable while the writer is still held.
+        let extended = |path: &Path| -> String {
+            let mut writer = match files.extend(path) {
+                Ok(writer) => writer,
+                Err(error) => return format!("{:?}", error.kind()),
+            };
+            let mut seen = Vec::new();
+            for bytes in [b"-one", b"-two"] {
+                let flushed = std::io::Write::write_all(&mut writer, bytes)
+                    .and_then(|()| std::io::Write::flush(&mut writer));
+                seen.push(format!("{:?} {}", flushed.is_ok(), read(path)));
+            }
+            seen.join(", ")
+        };
         let spool = root.join("a/spool");
         [
             created(&root.join("missing/spool"), b"x"),
@@ -787,6 +829,11 @@ mod tests {
             read(&spool),
             created(&spool, b"short"),
             read(&spool),
+            extended(&root.join("missing/spool")),
+            extended(&root.join("a")),
+            extended(&spool),
+            extended(&root.join("a/unmade")),
+            read(&root.join("a/unmade")),
         ]
         .join(" | ")
     }
@@ -824,6 +871,59 @@ mod tests {
             private(&nowhere),
             kind(files.persist(&copied, synced)),
             kind(files.persist(&nowhere, synced)),
+        )
+    }
+
+    /// Both modes the seam sets, each by its own script.
+    fn mode_answers(files: &dyn Files, root: &Path) -> String {
+        [
+            private_answers(files, root),
+            executable_answers(files, root),
+        ]
+        .join("\n")
+    }
+
+    /// EXECUTABLE: a file is not until it is made so, which ends owner-only; a
+    /// rename carries it, a copy copies it, narrowing it to its owner keeps it,
+    /// a replace keeps both, one put back after a removal has neither, and a
+    /// missing path is `NotFound`.
+    fn executable_answers(files: &dyn Files, root: &Path) -> String {
+        let dir = root.join("executable");
+        let (file, moved, copied) = (dir.join("program"), dir.join("moved"), dir.join("copied"));
+        let nowhere = root.join("nowhere");
+        let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
+        let runs = |path: &Path| files.is_executable(path).map_err(|error| error.kind());
+        let written = kind(
+            files
+                .create_dir_all(&dir)
+                .and_then(|()| files.replace(&file, b"x"))
+                .and_then(|()| files.restrict(&file)),
+        );
+        let before = runs(&file);
+        let made = kind(files.make_executable(&file));
+        let (after, still_private) = (runs(&file), files.is_private(&file).ok());
+        let renamed = kind(files.rename(&file, &moved));
+        let moved_runs = runs(&moved);
+        let copy = files.copy(&moved, &copied).map_err(|error| error.kind());
+        let copied_runs = runs(&copied);
+        let narrowed = kind(files.restrict(&moved));
+        let narrowed_runs = (runs(&moved), files.is_private(&moved).ok());
+        let replaced = kind(files.replace(&moved, b"y"));
+        let kept = (runs(&moved), files.is_private(&moved).ok());
+        let put_back = kind(
+            files
+                .remove_file(&moved)
+                .and_then(|()| files.replace(&moved, b"z")),
+        );
+        format!(
+            "written {written:?} {before:?} made {made:?} {after:?} {still_private:?} \
+             renamed {renamed:?} {moved_runs:?} copied {copy:?} {copied_runs:?} \
+             narrowed {narrowed:?} {narrowed_runs:?} replaced {replaced:?} {kept:?} \
+             put back {put_back:?} {:?} \
+             missing {:?} {:?}",
+            runs(&moved),
+            kind(files.make_executable(&nowhere)),
+            runs(&nowhere),
         )
     }
 
@@ -1201,7 +1301,7 @@ mod tests {
             create_answers(files, root),
             lock_answers(files, &at("a/lock"), &at("missing/lock")),
             waited_lock_answers(files, &at("a/lock"), &at("missing/lock")),
-            private_answers(files, root),
+            mode_answers(files, root),
             // A directory read as a file: an error, and never "not found" — a
             // loader that took it for absence would answer with defaults.
             read(&at("a/b")),

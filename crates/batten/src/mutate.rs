@@ -3615,7 +3615,7 @@ fn run_row_suite(
     if let Suite::Policy { path } = suite {
         // AN EMBEDDED SOURCE IS MUTATED IN THE OVERLAY: its copy is read and
         // receipted, as `preset::read_overlay` does, so the sweep sees it judged.
-        let copy = row_overlay(cache, root, row, prebuilt).and_then(|o| o.path_of(&row.source));
+        let copy = mutated_copy(cache, root, row, prebuilt);
         let mutated = copy.as_deref().map(|copy| (row.source.as_str(), copy));
         return policy_selection(&crate::policy::policy_rule_verdict(
             cache, dir, path, want, mutated,
@@ -4273,6 +4273,55 @@ fn conftest_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
         ok: defined && !failed,
         reach: Reach::Reported,
     }
+}
+
+/// Where the overlay holds a row's mutated source, for a source it reaches.
+fn mutated_copy(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    row: &Row,
+    prebuilt: Option<&Prebuilt>,
+) -> Option<PathBuf> {
+    row_overlay(cache, root, row, prebuilt).and_then(|overlay| overlay.path_of(&row.source))
+}
+
+/// The `test_` rules the module at `path` under `dir` declares, in its order.
+fn policy_cases(files: &dyn crate::fsio::files::Files, dir: &Path, path: &str) -> Vec<String> {
+    lines_of(files, dir, path)
+        .unwrap_or_default()
+        .iter()
+        .filter(|line| line.starts_with("test_"))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The cases of the module at `path` that a survivor does turn red, spaced:
+/// [`catching`] over the mutant still staged at `dir`, or in its overlay
+/// `copy`.
+fn caught_by(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    path: &str,
+    row: &Row,
+    copy: Option<&Path>,
+) -> String {
+    let mutated = copy.map(|copy| (row.source.as_str(), copy));
+    catching(&policy_cases(cache.files(), dir, path), |rule| {
+        crate::policy::policy_rule_verdict(cache, dir, path, rule, mutated)
+    })
+    .join(" ")
+}
+
+/// Which of a module's cases a surviving mutant does turn red, as `judge`
+/// answers for each: the row named the wrong one of these. Empty where no case
+/// observes the mutant, so the module owes one.
+fn catching(cases: &[String], mut judge: impl FnMut(&str) -> Result<Option<bool>>) -> Vec<String> {
+    cases
+        .iter()
+        .filter(|case| matches!(judge(case), Ok(Some(false))))
+        .cloned()
+        .collect()
 }
 
 /// A `policy:` row's verdict from its one rule, read in process (CLOUD-3136):
@@ -6405,6 +6454,27 @@ fn gates_of_shard<'a>(
     (findings, runnable)
 }
 
+/// The shard's declared rows, numbered across the runnable gates in sorted
+/// order, so one numbering partitions the rows between the shards.
+fn rows_of_shard<'a>(
+    registry: &Registry,
+    runnable: &'a [(&'a String, Gate)],
+    shard: Option<(usize, usize)>,
+) -> Vec<(&'a String, &'a Gate, &'a Row)> {
+    runnable
+        .iter()
+        .flat_map(|(name, gate)| {
+            gate.rows
+                .iter()
+                .filter(|row| registry.declares(row))
+                .map(move |row| (*name, gate, row))
+        })
+        .enumerate()
+        .filter(|(number, _)| shard_owns_row(*number, shard))
+        .map(|(_, row)| row)
+        .collect()
+}
+
 /// [`sweep_owned`] over one parsed `$MUTANT_SHARD`'s slice ([`shard_parsed`]):
 /// the declared rows [`shard_owns_row`] gives it, and the gate-level findings
 /// of the gates `by_shard` gives it. `None` is every row and every gate.
@@ -6426,21 +6496,8 @@ pub fn sweep_shard(
 ) -> Result<Sweep> {
     let stores = cache.stores();
     let (mut findings, runnable) = gates_of_shard(cache, root, names, shard);
-    // THE SHARD'S ROWS, numbered across the runnable gates in sorted order, so
-    // one numbering partitions the rows between the shards.
     findings.extend(runner_owned(registry, &runnable));
-    let mine: Vec<(&String, &Gate, &Row)> = runnable
-        .iter()
-        .flat_map(|(name, gate)| {
-            gate.rows
-                .iter()
-                .filter(|row| registry.declares(row))
-                .map(move |row| (*name, gate, row))
-        })
-        .enumerate()
-        .filter(|(number, _)| shard_owns_row(*number, shard))
-        .map(|(_, row)| row)
-        .collect();
+    let mine = rows_of_shard(registry, &runnable, shard);
     let (mine, nextest_absent) = without_absent_nextest(cache.files(), run_suite, root, mine);
     // The gates holding a row of this shard's: only they can owe it a build.
     let mut holding: Vec<String> = mine.iter().map(|(name, _, _)| (*name).clone()).collect();
@@ -6507,6 +6564,18 @@ pub fn sweep_shard(
         )?;
         if !bypassed {
             record_row(stores, &record, &key, &verdict);
+        }
+        if let (Verdict::Survived { .. }, Some(Suite::Policy { path })) =
+            (&verdict, gate.suite_for(row))
+        {
+            let copy = mutated_copy(cache, root, row, prebuilt.as_ref());
+            let red = caught_by(cache, staged.dir(), path, row, copy.as_deref());
+            let _ = advance!(
+                cache,
+                progress,
+                "mutate sweep: caught-by {name} {} {red}",
+                row.slug
+            );
         }
         let _ = advance!(
             cache,
@@ -7673,25 +7742,62 @@ mod tests {
         );
     }
 
-    /// A two-rule module's mutant, judged one rule at a time in process.
-    fn judged(rule: &str) -> Selection {
-        // The mutant: `limit` was 3, the edit made it 4. `test_limit` observes
-        // it; `test_named` does not.
-        let module = "package batten.fixture\n\
-                      import rego.v1\n\
-                      limit := 4\n\
-                      name := \"fixture\"\n\
-                      test_limit if { limit == 3 }\n\
-                      test_named if { name == \"fixture\" }\n";
-        let bundle = crate::policy::compile(
+    /// A module's mutant: `limit` was 3, the edit made it 4. `test_limit`
+    /// observes it; `test_named` does not.
+    const MUTANT: &str = "package batten.fixture\n\
+                          import rego.v1\n\
+                          limit := 4\n\
+                          name := \"fixture\"\n\
+                          test_named if { name == \"fixture\" }\n\
+                          test_limit if { limit == 3 }\n";
+
+    /// [`MUTANT`], compiled at `p/m.rego`.
+    fn mutant() -> crate::policy::Bundle {
+        crate::policy::compile(
             "fixture",
-            &[("p/m.rego".to_owned(), module.to_owned())],
+            &[("p/m.rego".to_owned(), MUTANT.to_owned())],
             &batten_facts::json::json!({}),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// [`MUTANT`] judged by one of its rules, in process.
+    fn judged(rule: &str) -> Selection {
         policy_selection(&Ok(crate::policy::test_rule(
-            &bundle, "{}", "p/m.rego", rule,
+            &mutant(),
+            "{}",
+            "p/m.rego",
+            rule,
         )))
+    }
+
+    /// A SURVIVOR'S LINE NAMES THE CASES THAT DO CATCH IT: a row naming the
+    /// wrong case of a module reads as a gap in its cover until the right one
+    /// is named (30 Dec: 112 rows named the module's first case).
+    ///
+    /// Fails by: a green case named as catching, a helper rule read as a case,
+    /// or a case that could not be judged counted as one that caught.
+    #[test]
+    fn a_survivor_names_the_modules_cases_that_catch_it() {
+        use crate::fsio::files::Files as _;
+        let memory = batten_fsio::memory::Memory::default();
+        let root = memory.scratch("survivor-cases");
+        memory.create_dir_all(&root.join("p")).unwrap();
+        memory
+            .replace(&root.join("p/m.rego"), MUTANT.as_bytes())
+            .unwrap();
+        let cases = policy_cases(&memory, &root, "p/m.rego");
+        assert_eq!(cases, ["test_named", "test_limit"]);
+
+        let bundle = mutant();
+        assert_eq!(
+            catching(&cases, |rule| Ok(crate::policy::test_rule(
+                &bundle, "{}", "p/m.rego", rule
+            ))),
+            ["test_limit"]
+        );
+        assert!(catching(&cases, |_| anyhow::bail!("no config")).is_empty());
+        assert!(catching(&cases, |_| Ok(None)).is_empty());
     }
 
     /// A `policy:` ROW IS JUDGED IN PROCESS, ONE RULE OF ONE MODULE
@@ -7741,7 +7847,7 @@ mod tests {
     /// Fails by: the embedded preset judged in place of the staged one.
     #[test]
     fn a_policy_suite_judges_a_preset_row_from_its_staged_directory() {
-        let root = std::env::temp_dir().join(format!("batten-preset-suite-{}", std::process::id()));
+        let root = crate::scratch::scratch("preset-suite");
         let dir = root.join(crate::policy::PRESET_ROOT).join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
         let module_text = |limit: u8| {
@@ -8006,7 +8112,7 @@ mod tests {
     /// log, or stderr hidden, which left a long build showing nothing.
     #[test]
     fn only_a_shown_stream_reaches_stderr() {
-        let path = std::env::temp_dir().join(format!("batten-sinks-{}", std::process::id()));
+        let path = crate::scratch::scratch("sinks").join("sink");
         let file = || fs::File::create(&path).unwrap(); // stream: a test's sink
         assert_eq!(sinks_of(file(), Echo::Quiet).len(), 1);
         assert_eq!(sinks_of(file(), Echo::Shown).len(), 2);

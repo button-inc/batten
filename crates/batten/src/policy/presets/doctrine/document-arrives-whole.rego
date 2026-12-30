@@ -1,3 +1,4 @@
+#MUTANT-SUITE policy:crates/batten/src/policy/presets/doctrine/document-arrives-whole.rego
 #MUTANT spill-ignored|s@^\tinput.facts.prospective.spills == true$@\tfalse@|test_a_governing_document_grown_past_the_spill_is_refused
 #MUTANT path-unscoped|s@^\tregex.match(data.batten.patterns\["doctrine-documents"\], entry.path)$@\ttrue@|test_a_large_write_outside_the_documents_is_not_refused
 # A governing document arrives whole when an agent reads it.

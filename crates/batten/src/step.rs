@@ -6620,13 +6620,8 @@ fn observed_holds(
     tree: &crate::git::WorktreeRoot,
     material: &str,
 ) -> bool {
-    crate::record::keyed_read(
-        &crate::fsio::disk::Disk,
-        git_dir,
-        OBSERVED,
-        &key_of(fixed_part(material)),
-    )
-    .is_some_and(|body| observed_still(files, &body, material, tree.path()))
+    crate::record::keyed_read(files, git_dir, OBSERVED, &key_of(fixed_part(material)))
+        .is_some_and(|body| observed_still(files, &body, material, tree.path()))
 }
 
 /// Where a step's observed read set is kept and what it is keyed over: the
@@ -6687,7 +6682,7 @@ fn keep_observed(
     };
     if let Some(body) = observed_set(files, material, root, accessed, &mut ignored) {
         let _ = crate::record::keyed_write(
-            &crate::fsio::disk::Disk,
+            files,
             git_dir,
             OBSERVED,
             &key_of(fixed_part(material)),
@@ -6702,7 +6697,7 @@ fn keep_observed(
                 .filter_map(|line| line.split('\t').nth(1))
                 .collect();
             let _ = crate::record::keyed_write(
-                &crate::fsio::disk::Disk,
+                files,
                 git_dir,
                 OBSERVED_PATHS,
                 &key_of(material),
@@ -6738,7 +6733,7 @@ fn observed_paths(
     key: &str,
 ) -> Option<Vec<String>> {
     let git_dir = crate::git::store_git_dir(&cache.env(), root).ok()?;
-    let body = crate::record::keyed_read(&crate::fsio::disk::Disk, &git_dir, OBSERVED_PATHS, key)?;
+    let body = crate::record::keyed_read(cache.files(), &git_dir, OBSERVED_PATHS, key)?;
     let paths: Vec<String> = body
         .lines()
         .filter(|line| !line.is_empty())

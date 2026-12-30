@@ -4770,14 +4770,9 @@ fn report_bundle(
         // takes, a view read in one hop.
         if !settings.tee && settings.format == OutputFormat::Human {
             for outcome in outcomes {
-                // A CHILD'S STREAMS, sealed from its live spool onto the disk:
-                // they move with the child-output slice (CLOUD-2904 AU31).
-                if let Some(line) = capture::streams_pointer(
-                    cache,
-                    &crate::fsio::disk::Disk,
-                    repo_root,
-                    &outcome.captures,
-                ) {
+                if let Some(line) =
+                    capture::streams_pointer(cache, cache.files(), repo_root, &outcome.captures)
+                {
                     writeln!(report, "{line}")?;
                 }
             }
@@ -4915,7 +4910,7 @@ mod tests {
     use std::sync::Arc;
 
     fn cgroup_scratch(case: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-cap-{case}-{}", std::process::id()));
+        let dir = crate::scratch::scratch(&format!("cap-{case}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("v2leaf")).unwrap();
         dir
@@ -5633,13 +5628,11 @@ mod tests {
         record.clear(&batten_fsio::disk::Disk);
     }
 
-    /// A spool under this process's own scratch directory.
-    ///
-    /// `Spool::open_in` rather than `Spool::open`: resolving the state root reads
-    /// the OS data directory, and a unit test must not write into a developer's.
+    /// A spool in a filesystem of its own, in memory.
     fn scratch_spool(name: &str, stream: capture::LiveStream) -> capture::Spool {
-        let dir = std::env::temp_dir().join(format!("batten-exec-unit-{}", std::process::id()));
-        capture::Spool::open_in(&dir, stream, name).expect("open a scratch spool")
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        capture::Spool::open_in(memory, Path::new("/live"), stream, name)
+            .expect("open a scratch spool")
     }
 
     /// A drain whose tee is `task`, holding `seen`, built inside the runtime

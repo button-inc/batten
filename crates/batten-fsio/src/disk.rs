@@ -66,6 +66,19 @@ fn private_mode(_meta: &std::fs::Metadata) -> bool {
     true
 }
 
+/// Whether the disk lets the owner run it.
+#[cfg(unix)]
+fn executable_mode(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o100 != 0
+}
+
+/// Runnable by default where the platform has no such mode.
+#[cfg(not(unix))]
+fn executable_mode(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// The real filesystem: this crate's own functions, unchanged.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Disk;
@@ -101,6 +114,15 @@ impl Files for Disk {
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         Ok(Box::new(io::BufWriter::new(std::fs::File::create(path)?)))
+    }
+
+    fn extend(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        // stream: one owner's byte stream, reopened; never a record store.
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true) // stream:
+            .open(path)?;
+        Ok(Box::new(io::BufWriter::new(file)))
     }
 
     fn append_as(
@@ -163,6 +185,14 @@ impl Files for Disk {
 
     fn is_private(&self, path: &Path) -> io::Result<bool> {
         Ok(private_mode(&std::fs::metadata(path)?))
+    }
+
+    fn make_executable(&self, path: &Path) -> io::Result<()> {
+        crate::durable::make_executable(path)
+    }
+
+    fn is_executable(&self, path: &Path) -> io::Result<bool> {
+        Ok(executable_mode(&std::fs::metadata(path)?))
     }
 
     fn persist(&self, path: &Path, persist: crate::durable::Persist) -> io::Result<()> {

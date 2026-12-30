@@ -1,3 +1,4 @@
+#MUTANT-SUITE policy:crates/batten/src/policy/presets/doctrine/documents-stand-whole.rego
 #MUTANT spill-ignored|s@^\tinput.tree.spills\[path\] == true$@\tfalse@|test_a_standing_document_past_the_spill_is_found
 #MUTANT any-path|s@^\tinput.tree.spills\[path\] == true$@\ttrue@|test_a_document_under_the_spill_is_clean
 # A governing document already in the tree arrives whole when an agent reads it.

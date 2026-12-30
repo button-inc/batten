@@ -3863,7 +3863,7 @@ fn unpack_reach(
     let staging = mutate.join(format!("{REACH_DIR}.pulling"));
     let _ = files.remove_dir_all(&staging);
     files.create_dir_all_at(&staging)?;
-    tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).unpack(&staging)?;
+    unpack_through(files, &archive, &staging)?;
     // EVERY PULL IS MERGED RECORD BY RECORD (CLOUD-2970 part 7), an empty
     // local store included: renamed in whole, a pulled archive kept its own
     // `sealed` and every record it carried, proven or not, and was resumed
@@ -3875,6 +3875,47 @@ fn unpack_reach(
     // the mark unwritten and the next pull merges again.
     let _ = files.replace_at(&merged_mark, &newest.id);
     Ok(merged)
+}
+
+/// Unpack the gzipped tar `archive` under `into`, through `files`: `tar`'s own
+/// `unpack` writes the host's disk whatever filesystem the run carries.
+///
+/// An entry's path is read as `tar` reads it: a root or `.` part is dropped and
+/// an entry naming `..` is skipped. Only files and directories are written, so
+/// no link in a pulled archive can lead a later write out of `into`.
+///
+/// # Errors
+///
+/// An archive that does not read, or a file that cannot be written.
+fn unpack_through(
+    files: &dyn crate::fsio::files::Files,
+    archive: &[u8],
+    into: &Path,
+) -> Result<()> {
+    use std::path::Component;
+    let mut packed = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    for entry in packed.entries()? {
+        let mut entry = entry?;
+        let named = entry.path()?.into_owned();
+        if named.components().any(|part| part == Component::ParentDir) {
+            continue;
+        }
+        let to = named
+            .components()
+            .filter(|part| matches!(part, Component::Normal(_)))
+            .fold(into.to_path_buf(), |to, part| to.join(part));
+        let kind = entry.header().entry_type();
+        if kind == tar::EntryType::Directory {
+            files.create_dir_all(&to)?;
+        } else if kind == tar::EntryType::Regular {
+            if let Some(parent) = to.parent() {
+                files.create_dir_all(parent)?;
+            }
+            let mut out = files.create(&to)?;
+            crate::stream::pump(&mut entry, &mut [&mut out])?;
+        }
+    }
+    Ok(())
 }
 
 /// The file naming the last reach archive merged whole, by its digest.
@@ -4388,14 +4429,17 @@ mod tests {
     /// unreadable format and the selection holds 0 (CLOUD-2784).
     #[test]
     fn a_partial_archive_carries_the_formats_its_records_name() {
-        let reach = crate::scratch::scratch("receipts-partial-formats").join("reach");
-        std::fs::create_dir_all(reach.join("case-a")).unwrap();
-        std::fs::write(reach.join("case-a").join("tested"), "k1\tdigest\n").unwrap();
-        std::fs::write(reach.join("format-k1.json"), "{}").unwrap();
-        std::fs::write(reach.join("sealed"), "tree\n").unwrap();
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let reach = memory.scratch("receipts-partial-formats").join("reach");
+        memory.create_dir_all_at(reach.join("case-a")).unwrap();
+        memory
+            .write_at(reach.join("case-a").join("tested"), "k1\tdigest\n")
+            .unwrap();
+        memory.write_at(reach.join("format-k1.json"), "{}").unwrap();
+        memory.write_at(reach.join("sealed"), "tree\n").unwrap();
         let archive = super::partial_archive(
-            &batten_fsio::disk::Disk,
-            &batten_facts::unit_store::OnDisk,
+            &*memory,
+            &batten_facts::unit_store::InMemory::over(memory.clone()),
             &reach,
             &[reach.join("case-a")],
         )
@@ -4602,18 +4646,29 @@ mod tests {
         assert!(known.contains(&hex(3)), "the torn blob is still known");
     }
     use super::*;
+    use crate::fsio::files::Files as _;
 
     /// One reach record at `base/name`, proven or not.
-    fn reach_record(base: &Path, name: &str, proven: bool, marker: &str) {
+    fn reach_record(
+        memory: &std::sync::Arc<batten_fsio::memory::Memory>,
+        base: &Path,
+        name: &str,
+        proven: bool,
+        marker: &str,
+    ) {
         let dir = base.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("case"), format!("{name}\tbin")).unwrap();
+        memory.create_dir_all_at(&dir).unwrap();
+        memory
+            .write_at(dir.join("case"), format!("{name}\tbin"))
+            .unwrap();
         let from = if proven {
             "Pfrom seal_dir e t 1@1\n"
         } else {
             ""
         };
-        std::fs::write(dir.join("depends"), format!("D{marker}\nFf\n{from}")).unwrap();
+        memory
+            .write_at(dir.join("depends"), format!("D{marker}\nFf\n{from}"))
+            .unwrap();
     }
 
     /// **A PULLED STEP RECEIPT WHOSE BODY NAMES ANOTHER KEY IS DROPPED**
@@ -4656,18 +4711,20 @@ mod tests {
     /// the pulled `sealed` trusted), or the proven record dropped.
     #[test]
     fn a_pulled_archive_without_provenance_is_rerun_and_counted() {
-        let root = crate::scratch::scratch("receipts-pull-empty");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("receipts-pull-empty");
         let mutate = root.join("mutate");
         let source = root.join("source");
-        reach_record(&source, "proven", true, "theirs");
-        reach_record(&source, "anon", false, "theirs");
-        std::fs::write(source.join(SEALED), "tree").unwrap();
-        let mut packed = tar::Builder::new(flate2::write::GzEncoder::new(
-            Vec::new(),
-            flate2::Compression::fast(),
-        ));
-        packed.append_dir_all(".", &source).unwrap();
-        let archive = packed.into_inner().unwrap().finish().unwrap();
+        reach_record(&memory, &source, "proven", true, "theirs");
+        reach_record(&memory, &source, "anon", false, "theirs");
+        memory.write_at(source.join(SEALED), "tree").unwrap();
+        let archive = tarred(
+            &*memory,
+            &batten_facts::unit_store::InMemory::over(memory.clone()),
+            &source,
+            std::slice::from_ref(&source),
+        )
+        .unwrap();
         let id = crate::tools::digest(&archive);
         let sealed = "a".repeat(64);
         let set: BTreeMap<String, Vec<u8>> = [
@@ -4676,14 +4733,20 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            unpack_reach(&batten_fsio::disk::Disk, &set, &mutate).unwrap(),
+            unpack_reach(&*memory, &set, &mutate).unwrap(),
             1,
             "the proven record"
         );
         let dir = mutate.join(REACH_DIR);
-        assert!(dir.join("proven").is_dir());
-        assert!(!dir.join("anon").exists(), "an unproven record is re-run");
-        assert!(!dir.join(SEALED).exists(), "the pulled seal is never kept");
+        assert!(memory.is_dir(&dir.join("proven")));
+        assert!(
+            !memory.exists(&dir.join("anon")),
+            "an unproven record is re-run"
+        );
+        assert!(
+            !memory.exists(&dir.join(SEALED)),
+            "the pulled seal is never kept"
+        );
     }
 
     /// Fails by: a pulled store left out because the local one is sealed
@@ -4692,23 +4755,26 @@ mod tests {
     /// `sealed` marker trusting records it never verified.
     #[test]
     fn a_pulled_record_is_merged_into_a_sealed_local_store() {
-        let root = crate::scratch::scratch("receipts-merge-reach");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("receipts-merge-reach");
         let local = root.join("reach");
         let pulled = root.join("pulled");
-        reach_record(&local, "mine", true, "local");
-        reach_record(&local, "stale", false, "local");
-        std::fs::write(local.join(SEALED), "tree").unwrap();
-        reach_record(&pulled, "mine", true, "theirs");
-        reach_record(&pulled, "stale", true, "theirs");
-        reach_record(&pulled, "new", true, "theirs");
-        reach_record(&pulled, "anon", false, "theirs");
+        reach_record(&memory, &local, "mine", true, "local");
+        reach_record(&memory, &local, "stale", false, "local");
+        memory.write_at(local.join(SEALED), "tree").unwrap();
+        reach_record(&memory, &pulled, "mine", true, "theirs");
+        reach_record(&memory, &pulled, "stale", true, "theirs");
+        reach_record(&memory, &pulled, "new", true, "theirs");
+        reach_record(&memory, &pulled, "anon", false, "theirs");
         assert_eq!(
-            merge_reach(&batten_fsio::disk::Disk, &local, &pulled).unwrap(),
+            merge_reach(&*memory, &local, &pulled).unwrap(),
             2,
             "stale and new"
         );
         let read = |name: &str| {
-            crate::fsio::stream::source_text(local.join(name).join("depends")).unwrap()
+            memory
+                .source_text_at(local.join(name).join("depends"))
+                .unwrap()
         };
         assert!(
             read("mine").starts_with("Dlocal"),
@@ -4723,11 +4789,11 @@ mod tests {
             "a record only they held comes in"
         );
         assert!(
-            !local.join("anon").exists(),
+            !memory.exists(&local.join("anon")),
             "an unproven pull is never merged"
         );
         assert!(
-            !local.join(SEALED).exists(),
+            !memory.exists(&local.join(SEALED)),
             "what came in is verified before use"
         );
     }
@@ -4960,12 +5026,16 @@ mod tests {
 
     /// A reach directory under `mutate` holding `names` as proven records,
     /// and the record directories, in order.
-    fn reach_records(mutate: &Path, names: &[&str]) -> Vec<std::path::PathBuf> {
+    fn reach_records(
+        memory: &std::sync::Arc<batten_fsio::memory::Memory>,
+        mutate: &Path,
+        names: &[&str],
+    ) -> Vec<std::path::PathBuf> {
         let reach = mutate.join(REACH_DIR);
         names
             .iter()
             .map(|name| {
-                reach_record(&reach, name, true, "flight");
+                reach_record(memory, &reach, name, true, "flight");
                 reach.join(name)
             })
             .collect()
@@ -4977,9 +5047,10 @@ mod tests {
     /// admitted (CLOUD-2994).
     #[test]
     fn an_in_flight_archive_never_blocks_the_whole_one_and_is_deleted_by_it() {
-        let mutate = crate::scratch::scratch("receipts-in-flight-whole");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let mutate = memory.scratch("receipts-in-flight-whole");
         let reach = mutate.join(REACH_DIR);
-        let records = reach_records(&mutate, &["one", "two"]);
+        let records = reach_records(&memory, &mutate, &["one", "two"]);
         let tree = "e".repeat(64);
         let mut union = BTreeMap::new();
         let other = ("f".repeat(64), "d".repeat(32));
@@ -4987,8 +5058,8 @@ mod tests {
         union.insert(format!("reach/{}.{}.at", other.0, other.1), b"1\n".to_vec());
         for (k, seconds) in [(256, 2), (512, 3)] {
             let added = in_flight_additions(
-                &batten_fsio::disk::Disk,
-                &batten_facts::unit_store::OnDisk,
+                &*memory,
+                &batten_facts::unit_store::InMemory::over(memory.clone()),
                 &reach,
                 &union,
                 (&tree, k, &records[..k / 256]),
@@ -5028,10 +5099,10 @@ mod tests {
             !union.keys().any(|path| path.contains(".partial-256.")),
             "the older partial and its producer entry go"
         );
-        std::fs::write(reach.join(SEALED), &tree).unwrap();
+        memory.write_at(reach.join(SEALED), &tree).unwrap();
         let whole = mutate_additions(
-            &batten_fsio::disk::Disk,
-            &batten_facts::unit_store::OnDisk,
+            &*memory,
+            &batten_facts::unit_store::InMemory::over(memory.clone()),
             &mutate,
             &union,
             PRODUCER,
@@ -5076,13 +5147,14 @@ mod tests {
     /// The set a ref would hold after an in-flight publish of `records` under
     /// `from` over `tree`.
     fn published(
+        memory: &std::sync::Arc<batten_fsio::memory::Memory>,
         from: &Path,
         records: &[std::path::PathBuf],
         tree: &str,
     ) -> BTreeMap<String, Vec<u8>> {
         in_flight_additions(
-            &batten_fsio::disk::Disk,
-            &batten_facts::unit_store::OnDisk,
+            &**memory,
+            &batten_facts::unit_store::InMemory::over(memory.clone()),
             &from.join(REACH_DIR),
             &BTreeMap::new(),
             (tree, 2, records),
@@ -5092,28 +5164,77 @@ mod tests {
         .unwrap()
     }
 
+    /// Fails by: an entry written outside the directory it is unpacked into, a
+    /// link written at all, a directory or a nested file dropped, or bytes that
+    /// reach the host's disk instead of the run's filesystem.
+    #[test]
+    fn an_archive_unpacks_inside_its_directory_and_nowhere_else() {
+        use tar::EntryType;
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("receipts-unpack-through");
+        let into = root.join("into");
+        let mut packed = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        // THE RAW NAME: `append_data` refuses the very paths under test.
+        let mut entry = |name: &str, kind: EntryType, body: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_entry_type(kind);
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            packed.append(&header, body).unwrap();
+        };
+        entry("./empty/", EntryType::Directory, b"");
+        entry("./a/b", EntryType::Regular, b"nested");
+        entry("/rooted", EntryType::Regular, b"rooted");
+        entry("../climbed", EntryType::Regular, b"climbed");
+        entry("a/../../climbed", EntryType::Regular, b"climbed");
+        entry("link", EntryType::Symlink, b"");
+        let archive = packed.into_inner().unwrap().finish().unwrap();
+
+        unpack_through(&memory, &archive, &into).unwrap();
+
+        assert!(memory.is_dir(&into.join("empty")));
+        assert_eq!(memory.source_text_at(into.join("a/b")).unwrap(), "nested");
+        assert_eq!(
+            memory.source_text_at(into.join("rooted")).unwrap(),
+            "rooted"
+        );
+        assert!(!memory.exists(&root.join("climbed")), "a path that climbs");
+        assert!(!memory.exists(&into.join("climbed")), "is skipped whole");
+        assert!(
+            !memory.exists(&into.join("link")),
+            "a link is never written"
+        );
+        assert!(!into.exists(), "the host's disk holds none of it");
+    }
+
     /// Fails by: a pulled partial replacing the local store, or marking it
     /// sealed over records it never verified (CLOUD-2994).
     #[test]
     fn a_pulled_in_flight_archive_is_merged_and_leaves_the_store_unsealed() {
-        let root = crate::scratch::scratch("receipts-in-flight-pull");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("receipts-in-flight-pull");
         let (mine, theirs) = (root.join("mine"), root.join("theirs"));
-        reach_records(&mine, &["a", "b"]);
-        std::fs::write(mine.join(REACH_DIR).join(SEALED), "e".repeat(64)).unwrap();
-        let records = reach_records(&theirs, &["c", "d", "e"]);
-        let set = published(&theirs, &records, &"e".repeat(64));
-        assert_eq!(
-            unpack_reach(&batten_fsio::disk::Disk, &set, &mine).unwrap(),
-            3
-        );
+        reach_records(&memory, &mine, &["a", "b"]);
+        memory
+            .write_at(mine.join(REACH_DIR).join(SEALED), "e".repeat(64))
+            .unwrap();
+        let records = reach_records(&memory, &theirs, &["c", "d", "e"]);
+        let set = published(&memory, &theirs, &records, &"e".repeat(64));
+        assert_eq!(unpack_reach(&*memory, &set, &mine).unwrap(), 3);
         let reach = mine.join(REACH_DIR);
         for name in ["a", "b", "c", "d", "e"] {
-            let depends =
-                crate::fsio::stream::source_text(reach.join(name).join("depends")).unwrap();
+            let depends = memory
+                .source_text_at(reach.join(name).join("depends"))
+                .unwrap();
             assert!(depends.lines().any(|line| line.starts_with('P')), "{name}");
         }
         assert!(
-            !reach.join(SEALED).exists(),
+            !memory.exists(&reach.join(SEALED)),
             "a partial never seals the store"
         );
     }
@@ -5122,21 +5243,19 @@ mod tests {
     /// with no provenance that a merge drops (CLOUD-2994).
     #[test]
     fn a_partial_pulled_into_an_empty_store_is_merged_not_renamed() {
-        let root = crate::scratch::scratch("receipts-in-flight-empty");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let root = memory.scratch("receipts-in-flight-empty");
         let (mine, theirs) = (root.join("mine"), root.join("theirs"));
-        std::fs::create_dir_all(mine.join(REACH_DIR)).unwrap();
-        let mut records = reach_records(&theirs, &["c", "d"]);
-        reach_record(&theirs.join(REACH_DIR), "anon", false, "flight");
+        memory.create_dir_all_at(mine.join(REACH_DIR)).unwrap();
+        let mut records = reach_records(&memory, &theirs, &["c", "d"]);
+        reach_record(&memory, &theirs.join(REACH_DIR), "anon", false, "flight");
         records.push(theirs.join(REACH_DIR).join("anon"));
-        let set = published(&theirs, &records, &"e".repeat(64));
-        assert_eq!(
-            unpack_reach(&batten_fsio::disk::Disk, &set, &mine).unwrap(),
-            2
-        );
+        let set = published(&memory, &theirs, &records, &"e".repeat(64));
+        assert_eq!(unpack_reach(&*memory, &set, &mine).unwrap(), 2);
         let reach = mine.join(REACH_DIR);
-        assert!(reach.join("c").is_dir() && reach.join("d").is_dir());
-        assert!(!reach.join("anon").exists(), "merged, not renamed");
-        assert!(!reach.join(SEALED).exists());
+        assert!(memory.is_dir(&reach.join("c")) && memory.is_dir(&reach.join("d")));
+        assert!(!memory.exists(&reach.join("anon")), "merged, not renamed");
+        assert!(!memory.exists(&reach.join(SEALED)));
     }
 
     const PRODUCER: &str = "Fixture Producer <producer@example.com>";

@@ -195,6 +195,7 @@ mod tests {
     use super::*;
     #[cfg(test)]
     use crate::error::UsageError;
+    use crate::fsio::files::FilesAt as _;
     use std::fs;
 
     fn marker(id: &str, token: &str) -> Marker {
@@ -230,8 +231,7 @@ mod tests {
     /// `CARGO_TARGET_TMPDIR` is only set for integration targets, and the pid
     /// keys the path so a concurrent run of this suite cannot collide with it.
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-markers-{}-{name}", std::process::id()));
+        let dir = crate::scratch::scratch(&format!("markers-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create scratch dir");
         dir
@@ -302,15 +302,20 @@ mod tests {
 
     #[test]
     fn bytes_that_are_not_utf8_are_skipped_not_refused() {
+        let memory = batten_fsio::memory::Memory::new();
         // The half that must NOT change: a repository legitimately holds
         // binaries, and a marker is text an author typed, so there is nothing to
         // look for and nothing to complain about.
-        let dir = scratch("markers-not-utf8");
-        fs::write(dir.join("binary.bin"), [0xff_u8, 0xfe, 0x00, 0x01]).expect("write binary");
-        fs::write(dir.join("code.rs"), "A\n").expect("write text");
+        let dir = memory.scratch("markers-not-utf8");
+        memory
+            .write_at(dir.join("binary.bin"), [0xff_u8, 0xfe, 0x00, 0x01])
+            .expect("write binary");
+        memory
+            .write_at(dir.join("code.rs"), "A\n")
+            .expect("write text");
         let hits = find(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &dir,
             &[marker("m", "A")],
         )
@@ -495,9 +500,14 @@ mod tests {
     /// so a count reaches files the consumer scoped out and points one line off.
     #[test]
     fn a_glob_scopes_the_scan_and_lines_are_one_based() {
-        let dir = scratch("markers-glob");
-        fs::write(dir.join("in.rs"), "x\ny\nA\n").expect("write scoped");
-        fs::write(dir.join("out.md"), "A\n").expect("write unscoped");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("markers-glob");
+        memory
+            .write_at(dir.join("in.rs"), "x\ny\nA\n")
+            .expect("write scoped");
+        memory
+            .write_at(dir.join("out.md"), "A\n")
+            .expect("write unscoped");
         let scoped = Marker {
             glob: Some("*.rs".to_owned()),
             ..marker("m", "A")
@@ -505,7 +515,7 @@ mod tests {
         assert_eq!(
             find(
                 &batten_ambient::host::HostEnv::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &dir,
                 &[scoped]
             )

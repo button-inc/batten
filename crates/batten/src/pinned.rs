@@ -1262,16 +1262,16 @@ mod tests {
         reason = "a fixture that cannot be written is a broken test"
     )]
     fn a_config_keys_the_files_sharing_its_stem_and_nothing_else() {
-        let dir = crate::scratch::scratch("pinned-keyed-paths");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-keyed-paths");
         for file in ["tool.toml", "tool.lock", "other.txt"] {
-            std::fs::write(dir.join(file), file).expect("file");
+            memory.write_at(dir.join(file), file).expect("file");
         }
-        std::fs::create_dir_all(dir.join("tool.d")).expect("dir");
+        memory.create_dir_all_at(dir.join("tool.d")).expect("dir");
         assert_eq!(
-            keyed_paths(&batten_fsio::disk::Disk, &[dir.join("tool.toml")]),
+            keyed_paths(&memory, &[dir.join("tool.toml")]),
             BTreeSet::from([dir.join("tool.lock"), dir.join("tool.toml")])
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only an executable regular file is a program: not the README an archive
@@ -1464,46 +1464,46 @@ mod tests {
     /// directories alone keying nothing.
     #[test]
     fn the_record_is_keyed_by_the_pin_and_the_installed_versions() {
-        let root = crate::scratch::scratch("pinned-configs");
-        std::fs::write(
-            root.join("rust-toolchain.toml"),
-            "[toolchain]\nchannel = \"9.9.9\"\n",
-        )
-        .expect("pin");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("pinned-configs");
+        memory
+            .write_at(
+                root.join("rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"9.9.9\"\n",
+            )
+            .expect("pin");
         let installs = root.join("installs");
-        std::fs::create_dir_all(installs.join("jq").join("1.7")).expect("an install");
+        memory
+            .create_dir_all_at(installs.join("jq").join("1.7"))
+            .expect("an install");
         assert_eq!(
-            installed_versions(&batten_fsio::disk::Disk, &installs),
+            installed_versions(&memory, &installs),
             [installs.join("jq").join("1.7")]
         );
         let paths = |installs: &Path| {
             let mut paths = vec![root.join("rust-toolchain.toml")];
-            paths.extend(installed_versions(&batten_fsio::disk::Disk, installs));
+            paths.extend(installed_versions(&memory, installs));
             paths
         };
-        let before =
-            key(&batten_fsio::disk::Disk, &paths(&installs)).expect("the pin and an install key");
-        std::fs::create_dir_all(installs.join("jq").join("1.8")).expect("another install");
-        let after = key(&batten_fsio::disk::Disk, &paths(&installs)).expect("still keyed");
+        let before = key(&memory, &paths(&installs)).expect("the pin and an install key");
+        memory
+            .create_dir_all_at(installs.join("jq").join("1.8"))
+            .expect("another install");
+        let after = key(&memory, &paths(&installs)).expect("still keyed");
         assert_ne!(before, after, "an install added moves the key");
         assert!(
-            key(
-                &batten_fsio::disk::Disk,
-                &installed_versions(&batten_fsio::disk::Disk, &installs)
-            )
-            .is_some(),
+            key(&memory, &installed_versions(&memory, &installs)).is_some(),
             "installs alone, with no pin file, still key a record"
         );
         assert!(
             configs(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &batten_ambient::host::HostEnv::default().sealed(),
                 &root
             )
             .contains(&root.join("rust-toolchain.toml")),
             "the checkout's pin keys the record"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// THE TOOLCHAIN DEFECT, KEPT COVERED (CLOUD-2904): a process whose
@@ -1604,7 +1604,7 @@ mod tests {
     /// pin's, or rerouting a program the toolchain does not select.
     #[test]
     fn a_toolchain_program_is_routed_by_rustup_to_the_pinned_channel() {
-        let root = std::env::temp_dir().join(format!("pinned-routed-{}", std::process::id()));
+        let root = crate::scratch::scratch("pinned-routed");
         std::fs::create_dir_all(&root).expect("root");
         assert_eq!(
             routed(&batten_fsio::disk::Disk, &root, "cargo"),

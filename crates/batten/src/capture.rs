@@ -1182,12 +1182,13 @@ pub enum LiveRead {
 /// for as long as it ran. Measured: a 20 s CI read of `""` under full-suite load.
 /// The lock stays a reader's: an exclusive holder (an operator, a test) still
 /// reads as [`LiveRead::Busy`], and a reader never waits on the child.
-#[derive(Debug)]
 pub struct Spool {
+    /// The run's filesystem, which every part of the spool is written through.
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     /// The append-only data file.
     /// `None` until the first commit: a command that writes nothing to a stream
     /// leaves no spool, directory or watermark behind for it (CLOUD-2904).
-    data: Option<std::fs::File>,
+    data: Option<Box<dyn Write + Send>>,
     /// The directory the spool lives in, created at the first commit.
     dir: PathBuf,
     /// Whether the first open truncates: a fresh spool does (a reused pid must
@@ -1203,6 +1204,16 @@ pub struct Spool {
     written: u64,
 }
 
+impl std::fmt::Debug for Spool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Spool")
+            .field("data_path", &self.data_path)
+            .field("written", &self.written)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Spool {
     /// Open (or reopen) the spool for `stream` under `key`.
     ///
@@ -1216,7 +1227,12 @@ impl Spool {
         stream: LiveStream,
         key: &str,
     ) -> Result<Self> {
-        Self::open_in(&live_dir(cache, repo_root)?, stream, key)
+        Self::open_in(
+            cache.shared_files(),
+            &live_dir(cache, repo_root)?,
+            stream,
+            key,
+        )
     }
 
     /// [`Spool::open`] into a directory named outright.
@@ -1229,7 +1245,12 @@ impl Spool {
     /// # Errors
     ///
     /// Returns an error when the spool cannot be created.
-    pub fn open_in(dir: &Path, stream: LiveStream, key: &str) -> Result<Self> {
+    pub fn open_in(
+        files: std::sync::Arc<dyn crate::fsio::files::Files>,
+        dir: &Path,
+        stream: LiveStream,
+        key: &str,
+    ) -> Result<Self> {
         // Lazy (CLOUD-2904), but only past the directory: making it here is
         // what fails a run whose spool cannot exist before its child does any
         // work (`a_teed_child_is_reaped_when_its_output_cannot_be_written`),
@@ -1237,13 +1258,15 @@ impl Spool {
         // file and watermark wait for the first commit, so a reader of a spool
         // not yet written sees `LiveRead::Absent`.
         let dir = dir.to_path_buf();
-        std::fs::create_dir_all(&dir)
+        files
+            .create_dir_all(&dir)
             .with_context(|| format!("create the live capture directory {}", dir.display()))?;
         let handle = live_handle(stream, key);
         let data_path = dir.join(&handle);
         let watermark_path = dir.join(format!("{handle}.watermark"));
         let lock_path = dir.join(format!("{handle}.lock"));
         Ok(Spool {
+            files,
             data: None,
             dir,
             fresh: true,
@@ -1267,19 +1290,18 @@ impl Spool {
         let data = if let Some(data) = &mut self.data {
             data
         } else {
-            std::fs::create_dir_all(&self.dir).with_context(|| {
+            self.files.create_dir_all(&self.dir).with_context(|| {
                 format!("create the live capture directory {}", self.dir.display())
             })?;
             // Truncating a fresh spool, not appending: a pid can be reused,
             // and inheriting a dead run's bytes under a live handle would be
             // worse than losing them.
-            let data = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(self.fresh)
-                .append(!self.fresh) // stream: watermark-committed spool
-                .open(&self.data_path)
-                .with_context(|| format!("open the spool {}", self.data_path.display()))?;
+            let data = if self.fresh {
+                self.files.create(&self.data_path)
+            } else {
+                self.files.extend(&self.data_path)
+            }
+            .with_context(|| format!("open the spool {}", self.data_path.display()))?;
             self.data.insert(data)
         };
         data.write_all(bytes)
@@ -1292,12 +1314,13 @@ impl Spool {
         // UNSYNCED (CLOUD-3126): the watermark only says how far a live reader
         // may read, and the seal removes it; a power loss loses a progress view,
         // never a record. Synced, it was two fsyncs per chunk of every command.
-        crate::durable::replace_as(
-            &self.watermark_path,
-            format!("{}\n", self.written),
-            crate::durable::Persist::Atomic,
-        )
-        .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
+        self.files
+            .replace_as(
+                &self.watermark_path,
+                format!("{}\n", self.written).as_bytes(),
+                crate::durable::Persist::Atomic,
+            )
+            .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
     }
 }
 
@@ -1333,15 +1356,14 @@ impl Spool {
         // appends rather than truncates.
         let data = match self.data {
             Some(_) => Some(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true) // stream:
-                    .open(&self.data_path)
+                self.files
+                    .extend(&self.data_path)
                     .with_context(|| format!("reopen the spool {}", self.data_path.display()))?,
             ),
             None => None,
         };
         Ok(Spool {
+            files: self.files.clone(),
             data,
             dir: self.dir.clone(),
             fresh: false,
@@ -1367,17 +1389,17 @@ impl Spool {
         stream: Stream,
         bytes: &[u8],
     ) -> Result<Capture> {
-        // THE LIVE SPOOL IS THE CHILD'S OUTPUT, written by `drive` as the
-        // child runs: it seals onto the disk with the child-output slice
-        // (CLOUD-2904 AU31), never half on the run's filesystem.
-        let capture = store(cache, &crate::fsio::disk::Disk, repo_root, stream, bytes)?;
+        // ONE FILESYSTEM, the one the spool was opened on: a record sealed on
+        // another is one its own run cannot read back.
+        let files = self.files;
+        let capture = store(cache, &*files, repo_root, stream, bytes)?;
         drop(self.data);
         // Best effort: a spool file left behind names a run that ended, and the
         // next run with the same key truncates it. Failing the command because
         // bookkeeping could not be tidied would be the tail wagging the dog.
-        drop(cache.files().remove_file_at(&self.data_path));
-        drop(cache.files().remove_file_at(&self.watermark_path));
-        drop(cache.files().remove_file_at(&self.lock_path));
+        drop(files.remove_file(&self.data_path));
+        drop(files.remove_file(&self.watermark_path));
+        drop(files.remove_file(&self.lock_path));
         Ok(capture)
     }
 }
@@ -1424,7 +1446,7 @@ pub fn read_live_in(
     from: u64,
     limit: usize,
 ) -> Result<LiveRead> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
+    use std::io::Read as _;
 
     let handle = live_handle(stream, key);
     let data_path = dir.join(&handle);
@@ -1434,20 +1456,14 @@ pub fn read_live_in(
         return Ok(LiveRead::Absent);
     }
 
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("open the spool lock {}", lock_path.display()))?;
-    match lock.try_lock_shared() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(LiveRead::Busy),
-        Err(std::fs::TryLockError::Error(err)) => {
-            return Err(anyhow::Error::from(err))
-                .with_context(|| format!("take the spool lock {}", lock_path.display()));
-        }
-    }
+    // HELD FOR THE ONE READ BELOW, so a second reader meeting it reads
+    // `Busy` and asks again; the writer never takes it.
+    let Some(lock) = files
+        .try_lock(&lock_path)
+        .with_context(|| format!("take the spool lock {}", lock_path.display()))?
+    else {
+        return Ok(LiveRead::Busy);
+    };
     let committed = files
         .source_text_at(&watermark_path)
         .ok()
@@ -1460,10 +1476,9 @@ pub fn read_live_in(
     }
     let available = committed - from;
     let want = usize::try_from(available).unwrap_or(usize::MAX).min(limit);
-    let mut file = std::fs::File::open(&data_path)
+    let mut file = files
+        .open_from(&data_path, from)
         .with_context(|| format!("open the spool {}", data_path.display()))?;
-    file.seek(SeekFrom::Start(from))
-        .with_context(|| format!("seek the spool {}", data_path.display()))?;
     let mut bytes = vec![0_u8; want];
     // `read_exact`, never `read_to_end`: the file may have grown past the
     // watermark since it was read, and a reader that took those bytes would be
@@ -4261,6 +4276,7 @@ pub fn prune(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
 
     /// A CHILD REBUILT ON THE RUNTIME KEEPS ITS RUN'S ENVIRONMENT (CLOUD-2904
     /// AU30): the rebuilt command carries exactly what the run's door stated,
@@ -4403,23 +4419,16 @@ mod tests {
     /// Fails by: the grace read as inclusive.
     #[test]
     fn a_capture_is_older_than_its_grace_only_strictly_past_it() {
-        let dir = crate::scratch::scratch("capture-older");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("capture-older");
         let path = dir.join("capture");
-        std::fs::write(&path, "x").expect("write");
-        let written = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .expect("mtime");
+        memory.write_at(&path, "x").expect("write");
+        let written = memory.modified(&path).expect("mtime");
         let grace = std::time::Duration::from_secs(60);
         let at = |seconds: u64| written + std::time::Duration::from_secs(seconds);
-        assert!(older_than(&crate::fsio::disk::Disk, &path, grace, at(61)));
-        assert!(!older_than(&crate::fsio::disk::Disk, &path, grace, at(60)));
-        assert!(!older_than(
-            &crate::fsio::disk::Disk,
-            &dir.join("absent"),
-            grace,
-            at(600)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(older_than(&memory, &path, grace, at(61)));
+        assert!(!older_than(&memory, &path, grace, at(60)));
+        assert!(!older_than(&memory, &dir.join("absent"), grace, at(600)));
     }
 
     /// A store directory under this process's own scratch space.
@@ -4436,24 +4445,25 @@ mod tests {
     /// accepted, or the streamed copy dropping or repeating a chunk.
     #[test]
     fn a_capture_that_was_written_always_reads_back() {
-        let dir = scratch_store("written-reads");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = scratch_store(&memory, "written-reads");
         let bytes: Vec<u8> = (0..crate::fsio::stream::LARGE_FILE + 4097)
             .map(|at| u8::try_from(at % 251).unwrap_or(0))
             .collect();
-        let capture = store_in(&crate::fsio::disk::Disk, &dir, Stream::Stdout, &bytes).unwrap();
+        let capture = store_in(&memory, &dir, Stream::Stdout, &bytes).unwrap();
         assert!(
-            read_in(&crate::fsio::disk::Disk, &dir, &capture).unwrap() == bytes,
+            read_in(&memory, &dir, &capture).unwrap() == bytes,
             "read whole"
         );
         let mut copied = Vec::new();
-        let count = copy_in(&crate::fsio::disk::Disk, &dir, &capture, &mut copied).unwrap();
+        let count = copy_in(&memory, &dir, &capture, &mut copied).unwrap();
         assert_eq!(count, u64::try_from(bytes.len()).unwrap());
         assert!(copied == bytes, "copied streamed");
     }
 
-    fn scratch_store(name: &str) -> PathBuf {
+    fn scratch_store(memory: &batten_fsio::memory::Memory, name: &str) -> PathBuf {
         // NOT YET MADE, as a first capture finds it, under the collected root.
-        crate::scratch::scratch(&format!("calls-{name}")).join("store")
+        memory.scratch(&format!("calls-{name}")).join("store")
     }
 
     /// A call row with the fields a test does not care about filled in.
@@ -4505,14 +4515,15 @@ mod tests {
 
     #[test]
     fn a_call_order_is_monotone_within_a_session_and_scoped_to_it() {
+        let memory = batten_fsio::memory::Memory::new();
         // Minted from the count of rows already recorded for THIS session, under
         // the lock the append takes — never from a clock, which is what keeps two
         // runs over an unchanged log in agreement (§6).
-        let root = scratch_store("call-order");
+        let root = scratch_store(&memory, "call-order");
         for _ in 0..3 {
             record_call_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 &row("alpha", Some("aa"), None),
             )
@@ -4520,12 +4531,12 @@ mod tests {
         }
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &row("beta", Some("bb"), None),
         )
         .unwrap();
-        let recorded = calls_in(&crate::fsio::disk::Disk, &root).unwrap();
+        let recorded = calls_in(&memory, &root).unwrap();
         let alpha: Vec<u64> = recorded
             .iter()
             .filter(|held| held.session == "alpha")
@@ -4544,34 +4555,35 @@ mod tests {
 
     #[test]
     fn identical_bytes_are_one_blob_and_two_rows() {
+        let memory = batten_fsio::memory::Memory::new();
         // The two identities, as the property that makes provenance worth having.
         // Dedup collapses content and must not collapse invocations.
-        let root = scratch_store("two-identities");
-        let first = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"same").unwrap();
-        let second = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"same").unwrap();
+        let root = scratch_store(&memory, "two-identities");
+        let first = store_in(&memory, &root, Stream::Response, b"same").unwrap();
+        let second = store_in(&memory, &root, Stream::Response, b"same").unwrap();
         assert_eq!(first.digest, second.digest);
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &row("s", Some(&first.digest), None),
         )
         .unwrap();
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &row("s", Some(&second.digest), None),
         )
         .unwrap();
-        let blobs: Vec<Capture> = list_in(&crate::fsio::disk::Disk, &root)
+        let blobs: Vec<Capture> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
             .collect();
         assert_eq!(blobs.len(), 1, "identical bytes became two records");
         assert_eq!(
-            calls_in(&crate::fsio::disk::Disk, &root).unwrap().len(),
+            calls_in(&memory, &root).unwrap().len(),
             2,
             "two calls became one row"
         );
@@ -4579,39 +4591,41 @@ mod tests {
 
     #[test]
     fn the_call_view_is_byte_stable_across_runs() {
+        let memory = batten_fsio::memory::Memory::new();
         // §6. Reading twice over an unchanged log must agree, which is what
         // forbids an mtime ordering and forbids rendering `seen_at`.
-        let root = scratch_store("call-stable");
+        let root = scratch_store(&memory, "call-stable");
         let mut stamped = row("s", Some("cc"), None);
         stamped.seen_at = Some("2026-08-23T00:00:00Z".to_owned());
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &stamped,
         )
         .unwrap();
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &row("s", Some("dd"), None),
         )
         .unwrap();
         assert_eq!(
-            calls_in(&crate::fsio::disk::Disk, &root).unwrap(),
-            calls_in(&crate::fsio::disk::Disk, &root).unwrap()
+            calls_in(&memory, &root).unwrap(),
+            calls_in(&memory, &root).unwrap()
         );
     }
 
     #[test]
     fn an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged() {
+        let memory = batten_fsio::memory::Memory::new();
         // The bound is for RESPONSES, whose growth law is per call. `exec`
         // captures grow per DISTINCT output and `prune` is their whole lifecycle,
         // so a bound computed for the other denominator must not reach them.
-        let root = scratch_store("exec-unbounded");
+        let root = scratch_store(&memory, "exec-unbounded");
         for index in 0..4_u8 {
-            store_in(&crate::fsio::disk::Disk, &root, Stream::Stdout, &[index]).unwrap();
+            store_in(&memory, &root, Stream::Stdout, &[index]).unwrap();
         }
         let tight = CaptureConfig {
             inline_max_bytes: None,
@@ -4622,7 +4636,7 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&tight)
             )
@@ -4630,7 +4644,7 @@ mod tests {
             0
         );
         assert_eq!(
-            list_in(&crate::fsio::disk::Disk, &root).unwrap().len(),
+            list_in(&memory, &root).unwrap().len(),
             4,
             "an exec capture was evicted"
         );
@@ -4638,17 +4652,18 @@ mod tests {
 
     #[test]
     fn eviction_takes_the_oldest_recorded_call_rather_than_the_newest() {
+        let memory = batten_fsio::memory::Memory::new();
         // The call log's order is the authority on "oldest", never an mtime. An
         // inverted walk here would drop the capture a caller most likely still
         // wants, which is why the direction is pinned rather than assumed.
-        let root = scratch_store("evict-oldest");
-        let old = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"oldest").unwrap();
-        let mid = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"middle").unwrap();
-        let new = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"newest").unwrap();
+        let root = scratch_store(&memory, "evict-oldest");
+        let old = store_in(&memory, &root, Stream::Response, b"oldest").unwrap();
+        let mid = store_in(&memory, &root, Stream::Response, b"middle").unwrap();
+        let new = store_in(&memory, &root, Stream::Response, b"newest").unwrap();
         for digest in [&old.digest, &mid.digest, &new.digest] {
             record_call_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 &row("s", Some(digest), None),
             )
@@ -4663,14 +4678,14 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&two)
             )
             .unwrap(),
             1
         );
-        let left: Vec<String> = list_in(&crate::fsio::disk::Disk, &root)
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -4682,28 +4697,17 @@ mod tests {
 
     #[test]
     fn a_response_read_again_is_as_new_as_its_latest_call() {
+        let memory = batten_fsio::memory::Memory::new();
         // Content-addressed: the second read of an unchanged row stores the same
         // digest and appends a second row. Ranked by its first row it was the
         // oldest and was evicted the moment it was pointed at.
-        let root = scratch_store("evict-reread");
-        let reread = store_in(
-            &crate::fsio::disk::Disk,
-            &root,
-            Stream::Response,
-            b"the same row",
-        )
-        .unwrap();
-        let other = store_in(
-            &crate::fsio::disk::Disk,
-            &root,
-            Stream::Response,
-            b"another row",
-        )
-        .unwrap();
+        let root = scratch_store(&memory, "evict-reread");
+        let reread = store_in(&memory, &root, Stream::Response, b"the same row").unwrap();
+        let other = store_in(&memory, &root, Stream::Response, b"another row").unwrap();
         for digest in [&reread.digest, &other.digest, &reread.digest] {
             record_call_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 &row("s", Some(digest), None),
             )
@@ -4718,14 +4722,14 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&one)
             )
             .unwrap(),
             1
         );
-        let left: Vec<String> = list_in(&crate::fsio::disk::Disk, &root)
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -4740,6 +4744,7 @@ mod tests {
 
     #[test]
     fn an_absent_capture_table_means_the_engine_default_rather_than_unbounded() {
+        let memory = batten_fsio::memory::Memory::new();
         // Absent is the DEFAULT, not "no bound": response capture is bounded by
         // default because it grows per call, and reading an absent table as
         // unbounded would inherit `exec`'s posture into the surface the bound
@@ -4747,13 +4752,13 @@ mod tests {
         // The defaults are consts, so asserting they are positive is a
         // tautology clippy rightly refuses. What is checkable is the BEHAVIOUR
         // an absent table produces: bounded by the default, not unbounded.
-        let root = scratch_store("evict-default");
-        store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"small").unwrap();
+        let root = scratch_store(&memory, "evict-default");
+        store_in(&memory, &root, Stream::Response, b"small").unwrap();
         // Well inside the default, so nothing goes...
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 None
             )
@@ -4772,7 +4777,7 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&one)
             )
@@ -4783,6 +4788,7 @@ mod tests {
 
     #[test]
     fn eviction_crosses_sessions_by_append_order_rather_than_by_session_name() {
+        let memory = batten_fsio::memory::Memory::new();
         // `order` is monotone only WITHIN a session, so the sorted listing view is
         // session-lexicographic across two of them. Consuming that view evicts by
         // NAME: here the older session sorts last, so a sorted walk would take the
@@ -4791,20 +4797,20 @@ mod tests {
         //
         // Red on the defect: put `calls_in(dir)?` back in `evict_to_budget_in` and
         // the newest capture is the one that goes.
-        let root = scratch_store("evict-cross-session");
-        let old = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"older").unwrap();
-        let new = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"newer").unwrap();
+        let root = scratch_store(&memory, "evict-cross-session");
+        let old = store_in(&memory, &root, Stream::Response, b"older").unwrap();
+        let new = store_in(&memory, &root, Stream::Response, b"newer").unwrap();
         // The OLDER call belongs to the session whose id sorts LAST.
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &row("zzz", Some(&old.digest), None),
         )
         .unwrap();
         record_call_in(
             &batten_ambient::clock::Clock::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             &row("aaa", Some(&new.digest), None),
         )
@@ -4818,14 +4824,14 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&one)
             )
             .unwrap(),
             1
         );
-        let left: Vec<String> = list_in(&crate::fsio::disk::Disk, &root)
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -4865,6 +4871,7 @@ mod tests {
 
     #[test]
     fn a_deduplicated_store_still_bounds_its_call_log() {
+        let memory = batten_fsio::memory::Memory::new();
         // THE STATE THE BOUND EXISTS FOR, and the one a trim behind the blob
         // budget never reached. Blobs are content-addressed, so a session
         // repeating one response holds the byte and record counts flat while the
@@ -4874,8 +4881,8 @@ mod tests {
         //
         // Red on the defect: move `bound_calls` behind the `total <= max_bytes`
         // return and the log keeps every row.
-        let root = scratch_store("bound-dedup");
-        let stored = store_in(&crate::fsio::disk::Disk, &root, Stream::Response, b"same").unwrap();
+        let root = scratch_store(&memory, "bound-dedup");
+        let stored = store_in(&memory, &root, Stream::Response, b"same").unwrap();
         let one = CaptureConfig {
             inline_max_bytes: None,
             result_max_tokens: None,
@@ -4886,20 +4893,20 @@ mod tests {
         for _ in 0..12 {
             record_call_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 &row("s", Some(&stored.digest), None),
             )
             .unwrap();
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&one),
             )
             .unwrap();
         }
-        let rows = calls_in(&crate::fsio::disk::Disk, &root).unwrap();
+        let rows = calls_in(&memory, &root).unwrap();
         assert!(
             rows.len() <= 4,
             "the log kept {} rows against a bound of 4",
@@ -4915,18 +4922,13 @@ mod tests {
 
     #[test]
     fn the_digest_a_call_just_stored_survives_its_own_eviction() {
+        let memory = batten_fsio::memory::Memory::new();
         // CLOUD-2302: the call that stores a response points at it, so its own
         // eviction pass never takes it — even under a budget it alone exceeds.
-        let root = scratch_store("evict-keep");
-        let older = store_in(
-            &crate::fsio::disk::Disk,
-            &root,
-            Stream::Response,
-            b"an older response",
-        )
-        .unwrap();
+        let root = scratch_store(&memory, "evict-keep");
+        let older = store_in(&memory, &root, Stream::Response, b"an older response").unwrap();
         let kept = store_in(
-            &crate::fsio::disk::Disk,
+            &memory,
             &root,
             Stream::Response,
             b"the response just stored",
@@ -4935,7 +4937,7 @@ mod tests {
         for digest in [&older.digest, &kept.digest] {
             record_call_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 &row("s", Some(digest), None),
             )
@@ -4950,7 +4952,7 @@ mod tests {
         assert_eq!(
             evict_to_budget_in_keeping(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &root,
                 Some(&none),
                 Some(&kept.digest)
@@ -4958,7 +4960,7 @@ mod tests {
             .unwrap(),
             1
         );
-        let left: Vec<String> = list_in(&crate::fsio::disk::Disk, &root)
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -5057,13 +5059,6 @@ mod tests {
         assert_ne!(Fidelity::DecodedContent, Fidelity::LexicalBytes);
     }
 
-    /// A live-capture directory under this process's own scratch space.
-    fn scratch_live(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-spool-{}-{name}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        dir
-    }
-
     #[test]
     fn a_live_handle_cannot_be_mistaken_for_a_sealed_one() {
         // One separator per promise: `:` names bytes that will never change,
@@ -5075,37 +5070,26 @@ mod tests {
 
     #[test]
     fn a_reader_never_sees_past_the_watermark() {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         // The property the whole spool exists for, exercised through the one way
         // the file can genuinely run ahead of the watermark: a commit whose
         // publish lost the lock. The bytes land, the length does not, and a
         // reader must see the old length rather than the new bytes.
-        let dir = scratch_live("watermark");
-        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "unit").unwrap();
+        let dir = memory.scratch("watermark");
+        let mut spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "unit").unwrap();
         spool.commit(b"first").unwrap();
 
-        let held = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join("stdout@unit.lock"))
-            .unwrap();
-        // A second open file description in this same process still conflicts:
-        // `flock` locks the description, not the process.
-        held.try_lock().unwrap();
+        // Another reader part way through its own read.
+        let held = memory
+            .try_lock(&dir.join("stdout@unit.lock"))
+            .unwrap()
+            .expect("nobody holds it yet");
 
-        // A reader that cannot take the shared lock is BUSY, which is an outcome
+        // A reader that cannot take the lock is BUSY, which is an outcome
         // rather than an error — losing a race to an honest writer says nothing
         // about the capture, and the next read gets it.
         assert_eq!(
-            read_live_in(
-                &batten_fsio::disk::Disk,
-                &dir,
-                LiveStream::STDOUT,
-                "unit",
-                0,
-                4096
-            )
-            .unwrap(),
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap(),
             LiveRead::Busy
         );
 
@@ -5115,15 +5099,9 @@ mod tests {
         spool.commit(b"-second").unwrap();
         drop(held);
 
-        let LiveRead::Bytes(seen) = read_live_in(
-            &batten_fsio::disk::Disk,
-            &dir,
-            LiveStream::STDOUT,
-            "unit",
-            0,
-            4096,
-        )
-        .unwrap() else {
+        let LiveRead::Bytes(seen) =
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+        else {
             panic!("the lock is free again");
         };
         assert_eq!(
@@ -5133,55 +5111,40 @@ mod tests {
         // IDEMPOTENT: the same range re-read is the same bytes, which is what
         // makes "more context" a repeatable question rather than a stream to
         // parse.
-        let LiveRead::Bytes(again) = read_live_in(
-            &batten_fsio::disk::Disk,
-            &dir,
-            LiveStream::STDOUT,
-            "unit",
-            0,
-            4096,
-        )
-        .unwrap() else {
+        let LiveRead::Bytes(again) =
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+        else {
             panic!("the lock is free again");
         };
         assert_eq!(again, seen);
 
         // And the next publish extends it.
         spool.commit(b"-third").unwrap();
-        let LiveRead::Bytes(all) = read_live_in(
-            &batten_fsio::disk::Disk,
-            &dir,
-            LiveStream::STDOUT,
-            "unit",
-            0,
-            4096,
-        )
-        .unwrap() else {
+        let LiveRead::Bytes(all) =
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+        else {
             panic!("the lock is free again");
         };
         assert_eq!(all, b"first-second-third");
         assert_eq!(
-            live_watermark_in(&batten_fsio::disk::Disk, &dir, LiveStream::STDOUT, "unit"),
+            live_watermark_in(&*memory, &dir, LiveStream::STDOUT, "unit"),
             Some(all.len() as u64)
         );
 
         // The one way the file still runs ahead of the watermark: bytes appended
         // and not yet published, the instant between `flush` and `replace`. A
         // reader must stop at the published length.
-        let mut ahead = std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join("stdout@unit"))
-            .unwrap();
-        std::io::Write::write_all(&mut ahead, b"-unpublished").unwrap();
-        let LiveRead::Bytes(bounded) = read_live_in(
-            &batten_fsio::disk::Disk,
-            &dir,
-            LiveStream::STDOUT,
-            "unit",
-            0,
-            4096,
-        )
-        .unwrap() else {
+        let mut ahead = memory.extend(&dir.join("stdout@unit")).unwrap();
+        ahead.write_all(b"-unpublished").unwrap();
+        ahead.flush().unwrap();
+        assert_eq!(
+            memory.source_text_at(dir.join("stdout@unit")).unwrap(),
+            "first-second-third-unpublished",
+            "the premise: the file runs ahead"
+        );
+        let LiveRead::Bytes(bounded) =
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+        else {
             panic!("the lock is free");
         };
         assert_eq!(bounded, all, "the reader stops at the watermark");
@@ -5189,22 +5152,15 @@ mod tests {
 
     #[test]
     fn a_handle_nobody_opened_is_absent_rather_than_an_error() {
-        let dir = scratch_live("absent");
-        std::fs::create_dir_all(&dir).unwrap();
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("absent");
+        memory.create_dir_all_at(&dir).unwrap();
         assert_eq!(
-            read_live_in(
-                &batten_fsio::disk::Disk,
-                &dir,
-                LiveStream::STDOUT,
-                "never",
-                0,
-                16
-            )
-            .unwrap(),
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "never", 0, 16).unwrap(),
             LiveRead::Absent
         );
         assert_eq!(
-            live_watermark_in(&batten_fsio::disk::Disk, &dir, LiveStream::STDOUT, "never"),
+            live_watermark_in(&*memory, &dir, LiveStream::STDOUT, "never"),
             None
         );
     }
@@ -5216,7 +5172,7 @@ mod tests {
     /// instant, which a staging write and rename would replace with now.
     #[test]
     fn an_identical_record_is_not_rewritten() {
-        let dir = scratch_live("same-record");
+        let dir = crate::scratch::scratch("capture-same-record");
         let first = store_in(&crate::fsio::disk::Disk, &dir, Stream::Stdout, b"").unwrap();
         let path = dir.join(format!("stdout-{}", first.digest));
         let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
@@ -5245,16 +5201,16 @@ mod tests {
     /// — the per-run cost every quiet stream paid (CLOUD-2904).
     #[test]
     fn a_spool_creates_nothing_until_its_first_write() {
-        let dir = scratch_live("lazy").join("unmade");
-        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "quiet").unwrap();
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("lazy").join("unmade");
+        let mut spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "quiet").unwrap();
         spool.commit(b"").unwrap();
         let again = spool.reopen().unwrap();
         let made = |suffix: &str| {
-            dir.join(format!(
+            memory.exists(&dir.join(format!(
                 "{}{suffix}",
                 live_handle(LiveStream::STDOUT, "quiet")
-            ))
-            .exists()
+            )))
         };
         assert!(!made(""), "an unwritten spool made its data file");
         assert!(
@@ -5262,45 +5218,32 @@ mod tests {
             "an unwritten spool published a watermark"
         );
         assert!(matches!(
-            read_live_in(
-                &batten_fsio::disk::Disk,
-                &dir,
-                LiveStream::STDOUT,
-                "quiet",
-                0,
-                16
-            )
-            .unwrap(),
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "quiet", 0, 16).unwrap(),
             LiveRead::Absent
         ));
         drop(again);
         spool.commit(b"hi").unwrap();
         assert_eq!(
-            live_watermark_in(&batten_fsio::disk::Disk, &dir, LiveStream::STDOUT, "quiet"),
+            live_watermark_in(&*memory, &dir, LiveStream::STDOUT, "quiet"),
             Some(2)
         );
     }
 
     #[test]
     fn reopening_a_spool_keeps_what_is_already_in_it() {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         // The one case `reopen` exists for: a drain that hit its deadline leaves
         // the tee thread holding the spool, so the caller takes a second handle
         // instead of waiting. If that handle truncated, a timed-out drain would
         // seal an empty capture over a run that produced output.
-        let dir = scratch_live("reopen");
-        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "unit").unwrap();
+        let dir = memory.scratch("reopen");
+        let mut spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "unit").unwrap();
         spool.commit(b"kept").unwrap();
         let mut second = spool.reopen().unwrap();
         second.commit(b"-more").unwrap();
-        let LiveRead::Bytes(seen) = read_live_in(
-            &batten_fsio::disk::Disk,
-            &dir,
-            LiveStream::STDOUT,
-            "unit",
-            0,
-            4096,
-        )
-        .unwrap() else {
+        let LiveRead::Bytes(seen) =
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+        else {
             panic!("nothing else holds this lock");
         };
         assert_eq!(seen, b"kept-more");
@@ -5650,42 +5593,39 @@ mod tests {
     fn a_live_capture_reads_from_its_offset_under_its_repository() {
         let repo = contained_repo("capture-live");
         let stream = LiveStream::new(Stream::Stdout).unwrap();
-        let mut spool =
-            Spool::open(&crate::run_cache::ParseCache::off(), &repo, stream, "k").unwrap();
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let cache = crate::run_cache::ParseCache::off().with_files(memory.clone());
+        let mut spool = Spool::open(&cache, &repo, stream, "k").unwrap();
         spool.commit(b"hello").unwrap();
         let live = state::repo_state_dir(&repo)
             .unwrap()
             .join("captures")
             .join("live");
         assert_eq!(
-            read_live_in(&batten_fsio::disk::Disk, &live, stream, "k", 2, 100).unwrap(),
+            read_live_in(&*memory, &live, stream, "k", 2, 100).unwrap(),
             LiveRead::Bytes(b"llo".to_vec())
         );
+        assert_eq!(live_watermark(&cache, &repo, stream, "k").unwrap(), Some(5));
+        assert_eq!(live_watermark_in(&*memory, &live, stream, "k"), Some(5));
         assert_eq!(
-            live_watermark(&crate::run_cache::ParseCache::off(), &repo, stream, "k").unwrap(),
-            Some(5)
-        );
-        assert_eq!(
-            live_watermark_in(&batten_fsio::disk::Disk, &live, stream, "k"),
-            Some(5)
-        );
-        assert_eq!(
-            live_watermark(&crate::run_cache::ParseCache::off(), &repo, stream, "other").unwrap(),
+            live_watermark(&cache, &repo, stream, "other").unwrap(),
             None
         );
+        assert!(!live.exists(), "the host's disk holds none of it");
     }
 
     /// Fails by: a field with no content indexed as one, or one with content
     /// left out.
     #[test]
     fn a_view_indexes_exactly_the_fields_with_content() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-view");
         let document = batten_facts::json::json!({
             "a": "", "b": [], "c": {}, "d": "x\ny", "e": null, "f": 1
         });
         let (_, index) = view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &pointer("v1"),
             document.to_string().as_bytes(),
@@ -5702,11 +5642,13 @@ mod tests {
     /// treated as the other, or an empty array walked to nothing.
     #[test]
     fn a_result_view_places_every_leaf_and_streams_its_spill() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-result-view");
+        memory.create_dir_all_at(repo.parent().unwrap()).unwrap();
         let spill = repo.parent().unwrap().join("spill");
-        std::fs::write(&spill, "x\ny\nz").unwrap();
+        memory.write_at(&spill, "x\ny\nz").unwrap();
         let decoy = repo.parent().unwrap().join("decoy");
-        std::fs::write(&decoy, "decoy").unwrap();
+        memory.write_at(&decoy, "decoy").unwrap();
         let result = batten_facts::json::json!({
             "a": {"b": "one\ntwo", "e": {}, "k": [], "n": null},
             "s": "MARK",
@@ -5715,7 +5657,7 @@ mod tests {
         let spills = [("OTHER".to_owned(), decoy), ("MARK".to_owned(), spill)];
         let (path, index) = result_view_spilled(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &pointer("r1"),
             &result,
@@ -5737,7 +5679,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            crate::fsio::stream::source_text(path).unwrap(),
+            memory.source_text_at(path).unwrap(),
             "## /a/b\none\ntwo\n## /a/e\n{}\n## /a/k\n[]\n## /s\nx\ny\nz\n## /t\nplain\n"
         );
     }
@@ -5748,11 +5690,12 @@ mod tests {
     /// pointer as one escaped line (CLOUD-2284, CLOUD-2789).
     #[test]
     fn a_result_view_walks_each_member_of_a_nonempty_array() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-result-view-array");
         let result = batten_facts::json::json!({"c": ["one", {"y": "two"}]});
         let (path, _) = result_view_spilled(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &pointer("r1"),
             &result,
@@ -5760,7 +5703,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::fsio::stream::source_text(path).unwrap(),
+            memory.source_text_at(path).unwrap(),
             "## /c/0\none\n## /c/1/y\ntwo\n"
         );
     }
@@ -5793,35 +5736,36 @@ mod tests {
     /// file outside the store recognised as one.
     #[test]
     fn every_file_in_the_capture_store_is_a_pointer_target() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-is-view");
         let dir = captures_dir(&crate::run_cache::ParseCache::off(), &repo).unwrap();
         assert!(is_view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &dir.join("views").join("x.md")
         ));
         assert!(is_view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &dir.join("response-abc123")
         ));
         assert!(is_view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &dir
         ));
         assert!(!is_view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &repo.join("x.md")
         ));
         assert!(!is_view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &dir.with_file_name("captures-not").join("x.md")
         ));
@@ -5833,12 +5777,15 @@ mod tests {
     /// the comparison can recognise it.
     #[test]
     fn a_store_path_spelled_through_a_detour_is_still_the_store() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-is-view-detour");
         let dir = captures_dir(&crate::run_cache::ParseCache::off(), &repo).unwrap();
-        std::fs::create_dir_all(dir.join("views")).unwrap();
-        std::fs::write(dir.join("views").join("x.md"), "x").unwrap();
+        memory.create_dir_all_at(dir.join("views")).unwrap();
+        memory
+            .write_at(dir.join("views").join("x.md"), "x")
+            .unwrap();
         let sibling = dir.with_file_name("captures-sibling");
-        std::fs::create_dir_all(&sibling).unwrap();
+        memory.create_dir_all_at(&sibling).unwrap();
         let detour = sibling
             .join("..")
             .join(dir.file_name().unwrap())
@@ -5847,7 +5794,7 @@ mod tests {
         assert!(!detour.starts_with(&dir), "the premise: spelled apart");
         assert!(is_view(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &detour
         ));
@@ -5857,10 +5804,11 @@ mod tests {
     /// miscounts what it removed.
     #[test]
     fn a_prune_removes_and_counts_every_listed_capture() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-prune");
         store(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             Stream::Stdout,
             b"a",
@@ -5868,39 +5816,26 @@ mod tests {
         .unwrap();
         store(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             Stream::Stderr,
             b"b",
         )
         .unwrap();
         assert_eq!(
-            list(
-                &crate::run_cache::ParseCache::off(),
-                &crate::fsio::disk::Disk,
-                &repo
-            )
-            .unwrap()
-            .len(),
+            list(&crate::run_cache::ParseCache::off(), &memory, &repo)
+                .unwrap()
+                .len(),
             2
         );
         assert_eq!(
-            prune(
-                &crate::run_cache::ParseCache::off(),
-                &crate::fsio::disk::Disk,
-                &repo
-            )
-            .unwrap(),
+            prune(&crate::run_cache::ParseCache::off(), &memory, &repo).unwrap(),
             2
         );
         assert!(
-            list(
-                &crate::run_cache::ParseCache::off(),
-                &crate::fsio::disk::Disk,
-                &repo
-            )
-            .unwrap()
-            .is_empty()
+            list(&crate::run_cache::ParseCache::off(), &memory, &repo)
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -5937,6 +5872,7 @@ mod tests {
     /// byte budget below its declared eight mebibytes.
     #[test]
     fn eviction_removes_exactly_enough_for_each_budget() {
+        let memory = batten_fsio::memory::Memory::new();
         let config = |max_bytes: Option<u64>, max_records: Option<u64>| CaptureConfig {
             max_bytes,
             max_records,
@@ -5944,15 +5880,9 @@ mod tests {
             result_max_tokens: None,
         };
         let filled = |name: &str, records: u8| {
-            let dir = crate::scratch::scratch(name);
+            let dir = memory.scratch(name);
             for byte in 0..records {
-                store_in(
-                    &crate::fsio::disk::Disk,
-                    &dir,
-                    Stream::Response,
-                    &[byte; 100],
-                )
-                .unwrap();
+                store_in(&memory, &dir, Stream::Response, &[byte; 100]).unwrap();
             }
             dir
         };
@@ -5961,7 +5891,7 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &dir,
                 Some(&config(Some(250), None))
             )
@@ -5973,7 +5903,7 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &dir,
                 Some(&config(None, Some(1)))
             )
@@ -5985,7 +5915,7 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &dir,
                 None
             )
@@ -5998,18 +5928,18 @@ mod tests {
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &dir,
                 Some(&config(Some(300), None))
             )
             .unwrap(),
             0
         );
-        store_in(&crate::fsio::disk::Disk, &dir, Stream::Response, b"y").unwrap();
+        store_in(&memory, &dir, Stream::Response, b"y").unwrap();
         assert_eq!(
             evict_to_budget_in(
                 &batten_ambient::clock::Clock::default(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &dir,
                 Some(&config(Some(300), None))
             )
@@ -6023,7 +5953,7 @@ mod tests {
         for byte in 0..3_u8 {
             store(
                 &crate::run_cache::ParseCache::off(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &repo,
                 Stream::Response,
                 &[byte; 10],
@@ -6033,7 +5963,7 @@ mod tests {
         assert_eq!(
             evict_to_budget(
                 &crate::run_cache::ParseCache::off(),
-                &crate::fsio::disk::Disk,
+                &memory,
                 &repo,
                 Some(&config(None, Some(1)))
             )
@@ -6045,10 +5975,11 @@ mod tests {
     /// Fails by: a call or an escape that is reported recorded and is not.
     #[test]
     fn a_call_and_an_escape_each_leave_their_row() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-record-call");
         record_call(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &row("s", Some("d1"), None),
         )
@@ -6060,18 +5991,13 @@ mod tests {
         record_escape(
             &crate::run_cache::ParseCache::off(),
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &handle,
             7,
         )
         .unwrap();
-        let rows = calls(
-            &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
-            &repo,
-        )
-        .unwrap();
+        let rows = calls(&crate::run_cache::ParseCache::off(), &memory, &repo).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().any(|it| it.source == RAW_ESCAPE
             && it.tool == "7"
@@ -6121,10 +6047,11 @@ mod tests {
     /// Fails by: a tool-less lookup that finds nothing it was keyed to.
     #[test]
     fn a_tool_less_lookup_finds_the_keyed_response() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-find-any");
         let capture = store(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             Stream::Response,
             br#"{"id":"K-1"}"#,
@@ -6132,14 +6059,14 @@ mod tests {
         .unwrap();
         record_call(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &row("s", Some(&capture.digest), None),
         )
         .unwrap();
         let found = find_any_tool(
             &crate::run_cache::ParseCache::off(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &repo,
             &Selector {
                 tools: &[],

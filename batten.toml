@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "96c02fa6160c886c920faf815465f5839ce18821108c12e110b1320048014277" }
+engine = { source = "77840cc5a5fae58d82411e371645f997f4df3b2a8e0de32e2e53159c8a28af39" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -12215,6 +12215,9 @@ presets = "crates/batten/src/policy/presets"
 # never rebuilds the crate per preset row (~60 s a row without them).
 overlay_env = "BATTEN_PRESET_OVERLAY"
 overlay_features = "preset-overlay"
+# THE INLINE TASKS' FILE: without it every `task-` gate below resolved to
+# `no-such-gate` on a route that sets no `MUTANT_TASKS` (30 Dec).
+tasks = "mise.toml"
 gates = [
   ".config/nextest.toml",
   ".github/workflows/dev-prerelease.yml",
@@ -21752,7 +21755,9 @@ tools = [
 [[step]]
 id = "mutant-changed"
 group = "mutant"
-depends_on = ["tree-clean", "mutant-sweep"]
+# BESIDE `mutant-sweep`, NEVER AFTER IT: the group runs them one at a time,
+# and a red rule row skipped the whole Rust sweep (30 Dec).
+depends_on = ["tree-clean"]
 # THE TWO SWEEPS `mutant:changed` FANNED, IN THE ROW (CLOUD-2974): both run, each
 # with its task's env, and the row is red if either is. Bare `$NAME` in the
 # script, because `run` expands every `${NAME}` before the shell sees it.
@@ -22467,7 +22472,10 @@ tools = [["batten", "step", "config"]]
 [[step]]
 id = "token-bench-check"
 group = "ci"
-depends_on = ["tree-clean"]
+# AFTER THE SUITE, which builds the `target/debug/batten` this measures: beside
+# it, a lap whose target was pruned had no engine to measure and exited 3. Never
+# the pinned engine, whose output is another tree's.
+depends_on = ["tree-clean", "test:cargo"]
 run = ["batten", "bench", "tokens", "--check"]
 # The walk reads the ignore files it honours, so they key the receipt too.
 inputs = [
@@ -24184,6 +24192,34 @@ file = "crates/batten-codemods/recipes/sweep-bodies-through-the-runs-filesystem.
 [[codemod]]
 name = "small-disk-readers-take-the-runs-filesystem"
 file = "crates/batten-codemods/recipes/small-disk-readers-take-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "case-folders-are-reaped-scratch"
+file = "crates/batten-codemods/recipes/case-folders-are-reaped-scratch.toml"
+
+[[codemod]]
+name = "observed-reads-on-the-runs-filesystem"
+file = "crates/batten-codemods/recipes/observed-reads-on-the-runs-filesystem.toml"
+
+[[codemod]]
+name = "live-spool-cases-own-an-in-memory-spool"
+file = "crates/batten-codemods/recipes/live-spool-cases-own-an-in-memory-spool.toml"
+
+[[codemod]]
+name = "small-tree-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/small-tree-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "capture-store-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/capture-store-cases-own-an-in-memory-filesystem.toml"
+
+[[codemod]]
+name = "reach-archive-cases-own-in-memory-stores"
+file = "crates/batten-codemods/recipes/reach-archive-cases-own-in-memory-stores.toml"
+
+[[codemod]]
+name = "disk-reader-cases-own-an-in-memory-filesystem"
+file = "crates/batten-codemods/recipes/disk-reader-cases-own-an-in-memory-filesystem.toml"
 
 [[codemod]]
 name = "seal-cases-share-one-in-memory-run"

@@ -18580,8 +18580,7 @@ mod tests {
     /// `test:cargo` uses, forks per case and hides it; the hazard is real for
     /// anyone running the suite any other way.
     fn module_policy(case: &str, source: &str) -> Policy {
-        let dir =
-            std::env::temp_dir().join(format!("batten-hook-policy-{case}-{}", std::process::id()));
+        let dir = crate::scratch::scratch(&format!("hook-policy-{case}"));
         std::fs::create_dir_all(&dir).expect("scratch");
         std::fs::write(dir.join("gate.rego"), source).expect("write module");
         let row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
@@ -18737,7 +18736,7 @@ mod tests {
     /// shebang through `env` not followed (#1276, step 23).
     #[test]
     fn only_a_shell_shebang_makes_a_program_file_a_script() {
-        let dir = std::env::temp_dir().join(format!("batten-shebang-{}", std::process::id()));
+        let dir = crate::scratch::scratch("shebang");
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str, text: &str| {
             let path = dir.join(name);
@@ -27865,10 +27864,16 @@ deny contains "refused by themodule" if {
     /// Replace `name` under `root` with `body` through a new inode, the way a
     /// `git stash` / restore rewrites an unstaged file: both inodes exist at
     /// once, so the stat fingerprint is guaranteed to move.
-    fn rewrite_via_rename(root: &Path, name: &str, body: &str) {
+    fn rewrite_via_rename(
+        memory: &batten_fsio::memory::Memory,
+        root: &Path,
+        name: &str,
+        body: &str,
+    ) {
+        use crate::fsio::files::{Files as _, FilesAt as _};
         let staging = root.join(format!("{name}.staging"));
-        std::fs::write(&staging, body).unwrap();
-        std::fs::rename(&staging, root.join(name)).unwrap();
+        memory.write_at(&staging, body).unwrap();
+        memory.rename(&staging, &root.join(name)).unwrap();
     }
 
     /// Fails by: a protected path's identity read from its stat (mtime, inode)
@@ -27916,12 +27921,15 @@ deny contains "refused by themodule" if {
 
     #[test]
     fn a_rewrite_of_identical_bytes_is_no_protected_change() {
-        let root = crate::scratch::scratch("hook-protected-same-bytes");
-        std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("hook-protected-same-bytes");
+        memory
+            .write_at(root.join("guarded.rego"), "package x\n")
+            .unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
-        rewrite_via_rename(&root, "guarded.rego", "package x\n");
-        let after = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
+        let before = protected_state_of(&memory, &root, &patterns, None).unwrap();
+        rewrite_via_rename(&memory, &root, "guarded.rego", "package x\n");
+        let after = protected_state_of(&memory, &root, &patterns, None).unwrap();
         assert!(
             protected_changes(&before, &after).is_empty(),
             "same bytes through a new inode is not a write: {before:?} -> {after:?}"
@@ -27932,12 +27940,15 @@ deny contains "refused by themodule" if {
     /// relaxes — a same-length write of different bytes is a write.
     #[test]
     fn a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change() {
-        let root = crate::scratch::scratch("hook-protected-other-bytes");
-        std::fs::write(root.join("guarded.rego"), "package x\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("hook-protected-other-bytes");
+        memory
+            .write_at(root.join("guarded.rego"), "package x\n")
+            .unwrap();
         let patterns = [String::from("guarded.rego")];
-        let before = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
-        rewrite_via_rename(&root, "guarded.rego", "package y\n");
-        let after = protected_state_of(&crate::fsio::disk::Disk, &root, &patterns, None).unwrap();
+        let before = protected_state_of(&memory, &root, &patterns, None).unwrap();
+        rewrite_via_rename(&memory, &root, "guarded.rego", "package y\n");
+        let after = protected_state_of(&memory, &root, &patterns, None).unwrap();
         assert_eq!(protected_changes(&before, &after), ["guarded.rego"]);
     }
 

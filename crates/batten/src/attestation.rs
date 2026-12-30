@@ -403,16 +403,20 @@ fn find(files: &dyn crate::fsio::files::Files, dir: &Path, binary: &str) -> Opti
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{find, is_binary, untar, unzip, verifier_of};
+    use crate::fsio::files::{Files as _, FilesAt as _};
     #[cfg(test)]
     fn scratch(name: &str) -> std::path::PathBuf {
         crate::scratch::scratch(&format!("attestation-unit-{name}"))
     }
 
     /// A gzipped tarball carrying `entries` as `(path, bytes)`.
-    fn tarball(dir: &std::path::Path, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+    fn tarball(
+        memory: &batten_fsio::memory::Memory,
+        dir: &std::path::Path,
+        entries: &[(&str, &[u8])],
+    ) -> std::path::PathBuf {
         let path = dir.join("release.tar.gz");
-        let file = std::fs::File::create(&path).unwrap();
-        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         for (name, bytes) in entries {
             let mut header = tar::Header::new_gnu();
@@ -421,7 +425,8 @@ mod tests {
             header.set_cksum();
             builder.append_data(&mut header, name, *bytes).unwrap();
         }
-        builder.into_inner().unwrap().finish().unwrap();
+        let packed = builder.into_inner().unwrap().finish().unwrap();
+        memory.write_at(&path, packed).unwrap();
         path
     }
 
@@ -437,8 +442,10 @@ mod tests {
     /// archive nests it.
     #[test]
     fn a_nested_binary_is_unpacked_out_of_the_tarball() {
-        let dir = scratch("nested");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("nested");
         let archive = tarball(
+            &memory,
             &dir,
             &[
                 ("tool-1.0/README", &b"read me"[..]),
@@ -446,29 +453,24 @@ mod tests {
             ],
         );
         let into = dir.join("x");
-        std::fs::create_dir_all(&into).unwrap();
-        let found = untar(&batten_fsio::disk::Disk, &archive, &into, "tool")
+        memory.create_dir_all_at(&into).unwrap();
+        let found = untar(&memory, &archive, &into, "tool")
             .unwrap()
             .expect("the binary");
-        assert_eq!(crate::fsio::stream::source_bytes(found).unwrap(), b"ELF");
+        assert_eq!(memory.source_bytes(&found).unwrap(), b"ELF");
     }
 
     /// An archive that unpacks and carries no binary is a RELEASE verdict, and
     /// one that will not unpack is could-not-look: the two must not collapse.
     #[test]
     fn no_binary_and_a_corrupt_archive_are_different_answers() {
-        let dir = scratch("absent");
-        let archive = tarball(&dir, &[("README", &b"read me"[..])]);
-        assert_eq!(
-            untar(&batten_fsio::disk::Disk, &archive, &dir, "tool"),
-            Ok(None)
-        );
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("absent");
+        let archive = tarball(&memory, &dir, &[("README", &b"read me"[..])]);
+        assert_eq!(untar(&memory, &archive, &dir, "tool"), Ok(None));
         let corrupt = dir.join("corrupt.tar.gz");
-        std::fs::write(&corrupt, b"not a gzip stream").unwrap();
-        assert_eq!(
-            untar(&batten_fsio::disk::Disk, &corrupt, &dir, "tool"),
-            Err(())
-        );
+        memory.write_at(&corrupt, b"not a gzip stream").unwrap();
+        assert_eq!(untar(&memory, &corrupt, &dir, "tool"), Err(()));
     }
 
     /// A named verifier is used trimmed; a blank or absent one is the default.
@@ -502,13 +504,11 @@ mod tests {
 
     #[test]
     fn find_walks_nested_directories_for_the_binary() {
-        let dir = scratch("find");
-        std::fs::create_dir_all(dir.join("a/b")).unwrap();
-        std::fs::write(dir.join("a/b/tool.exe"), b"PE").unwrap();
-        assert_eq!(
-            find(&batten_fsio::disk::Disk, &dir, "tool"),
-            Some(dir.join("a/b/tool.exe"))
-        );
-        assert_eq!(find(&batten_fsio::disk::Disk, &dir, "other"), None);
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("find");
+        memory.create_dir_all_at(dir.join("a/b")).unwrap();
+        memory.write_at(dir.join("a/b/tool.exe"), b"PE").unwrap();
+        assert_eq!(find(&memory, &dir, "tool"), Some(dir.join("a/b/tool.exe")));
+        assert_eq!(find(&memory, &dir, "other"), None);
     }
 }

@@ -214,8 +214,7 @@ mod sightings {
 
     /// A git repository to key the store against.
     fn repo(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-sighting-{name}-{}", std::process::id()));
+        let dir = crate::scratch::scratch(&format!("sighting-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the fixture directory");
         // A real git directory, because `first_sighting` keys its store off

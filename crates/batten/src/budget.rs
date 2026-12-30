@@ -522,6 +522,7 @@ pub fn measure_all(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::FilesAt as _;
     #[cfg(test)]
     use std::fs;
 
@@ -832,16 +833,24 @@ mod tests {
     /// value answered as a constant.
     #[test]
     fn files_and_every_embedded_format_sum_into_the_totals() {
-        let dir = crate::scratch::scratch("budget-measure-totals");
-        fs::write(dir.join("a.md"), "12345678\n").unwrap();
-        fs::write(dir.join("b.md"), "abcdefghijkl\nx\n").unwrap();
-        fs::write(
-            dir.join("c.json"),
-            "{\"k\": {\"v\": \"line one\\nline two\\n\"}}",
-        )
-        .unwrap();
-        fs::write(dir.join("d.toml"), "[a]\nb = \"abcdefgh\"\n").unwrap();
-        fs::write(dir.join("e.yaml"), "x:\n  y: abcdefghijkl\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("budget-measure-totals");
+        memory.write_at(dir.join("a.md"), "12345678\n").unwrap();
+        memory
+            .write_at(dir.join("b.md"), "abcdefghijkl\nx\n")
+            .unwrap();
+        memory
+            .write_at(
+                dir.join("c.json"),
+                "{\"k\": {\"v\": \"line one\\nline two\\n\"}}",
+            )
+            .unwrap();
+        memory
+            .write_at(dir.join("d.toml"), "[a]\nb = \"abcdefgh\"\n")
+            .unwrap();
+        memory
+            .write_at(dir.join("e.yaml"), "x:\n  y: abcdefghijkl\n")
+            .unwrap();
         let embedded = |path: &str, key: &str| EmbeddedDecl {
             path: path.to_owned(),
             key: key.to_owned(),
@@ -857,7 +866,7 @@ mod tests {
         };
         let report = measure(
             &batten_ambient::host::HostEnv::default(),
-            &crate::fsio::disk::Disk,
+            &memory,
             &dir,
             "set",
             &set,

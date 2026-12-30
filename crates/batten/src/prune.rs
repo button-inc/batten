@@ -1316,7 +1316,7 @@ mod tests {
     /// A build root of this test's own, emptied first so a previous run cannot
     /// decide this one. Named per case because the suite runs concurrently.
     fn build_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("batten-prune-{name}"));
+        let root = crate::scratch::scratch(&format!("prune-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         mkdir(&root);
         root

@@ -1279,11 +1279,12 @@ mod tests {
     /// The method and workloads [`the_table_renders_each_section_and_counts_both_kinds`]
     /// renders: a stated gap, a figure, an unstable arm and a section with no
     /// measured pair.
-    fn render_inputs(root: &Path) {
-        std::fs::create_dir_all(root.join("bench/tokens")).unwrap();
-        std::fs::write(
-            root.join(METHOD),
-            "[tokens]\nbytes_per_token = 4\nbasis = \"four bytes\"\n\
+    fn render_inputs(memory: &batten_fsio::memory::Memory, root: &Path) {
+        memory.create_dir_all_at(root.join("bench/tokens")).unwrap();
+        memory
+            .write_at(
+                root.join(METHOD),
+                "[tokens]\nbytes_per_token = 4\nbasis = \"four bytes\"\n\
              source = \"https://rates.invalid/tokens\"\nretrieved = \"2026-01-01\"\n\
              affects = \"the absolute columns only\"\n\n\
              [price]\nmodel = \"m\"\ninput_fresh = 3.0\ninput_cached_read = 0.3\n\
@@ -1291,11 +1292,12 @@ mod tests {
              retrieved = \"2026-01-02\"\n\n\
              [[not_measured]]\nsubject = \"s\"\nreason = \"r\\nmore\"\n\
              what_is_measured_instead = \"w\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join(WORKLOADS),
-            "[[workload]]\nid = \"gap\"\ncapability = \"cache\"\nquestion = \"q0?\"\n\
+            )
+            .unwrap();
+        memory
+            .write_at(
+                root.join(WORKLOADS),
+                "[[workload]]\nid = \"gap\"\ncapability = \"cache\"\nquestion = \"q0?\"\n\
              not_measured = \"two sessions\"\n\n\
              [[workload]]\nid = \"figure\"\ncapability = \"cap\"\nquestion = \"q?\"\n\
              runs = 2\nbaseline = [\"printf abc\"]\nbaseline_model = \"greps everything\"\n\
@@ -1303,8 +1305,8 @@ mod tests {
              [[workload]]\nid = \"shaky\"\ncapability = \"s\"\nquestion = \"q2?\"\n\
              runs = 3\nbaseline = [\"a\"]\nbatten = [\"b\"]\n\n\
              [[workload]]\nid = \"none\"\ncapability = \"n\"\nquestion = \"q3?\"\n",
-        )
-        .unwrap();
+            )
+            .unwrap();
     }
 
     /// What was measured for [`render_inputs`], plus one id it never declared.
@@ -1343,9 +1345,10 @@ mod tests {
     /// count read from anywhere but its own arm.
     #[test]
     fn the_table_renders_each_section_and_counts_both_kinds() {
-        let root = crate::scratch::scratch("tokens-render");
-        render_inputs(&root);
-        let out = render(&batten_fsio::disk::Disk, &root, &render_measured()).unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("tokens-render");
+        render_inputs(&memory, &root);
+        let out = render(&memory, &root, &render_measured()).unwrap();
         assert!(out.starts_with("# Token economics, measured\n\n"), "{out}");
         assert!(
             out.contains(

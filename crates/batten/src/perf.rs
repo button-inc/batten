@@ -5010,7 +5010,7 @@ mod tests {
     /// CLOUD-2060: the guard that reads two identical arms as a broken build.
     #[test]
     fn identical_arms_are_the_same_bytes() -> std::io::Result<()> {
-        let dir = std::env::temp_dir().join(format!("batten-perf-same-{}", std::process::id()));
+        let dir = crate::scratch::scratch("perf-same");
         std::fs::create_dir_all(&dir)?;
         let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
         std::fs::write(&a, b"base")?;
@@ -5363,11 +5363,7 @@ mod tests {
         reason = "test-only: a failed fixture write should fail the case loudly"
     )]
     fn perf_scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "batten-perf-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = crate::scratch::scratch(&format!("perf-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("perf scratch");
         dir
@@ -5441,9 +5437,10 @@ mod tests {
         reason = "test-only: a failed fixture write should fail the case loudly"
     )]
     fn with_no_previous_build_nothing_is_created() {
-        let perf = perf_scratch("seed-none");
-        seed_base_target_dir(&batten_fsio::disk::Disk, &perf, "c").expect("seed");
-        assert!(!base_target_dir(&perf, "c").exists());
+        let memory = batten_fsio::memory::Memory::new();
+        let perf = memory.scratch("seed-none");
+        seed_base_target_dir(&memory, &perf, "c").expect("seed");
+        assert!(!memory.exists(&base_target_dir(&perf, "c")));
     }
 
     /// A key that is already present is never overwritten by a sibling.
@@ -5768,24 +5765,22 @@ mod tests {
     /// run's own `pair/` directory (and the head inside it) or the live base.
     #[test]
     fn keeping_the_head_removes_only_other_base_builds() -> Result<()> {
-        let perf = perf_scratch("keep-others");
+        let memory = batten_fsio::memory::Memory::new();
+        let perf = memory.scratch("keep-others");
         let head = perf.join("pair").join("batten-head");
-        std::fs::create_dir_all(perf.join("pair"))?;
-        std::fs::write(&head, b"head")?;
-        std::fs::create_dir_all(base_target_dir(&perf, "livebase"))?;
-        std::fs::create_dir_all(base_target_dir(&perf, "stale"))?;
-        keep_as_base(
-            &batten_fsio::disk::Disk,
-            &perf,
-            "headkey",
-            &head,
-            "livebase",
-        )?;
-        assert!(head.is_file(), "a directory that is no base build stays");
-        assert!(base_target_dir(&perf, "livebase").is_dir());
-        assert!(!base_target_dir(&perf, "stale").exists());
+        memory.create_dir_all_at(perf.join("pair"))?;
+        memory.write_at(&head, b"head")?;
+        memory.create_dir_all_at(base_target_dir(&perf, "livebase"))?;
+        memory.create_dir_all_at(base_target_dir(&perf, "stale"))?;
+        keep_as_base(&memory, &perf, "headkey", &head, "livebase")?;
+        assert!(
+            memory.is_file(&head),
+            "a directory that is no base build stays"
+        );
+        assert!(memory.is_dir(&base_target_dir(&perf, "livebase")));
+        assert!(!memory.exists(&base_target_dir(&perf, "stale")));
         assert_eq!(
-            crate::fsio::stream::source_bytes(base_binary(&perf, "headkey"))?,
+            memory.source_bytes(&base_binary(&perf, "headkey"))?,
             b"head"
         );
         Ok(())
@@ -5903,6 +5898,7 @@ mod tests {
     /// to a first word that is not `batten`.
     #[test]
     fn the_wired_command_is_the_settings_files_own() -> Result<()> {
+        let memory = batten_fsio::memory::Memory::new();
         // The file the harness itself registers, never a name this case spells.
         let Some(wiring) = Harness::ClaudeCode.wiring() else {
             bail!("the measured harness registers a wiring file");
@@ -5913,7 +5909,7 @@ mod tests {
         let settings = |tree: &Path, command: &str| -> Result<()> {
             let path = tree.join(file);
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                memory.create_dir_all_at(parent)?;
             }
             let document = batten_facts::json::json!({"hooks": {"PreToolUse": [{
                 "matcher": "*",
@@ -5922,14 +5918,14 @@ mod tests {
                     {"type": "command", "command": command},
                 ],
             }]}});
-            std::fs::write(path, document.to_string())?;
+            memory.write_at(path, document.to_string())?;
             Ok(())
         };
-        let bare = perf_scratch("wired-bare");
+        let bare = memory.scratch("wired-bare");
         settings(&bare, "batten hook --harness claude-code")?;
         let tree = bare.to_string_lossy().into_owned();
         assert_eq!(
-            wired_command(&batten_fsio::disk::Disk, &bare, Path::new("/arm/batten"))?.rendered(),
+            wired_command(&memory, &bare, Path::new("/arm/batten"))?.rendered(),
             [
                 String::from("env"),
                 format!("-C{tree}"),
@@ -5941,17 +5937,13 @@ mod tests {
                 String::from("claude-code"),
             ]
         );
-        let launcher = perf_scratch("wired-launcher");
+        let launcher = memory.scratch("wired-launcher");
         settings(&launcher, "$CLAUDE_PROJECT_DIR/bin/batten-launch hook")?;
         let tree = launcher.to_string_lossy().into_owned();
         assert_eq!(
-            wired_command(
-                &batten_fsio::disk::Disk,
-                &launcher,
-                Path::new("/arm/batten")
-            )?
-            .rendered()
-            .get(4..),
+            wired_command(&memory, &launcher, Path::new("/arm/batten"))?
+                .rendered()
+                .get(4..),
             Some(&[format!("{tree}/bin/batten-launch"), String::from("hook")][..])
         );
         Ok(())
@@ -5960,23 +5952,21 @@ mod tests {
     /// Fails by: `stage` answering without copying the fixture.
     #[test]
     fn the_fixture_is_staged_without_its_suffix() -> Result<()> {
-        let repo = perf_scratch("stage-repo");
-        let out = perf_scratch("stage-out");
+        let memory = batten_fsio::memory::Memory::new();
+        let repo = memory.scratch("stage-repo");
+        let out = memory.scratch("stage-out");
         let fixture = repo.join("crates/batten/tests/fixtures/repos/forbid-clean");
-        std::fs::create_dir_all(&fixture)?;
-        std::fs::write(fixture.join("batten.toml.in"), "authority")?;
-        std::fs::write(fixture.join("lib.rs.in"), "source")?;
-        let (check, hooks) = stage(&crate::fsio::disk::Disk, &repo, &out)?;
+        memory.create_dir_all_at(&fixture)?;
+        memory.write_at(fixture.join("batten.toml.in"), "authority")?;
+        memory.write_at(fixture.join("lib.rs.in"), "source")?;
+        let (check, hooks) = stage(&memory, &repo, &out)?;
         assert_eq!(check, out.join("check-repo"));
         assert_eq!(hooks, repo.join("crates/batten/tests/fixtures/hooks"));
         assert_eq!(
-            crate::fsio::stream::source_text(check.join("batten.toml"))?,
+            memory.source_text_at(check.join("batten.toml"))?,
             "authority"
         );
-        assert_eq!(
-            crate::fsio::stream::source_text(check.join("lib.rs"))?,
-            "source"
-        );
+        assert_eq!(memory.source_text_at(check.join("lib.rs"))?, "source");
         Ok(())
     }
 
@@ -6300,6 +6290,7 @@ mod tests {
     /// a `cmd:` naming another program accepted.
     #[test]
     fn the_counted_program_is_the_batten_binary() -> Result<()> {
+        let memory = batten_fsio::memory::Memory::new();
         let out = Path::new("/o/posttool.head.cg");
         let posttool = state_prefixed(
             "/s-head",
@@ -6329,14 +6320,14 @@ mod tests {
             Invocation::from_rendered(&[String::from("/arm/batten"), String::from("check")]);
         assert_eq!(cachegrind_env(&shared, &plain), shared);
 
-        let tree = perf_scratch("counted-wired");
+        let tree = memory.scratch("counted-wired");
         let settings = tree.join(".claude");
-        std::fs::create_dir_all(&settings)?;
-        std::fs::write(
+        memory.create_dir_all_at(&settings)?;
+        memory.write_at(
             settings.join("settings.json"),
             r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"batten hook --harness claude-code"}]}]}}"#,
         )?;
-        let wired = wired_command(&batten_fsio::disk::Disk, &tree, Path::new("/arm/batten"))?;
+        let wired = wired_command(&memory, &tree, Path::new("/arm/batten"))?;
         let argv = cachegrind_argv(out, &wired);
         assert_eq!(argv.get(3).map(String::as_str), Some("/arm/batten"));
         assert!(!argv.iter().any(|word| word == "env"), "{argv:?}");

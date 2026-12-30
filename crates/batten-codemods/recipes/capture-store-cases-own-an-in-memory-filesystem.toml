@@ -1,0 +1,269 @@
+requires = "^1.29"
+summary = "A capture-store case owns its store in memory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/capture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "scratch_store",
+  ], param = "memory: &batten_fsio::memory::Memory", arg = "memory", test_arg = "&memory" },
+  { primitive = "drop-call-statements", functions = [
+    "std::fs::remove_dir_all",
+  ], within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ], macros = true },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "scratch_store",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "scratch_store",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "scratch_store",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "scratch_store",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&memory", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "&memory", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+  { primitive = "bind-at-entry", statement = "let memory = batten_fsio::memory::Memory::new();", within = [
+    "a_call_and_an_escape_each_leave_their_row",
+    "a_call_order_is_monotone_within_a_session_and_scoped_to_it",
+    "a_capture_is_older_than_its_grace_only_strictly_past_it",
+    "a_capture_that_was_written_always_reads_back",
+    "a_deduplicated_store_still_bounds_its_call_log",
+    "a_prune_removes_and_counts_every_listed_capture",
+    "a_response_read_again_is_as_new_as_its_latest_call",
+    "a_result_view_places_every_leaf_and_streams_its_spill",
+    "a_result_view_walks_each_member_of_a_nonempty_array",
+    "a_store_path_spelled_through_a_detour_is_still_the_store",
+    "a_tool_less_lookup_finds_the_keyed_response",
+    "a_view_indexes_exactly_the_fields_with_content",
+    "an_absent_capture_table_means_the_engine_default_rather_than_unbounded",
+    "an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged",
+    "every_file_in_the_capture_store_is_a_pointer_target",
+    "eviction_crosses_sessions_by_append_order_rather_than_by_session_name",
+    "eviction_removes_exactly_enough_for_each_budget",
+    "eviction_takes_the_oldest_recorded_call_rather_than_the_newest",
+    "identical_bytes_are_one_blob_and_two_rows",
+    "the_call_view_is_byte_stable_across_runs",
+    "the_digest_a_call_just_stored_survives_its_own_eviction",
+  ] },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn identical_bytes_are_one_blob_and_two_rows() {
+    let root = scratch_store("two");
+    store_in(&crate::fsio::disk::Disk, &root, b"std::fs::write(x)").unwrap();
+}
+
+fn scratch_store(name: &str) -> PathBuf {
+    crate::scratch::scratch(name).join("store")
+}
+
+#[test]
+fn another_case() {
+    let root = crate::scratch::scratch("other");
+}
+"""
+after = """
+#[test]
+fn identical_bytes_are_one_blob_and_two_rows() {
+    let memory = batten_fsio::memory::Memory::new();
+    let root = scratch_store(&memory, "two");
+    store_in(&memory, &root, b"std::fs::write(x)").unwrap();
+}
+
+fn scratch_store(memory: &batten_fsio::memory::Memory, name: &str) -> PathBuf {
+    memory.scratch(name).join("store")
+}
+
+#[test]
+fn another_case() {
+    let root = crate::scratch::scratch("other");
+}
+"""

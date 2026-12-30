@@ -11,16 +11,16 @@ crates/batten-facts/src/cache.rs 8
 crates/batten-facts/src/scratch.rs 15
 crates/batten-facts/src/unit_store.rs 7
 crates/batten/src/build_lease.rs 1
-crates/batten/src/capture.rs 9
+crates/batten/src/capture.rs 1
 crates/batten/src/collect.rs 55
 crates/batten/src/config.rs 1
 crates/batten/src/doctor.rs 2
 crates/batten/src/engine.rs 2
-crates/batten/src/exec.rs 34
+crates/batten/src/exec.rs 33
 crates/batten/src/hk.rs 2
 crates/batten/src/hook.rs 4
 crates/batten/src/install.rs 1
-crates/batten/src/lib.rs 9
+crates/batten/src/lib.rs 8
 crates/batten/src/mutate.rs 8
 crates/batten/src/mutate/cover.rs 2
 crates/batten/src/mutate/resume.rs 1
@@ -37,4 +37,4 @@ crates/batten/src/reclaim.rs 1
 crates/batten/src/replay.rs 7
 crates/batten/src/rules.rs 3
 crates/batten/src/session_watch.rs 1
-crates/batten/src/step.rs 11
+crates/batten/src/step.rs 7

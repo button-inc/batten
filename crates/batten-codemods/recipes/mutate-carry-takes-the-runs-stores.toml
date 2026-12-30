@@ -7,7 +7,6 @@ steps = [
     "tarred",
     "sealed_archive",
     "partial_archive",
-    "super::partial_archive",
     "journal_rows",
     "mutate_additions",
     "in_flight_additions",

@@ -77,12 +77,17 @@ pub fn write_objects(
     if objects.is_empty() {
         return Ok(0);
     }
-    let repo = crate::git::open_for_write(env, dir)?;
+    let mut repo = crate::git::open_for_write(env, dir)?;
+    // MOST OF THESE ARE MISSING, and by default a miss re-reads the pack
+    // directory for a pack another process just added: one scan per object, so
+    // a pull of 10,000 entries scanned it 10,000 times. An object packed since
+    // the open is then written loose as well, which is the same bytes.
+    repo.objects.refresh_never();
     let mut written = 0;
     for object in objects {
         let id = gix::ObjectId::from_hex(object.id.as_bytes())
             .map_err(|err| anyhow::anyhow!("gitwrite: {} is not an object id: {err}", object.id))?;
-        if repo.find_object(id).is_ok() {
+        if repo.has_object(id) {
             continue;
         }
         // THROUGH THE ODB HANDLE, because `Repository::write_object` takes a typed

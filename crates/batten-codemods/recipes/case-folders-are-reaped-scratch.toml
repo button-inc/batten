@@ -1,0 +1,89 @@
+requires = "^1.29"
+summary = "A case's folder is the reaped scratch root's, never a leaked one in the host's temp folder (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/action.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/handler.rs",
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/markers.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/pinned.rs",
+  "crates/batten/src/preset.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/prune.rs",
+  "crates/batten/src/receipt.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/sighting.rs",
+  "crates/batten/src/startup.rs",
+]
+steps = [
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-cap-{case}-{}", std::process::id()))', to = 'crate::scratch::scratch(&format!("cap-{case}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-perf-same-{}", std::process::id()))', to = 'crate::scratch::scratch("perf-same")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-sighting-{name}-{}", std::process::id()))', to = 'crate::scratch::scratch(&format!("sighting-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-stamped-{}", std::process::id()))', to = 'crate::scratch::scratch("stamped")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-relink-{}", std::process::id()))', to = 'crate::scratch::scratch("relink")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("crash-rerun-{}", std::process::id()))', to = 'crate::scratch::scratch("crash-rerun")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("built-digest-{}", std::process::id()))', to = 'crate::scratch::scratch("built-digest")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("two-runs-{}", std::process::id()))', to = 'crate::scratch::scratch("two-runs")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("report-pending-{}", std::process::id()))', to = 'crate::scratch::scratch("report-pending")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("select-unswept-{}", std::process::id()))', to = 'crate::scratch::scratch("select-unswept")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("pin-wrapper-{}", std::process::id()))', to = 'crate::scratch::scratch("pin-wrapper")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-schema-held-{}", std::process::id()))', to = 'crate::scratch::scratch("schema-held")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-hook-policy-{case}-{}", std::process::id()))', to = 'crate::scratch::scratch(&format!("hook-policy-{case}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-shebang-{}", std::process::id()))', to = 'crate::scratch::scratch("shebang")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-reap-abandoned-{}", std::process::id()))', to = 'crate::scratch::scratch("reap-abandoned")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-lease-renewed-{}", std::process::id()))', to = 'crate::scratch::scratch("lease-renewed")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-census-{name}-{}", std::process::id()))', to = 'crate::scratch::scratch(&format!("census-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-no-engine-{}", std::process::id()))', to = 'crate::scratch::scratch("no-engine")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-overlay-{}-{name}", std::process::id()))', to = 'crate::scratch::scratch(&format!("overlay-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-markers-{}-{name}", std::process::id()))', to = 'crate::scratch::scratch(&format!("markers-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-perf-{name}-{}-{:?}", std::process::id(), std::thread::current().id()))', to = 'crate::scratch::scratch(&format!("perf-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-prune-{name}"))', to = 'crate::scratch::scratch(&format!("prune-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join("batten-action-argv")', to = 'crate::scratch::scratch("action-argv")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-preset-suite-{}", std::process::id()))', to = 'crate::scratch::scratch("preset-suite")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-sinks-{}", std::process::id()))', to = 'crate::scratch::scratch("sinks").join("sink")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("pinned-routed-{}", std::process::id()))', to = 'crate::scratch::scratch("pinned-routed")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-branch-receipt-{}-{case}", std::process::id()))', to = 'crate::scratch::scratch(&format!("branch-receipt-{case}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-acq-causes-{}", std::process::id()))', to = 'crate::scratch::scratch("acq-causes")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-two-forms-{}", std::process::id()))', to = 'crate::scratch::scratch("two-forms")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-rung0-{}", std::process::id()))', to = 'crate::scratch::scratch("rung0")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-rustup-{name}"))', to = 'crate::scratch::scratch(&format!("rustup-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join("batten-doctor-tests").join(name)', to = 'crate::scratch::scratch(&format!("doctor-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-startup-{name}"))', to = 'crate::scratch::scratch(&format!("startup-{name}"))' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-handler-root-{}", std::process::id()))', to = 'crate::scratch::scratch("handler-root")' },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("sync-tree-{}", std::process::id()))', to = 'crate::scratch::scratch("sync-tree")' },
+]
+
+[[fixtures]]
+before = """
+fn build_root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("batten-prune-{name}"));
+    let said = "std::env::temp_dir()";
+    let kept = std::env::temp_dir().join("batten-named-link");
+    root
+}
+
+fn relink() {
+    let dir = std::env::temp_dir().join(format!("batten-relink-{}", std::process::id()));
+}
+"""
+after = """
+fn build_root(name: &str) -> PathBuf {
+    let root = crate::scratch::scratch(&format!("prune-{name}"));
+    let said = "std::env::temp_dir()";
+    let kept = std::env::temp_dir().join("batten-named-link");
+    root
+}
+
+fn relink() {
+    let dir = crate::scratch::scratch("relink");
+}
+"""

@@ -14,6 +14,7 @@
 //!   `try_exists`, `metadata`, `symlink_metadata`, `read_dir`,
 //!   `canonicalize`, `read_link`): `Path`'s own, never the seam's, whose
 //!   queries take the path;
+//! - `tar`'s own disk methods (`unpack`, `append_dir_all` and their kin);
 //! - any of those named rather than called, inside a macro's arguments, or
 //!   imported under a spelling the count could not read back (a function by its
 //!   bare name, a renamed module, a glob).
@@ -48,6 +49,18 @@ const PATH_QUERIES: [&str; 9] = [
     "read_dir",
     "canonicalize",
     "read_link",
+];
+
+/// `tar`'s methods that open the host's disk themselves, whatever filesystem
+/// the run carries. An archive goes through its entries and `append_data`.
+const ARCHIVE_WRITERS: [&str; 7] = [
+    "unpack",
+    "unpack_in",
+    "append_path",
+    "append_path_with_name",
+    "append_file",
+    "append_dir",
+    "append_dir_all",
 ];
 
 const OPENERS: [&str; 4] = ["open", "create", "create_new", "options"];
@@ -199,7 +212,9 @@ impl<'ast> Visit<'ast> for Census {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let name = call.method.to_string();
-        if call.args.is_empty() && PATH_QUERIES.contains(&name.as_str()) {
+        if (call.args.is_empty() && PATH_QUERIES.contains(&name.as_str()))
+            || ARCHIVE_WRITERS.contains(&name.as_str())
+        {
             self.count += 1;
         }
         syn::visit::visit_expr_method_call(self, call);
@@ -325,6 +340,15 @@ fn a_reach_by_another_spelling_is_counted() {
         ),
         (
             "fn f(files: &dyn Files, p: &Path) { assert!(files.exists(p)); }",
+            0,
+        ),
+        ("fn f(a: &mut Archive, p: &Path) { a.unpack(p); }", 1),
+        (
+            "fn f(b: &mut Builder, p: &Path) { b.append_dir_all(\".\", p); }",
+            1,
+        ),
+        (
+            "fn f(b: &mut Builder, h: &Header) { b.append_data(h, \"a\", X); }",
             0,
         ),
     ];

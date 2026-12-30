@@ -165,6 +165,7 @@ test_null_facts_refuse_nothing if {
 	count(violation) == 0 with input as {"call": {"event": "pre-tool"}, "facts": {"written": null, "frontmatter": null, "session-reads": null}}
 }
 
+#MUTANT-SUITE policy:crates/batten/src/policy/presets/doctrine/read-first.rego
 #MUTANT read-whole-ignores-change|s@^\taccount.changed == false$@\ttrue@|test_a_document_changed_since_it_was_read_is_owed_again
 #MUTANT outside-root-governed|s@^\tnot startswith(entry.path, "/")$@\ttrue@|test_a_write_outside_the_root_is_governed_by_nothing
 #MUTANT paths-ignored|s@^\tregex.match(glob_pattern(p), entry.path)$@\ttrue@|test_types_and_paths_must_both_match

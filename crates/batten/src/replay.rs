@@ -2504,12 +2504,13 @@ mod tests {
     /// Fails by: restore rewriting only files already equal to HEAD.
     #[test]
     fn restore_rewrites_what_differs_from_head() {
-        let tree = crate::scratch::scratch("replay-restore");
-        std::fs::write(tree.join("a.rs"), "spliced\n").unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let tree = memory.scratch("replay-restore");
+        memory.write_at(tree.join("a.rs"), "spliced\n").unwrap();
         let after = BTreeMap::from([("a.rs".to_owned(), "head a\n".to_owned())]);
-        restore(&batten_fsio::disk::Disk, &tree, &after).unwrap();
+        restore(&memory, &tree, &after).unwrap();
         assert_eq!(
-            crate::fsio::stream::source_text(tree.join("a.rs")).unwrap(),
+            memory.source_text_at(tree.join("a.rs")).unwrap(),
             "head a\n"
         );
     }
@@ -2984,7 +2985,7 @@ mod tests {
     /// one appears; a gone one goes; the tree's `.git` is left to its owner.
     #[test]
     fn a_kept_tree_is_synced_touching_only_what_differs() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("sync-tree-{}", std::process::id()));
+        let dir = crate::scratch::scratch("sync-tree");
         let (from, to) = (dir.join("from"), dir.join("to"));
         for root in [&from, &to] {
             std::fs::create_dir_all(root.join("src"))?;

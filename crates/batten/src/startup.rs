@@ -490,7 +490,7 @@ mod tests {
 
     /// A scratch directory this case owns, wiped first.
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-startup-{name}"));
+        let dir = crate::scratch::scratch(&format!("startup-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

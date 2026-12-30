@@ -1300,9 +1300,7 @@ mod tests {
     /// filed under the clone's state directory: git discovers that directory
     /// from a real checkout, and `contain_state` redirects it process-wide.
     fn repo_on_disk(name: &str, text: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("batten-epoch-tests").join(name);
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::scratch(&format!("epoch-{name}"));
         fs::write(dir.join("batten.toml"), text).unwrap();
         dir
     }

@@ -355,7 +355,7 @@ mod tests {
         // Observed through the child's own side effect rather than by
         // inspecting the Command: `fire` returns nothing, so the only honest
         // way to assert what ran is to have it do something.
-        let dir = std::env::temp_dir().join("batten-action-argv");
+        let dir = crate::scratch::scratch("action-argv");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("stop-Bash");

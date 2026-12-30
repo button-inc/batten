@@ -11327,7 +11327,7 @@ mod tests {
         // Keyed by CASE as well as by process: the harness runs a file's cases as
         // threads in one process, so a name shared with a sibling would have this
         // case's `remove_dir_all` delete the other's fixtures mid-run.
-        let dir = std::env::temp_dir().join(format!("batten-acq-causes-{}", std::process::id()));
+        let dir = crate::scratch::scratch("acq-causes");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -12108,7 +12108,7 @@ mod tests {
     /// red on the row that lost.
     #[test]
     fn two_rows_over_one_glob_each_get_their_own_form() {
-        let dir = std::env::temp_dir().join(format!("batten-two-forms-{}", std::process::id()));
+        let dir = crate::scratch::scratch("two-forms");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("subject.rs"), "fn f() { g(\"x\"); }\n").unwrap();
@@ -13333,7 +13333,7 @@ mod tests {
         };
         let mut scan = Scan::default();
         evaluate_rules(
-            &batten_fsio::disk::Disk,
+            &store,
             std::slice::from_ref(&rule),
             &root,
             &inputs,
@@ -15568,7 +15568,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     /// purpose: same fact, same pinned name, and only the `PATH` differs.
     #[test]
     fn a_pinned_program_that_path_resolves_is_left_to_path() {
-        let dir = std::env::temp_dir().join(format!("batten-rung0-{}", std::process::id()));
+        let dir = crate::scratch::scratch("rung0");
         std::fs::create_dir_all(&dir).expect("the stub directory is created");
         let stub = dir.join("hk");
         std::fs::write(&stub, "#!/bin/sh\nexit 0\n").expect("the stub is written");

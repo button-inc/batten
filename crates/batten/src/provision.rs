@@ -558,7 +558,7 @@ fn vouched_stamp(
     if lines.next() != Some(&*linked.to_string_lossy()) {
         return None;
     }
-    let present = written_stamp(linked);
+    let present = written_stamp(files, linked);
     if let Some(stamp) = lines.next().filter(|stamp| !stamp.is_empty())
         && present.as_deref() == Some(stamp)
     {
@@ -613,7 +613,7 @@ fn record_written(
     entry: &Provision,
     linked: &Path,
 ) -> Result<()> {
-    let stamp = written_stamp(linked).context("stamp the written link")?;
+    let stamp = written_stamp(files, linked).context("stamp the written link")?;
     write_link_record(
         files,
         cache_root,
@@ -641,11 +641,11 @@ fn write_link_record(
         .context("record the written link")
 }
 
-/// A written file's stamp for [`vouched_stamp`]: [`crate::cache::stamp`]'s
+/// A written file's stamp for [`vouched_stamp`]: [`crate::cache::stamp_in`]'s
 /// identity tuple, whose change time moves on any later write, rename or
 /// `touch -d`, so a replacement cannot inherit batten's record.
-fn written_stamp(path: &Path) -> Option<String> {
-    crate::cache::stamp(path).map(|stamp| stamp.fields)
+fn written_stamp(files: &dyn crate::fsio::files::Files, path: &Path) -> Option<String> {
+    crate::cache::stamp_in(files, path).map(|stamp| stamp.fields)
 }
 
 /// Drop `entry`'s link record once its name has read foreign: whatever it
@@ -1049,7 +1049,7 @@ fn install(
     let written = files
         .replace_at(&staged, &binary)
         .context("write the provisioned binary")
-        .and_then(|()| make_executable(&staged));
+        .and_then(|()| make_executable(files, &staged));
     if let Err(err) = written {
         let _ = files.remove_file_at(&staged);
         return Err(err);
@@ -1181,7 +1181,7 @@ fn link_into(
             .replace_at(&staged, binary)
             .context("write the linked binary")
     };
-    if let Err(err) = written.and_then(|()| make_executable(&staged)) {
+    if let Err(err) = written.and_then(|()| make_executable(files, &staged)) {
         let _ = files.remove_file_at(&staged);
         return Err(err);
     }
@@ -2340,7 +2340,7 @@ fn staged_bin(
             subtree.strip
         )));
     }
-    make_executable(&staged.join(bin))
+    make_executable(files, &staged.join(bin))
 }
 
 /// What one archive entry is, for [`place`].
@@ -2639,8 +2639,10 @@ fn extract(bytes: &[u8], binary: &str) -> Result<Vec<u8>> {
     )))
 }
 
-fn make_executable(path: &Path) -> Result<()> {
-    crate::durable::make_executable(path).context("mark the provisioned binary executable")
+fn make_executable(files: &dyn crate::fsio::files::Files, path: &Path) -> Result<()> {
+    files
+        .make_executable(path)
+        .context("mark the provisioned binary executable")
 }
 
 /// Fetch `url` into memory.
@@ -2754,6 +2756,7 @@ pub fn binary_path(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
     #[cfg(test)]
     use std::collections::BTreeMap;
 
@@ -2798,6 +2801,21 @@ mod tests {
         );
     }
 
+    /// `shared` IS THE FALLBACK'S, NOT EVERY LINK'S: an absolute link names its
+    /// own directory, which is never judged for another tool's name.
+    ///
+    /// Fails by: a declared directory judged as a shared one.
+    #[test]
+    fn a_declared_directory_is_not_a_shared_one() {
+        let dir = PathBuf::from("/opt/declared-bin");
+        let mut declared = entry("tool", &digest(b"body"));
+        declared.link = Some(dir.to_string_lossy().into_owned());
+        assert_eq!(
+            link_of(&declared, Host::isolated(true)).unwrap(),
+            Some(Link { dir, shared: false })
+        );
+    }
+
     /// CLOUD-2617 review: the fallback writes into a directory package managers
     /// share, so it takes a name only where that name is free or batten's own.
     ///
@@ -2805,26 +2823,29 @@ mod tests {
     /// Homebrew's or an image's `mise` is renamed over.
     #[test]
     fn a_fallback_never_takes_a_name_another_tool_owns() {
-        let disk = &crate::fsio::disk::Disk;
-        let dir = scratch("claimable");
+        let memory = batten_fsio::memory::Memory::new();
+        let disk = &memory;
+        let dir = memory.scratch("claimable");
         let cache = dir.join("cache");
         let shared = dir.join("shared-bin");
-        fs::create_dir_all(&shared).unwrap();
+        memory.create_dir_all_at(&shared).unwrap();
         let body = b"#!/bin/sh\nexit 0\n".to_vec();
         let entry = entry("tool", &digest(&body));
         let linked = shared.join("tool");
 
         assert!(claimable(disk, &shared, &entry, &cache), "a free name");
 
-        fs::write(&linked, b"another tool's binary").unwrap();
+        memory.write_at(&linked, b"another tool's binary").unwrap();
         let foreign = !claimable(disk, &shared, &entry, &cache);
         assert!(foreign, "a foreign binary");
 
-        fs::write(&linked, format!("#!/opt/batten {LAUNCHER_VERB}\n{{}}\n")).unwrap();
+        memory
+            .write_at(&linked, format!("#!/opt/batten {LAUNCHER_VERB}\n{{}}\n"))
+            .unwrap();
         let own = claimable(disk, &shared, &entry, &cache);
         assert!(own, "batten's own launcher");
 
-        fs::write(&linked, &body).unwrap();
+        memory.write_at(&linked, &body).unwrap();
         let unrecorded = !claimable(disk, &shared, &entry, &cache);
         assert!(unrecorded, "a plain copy nobody recorded");
         // AN INTENT ALONE, the crash between the two record writes: it admits
@@ -2835,8 +2856,8 @@ mod tests {
             "an intent does not vouch for bytes batten never cached"
         );
         let cached = entry_dir(&cache, &entry).join(BIN_DIR).join("tool");
-        fs::create_dir_all(cached.parent().unwrap()).unwrap();
-        fs::write(&cached, &body).unwrap();
+        memory.create_dir_all_at(cached.parent().unwrap()).unwrap();
+        memory.write_at(&cached, &body).unwrap();
         assert!(
             claimable(disk, &shared, &entry, &cache),
             "an intent over this entry's own cached bytes is batten's half-finished link"
@@ -2844,12 +2865,12 @@ mod tests {
         // SAME LENGTH IS NOT SAME BYTES: every byte is compared.
         let mut lookalike = body.clone();
         lookalike[0] ^= 1;
-        fs::write(&linked, &lookalike).unwrap();
+        memory.write_at(&linked, &lookalike).unwrap();
         assert!(
             !claimable(disk, &shared, &entry, &cache),
             "an intent over same-length foreign bytes"
         );
-        fs::write(&linked, &body).unwrap();
+        memory.write_at(&linked, &body).unwrap();
 
         record_written(disk, &cache, &entry, &linked).unwrap();
         assert!(
@@ -2859,7 +2880,7 @@ mod tests {
         // THE COMPLETED RECORD STANDS ON ITS STAMP, not on the cache: after a
         // version bump the new version's cache holds nothing yet, and batten's
         // own copy must still be batten's.
-        fs::remove_file(&cached).unwrap();
+        memory.remove_file_at(&cached).unwrap();
         assert!(
             claimable(disk, &shared, &entry, &cache),
             "the link batten recorded writing, whatever version wrote it"
@@ -2872,22 +2893,11 @@ mod tests {
             "batten's earlier copy, under a relink that failed"
         );
 
-        // `shared` IS THE FALLBACK'S, NOT EVERY LINK'S: an absolute link names
-        // its own directory, which is never judged for another tool's name.
-        let mut declared = entry.clone();
-        declared.link = Some(shared.to_string_lossy().into_owned());
-        assert_eq!(
-            link_of(&declared, Host::isolated(true)).unwrap(),
-            Some(Link {
-                dir: shared.clone(),
-                shared: false,
-            }),
-            "a declared directory is not a shared one"
-        );
-
         // REPLACED AFTERWARDS by another tool: the path still matches the
         // record, the identity does not, and the name is not batten's again.
-        fs::write(&linked, b"a different tool's longer binary").unwrap();
+        memory
+            .write_at(&linked, b"a different tool's longer binary")
+            .unwrap();
         assert!(
             !claimable(disk, &shared, &entry, &cache),
             "a file another tool put at the recorded path"
@@ -2902,16 +2912,16 @@ mod tests {
         let live = crate::fetch::Answering::network();
         assert!(apply_with(disk, &live, &entry, &cache, true, Some(&link)).is_err());
         assert!(
-            link_record(&cache, &entry).exists(),
+            memory.exists(&link_record(&cache, &entry)),
             "a preview refuses and changes nothing"
         );
         assert!(apply_with(disk, &live, &entry, &cache, false, Some(&link)).is_err());
         assert_eq!(
-            crate::fsio::stream::source_bytes(&linked).unwrap(),
+            memory.source_bytes(&linked).unwrap(),
             b"a different tool's longer binary"
         );
         assert!(
-            !link_record(&cache, &entry).exists(),
+            !memory.exists(&link_record(&cache, &entry)),
             "a refused apply forgets the stale record"
         );
         assert_eq!(
@@ -3442,7 +3452,7 @@ mod tests {
         let mut declared = entry("tool", &"a".repeat(64));
         declared.env = vec![rule("TOKEN")];
 
-        let dir = std::env::temp_dir().join(format!("batten-relink-{}", std::process::id()));
+        let dir = crate::scratch::scratch("relink");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch directory");
         let dest = dir.display().to_string();
@@ -3891,10 +3901,11 @@ mod tests {
     /// declared rules, it is fresh; gone, or carrying other rules, it is not.
     #[test]
     fn a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares() {
-        let dir = scratch("linked");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("linked");
         let artifact = dir.join("tool.sh");
         let body = b"#!/bin/sh\nexit 0\n".to_vec();
-        fs::write(&artifact, &body).unwrap();
+        memory.write_at(&artifact, &body).unwrap();
         let mut entry = entry("tool", &digest(&body));
         entry.url = Some(format!("file://{}", artifact.display()));
         let bin = dir.join("bin");
@@ -3905,19 +3916,15 @@ mod tests {
         entry.env = vec![row];
         let cache = dir.join("cache");
         let freshness = |entry: &Provision| {
-            status(
-                &batten_fsio::disk::Disk,
-                std::slice::from_ref(entry),
-                &cache,
-            )
-            .unwrap()
-            .entries[0]
+            status(&memory, std::slice::from_ref(entry), &cache)
+                .unwrap()
+                .entries[0]
                 .freshness
         };
 
         assert_eq!(
             apply(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3929,27 +3936,37 @@ mod tests {
         );
         let linked = bin.join("tool");
         assert!(
-            crate::fsio::stream::source_text(&linked)
+            memory
+                .source_text_at(&linked)
                 .unwrap()
                 .contains(LAUNCHER_VERB),
             "an entry with an environment links a launcher"
         );
+        // The interpreter the launcher names is this engine, a host program:
+        // the case's filesystem holds it as one that stands.
+        let written = memory.source_text_at(&linked).unwrap();
+        let interpreter = PathBuf::from(launcher_interpreter(written.as_bytes()).unwrap());
+        memory
+            .create_dir_all_at(interpreter.parent().unwrap())
+            .unwrap();
+        memory.write_at(&interpreter, b"engine").unwrap();
         assert_eq!(freshness(&entry), Freshness::Fresh);
 
         let mut other = entry.clone();
         other.env[0].prepend_list = vec!["/opt/elsewhere".to_owned()];
         assert_eq!(freshness(&other), Freshness::Missing, "other rules");
 
-        let launcher = crate::fsio::stream::source_text(&linked).unwrap();
+        let launcher = memory.source_text_at(&linked).unwrap();
         let rest = launcher.split_once('\n').unwrap().1;
-        fs::write(
-            &linked,
-            format!("#!/nowhere/batten {LAUNCHER_VERB}\n{rest}"),
-        )
-        .unwrap();
+        memory
+            .write_at(
+                &linked,
+                format!("#!/nowhere/batten {LAUNCHER_VERB}\n{rest}"),
+            )
+            .unwrap();
         assert_eq!(freshness(&entry), Freshness::Missing, "a gone interpreter");
 
-        fs::remove_file(&linked).unwrap();
+        memory.remove_file_at(&linked).unwrap();
         assert_eq!(freshness(&entry), Freshness::Missing, "no link");
     }
 
@@ -3962,29 +3979,26 @@ mod tests {
     /// converges), or a leftover launcher read as a fresh copy.
     #[test]
     fn a_linked_copy_with_no_env_is_fresh_and_converges() {
-        let dir = scratch("linked-copy");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("linked-copy");
         let artifact = dir.join("tool.sh");
         let body = b"#!/bin/sh\nexit 0\n".to_vec();
-        fs::write(&artifact, &body).unwrap();
+        memory.write_at(&artifact, &body).unwrap();
         let mut entry = entry("tool", &digest(&body));
         entry.url = Some(format!("file://{}", artifact.display()));
         let bin = dir.join("bin");
         entry.link = Some(bin.to_string_lossy().into_owned());
         let cache = dir.join("cache");
         let freshness = |entry: &Provision| {
-            status(
-                &batten_fsio::disk::Disk,
-                std::slice::from_ref(entry),
-                &cache,
-            )
-            .unwrap()
-            .entries[0]
+            status(&memory, std::slice::from_ref(entry), &cache)
+                .unwrap()
+                .entries[0]
                 .freshness
         };
 
         assert_eq!(
             apply(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -3995,15 +4009,11 @@ mod tests {
             Applied::Installed
         );
         let linked = bin.join("tool");
-        assert_eq!(
-            crate::fsio::stream::source_bytes(&linked).unwrap(),
-            body,
-            "a plain copy"
-        );
+        assert_eq!(memory.source_bytes(&linked).unwrap(), body, "a plain copy");
         assert_eq!(freshness(&entry), Freshness::Fresh);
         assert_eq!(
             apply(
-                &batten_fsio::disk::Disk,
+                &memory,
                 &crate::fetch::Answering::network(),
                 &entry,
                 &cache,
@@ -4015,11 +4025,12 @@ mod tests {
             "the second apply converges"
         );
 
-        fs::write(
-            &linked,
-            format!("#!/usr/bin/batten {LAUNCHER_VERB}\n{{}}\n"),
-        )
-        .unwrap();
+        memory
+            .write_at(
+                &linked,
+                format!("#!/usr/bin/batten {LAUNCHER_VERB}\n{{}}\n"),
+            )
+            .unwrap();
         assert_eq!(
             freshness(&entry),
             Freshness::Missing,
@@ -4067,30 +4078,31 @@ mod tests {
     /// present interpreter and another verb are not.
     #[test]
     fn a_launcher_whose_interpreter_is_gone_is_stale() {
-        let dir = scratch("relaunch");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("relaunch");
         let file = |name: &str, body: String| {
             let path = dir.join(name);
-            fs::write(&path, body).unwrap();
+            memory.write_at(&path, body).unwrap();
             path
         };
-        let me = std::env::current_exe().unwrap();
+        let me = file("interpreter", "ELF".to_owned());
         assert!(relaunches_a_present_interpreter(
-            &batten_fsio::disk::Disk,
+            &memory,
             &file("plain", "ELF".to_owned())
         ));
         assert!(relaunches_a_present_interpreter(
-            &batten_fsio::disk::Disk,
+            &memory,
             &file(
                 "present",
                 format!("#!{} {LAUNCHER_VERB}\n{{}}\n", me.display())
             )
         ));
         assert!(!relaunches_a_present_interpreter(
-            &batten_fsio::disk::Disk,
+            &memory,
             &file("gone", format!("#!/nowhere/batten {LAUNCHER_VERB}\n{{}}\n"))
         ));
         assert!(relaunches_a_present_interpreter(
-            &batten_fsio::disk::Disk,
+            &memory,
             &file("other-verb", "#!/nowhere/batten other\n{}\n".to_owned())
         ));
     }

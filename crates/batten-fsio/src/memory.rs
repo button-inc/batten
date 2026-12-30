@@ -17,9 +17,10 @@ pub struct Memory {
     /// The paths whose lock is held: sharing IS the subject here, so a
     /// mutex, shared by every clone as the files are.
     held: std::sync::Arc<LockTable>,
-    /// The paths kept to their owner ([`Files::restrict`]): the mode the
-    /// disk would record, shared by every clone as the files are.
-    private: Locks,
+    /// The mode each path was given ([`Files::restrict`],
+    /// [`Files::make_executable`]): what the disk would record, shared by
+    /// every clone as the files are.
+    modes: Modes,
     /// Which file each path holds ([`Files::file_id`]): numbered when
     /// first asked, the number dropped by a replace or a removal and
     /// carried by a rename, as the disk's inode is.
@@ -36,8 +37,18 @@ type Ids = std::sync::Arc<std::sync::Mutex<Numbers>>;
 /// The next file number, and each numbered path's.
 type Numbers = (u64, std::collections::BTreeMap<Vec<String>, u64>);
 
-/// A table of paths a filesystem and its clones share.
-type Locks = std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Vec<String>>>>;
+/// The mode table a filesystem and its clones share.
+type Modes = std::sync::Arc<std::sync::Mutex<ModeOf>>;
+
+/// Each path given a mode, with that mode; an absent path has the default.
+type ModeOf = std::collections::BTreeMap<Vec<String>, Mode>;
+
+/// The parts of a disk mode the seam can ask about.
+#[derive(Debug, Clone, Copy, Default)]
+struct Mode {
+    private: bool,
+    executable: bool,
+}
 
 /// The paths locked now, each with the thread that took it.
 type Holders = std::collections::BTreeMap<Vec<String>, std::thread::ThreadId>;
@@ -93,7 +104,7 @@ impl Memory {
         Self {
             root,
             held: std::sync::Arc::default(),
-            private: Locks::default(),
+            modes: Modes::default(),
             ids: Ids::default(),
             waited: std::sync::Arc::default(),
         }
@@ -131,13 +142,21 @@ impl Memory {
             .map_err(|_| io::Error::other("the file-number table is poisoned"))
     }
 
-    /// The owner-only table, locked for one change.
-    fn marked(
-        &self,
-    ) -> io::Result<std::sync::MutexGuard<'_, std::collections::BTreeSet<Vec<String>>>> {
-        self.private
+    /// The mode table, locked for one change.
+    fn marked(&self) -> io::Result<std::sync::MutexGuard<'_, ModeOf>> {
+        self.modes
             .lock()
-            .map_err(|_| io::Error::other("the owner-only table is poisoned"))
+            .map_err(|_| io::Error::other("the mode table is poisoned"))
+    }
+
+    /// The mode of what is at `path`.
+    fn mode(&self, path: &Path) -> io::Result<Mode> {
+        self.meta(path)?;
+        Ok(self
+            .marked()?
+            .get(&Self::parts(path))
+            .copied()
+            .unwrap_or_default())
     }
 
     /// THE FACTORY: a fresh filesystem whose `/` is the recorded tree at
@@ -391,22 +410,38 @@ impl Files for Memory {
         let mut file = at.create_file().map_err(io_error)?;
         file.write_all(contents)?;
         file.flush()?;
-        // A NEW FILE, as the disk's replace renames a new inode into
-        // place: whatever mode and number the old one had are gone.
-        self.marked()?.remove(&Self::parts(path));
+        // A NEW FILE UNDER THE OLD ONE'S MODE, as the disk's replace gives the
+        // new inode it renames into place the target's permission bits: the
+        // number is gone, the mode stays.
         self.numbered()?.1.remove(&Self::parts(path));
         Ok(())
     }
 
     fn restrict(&self, path: &Path) -> io::Result<()> {
         self.meta(path)?;
-        self.marked()?.insert(Self::parts(path));
+        self.marked()?.entry(Self::parts(path)).or_default().private = true;
         Ok(())
     }
 
     fn is_private(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.mode(path)?.private)
+    }
+
+    fn make_executable(&self, path: &Path) -> io::Result<()> {
         self.meta(path)?;
-        Ok(self.marked()?.contains(&Self::parts(path)))
+        // `0755` WHATEVER IT WAS, as the disk sets it: no longer owner-only.
+        self.marked()?.insert(
+            Self::parts(path),
+            Mode {
+                private: false,
+                executable: true,
+            },
+        );
+        Ok(())
+    }
+
+    fn is_executable(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.mode(path)?.executable)
     }
 
     // Every tier is already met once the path is there.
@@ -423,6 +458,18 @@ impl Files for Memory {
         parent_must_exist(&at)?;
         no_directory(&at)?;
         Ok(Box::new(at.create_file().map_err(io_error)?))
+    }
+
+    fn extend(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        let at = self.at(path)?;
+        parent_must_exist(&at)?;
+        no_directory(&at)?;
+        let end = if at.exists().map_err(io_error)? {
+            at.append_file()
+        } else {
+            at.create_file()
+        };
+        Ok(Box::new(end.map_err(io_error)?))
     }
 
     fn append_as(
@@ -601,8 +648,8 @@ impl Files for Memory {
         let mut marked = self.marked()?;
         *marked = std::mem::take(&mut *marked)
             .into_iter()
-            .filter(|key| !key.starts_with(&to_key))
-            .map(|key| moved(&key).unwrap_or(key))
+            .filter(|(key, _)| !key.starts_with(&to_key))
+            .map(|(key, mode)| (moved(&key).unwrap_or(key), mode))
             .collect();
         drop(marked);
         let mut numbered = self.numbered()?;
@@ -636,7 +683,8 @@ impl Files for Memory {
         only_directory(&at)?;
         at.remove_dir_all().map_err(io_error)?;
         let gone = Self::parts(path);
-        self.marked()?.retain(|marked| !marked.starts_with(&gone));
+        self.marked()?
+            .retain(|marked, _| !marked.starts_with(&gone));
         self.numbered()?
             .1
             .retain(|numbered, _| !numbered.starts_with(&gone));
@@ -658,8 +706,8 @@ impl Files for Memory {
         self.replace(to, &bytes)?;
         // A copy copies the mode, as the disk's does.
         let mut marked = self.marked()?;
-        if marked.contains(&Self::parts(from)) {
-            marked.insert(Self::parts(to));
+        if let Some(mode) = marked.get(&Self::parts(from)).copied() {
+            marked.insert(Self::parts(to), mode);
         }
         Ok(bytes.len() as u64)
     }

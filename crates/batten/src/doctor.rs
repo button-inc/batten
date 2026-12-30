@@ -3695,7 +3695,7 @@ mod tests {
     #[cfg(test)]
     /// A rustlib directory with the residue the case names present.
     fn rustlib(name: &str, traces: &[&str]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-rustup-{name}"));
+        let dir = crate::scratch::scratch(&format!("rustup-{name}"));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).expect("the fixture rustlib");
         for trace in traces {
@@ -3923,7 +3923,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join("batten-doctor-tests").join(name);
+        let dir = crate::scratch::scratch(&format!("doctor-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

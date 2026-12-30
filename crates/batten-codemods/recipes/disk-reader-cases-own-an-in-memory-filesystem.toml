@@ -1,0 +1,229 @@
+requires = "^1.29"
+summary = "A case that handed its reader the real disk over a scratch directory hands it a filesystem it owns in memory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten-core/src/lease.rs",
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/budget.rs",
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/pinned.rs",
+]
+steps = [
+  { primitive = "drop-call-statements", functions = [
+    "std::fs::remove_dir_all",
+  ], within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ], macros = true },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+    "perf_scratch",
+    "scratch",
+  ], to = "memory.scratch", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+    "fs::write",
+  ], to = "memory.write_at", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_bytes",
+  ], to = "memory.source_bytes", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&memory", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "&memory", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+  { primitive = "bind-at-entry", statement = "let memory = batten_fsio::memory::Memory::new();", within = [
+    "a_config_keys_the_files_sharing_its_stem_and_nothing_else",
+    "a_nested_binary_is_unpacked_out_of_the_tarball",
+    "a_registry_entry_with_no_usable_stamp_is_no_evidence",
+    "a_rewrite_of_different_bytes_of_equal_length_is_a_protected_change",
+    "a_rewrite_of_identical_bytes_is_no_protected_change",
+    "files_and_every_embedded_format_sum_into_the_totals",
+    "find_walks_nested_directories_for_the_binary",
+    "keeping_the_head_removes_only_other_base_builds",
+    "no_binary_and_a_corrupt_archive_are_different_answers",
+    "the_advance_is_the_later_of_the_two_ways_to_move",
+    "the_counted_program_is_the_batten_binary",
+    "the_fixture_is_staged_without_its_suffix",
+    "the_record_is_keyed_by_the_pin_and_the_installed_versions",
+    "the_wired_command_is_the_settings_files_own",
+    "with_no_previous_build_nothing_is_created",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn find_walks_nested_directories_for_the_binary() {
+    let dir = scratch("find");
+    std::fs::write(dir.join("a"), "std::fs::write(x)").unwrap();
+    assert!(find(&batten_fsio::disk::Disk, &dir));
+    assert!(!dir.join("b").exists());
+}
+
+fn another_case() {
+    let dir = scratch("other");
+}
+"""
+after = """
+fn find_walks_nested_directories_for_the_binary() {
+    let memory = batten_fsio::memory::Memory::new();
+    let dir = memory.scratch("find");
+    memory.write_at(dir.join("a"), "std::fs::write(x)").unwrap();
+    assert!(find(&memory, &dir));
+    assert!(!memory.exists(&dir.join("b")));
+}
+
+fn another_case() {
+    let dir = scratch("other");
+}
+"""

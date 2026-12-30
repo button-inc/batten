@@ -1,0 +1,79 @@
+requires = "^1.29"
+summary = "A live-spool case owns its spool in memory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/capture.rs"]
+steps = [
+  { primitive = "method-to-call", methods = [
+    "exists",
+  ], to = "memory.", within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ], macros = true },
+  { primitive = "redirect-calls", from = [
+    "scratch_live",
+  ], to = "memory.scratch", within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ] },
+  { primitive = "respell-expression", from = 'Spool::open_in(&dir, LiveStream::STDOUT, "unit")', to = 'Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "unit")', within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ] },
+  { primitive = "respell-expression", from = 'Spool::open_in(&dir, LiveStream::STDOUT, "quiet")', to = 'Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "quiet")', within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&*memory", within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ] },
+  { primitive = "bind-at-entry", statement = "let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());", within = [
+    "a_handle_nobody_opened_is_absent_rather_than_an_error",
+    "a_reader_never_sees_past_the_watermark",
+    "a_spool_creates_nothing_until_its_first_write",
+    "reopening_a_spool_keeps_what_is_already_in_it",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn reopening_a_spool_keeps_what_is_already_in_it() {
+    let dir = scratch_live("reopen");
+    let spool = Spool::open_in(&dir, LiveStream::STDOUT, "unit").unwrap();
+    read(&batten_fsio::disk::Disk, &dir);
+}
+
+fn another_case() {
+    let dir = scratch_live("other");
+}
+"""
+after = """
+fn reopening_a_spool_keeps_what_is_already_in_it() {
+    let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+    let dir = memory.scratch("reopen");
+    let spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "unit").unwrap();
+    read(&*memory, &dir);
+}
+
+fn another_case() {
+    let dir = scratch_live("other");
+}
+"""

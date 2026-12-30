@@ -841,8 +841,7 @@ mod tests {
 
     /// A wiped overlay directory, keyed by pid so concurrent runs never meet.
     fn overlay_dir(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-overlay-{}-{name}", std::process::id()));
+        let dir = crate::scratch::scratch(&format!("overlay-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("demo")).expect("create overlay dir");
         dir

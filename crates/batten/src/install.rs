@@ -563,7 +563,7 @@ pub fn run_render(
         let script = render_bootstrap(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_REPOSITORY"), &lock);
         let path = root.join(BOOTSTRAP_FILE);
         files.replace(&path, script.as_bytes())?;
-        batten_facts::durable::make_executable(&path)?;
+        files.make_executable(&path)?;
         Ok(())
     });
     if let Err(why) = written {

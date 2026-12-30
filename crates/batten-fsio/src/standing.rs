@@ -56,6 +56,10 @@ impl Files for Standing {
         self.files.create(&self.absolute(path))
     }
 
+    fn extend(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        self.files.extend(&self.absolute(path))
+    }
+
     fn append_as(&self, path: &Path, text: &str, persist: Persist) -> io::Result<()> {
         self.files.append_as(&self.absolute(path), text, persist)
     }
@@ -137,6 +141,14 @@ impl Files for Standing {
 
     fn is_private(&self, path: &Path) -> io::Result<bool> {
         self.files.is_private(&self.absolute(path))
+    }
+
+    fn make_executable(&self, path: &Path) -> io::Result<()> {
+        self.files.make_executable(&self.absolute(path))
+    }
+
+    fn is_executable(&self, path: &Path) -> io::Result<bool> {
+        self.files.is_executable(&self.absolute(path))
     }
 
     fn persist(&self, path: &Path, persist: Persist) -> io::Result<()> {

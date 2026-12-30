@@ -21797,7 +21797,7 @@ mod tests {
     /// violation, or the lock kept after its holder drops it.
     #[test]
     fn a_sweep_refuses_while_another_holds_the_mirror() {
-        let root = std::env::temp_dir().join(format!("batten-schema-held-{}", std::process::id()));
+        let root = crate::scratch::scratch("schema-held");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         // A TREE TO JUDGE IS A WORKTREE (#31, `WorktreeRoot`).

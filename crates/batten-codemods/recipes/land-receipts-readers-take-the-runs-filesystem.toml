@@ -10,7 +10,6 @@ bases = [
 ]
 steps = [
   { primitive = "add-leading-argument", functions = [
-    "super::partial_archive",
     "{base}in_flight_additions",
     "{base}merge_reach",
     "{base}partial_archive",
@@ -18,7 +17,6 @@ steps = [
     "{base}tarred",
   ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
   { primitive = "respell-leading-argument", functions = [
-    "super::partial_archive",
     "{base}in_flight_additions",
     "{base}merge_reach",
     "{base}partial_archive",

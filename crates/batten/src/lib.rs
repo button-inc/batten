@@ -35513,13 +35513,7 @@ fn unread_session_block(
     let unread: Vec<&str> = named
         .into_iter()
         .filter(|id| !read.contains(*id))
-        .filter(|id| {
-            !already_marked(
-                &crate::fsio::disk::Disk,
-                Some(&receipt),
-                &format!("{session} {id}"),
-            )
-        })
+        .filter(|id| !already_marked(cache.files(), Some(&receipt), &format!("{session} {id}")))
         .collect();
     if unread.is_empty() {
         return None;
@@ -47384,8 +47378,7 @@ mod tests {
     /// corpse can be found; off unix nothing is found dead and nothing is reaped.
     #[test]
     fn reap_abandoned_unregisters_a_dead_registrant() {
-        let git_dir =
-            std::env::temp_dir().join(format!("batten-reap-abandoned-{}", std::process::id()));
+        let git_dir = crate::scratch::scratch("reap-abandoned");
         let _ = std::fs::remove_dir_all(&git_dir);
         std::fs::create_dir_all(&git_dir).unwrap();
         task::register(
@@ -47758,8 +47751,7 @@ mod tests {
         if !cfg!(unix) {
             return;
         }
-        let root =
-            std::env::temp_dir().join(format!("batten-lease-renewed-{}", std::process::id()));
+        let root = crate::scratch::scratch("lease-renewed");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         crate::gitwrite::init_on_main(&root).unwrap();
@@ -47800,8 +47792,7 @@ mod tests {
     /// A scratch clone for the census-note cases, and the marker file a declared
     /// `touch` note would create in it.
     fn census_scratch(name: &str) -> (PathBuf, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("batten-census-{name}-{}", std::process::id()));
+        let root = crate::scratch::scratch(&format!("census-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         crate::gitwrite::init_on_main(&root).unwrap();
@@ -48523,7 +48514,7 @@ mod tests {
     /// directory is outside any workspace, so cargo finds no manifest to build.
     #[test]
     fn an_engine_build_cargo_refuses_is_not_built() {
-        let dir = std::env::temp_dir().join(format!("batten-no-engine-{}", std::process::id()));
+        let dir = crate::scratch::scratch("no-engine");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(
             !dir.ancestors().any(|at| at.join("Cargo.toml").exists()),

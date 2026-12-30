@@ -6749,6 +6749,7 @@ mod forge_tests {
     /// moving to, and every pause it asked for. The fifth pause raises the
     /// flag, so an arm that never answers still ends.
     fn watching(case: &str, trunks: &[&str], watched: bool) -> (Option<String>, Vec<f64>) {
+        let memory = batten_fsio::memory::Memory::new();
         let trunk = trunk_at(9);
         let asked = std::cell::Cell::new(0_usize);
         let read = |_: &crate::main_watch::Config, _: Option<&str>| -> Pending<'_, _> {
@@ -6778,13 +6779,13 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
             env: &batten_ambient::host::HostEnv::default(),
-            files: &batten_fsio::disk::Disk,
+            files: &memory,
         };
         let pair = (&trunk, String::from(BASE));
         batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(watch_arm(
-                &crate::scratch::scratch(case),
+                &memory.scratch(case),
                 watched.then_some(&pair),
                 &Watcher {
                     read: &read,
@@ -6810,6 +6811,7 @@ mod forge_tests {
     /// Fails by: the tip never polled, or a lap left running on the old head.
     #[test]
     fn a_newer_pushed_head_ends_the_lap() {
+        let memory = batten_fsio::memory::Memory::new();
         let polls = std::cell::Cell::new(0_u32);
         let branch_moved = || {
             polls.set(polls.get() + 1);
@@ -6833,12 +6835,12 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
             env: &batten_ambient::host::HostEnv::default(),
-            files: &batten_fsio::disk::Disk,
+            files: &memory,
         };
         batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(watch_arm(
-                &crate::scratch::scratch("land-watch-branch"),
+                &memory.scratch("land-watch-branch"),
                 None,
                 &Watcher {
                     read: &read,

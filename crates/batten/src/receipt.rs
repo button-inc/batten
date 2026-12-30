@@ -3959,10 +3959,7 @@ mod tests {
     /// more: it fails as `Missing`, which is the direction that reads as a real
     /// verdict rather than as a broken fixture.
     fn tempdir(case: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "batten-branch-receipt-{}-{case}",
-            std::process::id()
-        ));
+        let dir = crate::scratch::scratch(&format!("branch-receipt-{case}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the scratch dir");
         dir

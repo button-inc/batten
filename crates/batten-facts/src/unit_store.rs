@@ -302,8 +302,9 @@ pub struct Units {
     /// which publishes the row. `import` never calls it; an imported row is
     /// already exported.
     on_put: std::sync::Mutex<Option<Wake>>,
-    /// Re-records the length once [`Units::db`] has closed (field order).
-    _closed: Closed,
+    /// The file's length record. Declared after [`Units::db`], so its drop
+    /// re-records the length once the database has closed.
+    sidecar: Sidecar,
 }
 
 impl std::fmt::Debug for Units {
@@ -734,13 +735,13 @@ fn open_over(name: &str, backend: impl redb::StorageBackend) -> Result<Units, Op
         .map_err(|other| OpenError::Other(other.to_string()))?;
     Ok(Units {
         db,
-        path: path.clone(),
+        path,
         origin: std::sync::Mutex::new(None),
         minter: std::sync::Mutex::new(None),
         env: std::sync::Mutex::default(),
         used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         on_put: std::sync::Mutex::new(None),
-        _closed: Closed(path),
+        sidecar: Sidecar(None),
     })
 }
 
@@ -790,7 +791,7 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
                 env: std::sync::Mutex::default(),
                 used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 on_put: std::sync::Mutex::new(None),
-                _closed: Closed(path.to_path_buf()),
+                sidecar: Sidecar(Some(path.to_path_buf())),
             })
         }
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
@@ -1044,7 +1045,7 @@ impl Units {
     /// sidecar that cannot be written leaves the older, shorter length, which
     /// never makes an intact file read as torn.
     fn committed(&self) {
-        record_len(&self.path);
+        self.sidecar.record();
     }
 
     /// A write transaction, the length sidecar dropped first (17 Dec, the
@@ -1057,7 +1058,9 @@ impl Units {
         // Best-effort, as the sidecar is: one left in place is the old,
         // pre-commit length, which is what this guards against only when the
         // commit then shrinks the file.
-        let _ = std::fs::remove_file(length_sidecar(&self.path));
+        if let Sidecar(Some(path)) = &self.sidecar {
+            let _ = std::fs::remove_file(length_sidecar(path));
+        }
         self.db.begin_write()
     }
 
@@ -1883,11 +1886,25 @@ fn decode_chunk(mut bytes: &[u8]) -> Result<Vec<Row>, StoreError> {
 /// space back when the last handle closes, so a file shorter than its last
 /// commit is the normal closed state and the sidecar follows it down.
 /// Declared after [`Units::db`], so it drops after the database has closed.
-struct Closed(std::path::PathBuf);
+///
+/// Holds the store's file, `None` for a store in memory: that one has no file
+/// and so no length to keep, and its name is never used as a path (each write
+/// once tried to remove `memory:<name>.len` from the working directory).
+#[derive(Debug, PartialEq, Eq)]
+struct Sidecar(Option<std::path::PathBuf>);
 
-impl Drop for Closed {
+impl Sidecar {
+    /// Record the file's length as it stands.
+    fn record(&self) {
+        if let Self(Some(path)) = self {
+            record_len(path);
+        }
+    }
+}
+
+impl Drop for Sidecar {
     fn drop(&mut self) {
-        record_len(&self.0);
+        self.record();
     }
 }
 
@@ -2127,6 +2144,26 @@ mod tests {
         );
         assert!(!std::path::Path::new("memory:round-trip").exists());
         assert!(!super::length_sidecar(std::path::Path::new("memory:round-trip")).exists());
+    }
+
+    /// Fails by: a store in memory given a length file, whose removal before
+    /// each write then reaches the working directory; or a file store given
+    /// none, so a torn file is opened.
+    #[test]
+    fn only_a_store_in_a_file_keeps_its_length() {
+        let held = super::open_in_memory("no-length").expect("open in memory");
+        assert_eq!(held.sidecar, super::Sidecar(None));
+
+        let path = crate::scratch::scratch("unit-store-length").join("units.redb");
+        let filed = super::open(&path).expect("open the file");
+        assert_eq!(filed.sidecar, super::Sidecar(Some(path.clone())));
+        filed
+            .put(super::STEP_AT_COMMIT, b"key", b"owed 1", "c")
+            .expect("put a row");
+        assert_eq!(
+            super::recorded_len(&path),
+            std::fs::metadata(&path).ok().map(|meta| meta.len())
+        );
     }
 
     /// Fails by: a checkout's own row waiting to be published, or waking the

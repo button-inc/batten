@@ -4677,7 +4677,7 @@ mod tests {
     /// with two receipted, two are held, one runs, and the hits tally two.
     #[test]
     fn a_crash_rerun_starts_only_the_unreceipted_cases() {
-        let dir = std::env::temp_dir().join(format!("crash-rerun-{}", std::process::id()));
+        let dir = crate::scratch::scratch("crash-rerun");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let state = Dir(dir);
@@ -4722,7 +4722,7 @@ mod tests {
     /// the changed one moves, and each is digested into one cache entry.
     #[test]
     fn a_relinked_identical_binary_keeps_its_digest() {
-        let dir = std::env::temp_dir().join(format!("built-digest-{}", std::process::id()));
+        let dir = crate::scratch::scratch("built-digest");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let state = Dir(dir);
@@ -4842,7 +4842,7 @@ mod tests {
     /// complete it, then A its own end: A holds one pending pass, B none.
     #[test]
     fn two_journaled_runs_each_promote_into_their_own_state() {
-        let dir = std::env::temp_dir().join(format!("two-runs-{}", std::process::id()));
+        let dir = crate::scratch::scratch("two-runs");
         let _ = std::fs::remove_dir_all(&dir);
         let runs = ["a", "b"].map(|run| {
             let state = dir.join(run);
@@ -4940,7 +4940,7 @@ mod tests {
 
     #[test]
     fn a_reported_pass_is_left_pending_under_its_key() {
-        let dir = std::env::temp_dir().join(format!("report-pending-{}", std::process::id()));
+        let dir = crate::scratch::scratch("report-pending");
         let _ = std::fs::remove_dir_all(&dir);
         let expect = dir.join(super::EXPECT);
         std::fs::create_dir_all(&expect).unwrap();
@@ -5083,7 +5083,7 @@ mod tests {
     /// (CLOUD-2904, `Census.unswept`): its census says unswept and holds none.
     #[test]
     fn a_command_built_unlike_the_sweep_is_unswept() {
-        let dir = std::env::temp_dir().join(format!("select-unswept-{}", std::process::id()));
+        let dir = crate::scratch::scratch("select-unswept");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let census = super::select(
@@ -5390,7 +5390,7 @@ mod tests {
     fn a_pinned_wrapper_outlives_a_rebuild_of_its_source() -> Result<()> {
         // Fails by: the config naming the build directory's binary, which a
         // concurrent build replaces mid-run (#1276: 597 cases exited 70).
-        let dir = std::env::temp_dir().join(format!("pin-wrapper-{}", std::process::id()));
+        let dir = crate::scratch::scratch("pin-wrapper");
         std::fs::create_dir_all(&dir)?;
         let exe = dir.join("batten");
         std::fs::write(&exe, "the build the run started with")?;

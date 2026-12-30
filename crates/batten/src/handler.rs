@@ -1483,9 +1483,7 @@ mod tests {
         // missing file, and the contract read that as a deny on every call. The
         // test process's cwd is the crate; the declaring root is elsewhere, and a
         // root-relative program must be found there and run there.
-        let root = std::env::temp_dir()
-            .join(format!("batten-handler-root-{}", std::process::id()))
-            .join("repo");
+        let root = crate::scratch::scratch("handler-root").join("repo");
         std::fs::create_dir_all(root.join("scripts")).expect("root");
         let root = crate::git::canonical(&root);
         // THE SCRIPT MARKS ITS OWN DIRECTORY rather than printing it: `pwd`

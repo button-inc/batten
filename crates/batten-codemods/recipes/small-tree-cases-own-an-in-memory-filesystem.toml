@@ -1,0 +1,212 @@
+requires = "^1.29"
+summary = "A case over a small tree of files owns that tree in memory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/markers.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/tokens.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "render_inputs",
+  ], param = "memory: &batten_fsio::memory::Memory", arg = "memory", test_arg = "&memory" },
+  { primitive = "drop-call-statements", functions = [
+    "std::fs::remove_dir_all",
+    "fs::remove_dir_all",
+  ], within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ], macros = true },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+    "scratch",
+  ], to = "memory.scratch", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "render_inputs",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+    "fs::write",
+  ], to = "memory.write_at", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "render_inputs",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+    "fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "render_inputs",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+  ], to = "memory.remove_file_at", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "render_inputs",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "render_inputs",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_bytes",
+  ], to = "memory.source_bytes", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "render_inputs",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&memory", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "&memory", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+  { primitive = "bind-at-entry", statement = "let memory = batten_fsio::memory::Memory::new();", within = [
+    "a_fallback_never_takes_a_name_another_tool_owns",
+    "a_glob_scopes_the_scan_and_lines_are_one_based",
+    "a_launcher_whose_interpreter_is_gone_is_stale",
+    "a_linked_copy_with_no_env_is_fresh_and_converges",
+    "a_linked_launcher_is_fresh_only_while_it_carries_what_the_entry_declares",
+    "a_newer_pushed_head_ends_the_lap",
+    "a_tree_build_replaced_while_it_runs_is_still_the_trees_own",
+    "bytes_that_are_not_utf8_are_skipped_not_refused",
+    "restore_rewrites_what_differs_from_head",
+    "the_table_renders_each_section_and_counts_both_kinds",
+    "watching",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn restore_rewrites_what_differs_from_head() {
+    let tree = crate::scratch::scratch("restore");
+    std::fs::write(tree.join("a.rs"), "std::fs::write(x)").unwrap();
+    restore(&batten_fsio::disk::Disk, &tree).unwrap();
+}
+
+fn another_case() {
+    let tree = crate::scratch::scratch("other");
+}
+"""
+after = """
+fn restore_rewrites_what_differs_from_head() {
+    let memory = batten_fsio::memory::Memory::new();
+    let tree = memory.scratch("restore");
+    memory.write_at(tree.join("a.rs"), "std::fs::write(x)").unwrap();
+    restore(&memory, &tree).unwrap();
+}
+
+fn another_case() {
+    let tree = crate::scratch::scratch("other");
+}
+"""
