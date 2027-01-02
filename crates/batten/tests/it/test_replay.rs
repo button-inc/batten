@@ -426,6 +426,36 @@ fn a_moved_head_judges_again() {
     assert!(said.is_empty(), "{said}");
 }
 
+/// A BODY THAT DID NOT COMPILE KEEPS THAT NAME ON A RERUN. Read back from the
+/// journal it was reported as a changed expectation, so the finding's id, and
+/// with it the admission that answers it, turned on whether the run was warm.
+///
+/// Fails by: the two runs naming the body under different ids.
+#[test]
+fn a_body_that_did_not_compile_reads_back_as_itself() {
+    let (dir, base) = repo("replay-uncompiled-twice");
+    head(
+        &dir,
+        &BASE.replace("pub fn add(", "pub fn plus(").replace(
+            "super::add(2, 2), 4);",
+            "super::plus(2, 2), 4);\n        let _ = 0;",
+        ),
+    );
+    let found = |said: &str| -> Vec<String> {
+        said.lines()
+            .filter(|line| line.contains("src/lib.rs"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (_, cold) = replayed(&dir, &base, false, &sums_fares);
+    assert!(cold.contains("test-body-uncompiled"), "premise: {cold}");
+    let (_, warm) = replayed(&dir, &base, false, &|_, _| {
+        unreachable!("every verdict was journaled")
+    });
+    assert_eq!(found(&warm), found(&cold), "{warm}");
+    assert!(!warm.contains("test-expectation-changed"), "{warm}");
+}
+
 /// A FAILED UNION BUILD NAMES WHERE ITS COMPILER OUTPUT IS KEPT (#1276), in
 /// the plain report: HEAD drops the function the base body calls. It says each
 /// non-compiling body is its own finding, never that the union failed: that

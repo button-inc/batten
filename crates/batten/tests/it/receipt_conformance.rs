@@ -8368,6 +8368,7 @@ macro_rules! at_every_stop_point {
             g1 => "G1",
             receipt_close => "receipt-close",
             u1 => "U1",
+            j1 => "J1",
         }
     };
     ($run:path; $($test:ident => $point:literal,)*) => {
@@ -11794,10 +11795,21 @@ fn case_n2(case: &Case) -> Outcome {
     // `u9` IS LAST BY NAME of `u0` … `u29`, run serially.
     let last = "9";
     let fifos = common::scratch(&format!("{}-fifos", own(case, "")));
-    let (report, go) = (fifos.join("report"), fifos.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
+    // THE KILL LANDS ONCE THE ENGINE HOLDS EVERY PASS BUT THE LAST. A unit's
+    // ledger line runs ahead of it: killed on `u9`'s report, `u8` was in the
+    // ledger with its pass still unread, and the rerun owed two (2 Jan). `u9`'s
+    // own report is never read, so its open holds it for the whole lap.
+    let held = PROMISE_UNITS - 1;
+    let [unit_report, unit_go, report, go] =
+        ["unit-report", "unit-go", "report", "go"].map(|name| {
+            let fifo = fifos.join(name);
+            common::fifo(&fifo);
+            fifo
+        });
+    let [unit_report_at, unit_go_at, report_at, go_at, count_at] =
+        [&unit_report, &unit_go, &report, &go, &fifos.join("count")]
+            .map(|path| path.display().to_string());
+    let target = held.to_string();
     let record = fifos.join("lap.stderr");
     let from = ran(&ledger, 0).len();
     // PROCESS-BOUNDARY: the subject is a lap the kernel kills mid-unit.
@@ -11813,15 +11825,27 @@ fn case_n2(case: &Case) -> Outcome {
             // NO ENTRY GATES: this repository's own reach a spawned lap.
             ("LAND_ENTRY_GATES", ""),
             ("CONFORMANCE_HOLD_UNIT", last),
-            ("CONFORMANCE_REPORT", &report_at),
-            ("CONFORMANCE_GO", &go_at),
+            ("CONFORMANCE_REPORT", &unit_report_at),
+            ("CONFORMANCE_GO", &unit_go_at),
+            (batten_ambient::stop::STOP, "J1"),
+            (batten_ambient::stop::NTH, &target),
+            (batten_ambient::stop::COUNT, &count_at),
+            (batten_ambient::stop::REPORT, &report_at),
+            (batten_ambient::stop::GO, &go_at),
         ],
     );
     command
         .process_group(0)
         .stderr(std::fs::File::create(&record).expect("create the lap record"));
     let pid = held_or_ended(command.spawn().expect("start the lap"), &report, &record);
+    // THE WHOLE LAP, AND GONE BEFORE ANYTHING IS COUNTED: its step leads a
+    // group of its own, which the lap's group kill does not reach.
+    let dying = marked_pids(&case.id);
     kill_group(pid);
+    kill_marked(&case.id);
+    for pid in dying {
+        common::await_gone(u32::try_from(pid).expect("a pid"));
+    }
     let passed = ran(&ledger, from).len();
     let pending = tally_under(&state, "pending");
     let owed = PROMISE_UNITS - passed;
@@ -11844,7 +11868,7 @@ fn case_n2(case: &Case) -> Outcome {
         .insert(String::from("killed_pending"), pending.to_string());
     // A KILLED LAP THAT PASSED NOTHING PROVES NOTHING: every case is then
     // owed, and a rerun that held no pass would still run exactly `owed`.
-    if passed == 0 || outcome.counters.get("ran") != Some(&owed.to_string()) {
+    if passed != held || outcome.counters.get("ran") != Some(&owed.to_string()) {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome

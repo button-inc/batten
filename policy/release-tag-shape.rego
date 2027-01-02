@@ -126,4 +126,4 @@ test_a_shallow_clone_does_not_fault if {
 #MUTANT-SUITE policy:policy/release-tag-shape.rego
 #MUTANT malformed-tag-unread|s@^\tcount(malformed) > 0$@\tfalse@|test_a_non_semver_tag_is_refused
 #MUTANT semver-validity-dropped|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\ttrue@|test_a_non_semver_tag_is_refused
-#MUTANT semver-swapped-for-core-regex|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\tregex.match(`^v[0-9]+[.][0-9]+[.][0-9]+$`, tag)@|test_a_valid_pre_release_tag_is_clean
+#MUTANT semver-narrowed-to-its-core|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\tsemver.is_valid(trim_prefix(tag, "v")); not contains(tag, "-")@|test_a_valid_pre_release_tag_is_clean

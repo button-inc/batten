@@ -61,7 +61,7 @@
 # arms carry. So the case it names was decided by an arm the mutation never
 # touched, and it SURVIVED. Measured on the first sweep that could reach it.
 #MUTANT shell-mapping-not-unique|s@count(arms_for(path)) > 1@false@|test_deleted_with_two_arms_is_refused
-#MUTANT shell-successor-unproven|s@has_binary_test(path)@true@|test_a_port_naming_no_binary_test_is_refused
+#MUTANT shell-successor-unproven|s@^\tnot has_binary_test(path)$@\tfalse@|test_a_port_naming_no_binary_test_is_refused
 # A ROW IS EXACTLY THREE FIELDS, so this one cannot spell its conjunct out: the
 # predicate it disables contains a `|` — a Rego comprehension bar — and a script
 # carrying one is refused before it is split. Anchored on the `|`-free prefix
@@ -100,7 +100,7 @@
 # survives from doing the same; the third keeps the arm from becoming a licence
 # to delete any case during any retirement.
 #MUTANT case-half-deleted|s@body in removed@true@|test_added_bats_suite_is_refused
-#MUTANT case-binding-survives|s@binding in removed@true@|test_a_bats_binding_outside_the_suite_directory_is_not_a_retired_reference
+#MUTANT case-binding-survives|s@^\tbinding in removed$@\ttrue@|test_a_bats_binding_outside_the_suite_directory_is_not_a_retired_reference
 #MUTANT case-names-nothing-retired|s@mentions_retired(path, body, gone)@true@|test_dropping_a_line_naming_a_live_path_is_still_refused
 # Arm 2b's anchor. Dropping it turns the bats spelling into a licence to repoint
 # a binding that names ANY directory — including somebody else's tree, which no

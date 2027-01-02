@@ -76,6 +76,22 @@ pub struct Choice {
     pub description: String,
 }
 
+/// Whether `text` names `pair` whole: some occurrence the name does not run on
+/// past, so an answer about `a_case_twice` admits nothing for `a_case`.
+fn names_whole(text: &str, pair: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    !pair.is_empty()
+        && text.match_indices(pair).any(|(at, _)| {
+            let mut after = text[at + pair.len()..].chars();
+            let (next, then) = (after.next(), after.next());
+            // A JOINER RUNS ON ONLY INTO MORE NAME: `x.` ends a sentence,
+            // `x.severity` names a field.
+            let joined = next.is_some_and(|c| matches!(c, '.' | '-' | '/'));
+            let past = if joined { then } else { next };
+            (next, then) != (Some(':'), Some(':')) && !past.is_some_and(word)
+        })
+}
+
 /// One question and its answer, exactly as the host recorded them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -98,7 +114,7 @@ impl Entry {
     /// declined from a question never asked (CLOUD-2303).
     #[must_use]
     pub fn names(&self, pair: &str) -> bool {
-        self.question.contains(pair)
+        names_whole(&self.question, pair)
     }
 
     /// Whether selecting this answer admits `pair`.
@@ -126,11 +142,11 @@ impl Entry {
         if self
             .options
             .iter()
-            .any(|option| option.label.contains(pair))
+            .any(|option| names_whole(&option.label, pair))
         {
             return selected
                 .iter()
-                .any(|label| label.contains(pair) && label.starts_with(ADMIT));
+                .any(|label| names_whole(label, pair) && label.starts_with(ADMIT));
         }
         !selected.is_empty() && selected.iter().all(|label| label.starts_with(ADMIT))
     }
@@ -450,6 +466,41 @@ mod tests {
             at,
             head: None,
         }
+    }
+
+    /// AN ADMISSION NAMES ITS SUBJECT WHOLE: one test's name can begin another's,
+    /// and its Admit must cover that one alone.
+    ///
+    /// Fails by: a longer test, path, nested case or field admitting the name
+    /// it starts with, or a name closed by punctuation no longer found.
+    #[test]
+    fn a_name_is_admitted_whole_or_not_at_all() {
+        for named in [
+            "`a::b`",
+            "a::b; c",
+            "a::b",
+            "a::b.",
+            "a::b: why",
+            "a::b?",
+            "a::b - why",
+        ] {
+            assert!(names_whole(named, "a::b"), "{named}");
+        }
+        for longer in [
+            "a::b_twice",
+            "a::bc",
+            "a::b::d",
+            "a::b.severity",
+            "a::b/d",
+            "a::b-d",
+        ] {
+            assert!(!names_whole(longer, "a::b"), "{longer}");
+        }
+        assert!(
+            names_whole("a::bc and a::b", "a::b"),
+            "any whole occurrence"
+        );
+        assert!(!names_whole("anything", ""));
     }
 
     /// Fails by: a true citation refused.

@@ -1788,7 +1788,8 @@ fn resume(
         for test in modified {
             match journal.read(path, test) {
                 Some(Verdict::Passed) => {}
-                Some(Verdict::Changed | Verdict::Charged) => findings.push(changed(path, test)),
+                Some(Verdict::Changed) => findings.push(changed(path, test)),
+                Some(Verdict::Charged) => findings.push(uncompiled(path, test)),
                 None => left.push(test.clone()),
             }
         }

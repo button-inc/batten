@@ -2788,7 +2788,13 @@ impl Promoter {
     /// The passes `chunk` of this run's output leaves pending (see
     /// [`pending_from_output`]), its split line kept for this run alone.
     pub fn pending_from_output(&self, chunk: &[u8]) -> usize {
-        pending_from_output(self.cache.files(), &self.tail, &self.state, chunk)
+        let left = pending_from_output(self.cache.files(), &self.tail, &self.state, chunk);
+        // FROM HERE A KILLED RUN KEEPS THE PASS: its pending file is named, and
+        // the next run's selection promotes it.
+        for _ in 0..left {
+            batten_ambient::stop::nth(&self.cache.env(), "J1");
+        }
+        left
     }
 
     /// The run state its passes leave pending under.

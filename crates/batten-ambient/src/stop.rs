@@ -89,6 +89,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "U1",
         "the `n`th receipt a drain pushed, across a run's processes, after it is marked exported",
     ),
+    (
+        "J1",
+        "the `n`th pass a journaled run read from its suite's output, its pending file named",
+    ),
 ];
 
 /// The point at which [`fail`] returns an error, one of [`POINTS`].

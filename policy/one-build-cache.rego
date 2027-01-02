@@ -1,7 +1,7 @@
 #MUTANT-SUITE policy:policy/one-build-cache.rego
 #MUTANT assignment-unmatched|s@^\tstartswith(word, "CARGO_TARGET_DIR=")$@\tfalse@|test_a_target_override_is_refused_even_mediated
-#MUTANT segments-unread|s@^\tsome segment in object.get(input.call, "segments", \[\])$@\tfalse@|test_a_target_override_is_refused_even_mediated
-#MUTANT arguments-unread|s@^\tsome program in input.call.programs$@\tfalse@|test_a_target_override_is_refused_even_mediated
+#MUTANT segments-unread|s@^\tsome segment in object.get(input.call, "segments", \[\])$@\tsome segment in []@|test_a_target_override_is_refused_even_mediated
+#MUTANT arguments-unread|s@^\tsome program in input.call.programs$@\tsome program in []@|test_a_target_override_is_refused_even_mediated
 #MUTANT flag-unmatched|s@^\tflag_names_a_cache(word)$@\tfalse@|test_a_target_dir_flag_is_refused
 #MUTANT build-dir-unmatched|s@^\tstartswith(word, prefix)$@\tfalse@|test_a_build_dir_assignment_is_refused
 #MUTANT event-unchecked|s@^\tobject.get(input.call, "event", "pre-tool") == "pre-tool"$@\ttrue@|test_a_post_tool_echo_is_not_repeated

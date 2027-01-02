@@ -4313,6 +4313,29 @@ fn caught_by(
     .join(" ")
 }
 
+/// The module whose own cases can say which of them catches this mutant: that
+/// of a survivor judged by one. Nothing else owes the hint.
+fn hinting_module<'a>(verdict: &Verdict, suite: Option<&'a Suite>) -> Option<&'a str> {
+    if let (Verdict::Survived { .. }, Some(Suite::Policy { path })) = (verdict, suite) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// The recorded verdict that answers a row without judging it. A survivor its
+/// module's own cases judged is none: it is judged again, in process, so its
+/// line can say which of them catches it.
+fn replayable<'a>(
+    recorded: &'a std::collections::HashMap<String, Verdict>,
+    key: &str,
+    suite: Option<&Suite>,
+) -> Option<&'a Verdict> {
+    recorded
+        .get(key)
+        .filter(|verdict| hinting_module(verdict, suite).is_none())
+}
+
 /// Which of a module's cases a surviving mutant does turn red, as `judge`
 /// answers for each: the row named the wrong one of these. Empty where no case
 /// observes the mutant, so the module owes one.
@@ -6541,7 +6564,7 @@ pub fn sweep_shard(
     for (name, gate, row) in mine {
         declared += 1;
         let key = row_key(cache, root, gate, row);
-        if let Some(verdict) = recorded.get(&key) {
+        if let Some(verdict) = replayable(&recorded, &key, gate.suite_for(row)) {
             replayed += 1;
             let _ = advance!(
                 cache,
@@ -6565,9 +6588,7 @@ pub fn sweep_shard(
         if !bypassed {
             record_row(stores, &record, &key, &verdict);
         }
-        if let (Verdict::Survived { .. }, Some(Suite::Policy { path })) =
-            (&verdict, gate.suite_for(row))
-        {
+        if let Some(path) = hinting_module(&verdict, gate.suite_for(row)) {
             let copy = mutated_copy(cache, root, row, prebuilt.as_ref());
             let red = caught_by(cache, staged.dir(), path, row, copy.as_deref());
             let _ = advance!(
@@ -7798,6 +7819,42 @@ mod tests {
         );
         assert!(catching(&cases, |_| anyhow::bail!("no config")).is_empty());
         assert!(catching(&cases, |_| Ok(None)).is_empty());
+    }
+
+    /// ONLY A SURVIVOR A MODULE JUDGED OWES THE HINT, and it owes it every
+    /// time: one answered from the record printed none (2 Jan).
+    ///
+    /// Fails by: a caught row judged again for nothing, a survivor of a Rust
+    /// suite asked of a module, or a module's survivor answered from the record.
+    #[test]
+    fn only_a_survivor_its_module_judged_owes_the_hint() {
+        let path = || String::from("p/m.rego");
+        let survived = Verdict::Survived {
+            want: String::from("test_named"),
+        };
+        let module = Suite::Policy { path: path() };
+        assert_eq!(hinting_module(&survived, Some(&module)), Some("p/m.rego"));
+        assert_eq!(hinting_module(&Verdict::Caught, Some(&module)), None);
+        let rust = Suite::Cargo { path: path() };
+        assert_eq!(hinting_module(&survived, Some(&rust)), None);
+        assert_eq!(hinting_module(&survived, None), None);
+
+        let recorded = [
+            (String::from("lived"), survived.clone()),
+            (String::from("died"), Verdict::Caught),
+        ]
+        .into();
+        assert_eq!(replayable(&recorded, "lived", Some(&module)), None);
+        assert_eq!(
+            replayable(&recorded, "died", Some(&module)),
+            Some(&Verdict::Caught)
+        );
+        assert_eq!(
+            replayable(&recorded, "lived", Some(&rust)),
+            Some(&survived),
+            "a Rust suite's survivor is answered from the record"
+        );
+        assert_eq!(replayable(&recorded, "unrecorded", Some(&module)), None);
     }
 
     /// A `policy:` ROW IS JUDGED IN PROCESS, ONE RULE OF ONE MODULE
